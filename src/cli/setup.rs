@@ -150,7 +150,7 @@ fn policy(window: u32, hire: u32, paid: u32, guests: &str) -> String {
         r#"# Seatwise local audit policy. Never store credentials here.
 version = {CURRENT_VERSION}
 mode = "audit_only"
-# For optional Figma Direct setup, see [figma_direct] in examples/seatwise.toml.
+# For optional live management, see [figma_direct] or [okta] in examples/seatwise.toml.
 
 [safety]
 dry_run = true

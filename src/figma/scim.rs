@@ -5,19 +5,16 @@
 pub(crate) mod mock;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
 use thiserror::Error;
 use ureq::http::{HeaderValue, Response};
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body};
-use zeroize::Zeroizing;
 
 use super::{Block, Candidate, Direct};
 use crate::config::valid_figma_id;
-use crate::{Seat, UserEmail};
+use crate::{Seat, UserEmail, http};
 
 const PAGE_SIZE: usize = 500;
 const MAX_PAGES: usize = 1_000;
@@ -28,7 +25,7 @@ const USER: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 // body (which can include secrets or personal data) belongs in diagnostics.
 #[derive(Debug, Error)]
 pub(crate) enum Error {
-    #[error("invalid SCIM token; use `seatwise figma login`")]
+    #[error("invalid Figma SCIM token")]
     InvalidToken,
     #[error("SCIM transport failed; check connectivity and TLS")]
     Transport,
@@ -185,47 +182,26 @@ impl Resource {
 
 pub(crate) struct Client<'a> {
     pub(crate) direct: Direct<'a>,
+    reader: Reader,
+}
+
+// Identity providers can read and verify Figma seats, but the PATCH operation
+// belongs exclusively to Client, which requires a validated Direct policy.
+pub(crate) struct Reader {
     agent: Agent,
     users: String,
     authorization: HeaderValue,
 }
 
-pub(crate) fn validate_token(token: &str) -> Result<()> {
-    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(Error::InvalidToken);
-    }
-    Ok(())
-}
-
-impl<'a> Client<'a> {
-    pub(crate) fn new(direct: Direct<'a>, token: &str) -> Result<Self> {
-        validate_token(token)?;
-        let bearer = Zeroizing::new(format!("Bearer {token}"));
-        let mut authorization =
-            HeaderValue::from_bytes(bearer.as_bytes()).map_err(|_| Error::InvalidToken)?;
-        authorization.set_sensitive(true);
-        let agent = Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build()
-            .new_agent();
-        let users = format!(
-            "https://www.figma.com/scim/v2/{}/Users",
-            direct.settings.tenant_id()
-        );
+impl Reader {
+    pub(crate) fn new(tenant: &str, token: &str) -> Result<Self> {
+        if !valid_figma_id(tenant) {
+            return Err(Error::Invalid);
+        }
         Ok(Self {
-            direct,
-            agent,
-            users,
-            authorization,
+            agent: http::agent(),
+            users: format!("https://www.figma.com/scim/v2/{tenant}/Users"),
+            authorization: http::authorization("Bearer", token).ok_or(Error::InvalidToken)?,
         })
     }
 
@@ -293,8 +269,7 @@ impl<'a> Client<'a> {
         Ok(page)
     }
 
-    pub(super) fn current_seat(&self, candidate: &Candidate) -> Result<Seat> {
-        let expected = candidate.change.user();
+    pub(crate) fn current_seat(&self, expected: &UserEmail, id: &str) -> Result<Seat> {
         let page = self.page(1, Some(expected))?;
         if page.total_results != 1 || page.resources.len() != 1 {
             return Err(Error::Changed);
@@ -305,10 +280,28 @@ impl<'a> Client<'a> {
             .next()
             .ok_or(Error::Changed)?
             .account()?;
-        if &email != expected || account.id != candidate.user_id {
+        if &email != expected || account.id != id {
             return Err(Error::Changed);
         }
         account.checked_seat().map_err(|_| Error::Changed)
+    }
+}
+
+impl<'a> Client<'a> {
+    pub(crate) fn new(direct: Direct<'a>, token: &str) -> Result<Self> {
+        Ok(Self {
+            direct,
+            reader: Reader::new(direct.settings.tenant_id(), token)?,
+        })
+    }
+
+    pub(crate) fn inventory(&self) -> Result<Inventory> {
+        self.reader.inventory()
+    }
+
+    pub(super) fn current_seat(&self, candidate: &Candidate) -> Result<Seat> {
+        self.reader
+            .current_seat(candidate.change.user(), candidate.user_id())
     }
 
     pub(super) fn replace_seat(&self, candidate: &Candidate) -> Result<()> {
@@ -320,9 +313,10 @@ impl<'a> Client<'a> {
             }]
         });
         let response = self
+            .reader
             .agent
-            .patch(format!("{}/{}", self.users, candidate.user_id))
-            .header("Authorization", self.authorization.clone())
+            .patch(format!("{}/{}", self.reader.users, candidate.user_id))
+            .header("Authorization", self.reader.authorization.clone())
             .header("Content-Type", "application/json")
             .send(body.to_string());
         checked(response)?;

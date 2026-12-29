@@ -103,7 +103,10 @@ fn duplicate_identities_and_inconsistent_pages_abort_the_inventory() {
 #[test]
 fn malformed_flags_ids_and_responses_fail_closed_without_echoing_values() {
     for token in ["", "example only", "example\nonly"] {
-        assert!(matches!(validate_token(token), Err(Error::InvalidToken)));
+        assert!(matches!(
+            Reader::new("123", token),
+            Err(Error::InvalidToken)
+        ));
     }
     let config = policy();
     for (field, value) in [
