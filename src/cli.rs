@@ -11,8 +11,8 @@ use clap::{Parser, Subcommand};
     version,
     arg_required_else_help = true,
     long_about = "Local-first Figma seat auditing and license optimization.\n\n\
-                  Seatwise is in early development. This release does not read exports, \
-                  change seats or make network calls yet. Seatwise never deactivates people \
+                  The Rust library can audit exports. The CLI commands are placeholders. \
+                  No seats are changed and no network calls are made. Seatwise never deactivates people \
                   or removes them from your organization."
 )]
 pub struct Cli {

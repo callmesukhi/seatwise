@@ -1,8 +1,7 @@
 //! Seatwise: local-first Figma seat auditing and license optimization.
 //!
-//! This foundation defines seat recommendations, configuration and People CSV
-//! header checks. It does not read activity rows, apply changes or make network
-//! calls.
+//! Read a People CSV with [`read_people`] and evaluate it with [`audit()`].
+//! Neither operation applies changes or makes network calls.
 //!
 //! The types in this crate encode the project's safety model:
 //!
@@ -15,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audit;
 pub mod change;
 pub mod cli;
 pub mod config;
@@ -25,8 +25,10 @@ pub mod seat;
 pub mod seat_requirements;
 pub mod user;
 
+pub use audit::audit;
 pub use change::{ChangeDirection, SeatChange, SeatChangeError};
 pub use config::{Config, ConfigError, ConfigIssue, FigmaPlan, ManagementMode};
+pub use people::{ImportError, People, read_people};
 pub use product::{Activity, Product};
 pub use recommendation::{Confidence, Decision, EvidenceGap, EvidenceGaps, Reason, Recommendation};
 pub use seat::{ParseSeatError, Seat};
