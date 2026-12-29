@@ -30,7 +30,7 @@ fn sample_rows() -> (Vec<&'static str>, Vec<Vec<&'static str>>) {
 fn sample_people_csv_has_a_complete_header() {
     let (header, _) = sample_rows();
     let report = people::validate_header(header.iter().copied()).expect("valid header");
-    assert!(report.missing_activity_columns().is_empty());
+    assert!(report.activity_gaps().next().is_none());
 }
 
 #[test]

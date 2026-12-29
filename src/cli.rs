@@ -10,8 +10,7 @@ use clap::{Parser, Subcommand};
     name = "seatwise",
     version,
     arg_required_else_help = true,
-    long_about = "Seatwise audits Figma seat usage from your People CSV export and recommends \
-                  seat changes with the evidence behind them.\n\n\
+    long_about = "Local-first Figma seat auditing and license optimization.\n\n\
                   Seatwise is in early development. This release does not read exports, \
                   change seats or make network calls yet. Seatwise never deactivates people \
                   or removes them from your organization."

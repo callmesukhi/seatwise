@@ -2,14 +2,14 @@
 
 Open-source, local-first Figma seat auditing and license optimization.
 
-Seatwise reads Figma's admin People CSV export on your machine and works out which seat each person actually needs. It explains every recommendation and flags missing evidence for human review instead of guessing. Later releases will be able to apply approved changes through whichever system already manages your seats.
+Seatwise is designed to analyze Figma's admin People CSV export on your machine, explain which seat each person needs and flag missing evidence for human review. Later releases will be able to apply approved changes through whichever system already manages your seats.
 
 > [!IMPORTANT]
 > **Status: early development.** This release is the project foundation: the core types, configuration format and command-line skeleton. The `audit`, `init` and `doctor` commands are placeholders. Seatwise does not read exports, change seats or make any network calls yet.
 
 Seatwise is a working name. It is an independent project and is not affiliated with or endorsed by Figma.
 
-## How it works
+## Planned workflow
 
 **Audit → Recommend → Apply and verify.**
 
@@ -32,9 +32,16 @@ Whatever the mode, one person's seat is only ever managed by one system.
 
 ### Plan requirements
 
-- Audits need the People CSV export, which Figma offers on the [Organization and Enterprise plans](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). The Professional plan doesn't have it.
-- `figma_direct` and `identity_provider` need SCIM seat management, which Figma documents for the [Enterprise, Government and Education (K-12) plans](https://help.figma.com/hc/en-us/articles/22773906477591-Manage-seats-via-SCIM-using-Okta).
-- On every plan, admins can still change seats by hand in Figma, so audit-only reports are useful wherever the export is available.
+The configuration validator checks the declared `figma_plan`. It doesn't connect to Figma or verify individual users' eligibility.
+
+| `figma_plan` | `audit_only` | `figma_direct` or `identity_provider` |
+|---|---|---|
+| Not specified | Allowed | Plan required |
+| `professional` | No People CSV | Not supported |
+| `organization` | Allowed | No SCIM seat management |
+| `enterprise`, `government`, `education_k12` | Allowed | Allowed |
+
+Audits require a [People CSV export](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). SCIM provisioning alone is not enough for [SCIM seat management](https://help.figma.com/hc/en-us/articles/22773906477591-Manage-seats-via-SCIM-using-Okta). Direct changes will also require a SCIM-managed member whose seat isn't controlled by an identity provider.
 
 ### Which seat covers which activity
 
@@ -48,11 +55,11 @@ Seatwise keeps a versioned product-to-seat mapping based on Figma's [seat compar
 | Viewing and commenting | Any seat, including View |
 | Figma Make, Sites, Buzz or Weave | Manual review: Figma doesn't publish a clear seat requirement |
 
-Seatwise recommends the least expensive seat that covers all of a person's recent activity. New products are routed to manual review rather than ignored. A blank edit date on its own is not treated as proof that someone is inactive.
+The mapping selects the least expensive seat that covers all supplied activity. The header checker flags missing activity columns and unfamiliar `last_seen_*` or `last_edit_*` columns for review. A blank edit date alone is not proof that someone is inactive.
 
 ## Safety principles
 
-Seatwise will modify real people's access, so these rules are built into the foundation:
+The types and configuration establish the following rules for future audits and integrations:
 
 - **One system per seat.** Never let two systems manage the same person's seat.
 - **Downgrading never deprovisions.** A seat change can only move someone between Full, Dev, Collab and View. Seatwise cannot express deactivating someone (in Figma's SCIM API, `active=false` removes the person from the organization), removing them, or changing an admin role.
@@ -83,7 +90,7 @@ cargo build --release
 
 ## Configuration
 
-Seatwise reads a `seatwise.toml` file. [`examples/seatwise.toml`](examples/seatwise.toml) documents every setting with its default. Unknown keys are rejected, so a typo can't silently fall back to a default, and credentials never belong in the file.
+The library can load and validate `seatwise.toml`. The CLI does not load it yet. [`examples/seatwise.toml`](examples/seatwise.toml) documents the settings and defaults. Unknown keys are rejected, and credentials never belong in the file.
 
 [`examples/people.sample.csv`](examples/people.sample.csv) is a small synthetic People CSV. Everyone in it is fictional, all addresses use reserved example domains, and the values are illustrative.
 

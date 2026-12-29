@@ -7,7 +7,7 @@
 //! * the core identity and seat columns are required;
 //! * activity columns are expected, but a missing one is reported (it becomes
 //!   an evidence gap) rather than treated as fatal;
-//! * unknown extra columns are ignored.
+//! * unrecognized activity columns require review; unrelated extras are ignored.
 //!
 //! This module only checks the header row. Reading rows comes in a later release.
 
@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use thiserror::Error;
 
 use crate::product::Product;
+use crate::recommendation::EvidenceGap;
 
 /// Person's name.
 pub const NAME: &str = "name";
@@ -54,6 +55,7 @@ pub fn activity_columns() -> impl Iterator<Item = &'static str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderReport {
     missing_activity_columns: Vec<&'static str>,
+    unknown_activity_columns: Vec<String>,
 }
 
 impl HeaderReport {
@@ -62,6 +64,22 @@ impl HeaderReport {
     #[must_use]
     pub fn missing_activity_columns(&self) -> &[&'static str] {
         &self.missing_activity_columns
+    }
+
+    /// Evidence to flag for manual review, including activity from new products
+    /// that the current seat mapping cannot interpret.
+    pub fn activity_gaps(&self) -> impl Iterator<Item = EvidenceGap> + '_ {
+        self.missing_activity_columns
+            .iter()
+            .map(|&column| EvidenceGap::ColumnMissing {
+                column: column.to_owned(),
+            })
+            .chain(
+                self.unknown_activity_columns
+                    .iter()
+                    .cloned()
+                    .map(|column| EvidenceGap::UnknownActivityColumn { column }),
+            )
     }
 }
 
@@ -89,10 +107,16 @@ where
     I: IntoIterator<Item = &'a str>,
 {
     let mut present = BTreeSet::new();
+    let mut unknown_activity_columns = Vec::new();
     for column in columns {
         let name = column.trim_start_matches('\u{feff}').trim();
         if !present.insert(name) {
             return Err(HeaderError::Duplicate(name.to_owned()));
+        }
+        if (name.starts_with("last_seen_") || name.starts_with("last_edit_"))
+            && !activity_columns().any(|known| known == name)
+        {
+            unknown_activity_columns.push(name.to_owned());
         }
     }
 
@@ -108,6 +132,7 @@ where
         missing_activity_columns: activity_columns()
             .filter(|column| !present.contains(column))
             .collect(),
+        unknown_activity_columns,
     })
 }
 
@@ -135,7 +160,25 @@ mod tests {
         let mut header = full_header();
         header.push("2fa_enabled");
         let report = validate_header(header).unwrap();
-        assert!(report.missing_activity_columns().is_empty());
+        assert!(report.activity_gaps().next().is_none());
+    }
+
+    #[test]
+    fn new_product_activity_is_flagged_even_when_all_known_columns_are_present() {
+        let mut header = full_header();
+        header.extend(["last_seen_future", "teams", " last_edit_future "]);
+        let report = validate_header(header).unwrap();
+        assert_eq!(
+            report.activity_gaps().collect::<Vec<_>>(),
+            [
+                EvidenceGap::UnknownActivityColumn {
+                    column: "last_seen_future".into(),
+                },
+                EvidenceGap::UnknownActivityColumn {
+                    column: "last_edit_future".into(),
+                },
+            ]
+        );
     }
 
     #[test]

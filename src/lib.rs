@@ -1,9 +1,8 @@
 //! Seatwise: local-first Figma seat auditing and license optimization.
 //!
-//! Seatwise reads Figma's admin People CSV export, recommends seat changes with
-//! the evidence behind them, and flags missing evidence for human review. It is
-//! in early development: nothing in this release applies changes or makes
-//! network calls.
+//! This foundation defines seat recommendations, configuration and People CSV
+//! header checks. It does not read activity rows, apply changes or make network
+//! calls.
 //!
 //! The types in this crate encode the project's safety model:
 //!

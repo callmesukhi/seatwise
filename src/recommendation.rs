@@ -70,6 +70,11 @@ pub enum EvidenceGap {
         /// Column name.
         column: String,
     },
+    /// The export includes activity not covered by the product mapping.
+    UnknownActivityColumn {
+        /// Column name.
+        column: String,
+    },
     /// A value Seatwise needs is blank for this person.
     ValueMissing {
         /// Column name.
@@ -96,6 +101,9 @@ impl fmt::Display for EvidenceGap {
         match self {
             EvidenceGap::ColumnMissing { column } => {
                 write!(f, "column `{column}` is missing from the export")
+            }
+            EvidenceGap::UnknownActivityColumn { column } => {
+                write!(f, "activity column `{column}` has no known seat mapping")
             }
             EvidenceGap::ValueMissing { column } => write!(f, "`{column}` is blank"),
             EvidenceGap::ValueInvalid { column, value } => {
