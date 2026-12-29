@@ -1,7 +1,10 @@
-//! Local setup, read-only seat audits and opt-in Figma Direct commands.
+//! Local setup, read-only seat audits and opt-in provider commands.
 
+mod credential;
 mod export;
 mod figma;
+mod managed;
+mod okta;
 mod review;
 mod setup;
 
@@ -21,6 +24,7 @@ use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
 pub use figma::FigmaCommand;
+pub use okta::OktaCommand;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -30,7 +34,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     name = "seatwise",
     version,
     arg_required_else_help = true,
-    long_about = "Audit a Figma People CSV locally. Only `figma` commands can contact Figma.\n\
+    long_about = "Audit a Figma People CSV locally. Only `figma` and `okta` commands can contact providers.\n\
                   Seatwise never deactivates people or removes them from your organization.",
     after_help = "Start with `seatwise init`, then run `seatwise audit` for a guided audit."
 )]
@@ -77,6 +81,9 @@ pub enum Command {
     /// Manage a Figma Direct connection, preview changes or approve a batch.
     #[command(subcommand)]
     Figma(FigmaCommand),
+    /// Check Okta assignment groups, preview changes or approve a batch.
+    #[command(subcommand)]
+    Okta(OktaCommand),
 }
 
 /// What to display after an audit.
@@ -116,6 +123,7 @@ impl Command {
             Command::Init { .. } => "init",
             Command::Doctor { .. } => "doctor",
             Command::Figma(_) => "figma",
+            Command::Okta(_) => "okta",
         }
     }
 }
@@ -198,6 +206,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv } => doctor(ui, &cli.config, csv.as_deref()),
         Command::Figma(command) => figma::run(ui, &load_config(&cli.config)?, command),
+        Command::Okta(command) => okta::run(ui, &load_config(&cli.config)?, command),
         Command::Audit {
             csv,
             as_of,

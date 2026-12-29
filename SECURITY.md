@@ -16,13 +16,13 @@ Please include:
 - steps to reproduce it, or a proof of concept;
 - the affected version or commit.
 
-Use synthetic data only. Never include real People CSV exports, SCIM responses, snapshots, employee details or credentials in a report.
+Use synthetic data only. Never include real People CSV exports, provider responses, group memberships, snapshots, employee details or credentials in a report.
 
 ## Scope
 
 We are especially interested in issues that could:
 
-- change, deactivate or remove someone's Figma access unintentionally;
+- change someone's Okta memberships or Figma access unintentionally, including deprovisioning;
 - bypass approval, dry-run or change limits;
 - expose credentials or People data;
 - compromise the build or its dependencies.

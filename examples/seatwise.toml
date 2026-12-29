@@ -4,8 +4,8 @@
 # the defaults. Unknown keys are rejected so that typos never fall back to
 # a default silently.
 #
-# Never put credentials in this file. Use `seatwise figma login` to save a
-# SCIM token for this tenant in your operating system's credential manager.
+# Never put credentials in this file. Use `seatwise figma login` or
+# `seatwise okta login` to save tokens in the OS credential manager.
 
 # Configuration format version.
 version = 1
@@ -14,8 +14,8 @@ version = 1
 #   "audit_only"         Analyze and report. Administrators make changes manually.
 #   "figma_direct"       Apply approved seat changes through Figma's SCIM API,
 #                        for people whose seats no identity provider controls.
-#   "identity_provider"  (future) Change identity-provider group membership and let
-#                        the existing SCIM integration update Figma.
+#   "identity_provider"  Change Okta assignment group membership and let the
+#                        existing SCIM integration update Figma.
 # "hybrid" (some people managed directly, others through an identity provider) is
 # planned. Whatever the mode, one person's seat is never managed by two systems.
 mode = "audit_only"
@@ -33,6 +33,26 @@ mode = "audit_only"
 # [figma_direct]
 # tenant_id = "123"
 # allowed_user_ids = ["42", "43"]
+
+# Optional Okta connection, INSTEAD of [figma_direct]. Set the top-level
+# mode = "identity_provider" and figma_plan = "enterprise" (commercial only).
+# Replace these fictional values before login. Use the org hostname, the
+# existing Figma app instance in Okta and its downstream Figma SAML tenant.
+# [okta]
+# domain = "seatwise-example.okta.com"
+# app_id = "0oaExample"
+# figma_tenant_id = "123"
+# auth = "oauth"  # Default: scoped access token. Use "ssws" for an API token.
+#
+# Run `seatwise okta login`, then `seatwise okta groups`. Review and copy
+# the four dedicated assignment group IDs in priority order, not Group Push
+# mappings or display names. These IDs are required for preview and apply.
+# Use `seatwise okta login --figma` for the separate SCIM verification token.
+# [okta.groups]
+# full = "00gFull"
+# dev = "00gDev"
+# collab = "00gCollab"
+# view = "00gView"
 
 [safety]
 # Show what would change without changing anything. Approval is always required
@@ -64,7 +84,7 @@ protect_admins = true
 # People who are never recommended for a change.
 protected_users = []
 # Whether approved upgrades and downgrades may be applied at all. Both are off,
-# so a new configuration can only report. Figma Direct also requires dry_run
+# so a new configuration can only report. Both integrations require dry_run
 # to be false, a fresh export, a snapshot and explicit approval in a terminal.
 apply_upgrades = false
 apply_downgrades = false

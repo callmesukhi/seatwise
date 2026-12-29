@@ -8,6 +8,8 @@
 //! Approval of changes is always required. There is deliberately no setting to
 //! turn it off.
 
+mod okta;
+
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
@@ -20,6 +22,9 @@ use crate::change::ChangeDirection;
 use crate::product::Product;
 use crate::seat::Seat;
 use crate::user::{InvalidEmail, UserEmail};
+
+pub(crate) use okta::valid_okta_id;
+pub use okta::{Okta, OktaAuth, OktaGroups};
 
 /// Conventional configuration file name.
 pub const DEFAULT_FILE_NAME: &str = "seatwise.toml";
@@ -50,7 +55,7 @@ pub enum ManagementMode {
     /// identity provider controls.
     FigmaDirect,
     /// Change identity-provider group membership and let the existing SCIM sync
-    /// update Figma. (Not implemented yet.)
+    /// update Figma.
     IdentityProvider,
 }
 
@@ -357,6 +362,7 @@ pub struct Config {
     mode: ManagementMode,
     figma_plan: Option<FigmaPlan>,
     figma_direct: Option<FigmaDirect>,
+    okta: Option<Okta>,
     safety: Safety,
     inactivity_days: InactivityDays,
     policies: Policies,
@@ -407,6 +413,12 @@ impl Config {
     #[must_use]
     pub const fn figma_direct(&self) -> Option<&FigmaDirect> {
         self.figma_direct.as_ref()
+    }
+
+    /// Optional Okta assignment settings. Local audits do not use them.
+    #[must_use]
+    pub const fn okta(&self) -> Option<&Okta> {
+        self.okta.as_ref()
     }
 
     /// Safety limits.
@@ -523,6 +535,12 @@ pub enum ConfigIssue {
         "figma_direct.allowed_user_ids must contain unique positive decimal IDs (1-20 digits, no leading zeros)"
     )]
     InvalidAllowedUserIds,
+    /// Two providers would claim seat ownership in the same policy.
+    #[error("configure only one seat owner: [okta] or [figma_direct], never both")]
+    ConflictingProviders,
+    /// Invalid non-secret Okta connection or assignment settings.
+    #[error("okta.{0}")]
+    InvalidOkta(&'static str),
     /// An entry in `protected_users` is not an email address.
     #[error("policies.protected_users: {0}")]
     InvalidProtectedUser(InvalidEmail),
@@ -548,6 +566,7 @@ struct RawConfig {
     mode: RawMode,
     figma_plan: Option<FigmaPlan>,
     figma_direct: Option<RawFigmaDirect>,
+    okta: Option<Okta>,
     #[serde(default)]
     safety: RawSafety,
     #[serde(default)]
@@ -702,6 +721,13 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     });
 
+    if let Some(okta) = &raw.okta {
+        if figma_direct.is_some() {
+            issues.push(ConfigIssue::ConflictingProviders);
+        }
+        okta.validate(&mut issues);
+    }
+
     if mode == Some(ManagementMode::AuditOnly) && !raw.safety.dry_run {
         issues.push(ConfigIssue::DryRunOffInAuditOnly);
     }
@@ -773,6 +799,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
             mode,
             figma_plan: raw.figma_plan,
             figma_direct,
+            okta: raw.okta,
             safety: Safety {
                 dry_run: raw.safety.dry_run,
                 max_changes_per_run: raw.safety.max_changes_per_run,

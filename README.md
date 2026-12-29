@@ -2,10 +2,10 @@
 
 Open-source, local-first Figma seat auditing and license optimization.
 
-Seatwise analyzes Figma's admin People CSV export on your machine, explains which seat each person needs and flags missing evidence for human review. You can make changes manually or use [Figma Direct](#figma-direct) to apply and verify selected seat changes.
+Seatwise analyzes Figma's admin People CSV export on your machine, explains which seat each person needs and flags missing evidence for human review. Make changes manually or use [Figma Direct](#figma-direct) or [Okta](#okta) to apply and verify selected changes.
 
 > [!IMPORTANT]
-> **Early development.** Setup, diagnostics, CSV audits and reports work offline. Figma Direct is experimental and opt-in, for commercial Enterprise tenants only. Only `seatwise figma apply` can change seats. The integration has been tested with synthetic SCIM responses, not a live tenant.
+> **Early development.** Setup, diagnostics, CSV audits and reports work offline. Both integrations are experimental, opt-in and limited to commercial Figma Enterprise. Only `seatwise figma apply` and `seatwise okta apply` can change assignments. Both have been tested with synthetic responses, not live tenants.
 
 Seatwise is a working name. It is an independent project and is not affiliated with or endorsed by Figma.
 
@@ -15,7 +15,7 @@ Seatwise is a working name. It is an independent project and is not affiliated w
 
 1. **Audit.** Import the People CSV and evaluate each person's recent activity against your policies.
 2. **Recommend.** Propose the lowest seat tier that covers what each person actually uses, with the reason and evidence behind it.
-3. **Apply and verify.** Select changes, review the evidence and approve the batch. Figma Direct saves a snapshot, applies the changes and checks the effective seats in Figma.
+3. **Apply and verify.** Select changes, review the evidence and approve the batch. Seatwise saves a snapshot, applies changes through the seat owner and checks the effective seats in Figma.
 
 The audit engine does not know or care which identity provider you use. It only decides which seat a person needs. Separate integrations decide how to apply a change.
 
@@ -25,7 +25,7 @@ The audit engine does not know or care which identity provider you use. It only 
 |---|---|---|
 | Audit only | `audit_only` | Seatwise reports. Administrators make changes manually. This is the default. |
 | Figma Direct | `figma_direct` | Seatwise updates seats through Figma's SCIM API for explicitly listed members whose seats no identity provider controls. |
-| Identity provider (planned) | `identity_provider` | Seatwise changes group membership in your identity provider (for example Okta or Microsoft Entra ID), and your existing SCIM sync updates Figma. |
+| Identity provider | `identity_provider` | Seatwise changes Okta assignment group memberships. Your existing SCIM sync updates Figma. Microsoft Entra ID is planned. |
 | Hybrid (planned) | – | Some people are managed through an identity provider and others directly, for example contractors or guests. |
 
 Whatever the mode, one person's seat is only ever managed by one system.
@@ -34,12 +34,12 @@ Whatever the mode, one person's seat is only ever managed by one system.
 
 The configuration validator checks the declared `figma_plan`. It doesn't connect to Figma or verify individual users' eligibility.
 
-| `figma_plan` | `audit_only` | `figma_direct` or `identity_provider` policy | Live `figma` commands |
+| `figma_plan` | `audit_only` | `figma_direct` or `identity_provider` policy | Live commands |
 |---|---|---|---|
 | Not specified | Allowed | Plan required | Not supported |
 | `professional` | No People CSV | Not supported | Not supported |
 | `organization` | Allowed | No SCIM seat management | Not supported |
-| `enterprise` | Allowed | Allowed | Figma Direct only |
+| `enterprise` | Allowed | Allowed | Figma Direct or Okta |
 | `government`, `education_k12` | Allowed | Allowed | Not supported |
 
 Audits require a [People CSV export](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). SCIM provisioning alone is not enough for [SCIM seat management](https://help.figma.com/hc/en-us/articles/360048787534). Figma's [SCIM schema](https://developers.figma.com/docs/rest-api/scim-supported-schemas/) marks seat roles as Enterprise-only, and Figma for Government uses a different host. Don't use Government credentials with this client.
@@ -67,12 +67,12 @@ The audit engine and integrations follow these rules:
 - **Downgrading never deprovisions.** A seat change can only move someone between Full, Dev, Collab and View. Seatwise cannot express deactivating someone (in Figma's SCIM API, `active=false` removes the person from the organization), removing them, or changing an admin role.
 - **Dry run by default, approval always.** Nothing changes without explicit approval, and approval cannot be switched off.
 - **Change limits.** A run that would make more changes than `max_changes_per_run` stops for additional review.
-- **Snapshot before changes.** Figma Direct records the selected members' IDs and previous seats before sending any changes.
-- **Idempotent changes.** If the target seat is already effective, Seatwise skips the update.
+- **Snapshot before changes.** Record selected members' IDs, previous seats and targets, including the relevant group IDs for Okta.
+- **Idempotent changes.** Skip an already effective target. Stop for review rather than replaying an incomplete group change.
 - **Verify the effective seat.** An accepted API request is not the same as a changed seat; Seatwise checks what Figma actually shows.
 - **Missing evidence goes to a human.** Ambiguous or missing data is flagged for review, never guessed.
 - **Protected people.** Admins are protected by default, and new hires and newly assigned seats get grace periods.
-- **Local-first, no telemetry.** Seatwise never uploads the CSV or reports. Only explicit Figma Direct operations contact Figma.
+- **Local-first, no telemetry.** Seatwise never uploads the CSV or reports. Only explicit `figma` and `okta` commands contact providers.
 - **Credentials in the OS keychain.** Tokens never go in configuration files.
 
 ### Freed capacity is not the same as savings
@@ -255,6 +255,82 @@ mkdir -p snapshots
 
 Figma doesn't advertise ETags or atomic batches. Avoid concurrent changes. If a recheck fails, a request is rejected or a write can't be verified, Seatwise stops with a nonzero exit and reports progress. It doesn't automatically retry or roll back. Check actual seats against the snapshot in Figma before retrying or restoring anything. Use a new snapshot path on the next run and return to dry run when finished.
 
+## Okta
+
+Use this mode when **Okta alone controls the seats** through an existing Figma Enterprise SAML app with SCIM provisioning. Seatwise changes only Okta group memberships. It never writes to Figma in this mode. If ownership is unclear, stay in `audit_only`.
+
+### Check the assignment groups
+
+First check [Figma's Okta setup guide](https://help.figma.com/hc/en-us/articles/22773906477591-Manage-seats-via-SCIM-using-Okta). Seatwise doesn't create groups, rename them or configure provisioning.
+
+- The active app must have **Create Users** and **Update User Attributes** enabled. Seatwise checks for `PUSH_NEW_USERS` and `PUSH_PROFILE_UPDATES` in the [app's enabled features](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/application/other/getapplication).
+- Use exactly four **assignment** groups, in priority order **Full, Dev, Collab, View** (highest first). Each assignment profile must set only the group attribute `seatType` to the corresponding value. Check its SCIM mapping to `roles.^[type=='seatType'].value` in the core User namespace. View must grant access, not remove it.
+- Use static, Okta-managed groups dedicated to this app. Seatwise rejects imported groups, groups granting admin roles or other apps, and groups reused for [Group Push](https://help.figma.com/hc/en-us/articles/25516157472791-Manage-SCIM-groups-in-Okta) on this app. It also rejects groups targeted by [group rules](https://help.okta.com/oie/en-us/content/topics/users-groups-profiles/usgp-create-group-rules.htm) or referenced by ID in their conditions.
+
+Verify that the app provisions the intended Figma tenant and that no other workflow or policy uses these groups. Seatwise can't detect every dependency, including rules based on names or patterns. Test all four assignments with a test user before relying on the integration.
+
+### Connect and map IDs
+
+Set the top-level `mode` and `figma_plan` before the first table in `seatwise.toml`. Add `[okta]` **instead of** `[figma_direct]`. Replace these fictional values before logging in. Use the lowercase org hostname under `okta.com`, `okta-emea.com` or `oktapreview.com`, not a URL, custom domain or `-admin` host. Use the Okta app instance ID and the downstream Figma tenant ID from **SAML SSO**.
+
+```toml
+mode = "identity_provider"
+figma_plan = "enterprise"
+
+[okta]
+domain = "seatwise-example.okta.com"
+app_id = "0oaExample"
+figma_tenant_id = "123"
+auth = "oauth"
+```
+
+Prefer an [OAuth access token from Okta's org authorization server](https://developer.okta.com/docs/guides/implement-oauth-for-okta/main/). For discovery and preview, grant `okta.apps.read`, `okta.groups.read`, `okta.roles.read` and `okta.users.read`. Applying changes also requires `okta.groups.manage`. Use the least privileged roles that can see all relevant assignments, rules and roles, and restrict membership writes to the four groups. Seatwise takes an existing token; it doesn't issue or refresh one. Set `auth = "ssws"` explicitly to use an Okta API token instead. There is no automatic fallback.
+
+```sh
+./target/release/seatwise okta login
+./target/release/seatwise okta groups
+```
+
+`groups` contacts only Okta. Compare the printed IDs and priorities with the app's **Assignments** tab. Copy the reviewed `[okta.groups]` table into your policy. Use immutable IDs, not display names. If the live mapping changes, Seatwise stops rather than updating the policy.
+
+```toml
+[okta.groups]
+full = "00gFull"
+dev = "00gDev"
+collab = "00gCollab"
+view = "00gView"
+```
+
+Use `login --figma` for an authorized [Figma SCIM token](https://developers.figma.com/docs/rest-api/scim/#scim-prerequisites) for the same tenant. Don't rotate a working provisioning token just to run Seatwise. Both logins use hidden prompts and separate OS credential entries, not flags, files or environment variables. Login stores the token locally without testing it. `seatwise okta logout` and `seatwise okta logout --figma` forget the corresponding local entries, not the upstream credentials.
+
+### Preview, approve and verify
+
+Keep `[safety]`'s `dry_run = true` for preview. Under `[policies]`, enable only the directions to consider for approval (`apply_downgrades` or `apply_upgrades`, both off by default). Replace `YYYY-MM-DD` with the actual UTC export date.
+
+```sh
+./target/release/seatwise okta login --figma
+./target/release/seatwise okta preview people.csv --as-of YYYY-MM-DD
+./target/release/seatwise okta preview people.csv --as-of YYYY-MM-DD --show-changes
+```
+
+Preview defaults to counts. `--show-changes` reveals emails, IDs, proposed group moves and evidence; keep it private. Preview and apply read both systems. Figma [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind SCIM accounts even though Seatwise sends only GETs to Figma. Use `audit` for offline results.
+
+Only SCIM-provisioned, non-admin CSV members with actionable evidence qualify. Seatwise matches the normalized CSV email to Figma's username and primary email, the Okta app username and Okta primary email. The active Okta user must have a synchronized **group** assignment whose `externalId` matches the Figma user ID. Exactly one mapped membership must agree with the app seat, Figma seat and export. Individual assignments, conflicts, ambiguous identities and unknown admin status block changes.
+
+When ready, use an export from **today or yesterday UTC**, check `max_changes_per_run` (default 25), set `dry_run = false` and avoid concurrent changes. Choose a new JSON file in a private directory.
+
+```sh
+mkdir -p snapshots
+./target/release/seatwise okta apply people.csv --as-of YYYY-MM-DD --snapshot snapshots/okta-before.json
+```
+
+1. **Select and confirm.** Nothing is preselected. Use Space to toggle people and Enter to review IDs, emails, groups and reasons. Confirm the app, tenant and exclusive ownership before typing the exact `APPLY N` shown. Press `q` in the selector or Enter at confirmation to cancel. Oversized selections stop the run.
+2. **Save and recheck.** Before any write, Seatwise saves the selected records, provider and tenant IDs, previous and target seats and group IDs, not emails or credentials. It rechecks the assignment before each move and skips an already synchronized target.
+3. **Add before removing.** Seatwise adds the destination group and verifies both memberships, their ownership and the winning seat in Okta and Figma before removing the source. For Full to View, Full must still win during overlap. For View to Dev, Dev must already be effective. **Never remove the last assignment to grant View.**
+4. **Verify the result.** Success requires only the destination membership among the four, a synchronized Okta assignment and the target seat in Figma. Seatwise checks up to four times per stage, pausing two seconds between reads. A pending sync, failed check or uncertain write stops the batch with a nonzero exit and progress counts.
+
+**If interrupted or stopped:** keep the private snapshot. It's a recovery reference, not a receipt. Check the actual memberships, assignment and provisioning status in Okta and the effective seat in Figma. Both groups may still be present. Reconcile any partial move before previewing again; Seatwise never automatically retries a write, resumes an overlap or rolls back. Return to dry run when finished.
+
 ## Configuration
 
 `init` creates `seatwise.toml` in the current directory. `doctor` and `audit` require that file. Use `--config <PATH>` with any command to choose a different location. Edit the file to customize individual product windows or protect specific users. [`examples/seatwise.toml`](examples/seatwise.toml) documents the settings and defaults. Unknown keys are rejected, and credentials never belong in the file.
@@ -268,7 +344,7 @@ Figma doesn't advertise ETags or atomic batches. Avoid concurrent changes. If a 
 | 0. Feasibility | Confirm API capabilities, licensing, release approval and test environments. |
 | 1. Audit engine | CSV audits, configurable policies, interactive CLI, local reports and billing estimates available. |
 | 2. Figma Direct | Experimental Enterprise SCIM inventory, interactive approval, seat-only updates and verification available. |
-| 3. Identity providers | Okta and Microsoft Entra ID integrations, group mapping by immutable group IDs, and sync verification. |
+| 3. Identity providers | Experimental Okta assignment groups and sync verification available. Microsoft Entra ID is next. |
 | 4. Automation | Scheduled audits, notifications, approval workflows and recovery. |
 | 5. Community | Provider SDK, additional identity providers and an optional self-hosted dashboard. |
 

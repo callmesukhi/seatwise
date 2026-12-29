@@ -1,4 +1,4 @@
-//! Synthetic Figma responses. The middleware never calls the network continuation.
+//! Synthetic provider responses. The middleware never calls the network continuation.
 
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -8,7 +8,7 @@ use ureq::http::Request;
 use ureq::middleware::MiddlewareNext;
 use ureq::{Body, SendBody};
 
-use super::{Agent, Client, Direct, LIST, Response, USER};
+use super::{Agent, Client, Direct, LIST, Reader, Response, USER};
 use crate::people::{REQUIRED_COLUMNS, activity_columns};
 use crate::{Config, People, read_people};
 
@@ -27,6 +27,10 @@ pub(crate) const POLICY: &str = r#"
 pub(crate) const FIGMA: &str = "urn:ietf:params:scim:schemas:extension:figma:enterprise:2.0:User";
 
 pub(crate) fn inactive(emails: &[&str]) -> People {
+    people(emails, "Full", "2000-02-01")
+}
+
+pub(crate) fn people(emails: &[&str], seat: &str, dev_mode: &str) -> People {
     let mut csv = csv::Writer::from_writer(Vec::new());
     csv.write_record(REQUIRED_COLUMNS.into_iter().chain(activity_columns()))
         .unwrap();
@@ -36,13 +40,13 @@ pub(crate) fn inactive(emails: &[&str]) -> People {
             email,
             "member",
             "2000-01-01",
-            "Full",
+            seat,
             "2000-01-01",
             "true",
         ];
         let dates = activity_columns().map(|name| {
             if name == "last_seen_dev_mode" {
-                "2000-02-01"
+                dev_mode
             } else {
                 ""
             }
@@ -84,20 +88,42 @@ pub(crate) fn client<const N: usize>(
     config: &Config,
     replies: [Reply; N],
 ) -> (Client<'_>, Requests) {
-    let mut client = Client::new(Direct::new(config).unwrap(), "example-only").unwrap();
-    assert!(client.agent.config().https_only());
-    assert_eq!(client.agent.config().max_redirects(), 0);
+    let direct = Direct::new(config).unwrap();
+    let (reader, requests) = reader(direct.settings.tenant_id(), replies);
+    (Client { direct, reader }, requests)
+}
+
+pub(crate) fn reader(tenant: &str, replies: impl IntoIterator<Item = Reply>) -> (Reader, Requests) {
+    let mut reader = Reader::new(tenant, "example-only").unwrap();
+    assert!(reader.agent.config().https_only());
+    assert_eq!(reader.agent.config().max_redirects(), 0);
     let requests = Requests::default();
+    reader.agent = agent("www.figma.com", "Bearer example-only", replies, &requests);
+    (reader, requests)
+}
+
+pub(crate) fn agent(
+    host: &str,
+    authorization: &str,
+    replies: impl IntoIterator<Item = Reply>,
+    requests: &Requests,
+) -> Agent {
     let captured = requests.clone();
-    let replies = Mutex::new(replies.into_iter());
-    client.agent = Agent::config_builder()
+    let replies = Mutex::new(
+        replies
+            .into_iter()
+            .collect::<std::collections::VecDeque<_>>(),
+    );
+    let host = host.to_owned();
+    let authorization = authorization.to_owned();
+    Agent::config_builder()
         .middleware(
             move |request: Request<SendBody<'_>>, _: MiddlewareNext<'_>| {
                 assert_eq!(request.uri().scheme_str(), Some("https"));
-                assert_eq!(request.uri().authority().unwrap().as_str(), "www.figma.com");
+                assert_eq!(request.uri().authority().unwrap().as_str(), host);
                 let auth = &request.headers()["Authorization"];
                 assert!(auth.is_sensitive());
-                assert_eq!(auth, "Bearer example-only");
+                assert_eq!(auth, authorization.as_str());
                 let (parts, body) = request.into_parts();
                 let mut text = String::new();
                 body.into_reader().read_to_string(&mut text).unwrap();
@@ -108,11 +134,10 @@ pub(crate) fn client<const N: usize>(
                 replies
                     .lock()
                     .unwrap()
-                    .next()
-                    .expect("unexpected SCIM request")
+                    .pop_front()
+                    .expect("unexpected provider request")
             },
         )
         .build()
-        .new_agent();
-    (client, requests)
+        .new_agent()
 }

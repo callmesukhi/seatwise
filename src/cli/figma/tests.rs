@@ -1,8 +1,11 @@
 use std::fs;
+use std::path::Path;
 
+use jiff::Timestamp;
 use serde_json::Value;
 
 use super::*;
+use crate::cli::managed::{confirm_and_apply, show_proposals, summary};
 use crate::figma::mock::{POLICY, Reply, client, inactive, response, user, users};
 
 const EMAILS: [&str; 3] = ["ada@example.com", "bea@example.com", "cy@example.com"];
@@ -63,7 +66,7 @@ fn inventory_and_preview_default_to_counts_not_personal_details() {
         color: false,
     };
     inventory(&mut ui, &live, false).unwrap();
-    summary(&mut ui, &people, &preview, live.len()).unwrap();
+    summary(&mut ui, Client::NAME, &people, &preview, live.len()).unwrap();
     let totals = String::from_utf8(out).unwrap();
     assert!(totals.contains("2 users") && totals.contains("1  Unknown"));
     assert!(totals.contains("3  Full -> View") && totals.contains("1  Pass individual checks"));
@@ -76,7 +79,7 @@ fn inventory_and_preview_default_to_counts_not_personal_details() {
         color: false,
     };
     inventory(&mut ui, &live, true).unwrap();
-    show_proposals(&mut ui, &preview).unwrap();
+    show_proposals(&mut ui, &client, &preview).unwrap();
     let details = String::from_utf8(out).unwrap();
     assert!(details.contains("999999  bea@example.com  Unknown"));
     assert!(details.contains("ada@example.com: Full -> View") && details.contains("2000-02-01"));

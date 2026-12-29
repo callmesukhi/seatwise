@@ -48,19 +48,39 @@ fn help_lists_every_subcommand() {
     let output = seatwise(&["--help"]);
     assert!(output.status.success());
     let stdout = text(&output.stdout);
-    for subcommand in ["audit", "init", "doctor", "figma"] {
+    for subcommand in ["audit", "init", "doctor", "figma", "okta"] {
         assert!(
             stdout.contains(subcommand),
             "help is missing {subcommand}:\n{stdout}"
         );
     }
     assert!(stdout.contains("never deactivates"), "{stdout}");
-    let figma = seatwise(&["figma", "--help"]);
-    assert!(figma.status.success());
-    for command in ["login", "logout", "inventory", "preview", "apply"] {
-        assert!(text(&figma.stdout).contains(command));
+    for (provider, discover) in [("figma", "inventory"), ("okta", "groups")] {
+        let help = seatwise(&[provider, "--help"]);
+        assert!(help.status.success());
+        for command in ["login", "logout", discover, "preview", "apply"] {
+            assert!(text(&help.stdout).contains(command));
+        }
     }
 }
+
+const OKTA: &str = r#"
+    mode = "identity_provider"
+    figma_plan = "enterprise"
+    [safety]
+    dry_run = false
+    [policies]
+    apply_downgrades = true
+    [okta]
+    domain = "seatwise-example.okta.com"
+    app_id = "0oaExample"
+    figma_tenant_id = "123"
+    [okta.groups]
+    full = "00gFull"
+    dev = "00gDev"
+    collab = "00gCollab"
+    view = "00gView"
+"#;
 
 const DIRECT: &str = r#"
     mode = "figma_direct"
@@ -122,13 +142,74 @@ fn figma_checks_mode_plan_and_tenant_before_access_and_leaves_audits_offline() {
 }
 
 #[test]
-fn figma_credentials_and_approval_cannot_be_supplied_on_the_command_line_or_piped() {
+fn okta_rejects_incomplete_or_wrong_provider_policies_locally_and_keeps_audits_offline() {
+    let dir = Workspace::new("okta");
+    let path = dir.0.join("seatwise.toml");
+    for (policy, message) in [
+        (DIRECT.to_owned(), "identity_provider"),
+        (
+            OKTA.split("[okta]").next().unwrap().to_owned(),
+            "configure [okta]",
+        ),
+        (
+            OKTA.replace("enterprise", "government"),
+            "commercial Figma Enterprise",
+        ),
+        (
+            OKTA.replace("[okta]", "[okta]\ntoken = 'do-not-print'"),
+            "line",
+        ),
+        (
+            OKTA.replace("seatwise-example.okta.com", "example.com"),
+            "domain",
+        ),
+    ] {
+        fs::write(&path, policy).unwrap();
+        let result = run_in(&dir.0, &["okta", "groups"]);
+        let error = text(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(message),
+            "{error}"
+        );
+        assert!(!error.contains("do-not-print"));
+    }
+    fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
+    fs::write(&path, OKTA.split("[okta.groups]").next().unwrap()).unwrap();
+    let preview = run_in(
+        &dir.0,
+        &["okta", "preview", "people.csv", "--as-of", "2026-12-20"],
+    );
+    assert!(!preview.status.success() && text(&preview.stderr).contains("configure [okta.groups]"));
+    fs::write(&path, OKTA).unwrap();
+    let direct = run_in(&dir.0, &["figma", "inventory"]);
+    assert!(!direct.status.success() && text(&direct.stderr).contains("figma_direct"));
+    assert!(run_in(&dir.0, &["doctor", "people.csv"]).status.success());
+    let audit = run_in(&dir.0, &["audit", "people.csv", "--as-of", "2026-12-20"]);
+    assert!(audit.status.success() && text(&audit.stdout).contains("3  Proposed changes"));
+    assert!(!text(&audit.stdout).contains('@'));
+    let preview = run_in(
+        &dir.0,
+        &["okta", "preview", "missing.csv", "--as-of", "2026-12-20"],
+    );
+    assert!(!preview.status.success() && text(&preview.stderr).contains("cannot open People CSV"));
+}
+
+#[test]
+fn credentials_and_approval_cannot_be_supplied_on_the_command_line_or_piped() {
     let dir = Workspace::new("interactive");
     let path = dir.0.join("seatwise.toml");
-    fs::write(&path, DIRECT).unwrap();
     for args in [
         vec!["figma", "login", "do-not-print"],
         vec!["figma", "login", "--token", "do-not-print"],
+        vec!["okta", "login", "do-not-print"],
+        vec!["okta", "login", "--figma", "do-not-print"],
+        vec![
+            "okta",
+            "--config",
+            "seatwise.toml",
+            "login",
+            "--token=do-not-print",
+        ],
         vec![
             "figma",
             "--config",
@@ -142,32 +223,48 @@ fn figma_credentials_and_approval_cannot_be_supplied_on_the_command_line_or_pipe
         assert!(text(&output.stderr).contains("hidden prompt"));
         assert!(!text(&output.stderr).contains("do-not-print"));
     }
-    for subcommand in ["login", "logout"] {
-        let output = run_in(&dir.0, &["figma", subcommand]);
-        assert!(!output.status.success() && text(&output.stderr).contains("terminal"));
-    }
     let now = jiff::tz::TimeZone::UTC
         .to_datetime(jiff::Timestamp::now())
         .date()
         .to_string();
-    let args = [
-        "figma",
-        "apply",
-        "people.csv",
-        "--as-of",
-        &now,
-        "--snapshot",
-        "before.json",
-    ];
-    let output = run_in(&dir.0, &args);
-    assert!(!output.status.success() && text(&output.stderr).contains("interactive terminal"));
-    let mut bypass = args.to_vec();
-    bypass.push("--yes");
-    assert!(!run_in(&dir.0, &bypass).status.success());
-    fs::write(&path, DIRECT.replace("dry_run = false", "")).unwrap();
-    let output = run_in(&dir.0, &args);
-    assert!(!output.status.success() && text(&output.stderr).contains("dry_run"));
-    assert!(!dir.0.join("before.json").exists());
+    for (provider, policy) in [("figma", DIRECT), ("okta", OKTA)] {
+        fs::write(&path, policy).unwrap();
+        for command in ["login", "logout"] {
+            let output = run_in(&dir.0, &[provider, command]);
+            assert!(!output.status.success() && text(&output.stderr).contains("terminal"));
+            if provider == "okta" {
+                let output = run_in(&dir.0, &[provider, command, "--figma"]);
+                assert!(!output.status.success() && text(&output.stderr).contains("terminal"));
+            }
+        }
+        let args = [
+            provider,
+            "apply",
+            "people.csv",
+            "--as-of",
+            &now,
+            "--snapshot",
+            "before.json",
+        ];
+        let output = run_in(&dir.0, &args);
+        assert!(!output.status.success() && text(&output.stderr).contains("interactive terminal"));
+        let mut bypass = args.to_vec();
+        bypass.push("--yes");
+        assert!(!run_in(&dir.0, &bypass).status.success());
+        let mut stale = args;
+        stale[4] = "2000-01-01";
+        let output = run_in(&dir.0, &stale);
+        assert!(!output.status.success() && text(&output.stderr).contains("today or yesterday"));
+        let output = run_in(
+            &dir.0,
+            &[provider, "preview", "people.csv", "--as-of", "invalid"],
+        );
+        assert!(!output.status.success() && text(&output.stderr).contains("YYYY-MM-DD"));
+        fs::write(&path, policy.replace("dry_run = false", "")).unwrap();
+        let output = run_in(&dir.0, &args);
+        assert!(!output.status.success() && text(&output.stderr).contains("dry_run"));
+        assert!(!dir.0.join("before.json").exists());
+    }
 }
 
 #[test]
