@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use jiff::civil::Date;
 use thiserror::Error;
 
 use crate::change::SeatChange;
@@ -65,6 +66,15 @@ pub enum Confidence {
 /// A specific piece of missing or unusable evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EvidenceGap {
+    /// No product has a recorded use or edit date.
+    NoActivity,
+    /// The export contains a date later than the audit reference date.
+    FutureDate {
+        /// Column name.
+        column: String,
+        /// Date in UTC.
+        date: Date,
+    },
     /// A column Seatwise needs is absent from the export.
     ColumnMissing {
         /// Column name.
@@ -94,11 +104,17 @@ pub enum EvidenceGap {
         /// Why the requirement is unknown.
         detail: &'static str,
     },
+    /// No single seat permits all of the recorded activity.
+    ConflictingRequirements,
 }
 
 impl fmt::Display for EvidenceGap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            EvidenceGap::NoActivity => f.write_str("no dated product activity was recorded"),
+            EvidenceGap::FutureDate { column, date } => {
+                write!(f, "`{column}` contains a future date: {date}")
+            }
             EvidenceGap::ColumnMissing { column } => {
                 write!(f, "column `{column}` is missing from the export")
             }
@@ -111,6 +127,9 @@ impl fmt::Display for EvidenceGap {
             }
             EvidenceGap::UnknownSeatRequirement { product, detail } => {
                 write!(f, "{product} activity: {detail}")
+            }
+            EvidenceGap::ConflictingRequirements => {
+                f.write_str("no one seat covers all recorded activity")
             }
         }
     }

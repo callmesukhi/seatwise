@@ -2,14 +2,14 @@
 
 Open-source, local-first Figma seat auditing and license optimization.
 
-Seatwise is designed to analyze Figma's admin People CSV export on your machine, explain which seat each person needs and flag missing evidence for human review. Later releases will be able to apply approved changes through whichever system already manages your seats.
+The Seatwise Rust library analyzes Figma's admin People CSV export on your machine, explains which seat each person needs and flags missing evidence for human review. Later releases will be able to apply approved changes through whichever system already manages your seats.
 
 > [!IMPORTANT]
-> **Status: early development.** This release is the project foundation: the core types, configuration format and command-line skeleton. The `audit`, `init` and `doctor` commands are placeholders. Seatwise does not read exports, change seats or make any network calls yet.
+> **Status: early development.** CSV audits are available through the Rust library. The `audit`, `init` and `doctor` CLI commands are still placeholders. Seatwise does not change seats or make network calls.
 
 Seatwise is a working name. It is an independent project and is not affiliated with or endorsed by Figma.
 
-## Planned workflow
+## Workflow
 
 **Audit → Recommend → Apply and verify.**
 
@@ -60,7 +60,7 @@ The mapping selects the least expensive seat that covers all supplied activity o
 
 ## Safety principles
 
-The types and configuration establish the following rules for future audits and integrations:
+The audit engine and future integrations follow these rules:
 
 - **One system per seat.** Never let two systems manage the same person's seat.
 - **Downgrading never deprovisions.** A seat change can only move someone between Full, Dev, Collab and View. Seatwise cannot express deactivating someone (in Figma's SCIM API, `active=false` removes the person from the organization), removing them, or changing an admin role.
@@ -89,6 +89,24 @@ cargo build --release
 ./target/release/seatwise --help
 ```
 
+### Audit an export in Rust
+
+Run the [library example](examples/audit.rs) with the bundled synthetic export and default policies:
+
+```sh
+cargo run --locked --example audit
+```
+
+The 12 synthetic records produce five keeps, four manual reviews and three proposed changes: one Full to Dev, one Full to View and one Collab to View. No proposal is an approval. Application settings and batch limits do not filter audit findings.
+
+For your own data, pass a file or another `std::io::Read` to `seatwise::read_people`, inspect `people.quarantined()`, then call `seatwise::audit(&people, &config, export_date)`. Supply the UTC date of the export, not the date you happen to run the audit. The library doesn't infer export freshness from someone's last activity.
+
+**Import rules.** Use a UTF-8 CSV with the [documented People columns](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). Column order doesn't matter. Duplicate headers, missing core columns, unreadable input and a header without records stop the import. The importer sets aside rows with the wrong field count, invalid emails or unknown seats, plus **every** occurrence of a duplicate email after trimming and lowercasing. Record numbers count the header as 1, even with quoted multiline fields. Other people are still audited.
+
+**Evidence rules.** Dates and timestamps are evaluated by UTC calendar day. A 90-day window includes the export day and the previous 89 days. A person protected by policy or in a grace period keeps their seat. Report-only guests get a keep decision; excluded guests get no decision.
+
+For everyone else, missing activity columns, invalid or future dates, missing dates needed for grace periods and completely blank activity require review. Recent viewing with a blank corresponding edit date blocks a downgrade. Dev Mode has no edit column, so its use date counts directly. Before July 2026, Figma included Make activity in Design dates; those dates require review if they still fall within either product's window.
+
 ## Configuration
 
 The library can load and validate `seatwise.toml`. The CLI does not load it yet. [`examples/seatwise.toml`](examples/seatwise.toml) documents the settings and defaults. Unknown keys are rejected, and credentials never belong in the file.
@@ -100,7 +118,7 @@ The library can load and validate `seatwise.toml`. The CLI does not load it yet.
 | Phase | Deliverable |
 |---|---|
 | 0. Feasibility | Confirm API capabilities, licensing, release approval and test environments. |
-| 1. Audit engine | Project foundation (this release), CSV engine, configurable policies, interactive CLI and reports. |
+| 1. Audit engine | Project foundation, CSV engine and configurable policies (available in Rust), interactive CLI and reports (planned). |
 | 2. Figma Direct | SCIM inventory, supported seat updates, approval and verification. |
 | 3. Identity providers | Okta and Microsoft Entra ID integrations, group mapping by immutable group IDs, and sync verification. |
 | 4. Automation | Scheduled audits, notifications, approval workflows and recovery. |

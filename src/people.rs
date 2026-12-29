@@ -9,7 +9,11 @@
 //!   an evidence gap) rather than treated as fatal;
 //! * unrecognized activity columns require review; unrelated extras are ignored.
 //!
-//! This module only checks the header row. Reading rows comes in a later release.
+//! [`read_people`] normalizes the export without applying any seat policy.
+
+mod import;
+
+pub use import::{ImportError, People, Person, QuarantinedRow, Role, RowError, Usage, read_people};
 
 use std::collections::BTreeSet;
 
@@ -94,6 +98,10 @@ pub enum HeaderError {
     Duplicate(String),
 }
 
+fn column_name(column: &str) -> &str {
+    column.trim_start_matches('\u{feff}').trim()
+}
+
 /// Checks a People CSV header row.
 ///
 /// Column names are trimmed, and a leading byte-order mark is ignored.
@@ -109,7 +117,7 @@ where
     let mut present = BTreeSet::new();
     let mut unknown_activity_columns = Vec::new();
     for column in columns {
-        let name = column.trim_start_matches('\u{feff}').trim();
+        let name = column_name(column);
         if !present.insert(name) {
             return Err(HeaderError::Duplicate(name.to_owned()));
         }
