@@ -18,6 +18,7 @@ pub mod audit;
 pub mod change;
 pub mod cli;
 pub mod config;
+mod figma;
 pub mod people;
 pub mod product;
 pub mod recommendation;

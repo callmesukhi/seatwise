@@ -4,13 +4,12 @@ mod document;
 mod workbook;
 
 use std::borrow::Cow;
-use std::fs::{self, File};
-use std::io::{BufWriter, ErrorKind, Write};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use serde::Serialize;
 
-use super::{ReportDetails, Result, gap_text};
+use super::{ReportDetails, Result, gap_text, write_private_file};
 use crate::report::{Estimate, Impact, Report, Summary};
 use crate::{Decision, EvidenceGap, Recommendation, Seat};
 
@@ -152,29 +151,13 @@ pub(super) fn save(path: &Path, report: &Report, details: ReportDetails) -> Resu
     if !matches!(extension.as_str(), "json" | "csv" | "html" | "md" | "xlsx") {
         return Err("choose a report path ending in .html, .csv, .json, .md or .xlsx".into());
     }
-    let mut options = File::options();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let name = path.to_string_lossy().escape_debug().to_string();
-    let file = options.open(path).map_err(|error| match error.kind() {
-        ErrorKind::AlreadyExists => format!("{name} already exists. Choose a new report path."),
-        _ => format!("cannot create {name}: {error}"),
-    })?;
-    let data = Export::new(report, details);
-    if let Err(error) = render(&data, &extension, BufWriter::new(file)) {
-        if let Err(cleanup) = fs::remove_file(path) {
-            return Err(format!(
-                "cannot write {name}: {error}; cannot remove partial file: {cleanup}"
-            )
-            .into());
-        }
-        return Err(format!("cannot write {name}: {error}").into());
-    }
-    Ok(())
+    write_private_file(path, "report", |file| {
+        render(
+            &Export::new(report, details),
+            &extension,
+            BufWriter::new(file),
+        )
+    })
 }
 
 fn render(data: &Export<'_>, extension: &str, mut out: impl Write) -> Result<()> {

@@ -1,8 +1,9 @@
 /target
 .DS_Store
 
-# Never commit real Figma exports or local configuration.
+# Never commit real Figma exports, snapshots or local configuration.
 /reports/
+/snapshots/
 *.csv
 !/examples/*.csv
 !/tests/fixtures/**/*.csv

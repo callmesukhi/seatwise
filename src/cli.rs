@@ -1,6 +1,7 @@
-//! Local setup, input checks and read-only seat audits.
+//! Local setup, read-only seat audits and opt-in Figma Direct commands.
 
 mod export;
+mod figma;
 mod review;
 mod setup;
 
@@ -19,6 +20,8 @@ use crate::people::HeaderError;
 use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
+pub use figma::FigmaCommand;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Local-first Figma seat auditing and license optimization.
@@ -27,7 +30,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     name = "seatwise",
     version,
     arg_required_else_help = true,
-    long_about = "Audit a Figma People CSV locally. No network calls or seat changes.\n\
+    long_about = "Audit a Figma People CSV locally. Only `figma` commands can contact Figma.\n\
                   Seatwise never deactivates people or removes them from your organization.",
     after_help = "Start with `seatwise init`, then run `seatwise audit` for a guided audit."
 )]
@@ -71,6 +74,9 @@ pub enum Command {
         /// Figma People CSV to check for import problems.
         csv: Option<PathBuf>,
     },
+    /// Manage a Figma Direct connection, preview changes or approve a batch.
+    #[command(subcommand)]
+    Figma(FigmaCommand),
 }
 
 /// What to display after an audit.
@@ -109,6 +115,7 @@ impl Command {
             Command::Audit { .. } => "audit",
             Command::Init { .. } => "init",
             Command::Doctor { .. } => "doctor",
+            Command::Figma(_) => "figma",
         }
     }
 }
@@ -123,9 +130,11 @@ fn parse_date(value: &str) -> std::result::Result<Date, &'static str> {
 
 /// Runs a parsed command line and returns the process exit code.
 pub fn run(cli: &Cli) -> ExitCode {
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
+    // Don't hold stdin's lock across the hidden-token or selection prompts.
+    let mut input = io::stdin();
+    let mut output = io::stdout();
     let interactive = input.is_terminal() && output.is_terminal();
+    let mut input = io::BufReader::new(&mut input);
     let color = output.is_terminal()
         && env::var_os("NO_COLOR").is_none()
         && env::var_os("TERM").is_none_or(|term| term != "dumb");
@@ -168,6 +177,10 @@ impl Terminal<'_> {
     }
 
     fn prompt(&mut self, label: &str) -> Result<String> {
+        Ok(self.read_line(label)?.trim().to_owned())
+    }
+
+    fn read_line(&mut self, label: &str) -> Result<String> {
         let accent = self.style(AnsiColor::Cyan);
         let input = self.input.as_mut().ok_or("a terminal is required")?;
         write!(self.out, "{accent}  >{accent:#} {label} ")?;
@@ -176,7 +189,7 @@ impl Terminal<'_> {
         if input.read_line(&mut answer)? == 0 {
             return Err("input ended; cancelled".into());
         }
-        Ok(answer.trim().to_owned())
+        Ok(answer)
     }
 }
 
@@ -184,6 +197,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
     match &cli.command {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv } => doctor(ui, &cli.config, csv.as_deref()),
+        Command::Figma(command) => figma::run(ui, &load_config(&cli.config)?, command),
         Command::Audit {
             csv,
             as_of,
@@ -212,12 +226,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
                     PathBuf::from(answer)
                 }
             };
-            let people = load_people(&path)?;
-            if people.rows().is_empty() {
-                return Err(
-                    "all records were quarantined; run `seatwise doctor <CSV>` for details".into(),
-                );
-            }
+            let people = load_audit_people(&path)?;
             let date = match as_of {
                 Some(date) => *date,
                 None => loop {
@@ -290,6 +299,43 @@ fn load_people(path: &Path) -> Result<People> {
         )
         .into()
     })
+}
+
+fn load_audit_people(path: &Path) -> Result<People> {
+    let people = load_people(path)?;
+    if people.rows().is_empty() {
+        return Err("all records were quarantined; run `seatwise doctor <CSV>` for details".into());
+    }
+    Ok(people)
+}
+
+fn write_private_file(
+    path: &Path,
+    kind: &str,
+    write: impl FnOnce(File) -> Result<()>,
+) -> Result<()> {
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let name = path.to_string_lossy().escape_debug().to_string();
+    let file = options.open(path).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => format!("{name} already exists. Choose a new {kind} path."),
+        _ => format!("cannot create {name}: {error}"),
+    })?;
+    if let Err(error) = write(file) {
+        if let Err(cleanup) = fs::remove_file(path) {
+            return Err(format!(
+                "cannot write {name}: {error}; cannot remove partial file: {cleanup}"
+            )
+            .into());
+        }
+        return Err(format!("cannot write {name}: {error}").into());
+    }
+    Ok(())
 }
 
 fn gap_text(gap: &EvidenceGap) -> String {

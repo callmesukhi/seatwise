@@ -4,15 +4,15 @@
 # the defaults. Unknown keys are rejected so that typos never fall back to
 # a default silently.
 #
-# Never put credentials in this file. Seatwise will store API tokens in your
-# operating system's credential manager.
+# Never put credentials in this file. Use `seatwise figma login` to save a
+# SCIM token for this tenant in your operating system's credential manager.
 
 # Configuration format version.
 version = 1
 
 # How your organization manages Figma seats:
 #   "audit_only"         Analyze and report. Administrators make changes manually.
-#   "figma_direct"       (future) Apply approved seat changes through Figma's SCIM API,
+#   "figma_direct"       Apply approved seat changes through Figma's SCIM API,
 #                        for people whose seats no identity provider controls.
 #   "identity_provider"  (future) Change identity-provider group membership and let
 #                        the existing SCIM integration update Figma.
@@ -24,6 +24,15 @@ mode = "audit_only"
 # SCIM seat management (Enterprise, Government and Education K-12 plans).
 # One of: "professional", "organization", "enterprise", "government", "education_k12".
 # figma_plan = "enterprise"
+
+# Optional Figma Direct connection. Live commands require mode = "figma_direct"
+# and figma_plan = "enterprise" (commercial Figma only). These IDs are fictional.
+# Get the tenant ID from SAML SSO settings, not from the organization URL.
+# Start with allowed_user_ids = []. Use `seatwise figma inventory --show-users`
+# to find IDs. Allow only members whose seats no identity provider controls.
+# [figma_direct]
+# tenant_id = "123"
+# allowed_user_ids = ["42", "43"]
 
 [safety]
 # Show what would change without changing anything. Approval is always required
@@ -55,7 +64,8 @@ protect_admins = true
 # People who are never recommended for a change.
 protected_users = []
 # Whether approved upgrades and downgrades may be applied at all. Both are off,
-# so a new configuration can only report.
+# so a new configuration can only report. Figma Direct also requires dry_run
+# to be false, a fresh export, a snapshot and explicit approval in a terminal.
 apply_upgrades = false
 apply_downgrades = false
 

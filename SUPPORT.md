@@ -6,6 +6,6 @@ Seatwise is in early development and has no releases yet.
 - **Security issues:** follow [SECURITY.md](SECURITY.md). Don't open a public issue.
 - **Figma accounts, billing or seat questions:** contact Figma support. Seatwise is not affiliated with Figma.
 
-Never post real People CSV exports, employee names, email addresses or credentials in an issue. Use synthetic data with reserved domains such as `example.com`.
+Never post real People CSV exports, SCIM responses, snapshots, employee names, email addresses or credentials in an issue. Use synthetic data with reserved domains such as `example.com`.
 
 Seatwise is maintained on a best-effort basis, and there is no commercial support.

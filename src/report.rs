@@ -86,7 +86,9 @@ pub(crate) enum Impact {
 
 impl Report {
     pub fn audit(people: &People, config: &Config, as_of: Date) -> Self {
-        let records: Vec<_> = audit_records(people, config, as_of).collect();
+        let records: Vec<_> = audit_records(people, config, as_of)
+            .map(|(person, rec)| (person.record, rec))
+            .collect();
         let mut seats = Seat::ALL.map(|seat| Inventory {
             seat,
             assigned: 0,
