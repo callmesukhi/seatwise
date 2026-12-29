@@ -1,8 +1,8 @@
 # Example Seatwise configuration.
 #
-# Copy this file to seatwise.toml and adjust it. Every setting is optional; the
-# values below are the defaults. Unknown keys are rejected so that typos never
-# fall back to a default silently.
+# Copy this file to seatwise.toml and adjust it. The active values below are
+# the defaults. Unknown keys are rejected so that typos never fall back to
+# a default silently.
 #
 # Never put credentials in this file. Seatwise will store API tokens in your
 # operating system's credential manager.
@@ -58,3 +58,20 @@ protected_users = []
 # so a new configuration can only report.
 apply_upgrades = false
 apply_downgrades = false
+
+# Optional billing estimates. These are fictional rates, not Figma prices.
+# Supply all three monthly rates in hundredths of one currency. View is free.
+# Uncomment only one of these examples and replace its values with your terms.
+
+# Prepaid: specify purchased quantities as well. Unused seats aren't refunds.
+# [billing]
+# model = "prepaid"
+# currency = "USD"
+# monthly_price_cents = { full = 2450, dev = 1000, collab = 500 }
+# purchased = { full = 8, dev = 2, collab = 2 }
+
+# Per assignment: only if the next monthly bill follows assignments.
+# [billing]
+# model = "per_assignment"
+# currency = "USD"
+# monthly_price_cents = { full = 2450, dev = 1000, collab = 500 }

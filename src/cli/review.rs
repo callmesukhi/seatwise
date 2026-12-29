@@ -1,81 +1,48 @@
-use std::collections::BTreeMap;
 use std::io;
+use std::path::Path;
 
-use super::{AnsiColor, Date, Result, Show, Terminal, gap_text};
-use crate::{Decision, People, Recommendation};
+use super::{AnsiColor, ReportDetails, Result, Show, Terminal, export, gap_text};
+use crate::report::{Impact, Report, Summary};
+use crate::{Decision, Recommendation};
 
 pub(super) fn display(
     ui: &mut Terminal<'_>,
-    people: &People,
-    recommendations: &[Recommendation],
-    date: Date,
+    report: &Report,
     show: Option<Show>,
+    path: Option<&Path>,
+    level: ReportDetails,
 ) -> Result<()> {
-    let mut moves = BTreeMap::new();
-    let mut changes = 0_usize;
-    let mut reviews = 0_usize;
-    let mut keeps = 0_usize;
-    for rec in recommendations {
-        match rec.decision() {
-            Decision::Change { change, .. } => {
-                changes += 1;
-                let pair = (change.current().as_str(), change.target().as_str());
-                *moves.entry(pair).or_insert(0_usize) += 1;
-            }
-            Decision::NeedsReview { .. } => reviews += 1,
-            Decision::Keep { .. } => keeps += 1,
-        }
+    summary(ui, &report.summary)?;
+    if let Some(path) = path {
+        export::save(path, report, level)?;
+        writeln!(ui.out, "Report saved.")?;
     }
-
-    let accent = ui.style(AnsiColor::Cyan);
-    let warn = ui.style(AnsiColor::Yellow);
-    let ok = ui.style(AnsiColor::Green);
-    let excluded = people.rows().len() - recommendations.len();
-    let quarantined = people.quarantined().len();
-    writeln!(
-        ui.out,
-        "{accent}Seat audit{accent:#}  |  {date} UTC  |  Read-only"
-    )?;
-    writeln!(
-        ui.out,
-        "{} audited, {excluded} excluded, {quarantined} quarantined\n",
-        recommendations.len()
-    )?;
-    writeln!(ui.out, "{accent}{changes:>5}{accent:#}  Proposed changes")?;
-    for ((current, target), count) in moves {
-        writeln!(ui.out, "       {count:>4}  {current} -> {target}")?;
-    }
-    writeln!(ui.out, "{warn}{reviews:>5}{warn:#}  Manual reviews")?;
-    writeln!(ui.out, "{ok}{keeps:>5}{ok:#}  Keep current seat")?;
-    writeln!(ui.out, "\nNo seats changed.")?;
-    if quarantined > 0 || people.header().activity_gaps().next().is_some() {
-        writeln!(
-            ui.out,
-            "{warn}Check the export:{warn:#} run `seatwise doctor <CSV>` for import issues."
-        )?;
-    }
-
     match show {
         Some(Show::Summary) => {}
-        Some(group) => details(ui, recommendations, group, false)?,
-        None if ui.input.is_some() && !recommendations.is_empty() => {
+        Some(group) => details(ui, &report.records, group, false)?,
+        None if ui.input.is_some() && path.is_none() => {
             writeln!(
                 ui.out,
                 "\nIndividual details include email addresses and activity."
             )?;
             loop {
-                let answer = ui.prompt("[c] Changes  [r] Reviews  [k] Keeps  [q/Enter] Quit:")?;
+                let answer =
+                    ui.prompt("[c] Changes  [r] Reviews  [k] Keeps  [e] Export  [q/Enter] Quit:")?;
                 let group = match answer.to_ascii_lowercase().as_str() {
                     "" | "q" => break,
                     "c" => Show::Changes,
                     "r" => Show::Reviews,
                     "k" => Show::Keeps,
+                    "e" => {
+                        guided_export(ui, report)?;
+                        continue;
+                    }
                     _ => {
-                        writeln!(ui.out, "  Choose c, r, k or q.")?;
+                        writeln!(ui.out, "  Choose c, r, k, e or q.")?;
                         continue;
                     }
                 };
-                details(ui, recommendations, group, true)?;
+                details(ui, &report.records, group, true)?;
             }
         }
         None => {}
@@ -83,9 +50,113 @@ pub(super) fn display(
     Ok(())
 }
 
+fn summary(ui: &mut Terminal<'_>, s: &Summary) -> io::Result<()> {
+    let accent = ui.style(AnsiColor::Cyan);
+    let warn = ui.style(AnsiColor::Yellow);
+    let ok = ui.style(AnsiColor::Green);
+    writeln!(
+        ui.out,
+        "{accent}Seat audit{accent:#}  |  {} UTC  |  Read-only",
+        s.as_of
+    )?;
+    writeln!(
+        ui.out,
+        "{} audited, {} excluded, {} quarantined\n",
+        s.audited, s.excluded, s.quarantined
+    )?;
+    writeln!(
+        ui.out,
+        "{accent}{:>5}{accent:#}  Proposed changes",
+        s.changes
+    )?;
+    for t in &s.transitions {
+        writeln!(
+            ui.out,
+            "       {:>4}  {} -> {}",
+            t.count, t.current, t.target
+        )?;
+    }
+    writeln!(ui.out, "{warn}{:>5}{warn:#}  Manual reviews", s.reviews)?;
+    writeln!(ui.out, "{ok}{:>5}{ok:#}  Keep current seat", s.keeps)?;
+    if let Some(reason) = &s.limitation {
+        writeln!(ui.out, "\n{warn}{reason}{warn:#}")?;
+    }
+    if let Some(b) = &s.billing {
+        let note = match b.impact {
+            Impact::Prepaid { .. } => {
+                writeln!(ui.out, "\n{accent}Prepaid estimate{accent:#}")?;
+                writeln!(
+                    ui.out,
+                    "  Seat     Assigned  Projected  Purchased  Unused now  Reusable after  Extra"
+                )?;
+                for row in &s.seats {
+                    if let Some(c) = &row.capacity {
+                        writeln!(
+                            ui.out,
+                            "  {:<6} {:>10} {:>10} {:>10} {:>11} {:>15} {:>6}",
+                            row.seat.as_str(),
+                            row.assigned,
+                            row.projected,
+                            c.purchased,
+                            c.unused_now,
+                            c.reusable_after,
+                            c.additional_needed
+                        )?;
+                    }
+                }
+                writeln!(ui.out)?;
+                export::PREPAID_NOTE
+            }
+            Impact::PerAssignment { .. } => {
+                writeln!(ui.out, "\n{accent}Pay-per-assignment estimate{accent:#}")?;
+                export::ASSIGNMENT_NOTE
+            }
+        };
+        for (label, value) in export::amounts(b) {
+            writeln!(ui.out, "  {label:<38} {value:>16}")?;
+        }
+        writeln!(ui.out, "  {note}")?;
+    }
+    writeln!(ui.out, "\nNo seats changed.")?;
+    if s.quarantined > 0 || s.activity_gaps {
+        writeln!(
+            ui.out,
+            "{warn}Check the export:{warn:#} run `seatwise doctor <CSV>` for import issues."
+        )?;
+    }
+    Ok(())
+}
+
+fn guided_export(ui: &mut Terminal<'_>, report: &Report) -> Result<()> {
+    let path = ui.prompt("New report path (.html, .csv, .json, .md, .xlsx) [Enter to cancel]:")?;
+    if path.is_empty() {
+        writeln!(ui.out, "  Cancelled. No report written.")?;
+        return Ok(());
+    }
+    writeln!(
+        ui.out,
+        "  Detailed reports include individual decisions and activity evidence."
+    )?;
+    let level = loop {
+        let choice =
+            ui.prompt("[s/Enter] Totals only  [r] CSV records  [e] Records with emails:")?;
+        match choice.to_ascii_lowercase().as_str() {
+            "" | "s" => break ReportDetails::Summary,
+            "r" => break ReportDetails::Records,
+            "e" => break ReportDetails::Emails,
+            _ => writeln!(ui.out, "  Choose s, r or e.")?,
+        }
+    };
+    match export::save(Path::new(&path), report, level) {
+        Ok(()) => writeln!(ui.out, "  Report saved.")?,
+        Err(error) => writeln!(ui.out, "  Report not saved: {error}")?,
+    }
+    Ok(())
+}
+
 fn details(
     ui: &mut Terminal<'_>,
-    recommendations: &[Recommendation],
+    records: &[(usize, Recommendation)],
     group: Show,
     browse: bool,
 ) -> Result<()> {
@@ -96,8 +167,9 @@ fn details(
         Show::All => "All recommendations",
         Show::Summary => return Ok(()),
     };
-    let selected: Vec<_> = recommendations
+    let selected: Vec<_> = records
         .iter()
+        .map(|(_, rec)| rec)
         .filter(|rec| match group {
             Show::Changes => rec.proposed_change().is_some(),
             Show::Reviews => rec.needs_human_review(),

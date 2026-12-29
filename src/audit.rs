@@ -28,15 +28,30 @@ use crate::{
 /// ```
 #[must_use]
 pub fn audit(people: &People, config: &Config, as_of: Date) -> Vec<Recommendation> {
+    audit_records(people, config, as_of)
+        .map(|(_, recommendation)| recommendation)
+        .collect()
+}
+
+// Carry the source record through filtering: guests and quarantine leave gaps.
+pub(crate) fn audit_records<'a>(
+    people: &'a People,
+    config: &'a Config,
+    as_of: Date,
+) -> impl Iterator<Item = (usize, Recommendation)> + 'a {
     people
         .rows()
         .iter()
-        .filter(|person| {
+        .filter(move |person| {
             person.role != Some(Role::Guest)
                 || config.policies().guest_handling() != GuestHandling::Exclude
         })
-        .map(|person| evaluate(person, people.header(), config, as_of))
-        .collect()
+        .map(move |person| {
+            (
+                person.record,
+                evaluate(person, people.header(), config, as_of),
+            )
+        })
 }
 
 fn recent(day: Date, as_of: Date, days: u32) -> bool {

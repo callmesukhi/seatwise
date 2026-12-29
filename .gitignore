@@ -2,6 +2,7 @@
 .DS_Store
 
 # Never commit real Figma exports or local configuration.
+/reports/
 *.csv
 !/examples/*.csv
 !/tests/fixtures/**/*.csv

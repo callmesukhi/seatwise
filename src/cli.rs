@@ -1,5 +1,6 @@
 //! Local setup, input checks and read-only seat audits.
 
+mod export;
 mod review;
 mod setup;
 
@@ -15,6 +16,7 @@ use jiff::civil::Date;
 
 use crate::config::DEFAULT_FILE_NAME;
 use crate::people::HeaderError;
+use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -51,6 +53,12 @@ pub enum Command {
         /// Skip the review menu. Only summary omits emails and activity details.
         #[arg(long, value_enum)]
         show: Option<Show>,
+        /// Save a new .html, .csv, .json, .md or .xlsx report and skip the menu.
+        #[arg(long, value_name = "PATH")]
+        export: Option<PathBuf>,
+        /// File contents, independent of --show. Defaults to summary (no personal details).
+        #[arg(long, value_enum, requires = "export")]
+        report_details: Option<ReportDetails>,
     },
     /// Create a new audit-only policy file. Never overwrites an existing file.
     Init {
@@ -68,7 +76,7 @@ pub enum Command {
 /// What to display after an audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Show {
-    /// Only aggregate counts.
+    /// Aggregate counts and any configured financial estimates.
     Summary,
     /// Proposed seat changes.
     Changes,
@@ -78,6 +86,19 @@ pub enum Show {
     Keeps,
     /// All recommendations in export order.
     All,
+}
+
+/// How much personal information to save in a report, independent of `--show`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportDetails {
+    /// Aggregate counts and any configured financial estimates.
+    #[default]
+    Summary,
+    /// Also include CSV record numbers, decisions and evidence.
+    Records,
+    /// Also include normalized email addresses.
+    Emails,
 }
 
 impl Command {
@@ -163,7 +184,13 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
     match &cli.command {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv } => doctor(ui, &cli.config, csv.as_deref()),
-        Command::Audit { csv, as_of, show } => {
+        Command::Audit {
+            csv,
+            as_of,
+            show,
+            export,
+            report_details,
+        } => {
             if ui.input.is_none() && (csv.is_none() || as_of.is_none()) {
                 return Err(
                     "without a terminal, use `seatwise audit <CSV> --as-of YYYY-MM-DD`".into(),
@@ -201,8 +228,14 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
                 },
             };
             ui.step("[3/3] Evaluate seat usage\n")?;
-            let recommendations = crate::audit(&people, &config, date);
-            review::display(ui, &people, &recommendations, date, *show)
+            let report = Report::audit(&people, &config, date);
+            review::display(
+                ui,
+                &report,
+                *show,
+                export.as_deref(),
+                report_details.unwrap_or_default(),
+            )
         }
     }
 }
@@ -347,5 +380,39 @@ mod tests {
         assert_eq!(details.matches('@').count(), 4);
         assert!(details.contains("jules@example.com"));
         assert!(details.contains("no dated product activity"));
+    }
+
+    #[test]
+    fn guided_export_defaults_to_totals_even_after_browsing_people() {
+        let cli = Cli::try_parse_from([
+            "seatwise",
+            "--config",
+            "examples/seatwise.toml",
+            "audit",
+            "examples/people.sample.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+        .unwrap();
+        let path = env::temp_dir().join(format!("seatwise-{}-guided.json", std::process::id()));
+        let answers = format!("c\ne\n\ne\n{}\ninvalid\n\nq\n", path.display());
+        let mut input = answers.as_bytes();
+        let mut out = Vec::new();
+        execute(
+            &cli,
+            &mut Terminal {
+                input: Some(&mut input),
+                out: &mut out,
+                color: false,
+            },
+        )
+        .unwrap();
+        let screen = String::from_utf8(out).unwrap();
+        assert!(screen.contains("Report saved."), "{screen}");
+        let saved = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(screen.contains("casey@example.com"));
+        assert!(screen.contains("No report written") && screen.contains("Choose s, r or e"));
+        assert!(!saved.contains('@') && !saved.contains("recommendations"));
     }
 }

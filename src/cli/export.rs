@@ -1,0 +1,414 @@
+//! Local report files. Renderers receive only the fields the operator chose to save.
+
+mod document;
+mod workbook;
+
+use std::borrow::Cow;
+use std::fs::{self, File};
+use std::io::{BufWriter, ErrorKind, Write};
+use std::path::Path;
+
+use serde::Serialize;
+
+use super::{ReportDetails, Result, gap_text};
+use crate::report::{Estimate, Impact, Report, Summary};
+use crate::{Decision, EvidenceGap, Recommendation, Seat};
+
+const PROJECTION: &str = "Only proposed changes move seats. People under review and excluded guests keep their current seats.";
+const ACTIVITY_WARNING: &str =
+    "Missing or unknown activity columns. Check the export with seatwise doctor.";
+const NO_PRICES: &str =
+    "No billing terms configured. Costs and purchased capacity are not estimated.";
+pub(super) const PREPAID_NOTE: &str = "No mid-term refunds. Renewal estimates include already unused seats and assume new quantities at unchanged rates.";
+pub(super) const ASSIGNMENT_NOTE: &str =
+    "Assumes the next full month is billed on actual assignments at unchanged rates.";
+
+const OVERVIEW_HEADERS: [&str; 6] = [
+    "Audited",
+    "Changes",
+    "Reviews",
+    "Keeps",
+    "Excluded",
+    "Quarantined",
+];
+
+fn inventory_headers(billing: Option<&Estimate>) -> Vec<String> {
+    let mut headers = vec!["Seat".into(), "Assigned".into(), "Projected".into()];
+    if let Some(b) = billing {
+        headers.push(format!("Rate / month ({})", b.currency));
+        if matches!(b.impact, Impact::Prepaid { .. }) {
+            headers.extend(
+                ["Purchased", "Unused now", "Reusable after", "Extra needed"].map(String::from),
+            );
+        }
+    }
+    headers
+}
+
+#[derive(Serialize)]
+struct Export<'a> {
+    #[serde(flatten)]
+    summary: &'a Summary,
+    detail_level: ReportDetails,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recommendations: Option<Vec<Row<'a>>>,
+}
+
+#[derive(Serialize)]
+struct Row<'a> {
+    record: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<&'a str>,
+    current: Seat,
+    target: Option<Seat>,
+    decision: &'static str,
+    confidence: Option<String>,
+    evidence: Cow<'a, str>,
+}
+
+impl<'a> Export<'a> {
+    fn new(report: &'a Report, detail_level: ReportDetails) -> Self {
+        let recommendations = (detail_level != ReportDetails::Summary).then(|| {
+            report
+                .records
+                .iter()
+                .map(|(record, rec)| Row::new(*record, rec, detail_level == ReportDetails::Emails))
+                .collect()
+        });
+        Self {
+            summary: &report.summary,
+            detail_level,
+            recommendations,
+        }
+    }
+
+    fn recommendation_headers(&self) -> Vec<&'static str> {
+        let mut headers = vec!["Record"];
+        if self.detail_level == ReportDetails::Emails {
+            headers.push("Email");
+        }
+        headers.extend(["Current", "Target", "Decision", "Confidence", "Evidence"]);
+        headers
+    }
+}
+
+impl<'a> Row<'a> {
+    fn new(record: usize, rec: &'a Recommendation, emails: bool) -> Self {
+        let (decision, confidence, evidence) = match rec.decision() {
+            Decision::Change { confidence, .. } => (
+                "Change",
+                Some(confidence),
+                Cow::Borrowed(rec.reason().as_str()),
+            ),
+            Decision::Keep { confidence } => (
+                "Keep",
+                Some(confidence),
+                Cow::Borrowed(rec.reason().as_str()),
+            ),
+            Decision::NeedsReview { gaps } => {
+                // The original reason can include a malformed cell or an arbitrary header.
+                let evidence = gaps
+                    .as_slice()
+                    .iter()
+                    .map(|gap| match gap {
+                        EvidenceGap::UnknownActivityColumn { .. } => {
+                            "unrecognized activity column".to_owned()
+                        }
+                        other => gap_text(other),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                ("Review", None, Cow::Owned(evidence))
+            }
+        };
+        Self {
+            record,
+            email: emails.then(|| rec.user().as_str()),
+            current: rec.current_seat(),
+            target: rec.proposed_change().map(|change| change.target()),
+            decision,
+            confidence: confidence.map(|c| format!("{c:?}")),
+            evidence,
+        }
+    }
+
+    fn cells(&self) -> impl Iterator<Item = &str> {
+        self.email.into_iter().chain([
+            self.current.as_str(),
+            self.target.map_or("", Seat::as_str),
+            self.decision,
+            self.confidence.as_deref().unwrap_or(""),
+            &self.evidence,
+        ])
+    }
+}
+
+pub(super) fn save(path: &Path, report: &Report, details: ReportDetails) -> Result<()> {
+    let extension = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "json" | "csv" | "html" | "md" | "xlsx") {
+        return Err("choose a report path ending in .html, .csv, .json, .md or .xlsx".into());
+    }
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let name = path.to_string_lossy().escape_debug().to_string();
+    let file = options.open(path).map_err(|error| match error.kind() {
+        ErrorKind::AlreadyExists => format!("{name} already exists. Choose a new report path."),
+        _ => format!("cannot create {name}: {error}"),
+    })?;
+    let data = Export::new(report, details);
+    if let Err(error) = render(&data, &extension, BufWriter::new(file)) {
+        if let Err(cleanup) = fs::remove_file(path) {
+            return Err(format!(
+                "cannot write {name}: {error}; cannot remove partial file: {cleanup}"
+            )
+            .into());
+        }
+        return Err(format!("cannot write {name}: {error}").into());
+    }
+    Ok(())
+}
+
+fn render(data: &Export<'_>, extension: &str, mut out: impl Write) -> Result<()> {
+    match extension {
+        "json" => serde_json::to_writer_pretty(&mut out, data)?,
+        "csv" => csv_report(&mut out, data)?,
+        "html" | "md" => document::write(&mut out, data, extension == "html")?,
+        "xlsx" => workbook::write(&mut out, data)?,
+        _ => unreachable!("extension checked before creating the file"),
+    }
+    out.flush()?;
+    Ok(())
+}
+
+fn csv_report(out: impl Write, data: &Export<'_>) -> Result<()> {
+    let mut csv = csv::Writer::from_writer(out);
+    let mut headers = vec!["section", "metric", "value", "current", "target"];
+    if data.recommendations.is_some() {
+        headers.push("record");
+        if data.detail_level == ReportDetails::Emails {
+            headers.push("email");
+        }
+        headers.extend(["decision", "confidence", "evidence"]);
+    }
+    csv.write_record(&headers)?;
+    let mut metric = |section: &str, key: &str, value: &str, current: &str, target: &str| {
+        let mut row = vec![section, key, value, current, target];
+        row.resize(headers.len(), "");
+        csv.write_record(row)
+    };
+    let s = data.summary;
+    metric("audit", "as_of", &s.as_of, "", "")?;
+    metric("audit", "mapping_version", s.mapping_version, "", "")?;
+    metric(
+        "audit",
+        "activity_gaps",
+        &s.activity_gaps.to_string(),
+        "",
+        "",
+    )?;
+    for (key, value) in [
+        ("audited", s.audited),
+        ("excluded", s.excluded),
+        ("quarantined", s.quarantined),
+        ("changes", s.changes),
+        ("reviews", s.reviews),
+        ("keeps", s.keeps),
+    ] {
+        metric("audit", key, &value.to_string(), "", "")?;
+    }
+    if let Some(reason) = &s.limitation {
+        metric("audit", "limitation", reason, "", "")?;
+    }
+    for t in &s.transitions {
+        metric(
+            "transition",
+            "count",
+            &t.count.to_string(),
+            t.current,
+            t.target,
+        )?;
+    }
+    for row in &s.seats {
+        let seat = row.seat.as_str();
+        metric("seat", "assigned", &row.assigned.to_string(), seat, "")?;
+        metric("seat", "projected", &row.projected.to_string(), seat, "")?;
+        if let Some(price) = row.monthly_price_cents {
+            metric("seat", "monthly_price_cents", &price.to_string(), seat, "")?;
+        }
+        if let Some(c) = &row.capacity {
+            for (key, value) in [
+                ("purchased", c.purchased),
+                ("unused_now", c.unused_now),
+                ("reusable_after", c.reusable_after),
+                ("additional_needed", c.additional_needed),
+            ] {
+                metric("seat", key, &value.to_string(), seat, "")?;
+            }
+        }
+    }
+    if let Some(b) = &s.billing {
+        metric("billing", "currency", &b.currency, "", "")?;
+        metric(
+            "billing",
+            "current_monthly_cents",
+            &b.current_monthly_cents.to_string(),
+            "",
+            "",
+        )?;
+        metric(
+            "billing",
+            "projected_monthly_cents",
+            &b.projected_monthly_cents.to_string(),
+            "",
+            "",
+        )?;
+        match b.impact {
+            Impact::Prepaid {
+                immediate_savings_cents,
+                additional_monthly_cost_cents,
+                unused_annual_cost_cents,
+                annual_renewal_savings_cents,
+            } => {
+                metric("billing", "model", "prepaid", "", "")?;
+                for (key, value) in [
+                    ("immediate_savings_cents", immediate_savings_cents),
+                    (
+                        "additional_monthly_cost_cents",
+                        additional_monthly_cost_cents,
+                    ),
+                    ("unused_annual_cost_cents", unused_annual_cost_cents),
+                    ("annual_renewal_savings_cents", annual_renewal_savings_cents),
+                ] {
+                    metric("billing", key, &value.to_string(), "", "")?;
+                }
+            }
+            Impact::PerAssignment {
+                next_month_savings_cents,
+            } => {
+                metric("billing", "model", "per_assignment", "", "")?;
+                metric(
+                    "billing",
+                    "next_month_savings_cents",
+                    &next_month_savings_cents.to_string(),
+                    "",
+                    "",
+                )?;
+            }
+        }
+    }
+    if let Some(rows) = &data.recommendations {
+        for row in rows {
+            let record = row.record.to_string();
+            let mut fields = vec![
+                "recommendation",
+                "",
+                "",
+                row.current.as_str(),
+                row.target.map_or("", Seat::as_str),
+                &record,
+            ];
+            let email = row.email.map(csv_email);
+            fields.extend(email.as_deref());
+            fields.extend([
+                row.decision,
+                row.confidence.as_deref().unwrap_or(""),
+                &row.evidence,
+            ]);
+            csv.write_record(fields)?;
+        }
+    }
+    csv.flush()?;
+    Ok(())
+}
+
+// CSV quoting alone doesn't prevent spreadsheets from interpreting text as a formula.
+fn csv_email(email: &str) -> Cow<'_, str> {
+    if email.starts_with([
+        '=', '+', '-', '@', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}', '\u{feff}',
+    ]) || email.starts_with(char::is_control)
+    {
+        Cow::Owned(format!("'{email}"))
+    } else {
+        Cow::Borrowed(email)
+    }
+}
+
+fn escape(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => output.push_str("&amp;"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            '"' => output.push_str("&quot;"),
+            '\'' => output.push_str("&#39;"),
+            '\u{fffe}' | '\u{ffff}' => output.extend(ch.escape_unicode()),
+            c if c.is_control() => output.extend(c.escape_default()),
+            c => output.push(c),
+        }
+    }
+    output
+}
+
+fn decimal(cents: i128) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let amount = cents.unsigned_abs();
+    format!("{sign}{}.{:02}", amount / 100, amount % 100)
+}
+
+pub(super) fn amounts(estimate: &Estimate) -> Vec<(&'static str, String)> {
+    let money = |value| format!("{} {}", estimate.currency, decimal(value));
+    let current = money(estimate.current_monthly_cents);
+    let projected = money(estimate.projected_monthly_cents);
+    match estimate.impact {
+        Impact::Prepaid {
+            immediate_savings_cents,
+            additional_monthly_cost_cents,
+            unused_annual_cost_cents,
+            annual_renewal_savings_cents,
+        } => vec![
+            ("Current commitment / month", current),
+            ("Projected at renewal / month", projected),
+            ("Immediate invoice savings", money(immediate_savings_cents)),
+            (
+                "Additional seat cost / month",
+                money(additional_monthly_cost_cents),
+            ),
+            (
+                "Unused capacity cost / year",
+                money(unused_annual_cost_cents),
+            ),
+            (
+                if annual_renewal_savings_cents < 0 {
+                    "Potential annual increase at renewal"
+                } else {
+                    "Potential annual savings at renewal"
+                },
+                money(annual_renewal_savings_cents.abs()),
+            ),
+        ],
+        Impact::PerAssignment {
+            next_month_savings_cents,
+        } => vec![
+            ("Current assignments / month", current),
+            ("Projected next monthly bill", projected),
+            (
+                if next_month_savings_cents < 0 {
+                    "Estimated next bill increase"
+                } else {
+                    "Estimated next bill savings"
+                },
+                money(next_month_savings_cents.abs()),
+            ),
+        ],
+    }
+}

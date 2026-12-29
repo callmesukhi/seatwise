@@ -1,6 +1,8 @@
 //! End-to-end tests for the `seatwise` binary.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
 
@@ -205,4 +207,235 @@ fn no_arguments_shows_help_and_fails() {
     let output = seatwise(&[]);
     assert!(!output.status.success());
     assert!(text(&output.stderr).contains("Usage"));
+}
+
+const PREPAID: &str = r#"
+    [billing]
+    model = "prepaid"
+    currency = "USD"
+    monthly_price_cents = { full = 2450, dev = 1000, collab = 500 }
+    purchased = { full = 8, dev = 2, collab = 2 }
+"#;
+
+fn report_workspace(label: &str) -> Workspace {
+    let dir = Workspace::new(label);
+    fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
+    fs::write(dir.0.join("seatwise.toml"), PREPAID).unwrap();
+    dir
+}
+
+fn export(dir: &Workspace, path: &str, flags: &[&str]) -> Output {
+    let mut args = vec![
+        "audit",
+        "people.csv",
+        "--as-of",
+        "2026-12-20",
+        "--export",
+        path,
+    ];
+    args.extend(flags);
+    run_in(&dir.0, &args)
+}
+
+fn workbook(bytes: &[u8]) -> BTreeMap<String, String> {
+    let archive = rawzip::ZipArchive::from_slice(bytes).unwrap();
+    let mut parts = BTreeMap::new();
+    let mut entries = archive.entries();
+    while let Some(header) = entries.next_entry().unwrap() {
+        let part = archive.get_entry(header.wayfinder()).unwrap();
+        let mut xml = String::new();
+        part.verifying_reader(part.data())
+            .read_to_string(&mut xml)
+            .unwrap();
+        parts.insert(text(header.file_path().as_ref()), xml);
+    }
+    parts
+}
+
+#[test]
+fn every_format_separates_terminal_and_file_consent() {
+    let dir = report_workspace("privacy");
+    for ext in ["json", "csv", "html", "md", "xlsx"] {
+        for (level, flags) in [
+            ("summary", ["--show", "all"]),
+            ("records", ["--report-details", "records"]),
+            ("emails", ["--report-details", "emails"]),
+        ] {
+            let name = format!("{level}.{ext}");
+            let output = export(&dir, &name, &flags);
+            assert!(output.status.success(), "{name}: {}", text(&output.stderr));
+            let screen = text(&output.stdout);
+            assert_eq!(screen.contains("casey@example.com"), level == "summary");
+            assert!(screen.contains("USD 0.00") && screen.contains("USD 822.00"));
+            let path = dir.0.join(&name);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+            }
+            let bytes = fs::read(path).unwrap();
+            let saved = match ext {
+                "xlsx" => {
+                    let parts = workbook(&bytes);
+                    assert_eq!(
+                        parts.contains_key("xl/worksheets/sheet2.xml"),
+                        level != "summary"
+                    );
+                    let overview = &parts["xl/worksheets/sheet1.xml"];
+                    assert!(overview.contains("<f>ROUND((B20-B21)*D20,2)</f><v>822.00</v>"));
+                    parts.into_values().collect::<String>()
+                }
+                "json" => {
+                    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(json["billing"]["annual_renewal_savings_cents"], 82200);
+                    assert_eq!(json["billing"]["additional_monthly_cost_cents"], 1000);
+                    assert_eq!(json["detail_level"], level);
+                    if level == "summary" {
+                        assert!(json.get("recommendations").is_none());
+                    } else {
+                        let change = &json["recommendations"][2];
+                        assert_eq!(change["record"], 4);
+                        assert_eq!(change["target"], "Dev");
+                        assert_eq!(change["confidence"], "High");
+                    }
+                    text(&bytes)
+                }
+                "csv" => {
+                    let rows = csv::Reader::from_reader(&bytes[..])
+                        .records()
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap();
+                    assert!(
+                        rows.iter()
+                            .any(|r| &r[1] == "annual_renewal_savings_cents" && &r[2] == "82200")
+                    );
+                    text(&bytes)
+                }
+                _ => {
+                    let document = text(&bytes);
+                    assert!(document.contains("USD 822.00"));
+                    document
+                }
+            };
+            assert_eq!(saved.contains("@example."), level == "emails", "{name}");
+            assert_eq!(
+                saved.contains("Dev Mode use on 2026-12-16"),
+                level != "summary",
+                "{name}"
+            );
+            assert!(!saved.contains("Casey Example"));
+        }
+    }
+}
+
+#[test]
+fn assignment_reports_keep_signed_savings_and_label_increases() {
+    let dir = report_workspace("increase");
+    let policy = r#"
+        [billing]
+        model = "per_assignment"
+        currency = "EUR"
+        monthly_price_cents = { full = 500, dev = 1251, collab = 0 }
+    "#;
+    fs::write(dir.0.join("seatwise.toml"), policy).unwrap();
+    // Fewer paid assignments need not lower the bill at negotiated rates.
+    let output = export(&dir, "cost.json", &[]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).lines().any(|line| {
+        line.contains("Estimated next bill increase") && line.ends_with("EUR 2.51")
+    }));
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("cost.json")).unwrap()).unwrap();
+    assert_eq!(json["changes"], 3);
+    assert_eq!(json["billing"]["next_month_savings_cents"], -251);
+    assert!(json["seats"][0].get("purchased").is_none());
+
+    assert!(export(&dir, "cost.csv", &[]).status.success());
+    let mut csv = csv::Reader::from_path(dir.0.join("cost.csv")).unwrap();
+    let row = csv
+        .records()
+        .map(Result::unwrap)
+        .find(|r| &r[1] == "next_month_savings_cents")
+        .unwrap();
+    assert_eq!(&row[2], "-251");
+}
+
+#[test]
+fn detailed_exports_redact_bad_values_and_keep_untrusted_email_literal() {
+    let dir = report_workspace("escaping");
+    let sample = include_str!("../examples/people.sample.csv")
+        .replace("casey@example.com", "\"=one,<tag>|two@example.com\"")
+        .replace("2026-12-16T08:31:00Z", "private-cell@example.org")
+        .replace("last_seen_weave", "last_seen_private-header@example.org");
+    fs::write(dir.0.join("people.csv"), sample).unwrap();
+    for ext in ["json", "csv", "html", "md", "xlsx"] {
+        let name = format!("review.{ext}");
+        let output = export(&dir, &name, &["--report-details", "emails"]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let bytes = fs::read(dir.0.join(name)).unwrap();
+        let saved = if ext == "xlsx" {
+            workbook(&bytes).remove("xl/worksheets/sheet2.xml").unwrap()
+        } else {
+            text(&bytes)
+        };
+        assert!(!saved.contains("private-cell") && !saved.contains("private-header"));
+        assert!(saved.contains("invalid value") && saved.contains("unrecognized activity column"));
+        match ext {
+            "csv" => {
+                let mut csv = csv::Reader::from_reader(&bytes[..]);
+                let row = csv
+                    .records()
+                    .map(Result::unwrap)
+                    .find(|r| &r[5] == "4")
+                    .unwrap();
+                assert_eq!(&row[6], "'=one,<tag>|two@example.com");
+            }
+            "html" => assert!(saved.contains("=one,&lt;tag&gt;|two@example.com")),
+            "md" => assert!(saved.contains("=one,&lt;tag&gt;\\|two@example.com")),
+            "xlsx" => {
+                assert!(saved.contains("<t>=one,&lt;tag&gt;|two@example.com</t>"));
+                assert!(!saved.contains("<f>"));
+            }
+            _ => {
+                let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let row = &json["recommendations"][2];
+                assert_eq!(row["decision"], "Review");
+                assert!(row["target"].is_null() && row["confidence"].is_null());
+            }
+        }
+    }
+}
+
+#[test]
+fn bad_report_requests_never_overwrite_or_leave_partial_files() {
+    let dir = report_workspace("refusal");
+    let output = run_in(
+        &dir.0,
+        &[
+            "audit",
+            "people.csv",
+            "--as-of",
+            "2026-12-20",
+            "--report-details",
+            "emails",
+        ],
+    );
+    assert!(!output.status.success() && text(&output.stderr).contains("--export"));
+    assert!(!export(&dir, "report.txt", &[]).status.success());
+    assert!(!dir.0.join("report.txt").exists());
+    let output = export(&dir, "people.csv", &[]);
+    assert!(!output.status.success() && text(&output.stderr).contains("already exists"));
+    assert_eq!(
+        fs::read(dir.0.join("people.csv")).unwrap(),
+        fs::read(SAMPLE).unwrap()
+    );
+
+    let policy = PREPAID
+        .replace("2450", "4294967295")
+        .replace("full = 8", "full = 4294967295");
+    fs::write(dir.0.join("seatwise.toml"), policy).unwrap();
+    let output = export(&dir, "large.xlsx", &[]);
+    assert!(!output.status.success() && text(&output.stderr).contains("precision"));
+    assert!(!dir.0.join("large.xlsx").exists());
+    assert!(export(&dir, "large.json", &[]).status.success());
 }

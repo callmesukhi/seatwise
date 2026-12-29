@@ -21,6 +21,7 @@ pub mod config;
 pub mod people;
 pub mod product;
 pub mod recommendation;
+mod report;
 pub mod seat;
 pub mod seat_requirements;
 pub mod user;
