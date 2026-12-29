@@ -1,0 +1,44 @@
+# Contributing to Seatwise
+
+Thanks for your interest in Seatwise. The project is in early development, so please open an issue to discuss larger changes before you start on them.
+
+## Development setup
+
+You need [Rust](https://www.rust-lang.org/tools/install) 1.85 or later (the `rust-version` in `Cargo.toml`).
+
+Before you open a pull request, run the same checks as CI:
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo deny check   # optional locally; install with `cargo install cargo-deny --locked`
+```
+
+## Ground rules
+
+Seatwise will change real people's access to Figma, so contributions must keep these properties:
+
+- **Seat changes only.** Code must never deactivate people, remove them from an organization, or change admin roles. A `SeatChange` can only move someone between Full, Dev, Collab and View. Keep it that way.
+- **No guessing.** When evidence is missing or ambiguous, produce a review, not a change.
+- **Approval is always required.** Don't add options that skip it.
+- **Local-first.** No telemetry, and no network calls outside an explicitly configured integration.
+- **No secrets in files or logs.** Credentials belong in the operating system's credential manager.
+- **Synthetic data only.** Tests, examples and issues must use fictional people with reserved domains such as `example.com`. Never commit or attach a real People CSV export. `.gitignore` excludes CSV files outside `examples/` and `tests/fixtures/` to help with this.
+- **Your own work.** Only contribute code and content you have the right to release under the MIT license.
+
+## Dependencies
+
+Keep dependencies few and well maintained, and explain any new one in your pull request. Every dependency must pass `cargo deny check`, which allows only MIT, Apache-2.0 and Unicode-3.0 licensed crates from crates.io.
+
+## Updating the product-to-seat mapping
+
+When Figma changes its seat types or adds a product, update `src/seat_requirements.rs`. Cite the Figma documentation you used and bump `MAPPING_VERSION`. A product with no published seat requirement must map to manual review.
+
+## Pull requests
+
+- Keep pull requests focused, and include tests for new behavior.
+- Update documentation when behavior or configuration changes.
+- CI must pass.
+
+By contributing, you agree that your contributions are licensed under the [MIT license](LICENSE).

@@ -1,0 +1,13 @@
+name,email,role,job_title,date_added,seat_type,paid_seat_date_assigned,teams,workspace,workspace_admin_of,scim_provisioned,paid_ai_credit_access,paid_ai_credit_inheritance,last_seen_figma,last_seen_dev_mode,last_edit_figma,last_seen_figjam,last_edit_figjam,last_seen_slides,last_edit_slides,last_seen_make,last_edit_make,last_seen_sites,last_edit_sites,last_seen_buzz,last_edit_buzz,last_seen_weave,last_edit_weave,2fa_enabled
+Avery Example,avery@example.com,admin,Design Operations Lead,2023-04-03,Full,2023-04-03,Design Ops,Product,Product,true,,,2026-12-18T15:20:00Z,2026-12-17T10:02:00Z,2026-12-18T15:20:00Z,2026-12-10T09:00:00Z,2026-11-30T12:00:00Z,,,,,,,,,,,true
+Blake Example,blake@example.com,member,Product Designer,2024-01-15,Full,2024-01-15,Checkout,Product,,true,,,2026-12-19T11:45:00Z,,2026-12-19T11:45:00Z,2026-12-02T14:10:00Z,,,,,,,,,,,,true
+Casey Example,casey@example.com,member,Frontend Engineer,2024-06-02,Full,2024-06-02,Checkout,Product,,true,,,2026-12-16T08:30:00Z,2026-12-16T08:31:00Z,2025-09-12T10:00:00Z,,,,,,,,,,,,,true
+Devon Example,devon@example.com,member,Product Manager,2024-02-20,Full,2024-02-20,Growth,Product,,true,,,2026-12-11T13:00:00Z,,,2026-12-15T09:20:00Z,2026-12-15T09:20:00Z,2026-12-12T16:00:00Z,2026-12-12T16:00:00Z,,,,,,,,,false
+Emery Example,emery@example.com,member,Marketing Manager,2023-10-09,Full,2023-10-09,Brand,Marketing,,false,,,2026-05-04T10:15:00Z,,2025-11-20T10:15:00Z,,,,,,,,,,,,,true
+Finley Example,finley@example.com,member,Operations Analyst,2024-08-26,Collab,2024-08-26,,Unassigned,,false,,,,,,2026-03-02T15:40:00Z,2026-02-27T15:40:00Z,,,,,,,,,,,false
+Gray Example,gray@example.com,member,Software Engineer,2026-12-14,Dev,2026-12-14,Platform,Product,,true,,,,,,,,,,,,,,,,,,true
+Harper Example,harper@example.net,guest,Agency Partner,2025-07-01,View,,,Unassigned,,false,,,2026-12-09T17:05:00Z,,,,,,,,,,,,,,,false
+Indy Example,indy@example.com,member,Prototyper,2025-03-17,Full,2025-03-17,Labs,Product,,true,,,,,,,,,,2026-12-18T09:00:00Z,2026-12-18T09:00:00Z,,,,,,,true
+Jules Example,jules@example.com,member,QA Engineer,2025-01-06,Dev,2025-01-06,Platform,Product,,true,,,,,,,,,,,,,,,,,,true
+Kai Example,kai@example.com,member,Research Lead,2024-11-04,Collab,2024-11-04,Research,Product,,true,,,,,,2026-12-17T10:00:00Z,2026-12-17T10:00:00Z,2026-12-01T13:30:00Z,,,,,,,,,,true
+Lee Example,lee@example.com,member,Motion Designer,2025-05-12,Full,2025-05-12,Brand,Marketing,,false,,,2026-12-05T12:00:00Z,,,,,,,,,,,,,2026-12-18T14:00:00Z,2026-12-18T14:00:00Z,true

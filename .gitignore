@@ -1,0 +1,8 @@
+/target
+.DS_Store
+
+# Never commit real Figma exports or local configuration.
+*.csv
+!/examples/*.csv
+!/tests/fixtures/**/*.csv
+/seatwise.toml

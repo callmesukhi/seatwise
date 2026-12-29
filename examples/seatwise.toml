@@ -1,0 +1,60 @@
+# Example Seatwise configuration.
+#
+# Copy this file to seatwise.toml and adjust it. Every setting is optional; the
+# values below are the defaults. Unknown keys are rejected so that typos never
+# fall back to a default silently.
+#
+# Never put credentials in this file. Seatwise will store API tokens in your
+# operating system's credential manager.
+
+# Configuration format version.
+version = 1
+
+# How your organization manages Figma seats:
+#   "audit_only"         Analyze and report. Administrators make changes manually.
+#   "figma_direct"       (future) Apply approved seat changes through Figma's SCIM API,
+#                        for people whose seats no identity provider controls.
+#   "identity_provider"  (future) Change identity-provider group membership and let
+#                        the existing SCIM integration update Figma.
+# "hybrid" (some people managed directly, others through an identity provider) is
+# planned. Whatever the mode, one person's seat is never managed by two systems.
+mode = "audit_only"
+
+# Your Figma plan. Required for figma_direct and identity_provider, which need
+# SCIM seat management (Enterprise, Government and Education K-12 plans).
+# One of: "professional", "organization", "enterprise", "government", "education_k12".
+# figma_plan = "enterprise"
+
+[safety]
+# Show what would change without changing anything. Approval is always required
+# before any change is applied, whatever this is set to.
+dry_run = true
+# Stop for additional review when a run would apply more changes than this (1-500).
+max_changes_per_run = 25
+
+[inactivity_days]
+# Days without activity after which a product counts as unused (30-730).
+design = 90
+dev_mode = 90
+figjam = 90
+slides = 90
+make = 90
+sites = 90
+buzz = 90
+weave = 90
+
+[policies]
+# Days after someone joins before they can be recommended for a change (0-365).
+new_hire_grace_days = 30
+# Days after a paid seat is assigned before it can be recommended for a change (0-365).
+new_paid_seat_grace_days = 30
+# Guests: "report_only" (include in reports, never apply), "exclude" or "include".
+guest_handling = "report_only"
+# Never recommend changes for organization admins.
+protect_admins = true
+# People who are never recommended for a change.
+protected_users = []
+# Whether approved upgrades and downgrades may be applied at all. Both are off,
+# so a new configuration can only report.
+apply_upgrades = false
+apply_downgrades = false
