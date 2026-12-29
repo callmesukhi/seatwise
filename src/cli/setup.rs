@@ -167,6 +167,8 @@ protect_admins = true
 protected_users = []
 apply_upgrades = false
 apply_downgrades = false
+
+# For optional billing estimates, see [billing] in examples/seatwise.toml.
 "#,
         windows.join("\n")
     )

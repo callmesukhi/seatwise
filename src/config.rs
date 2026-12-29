@@ -18,6 +18,7 @@ use thiserror::Error;
 
 use crate::change::ChangeDirection;
 use crate::product::Product;
+use crate::seat::Seat;
 use crate::user::{InvalidEmail, UserEmail};
 
 /// Conventional configuration file name.
@@ -255,6 +256,72 @@ impl Policies {
     }
 }
 
+/// Contract terms for estimating the effect of proposed changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BillingModel {
+    /// Unassigned licenses can be reused, not refunded.
+    Prepaid,
+    /// The next full month is billed on actual assignments.
+    PerAssignment,
+}
+
+/// All three paid tiers must be explicit: an omitted price or quantity isn't zero.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaidTiers {
+    full: u32,
+    dev: u32,
+    collab: u32,
+}
+
+impl PaidTiers {
+    fn get(&self, seat: Seat) -> Option<u32> {
+        match seat {
+            Seat::Full => Some(self.full),
+            Seat::Dev => Some(self.dev),
+            Seat::Collab => Some(self.collab),
+            Seat::View => None,
+        }
+    }
+}
+
+/// Optional organization-wide contract inputs. Never inferred from a Figma plan.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Billing {
+    model: BillingModel,
+    currency: String,
+    monthly_price_cents: PaidTiers,
+    purchased: Option<PaidTiers>,
+}
+
+impl Billing {
+    /// When fewer assignments can affect a bill.
+    #[must_use]
+    pub const fn model(&self) -> BillingModel {
+        self.model
+    }
+
+    /// Three-letter currency code for all prices.
+    #[must_use]
+    pub fn currency(&self) -> &str {
+        &self.currency
+    }
+
+    /// Monthly equivalent in hundredths of the configured currency. View is free.
+    #[must_use]
+    pub fn monthly_price_cents(&self, seat: Seat) -> u32 {
+        self.monthly_price_cents.get(seat).unwrap_or(0)
+    }
+
+    /// Committed quantity for a prepaid tier. View has no purchased capacity.
+    #[must_use]
+    pub fn purchased(&self, seat: Seat) -> Option<u32> {
+        self.purchased.as_ref()?.get(seat)
+    }
+}
+
 /// A validated Seatwise configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -263,6 +330,7 @@ pub struct Config {
     safety: Safety,
     inactivity_days: InactivityDays,
     policies: Policies,
+    billing: Option<Billing>,
 }
 
 impl Config {
@@ -321,6 +389,12 @@ impl Config {
     #[must_use]
     pub const fn policies(&self) -> &Policies {
         &self.policies
+    }
+
+    /// Contract terms for reports, if supplied. These never affect recommendations.
+    #[must_use]
+    pub const fn billing(&self) -> Option<&Billing> {
+        self.billing.as_ref()
     }
 }
 
@@ -411,6 +485,15 @@ pub enum ConfigIssue {
     /// An entry in `protected_users` appears more than once.
     #[error("policies.protected_users lists {0} more than once")]
     DuplicateProtectedUser(UserEmail),
+    /// The billing currency is not a three-letter code.
+    #[error("billing.currency must be three uppercase letters, for example USD")]
+    InvalidCurrency,
+    /// A prepaid contract needs a commitment for every paid seat type.
+    #[error("prepaid billing requires billing.purchased quantities for full, dev and collab")]
+    MissingPurchased,
+    /// Per-assignment contracts don't have prepaid capacity.
+    #[error("remove billing.purchased for per_assignment billing")]
+    UnexpectedPurchased,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -426,6 +509,7 @@ struct RawConfig {
     inactivity_days: RawInactivityDays,
     #[serde(default)]
     policies: RawPolicies,
+    billing: Option<Billing>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -603,6 +687,18 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     }
 
+    if let Some(billing) = &raw.billing {
+        if billing.currency.len() != 3 || !billing.currency.bytes().all(|b| b.is_ascii_uppercase())
+        {
+            issues.push(ConfigIssue::InvalidCurrency);
+        }
+        match (billing.model, &billing.purchased) {
+            (BillingModel::Prepaid, None) => issues.push(ConfigIssue::MissingPurchased),
+            (BillingModel::PerAssignment, Some(_)) => issues.push(ConfigIssue::UnexpectedPurchased),
+            _ => {}
+        }
+    }
+
     match mode {
         Some(mode) if issues.is_empty() => Ok(Config {
             mode,
@@ -612,6 +708,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
                 max_changes_per_run: raw.safety.max_changes_per_run,
             },
             inactivity_days,
+            billing: raw.billing,
             policies: Policies {
                 new_hire_grace_days: policies.new_hire_grace_days,
                 new_paid_seat_grace_days: policies.new_paid_seat_grace_days,
@@ -650,6 +747,7 @@ mod tests {
         assert_eq!(config, Config::default());
         assert_eq!(config.mode(), ManagementMode::AuditOnly);
         assert_eq!(config.figma_plan(), None);
+        assert!(config.billing().is_none());
         assert!(config.safety().dry_run());
         assert_eq!(config.safety().max_changes_per_run(), 25);
         for product in Product::ALL {
@@ -663,6 +761,41 @@ mod tests {
         assert!(policies.protected_users().is_empty());
         assert!(!policies.may_apply(ChangeDirection::Upgrade));
         assert!(!policies.may_apply(ChangeDirection::Downgrade));
+    }
+
+    #[test]
+    fn billing_requires_explicit_and_consistent_contract_terms() {
+        let assignment = r#"
+            [billing]
+            model = "per_assignment"
+            currency = "USD"
+            monthly_price_cents = { full = 2450, dev = 1000, collab = 0 }
+        "#;
+        let prepaid = assignment.replace("per_assignment", "prepaid");
+        let counts = "purchased = { full = 0, dev = 2, collab = 1 }";
+        assert_eq!(issues(&prepaid), [ConfigIssue::MissingPurchased]);
+        assert_eq!(
+            issues(&format!("{assignment}{counts}")),
+            [ConfigIssue::UnexpectedPurchased]
+        );
+        assert_eq!(
+            issues(&assignment.replace("USD", "us")),
+            [ConfigIssue::InvalidCurrency]
+        );
+        for bad in [
+            "",
+            ", view = 1",
+            ", collab = -1",
+            ", collab = 1.50",
+            ", collab = 0, extra = 5",
+        ] {
+            parse_error(&assignment.replace(", collab = 0", bad));
+        }
+        parse_error(&format!("{prepaid}purchased = {{ full = 1, dev = 2 }}"));
+        let config = Config::from_toml_str(&format!("{prepaid}{counts}")).unwrap();
+        let billing = config.billing().unwrap();
+        assert_eq!(billing.purchased(Seat::Full), Some(0));
+        assert_eq!(billing.purchased(Seat::View), None);
     }
 
     #[test]
