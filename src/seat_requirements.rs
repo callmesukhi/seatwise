@@ -1,7 +1,8 @@
 //! Versioned mapping from Figma product activity to the seats that permit it.
 //!
-//! The mapping follows Figma's published seat comparison ([`MAPPING_SOURCE`]).
-//! Where Figma does not publish a clear requirement, the activity maps to
+//! The mapping follows Figma's published seat comparison ([`MAPPING_SOURCE`])
+//! and [Slides modes](https://help.figma.com/hc/en-us/articles/24170630629911-Explore-Figma-Slides).
+//! When the documentation or activity is ambiguous, the activity maps to
 //! [`Requirement::Unknown`] so the person is flagged for manual review instead
 //! of being guessed into a cheaper seat. When Figma changes its seats or adds
 //! products, update this table and bump [`MAPPING_VERSION`].
@@ -13,8 +14,8 @@ use thiserror::Error;
 use crate::product::{Activity, Product};
 use crate::seat::Seat;
 
-/// Version of this mapping, as the date Figma's documentation was last reviewed.
-pub const MAPPING_VERSION: &str = "2026-12-29";
+/// Documentation review date, with a revision suffix for same-day changes.
+pub const MAPPING_VERSION: &str = "2026-12-29.2";
 
 /// Figma documentation this mapping is based on.
 pub const MAPPING_SOURCE: &str =
@@ -89,7 +90,7 @@ pub enum Requirement {
 
 const FULL: SeatSet = SeatSet::of(&[Seat::Full]);
 const DEV_MODE: SeatSet = SeatSet::of(&[Seat::Full, Seat::Dev]);
-const CREATE_FIGJAM_OR_SLIDES: SeatSet = SeatSet::of(&[Seat::Full, Seat::Dev, Seat::Collab]);
+const EDIT_FIGJAM: SeatSet = SeatSet::of(&[Seat::Full, Seat::Dev, Seat::Collab]);
 
 /// The seats that permit `activity` in `product`.
 #[must_use]
@@ -97,11 +98,11 @@ pub const fn requirement_for(product: Product, activity: Activity) -> Requiremen
     match (product, activity) {
         (Product::Design, Activity::Edit) => Requirement::AnyOf(FULL),
         (Product::DevMode, _) => Requirement::AnyOf(DEV_MODE),
-        // Slides design mode needs a Full seat, but the People CSV cannot show
-        // whether it was used.
-        (Product::FigJam | Product::Slides, Activity::Edit) => {
-            Requirement::AnyOf(CREATE_FIGJAM_OR_SLIDES)
-        }
+        (Product::FigJam, Activity::Edit) => Requirement::AnyOf(EDIT_FIGJAM),
+        (Product::Slides, Activity::Edit) => Requirement::Unknown {
+            product,
+            reason: "The People CSV does not show whether the editor used design mode, which requires a Full seat",
+        },
         (Product::Design | Product::FigJam | Product::Slides, Activity::Seen) => {
             Requirement::AnyOf(SeatSet::ALL)
         }
@@ -172,7 +173,6 @@ mod tests {
             (Product::Design, Activity::Edit, Seat::Full),
             (Product::DevMode, Activity::Seen, Seat::Dev),
             (Product::FigJam, Activity::Edit, Seat::Collab),
-            (Product::Slides, Activity::Edit, Seat::Collab),
             (Product::Design, Activity::Seen, Seat::View),
             (Product::FigJam, Activity::Seen, Seat::View),
             (Product::Slides, Activity::Seen, Seat::View),
@@ -183,6 +183,16 @@ mod tests {
                 Ok(expected),
                 "{product} {activity:?}"
             );
+        }
+    }
+
+    #[test]
+    fn slides_edits_need_review_even_with_other_collab_activity() {
+        let slides = req(Product::Slides, Activity::Edit);
+        let figjam = req(Product::FigJam, Activity::Edit);
+        for result in [minimum_seat([slides]), minimum_seat([figjam, slides])] {
+            let err = result.expect_err("Slides edits may require a Full seat");
+            assert!(matches!(err.unknown.as_slice(), [(Product::Slides, _)]));
         }
     }
 

@@ -51,11 +51,12 @@ Seatwise keeps a versioned product-to-seat mapping based on Figma's [seat compar
 |---|---|
 | Editing Figma Design files | Full |
 | Using Dev Mode | Dev, Full |
-| Editing in FigJam or Figma Slides | Collab, Dev, Full |
+| Editing in FigJam | Collab, Dev, Full |
+| Editing in Figma Slides | Manual review: the People CSV doesn't show whether the editor used [design mode](https://help.figma.com/hc/en-us/articles/24170630629911-Explore-Figma-Slides), which requires Full |
 | Viewing and commenting | Any seat, including View |
 | Figma Make, Sites, Buzz or Weave | Manual review: Figma doesn't publish a clear seat requirement |
 
-The mapping selects the least expensive seat that covers all supplied activity. The header checker flags missing activity columns and unfamiliar `last_seen_*` or `last_edit_*` columns for review. A blank edit date alone is not proof that someone is inactive.
+The mapping selects the least expensive seat that covers all supplied activity only when every requirement is known. The header checker flags missing activity columns and unfamiliar `last_seen_*` or `last_edit_*` columns for review. A blank edit date alone is not proof that someone is inactive.
 
 ## Safety principles
 

@@ -16,7 +16,7 @@ pub enum Seat {
     Full,
     /// Dev Mode, FigJam and Figma Slides (without design mode).
     Dev,
-    /// FigJam and Figma Slides.
+    /// FigJam and Figma Slides (without design mode).
     Collab,
     /// Free seat: view, comment and basic inspection only.
     View,
