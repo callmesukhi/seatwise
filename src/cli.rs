@@ -1,8 +1,23 @@
-//! Command-line interface.
+//! Local setup, input checks and read-only seat audits.
 
+mod review;
+mod setup;
+
+use std::env;
+use std::fs::{self, File};
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::builder::styling::{AnsiColor, Style};
+use clap::{Parser, Subcommand, ValueEnum};
+use jiff::civil::Date;
+
+use crate::config::DEFAULT_FILE_NAME;
+use crate::people::HeaderError;
+use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Local-first Figma seat auditing and license optimization.
 #[derive(Debug, Parser)]
@@ -10,48 +25,292 @@ use clap::{Parser, Subcommand};
     name = "seatwise",
     version,
     arg_required_else_help = true,
-    long_about = "Local-first Figma seat auditing and license optimization.\n\n\
-                  The Rust library can audit exports. The CLI commands are placeholders. \
-                  No seats are changed and no network calls are made. Seatwise never deactivates people \
-                  or removes them from your organization."
+    long_about = "Audit a Figma People CSV locally. No network calls or seat changes.\n\
+                  Seatwise never deactivates people or removes them from your organization.",
+    after_help = "Start with `seatwise init`, then run `seatwise audit` for a guided audit."
 )]
 pub struct Cli {
+    /// Policy file to read, or create with init.
+    #[arg(long, global = true, default_value = DEFAULT_FILE_NAME, value_name = "PATH")]
+    pub config: PathBuf,
     /// What to do.
     #[command(subcommand)]
     pub command: Command,
 }
 
 /// Subcommands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
-    /// Audit seat usage from a Figma People CSV export (not implemented yet).
-    Audit,
-    /// Create a seatwise.toml configuration file (not implemented yet).
-    Init,
-    /// Check your setup and configuration (not implemented yet).
-    Doctor,
+    /// Audit a People CSV and review recommendations without changing seats.
+    Audit {
+        /// Figma People CSV. Prompted for in a terminal if omitted.
+        csv: Option<PathBuf>,
+        /// UTC date the CSV was exported. Prompted for in a terminal if omitted.
+        #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
+        as_of: Option<Date>,
+        /// Skip the review menu. Only summary omits emails and activity details.
+        #[arg(long, value_enum)]
+        show: Option<Show>,
+    },
+    /// Create a new audit-only policy file. Never overwrites an existing file.
+    Init {
+        /// Write safe defaults without prompting.
+        #[arg(long)]
+        defaults: bool,
+    },
+    /// Validate your policy file and optionally check a People CSV.
+    Doctor {
+        /// Figma People CSV to check for import problems.
+        csv: Option<PathBuf>,
+    },
+}
+
+/// What to display after an audit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Show {
+    /// Only aggregate counts.
+    Summary,
+    /// Proposed seat changes.
+    Changes,
+    /// Cases that need manual review.
+    Reviews,
+    /// People keeping their current seats.
+    Keeps,
+    /// All recommendations in export order.
+    All,
 }
 
 impl Command {
     /// The subcommand as typed on the command line.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub const fn name(&self) -> &'static str {
         match self {
-            Command::Audit => "audit",
-            Command::Init => "init",
-            Command::Doctor => "doctor",
+            Command::Audit { .. } => "audit",
+            Command::Init { .. } => "init",
+            Command::Doctor { .. } => "doctor",
         }
     }
 }
 
+fn parse_date(value: &str) -> std::result::Result<Date, &'static str> {
+    value
+        .parse::<Date>()
+        .ok()
+        .filter(|date| value.len() == 10 && date.to_string() == value)
+        .ok_or("enter the UTC export date as YYYY-MM-DD, for example 2026-12-20")
+}
+
 /// Runs a parsed command line and returns the process exit code.
 pub fn run(cli: &Cli) -> ExitCode {
-    eprintln!(
-        "seatwise {}: not implemented yet. Seatwise is in early development; \
-         see the roadmap in the README.",
-        cli.command.name()
-    );
-    ExitCode::FAILURE
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let interactive = input.is_terminal() && output.is_terminal();
+    let color = output.is_terminal()
+        && env::var_os("NO_COLOR").is_none()
+        && env::var_os("TERM").is_none_or(|term| term != "dumb");
+    let mut ui = Terminal {
+        input: interactive.then_some(&mut input),
+        out: &mut output,
+        color,
+    };
+    match execute(cli, &mut ui).and_then(|()| ui.out.flush().map_err(Into::into)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("seatwise {}: {error}", cli.command.name());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+struct Terminal<'a> {
+    input: Option<&'a mut dyn BufRead>,
+    out: &'a mut dyn Write,
+    color: bool,
+}
+
+impl Terminal<'_> {
+    fn style(&self, color: AnsiColor) -> Style {
+        if self.color {
+            color.on_default().bold()
+        } else {
+            Style::new()
+        }
+    }
+
+    fn step(&mut self, label: &str) -> io::Result<()> {
+        if self.input.is_some() {
+            let accent = self.style(AnsiColor::Cyan);
+            writeln!(self.out, "{accent}{label}{accent:#}")?;
+            self.out.flush()?;
+        }
+        Ok(())
+    }
+
+    fn prompt(&mut self, label: &str) -> Result<String> {
+        let accent = self.style(AnsiColor::Cyan);
+        let input = self.input.as_mut().ok_or("a terminal is required")?;
+        write!(self.out, "{accent}  >{accent:#} {label} ")?;
+        self.out.flush()?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 {
+            return Err("input ended; cancelled".into());
+        }
+        Ok(answer.trim().to_owned())
+    }
+}
+
+fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
+    match &cli.command {
+        Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
+        Command::Doctor { csv } => doctor(ui, &cli.config, csv.as_deref()),
+        Command::Audit { csv, as_of, show } => {
+            if ui.input.is_none() && (csv.is_none() || as_of.is_none()) {
+                return Err(
+                    "without a terminal, use `seatwise audit <CSV> --as-of YYYY-MM-DD`".into(),
+                );
+            }
+            ui.step(&format!(
+                "Seatwise / Read-only audit\n\n[1/3] Load policies from {}",
+                cli.config.to_string_lossy().escape_debug()
+            ))?;
+            let config = load_config(&cli.config)?;
+            ui.step("[2/3] Import Figma People")?;
+            let path = match csv {
+                Some(path) => path.clone(),
+                None => {
+                    let answer = ui.prompt("People CSV path:")?;
+                    if answer.is_empty() {
+                        return Err("a People CSV path is required".into());
+                    }
+                    PathBuf::from(answer)
+                }
+            };
+            let people = load_people(&path)?;
+            if people.rows().is_empty() {
+                return Err(
+                    "all records were quarantined; run `seatwise doctor <CSV>` for details".into(),
+                );
+            }
+            let date = match as_of {
+                Some(date) => *date,
+                None => loop {
+                    match parse_date(&ui.prompt("UTC export date (YYYY-MM-DD):")?) {
+                        Ok(date) => break date,
+                        Err(message) => writeln!(ui.out, "  {message}")?,
+                    }
+                },
+            };
+            ui.step("[3/3] Evaluate seat usage\n")?;
+            let recommendations = crate::audit(&people, &config, date);
+            review::display(ui, &people, &recommendations, date, *show)
+        }
+    }
+}
+
+fn load_config(path: &Path) -> Result<Config> {
+    let file = path.to_string_lossy();
+    let text = fs::read_to_string(path).map_err(|error| {
+        format!(
+            "cannot read {}: {error}. Check --config or run `seatwise init`.",
+            file.escape_debug()
+        )
+    })?;
+    // TOML's default diagnostic can echo an entire line, including a pasted secret.
+    Config::from_toml_str(&text).map_err(|error| {
+        let detail = match error {
+            ConfigError::Parse(error) => {
+                let offset = error.span().map_or(0, |span| span.start);
+                let line = text.bytes().take(offset).filter(|&b| b == b'\n').count() + 1;
+                format!("check TOML syntax, keys and value types near line {line}")
+            }
+            ConfigError::Invalid(issues) => issues
+                .iter()
+                .map(|issue| match issue {
+                    ConfigIssue::InvalidProtectedUser(_) => {
+                        "policies.protected_users contains an invalid email".into()
+                    }
+                    ConfigIssue::DuplicateProtectedUser(_) => {
+                        "policies.protected_users contains a duplicate email".into()
+                    }
+                    other => other.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+            ConfigError::Read { source, .. } => source.to_string(),
+        };
+        format!("invalid configuration in {}: {detail}", file.escape_debug()).into()
+    })
+}
+
+fn load_people(path: &Path) -> Result<People> {
+    let file = path.to_string_lossy();
+    let reader = File::open(path)
+        .map_err(|error| format!("cannot open People CSV {}: {error}", file.escape_debug()))?;
+    read_people(reader).map_err(|error| {
+        let detail = match error {
+            ImportError::Header(HeaderError::Duplicate(_)) => "duplicate column name".into(),
+            other => other.to_string(),
+        };
+        format!(
+            "{}: {detail}. Check the original Figma People export.",
+            file.escape_debug()
+        )
+        .into()
+    })
+}
+
+fn gap_text(gap: &EvidenceGap) -> String {
+    match gap {
+        EvidenceGap::ValueInvalid { column, .. } => format!("invalid value in `{column}`"),
+        other => other.to_string().escape_debug().to_string(),
+    }
+}
+
+fn doctor(ui: &mut Terminal<'_>, path: &Path, csv: Option<&Path>) -> Result<()> {
+    let config = load_config(path)?;
+    let ok = ui.style(AnsiColor::Green);
+    writeln!(
+        ui.out,
+        "{ok}Configuration valid{ok:#}  |  {}  |  read-only",
+        config.mode()
+    )?;
+    let Some(csv) = csv else {
+        writeln!(
+            ui.out,
+            "To check an export, add its CSV path to this command."
+        )?;
+        return Ok(());
+    };
+    let people = load_people(csv)?;
+    writeln!(
+        ui.out,
+        "People CSV: {} imported, {} quarantined",
+        people.rows().len(),
+        people.quarantined().len()
+    )?;
+    let mut issues = 0;
+    for gap in people.header().activity_gaps() {
+        writeln!(ui.out, "  Header: {}", gap_text(&gap))?;
+        issues += 1;
+    }
+    for row in people.quarantined() {
+        writeln!(ui.out, "  Record {}: {}", row.record, row.reason)?;
+        issues += 1;
+    }
+    for row in people.rows() {
+        for gap in &row.gaps {
+            writeln!(ui.out, "  Record {}: {}", row.record, gap_text(gap))?;
+            issues += 1;
+        }
+    }
+    if issues > 0 {
+        return Err(format!("import issues: {issues}. Check the records listed above.").into());
+    }
+    writeln!(
+        ui.out,
+        "{ok}No import problems found.{ok:#} Use `audit` to evaluate activity."
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -66,10 +325,27 @@ mod tests {
     }
 
     #[test]
-    fn parses_each_subcommand() {
-        for command in [Command::Audit, Command::Init, Command::Doctor] {
-            let cli = Cli::try_parse_from(["seatwise", command.name()]).unwrap();
-            assert_eq!(cli.command, command);
-        }
+    fn guided_audit_retries_the_date_then_shows_only_the_chosen_group() {
+        let cli = Cli::try_parse_from(["seatwise", "--config", "examples/seatwise.toml", "audit"])
+            .unwrap();
+        let mut input = &b"examples/people.sample.csv\nbad date\n2026-12-20\nr\nq\n"[..];
+        let mut out = Vec::new();
+        execute(
+            &cli,
+            &mut Terminal {
+                input: Some(&mut input),
+                out: &mut out,
+                color: true,
+            },
+        )
+        .unwrap();
+        let screen = String::from_utf8(out).unwrap();
+        let (summary, details) = screen.split_once("Individual details").unwrap();
+        assert!(summary.contains("enter the UTC export date"));
+        assert!(summary.contains("[3/3]") && summary.contains('\x1b'));
+        assert!(!summary.contains('@'));
+        assert_eq!(details.matches('@').count(), 4);
+        assert!(details.contains("jules@example.com"));
+        assert!(details.contains("no dated product activity"));
     }
 }

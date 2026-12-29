@@ -2,10 +2,10 @@
 
 Open-source, local-first Figma seat auditing and license optimization.
 
-The Seatwise Rust library analyzes Figma's admin People CSV export on your machine, explains which seat each person needs and flags missing evidence for human review. Later releases will be able to apply approved changes through whichever system already manages your seats.
+Seatwise analyzes Figma's admin People CSV export on your machine, explains which seat each person needs and flags missing evidence for human review. Later releases will be able to apply approved changes through whichever system already manages your seats.
 
 > [!IMPORTANT]
-> **Status: early development.** CSV audits are available through the Rust library. The `audit`, `init` and `doctor` CLI commands are still placeholders. Seatwise does not change seats or make network calls.
+> **Status: early development.** The CLI and Rust library support read-only CSV audits. Seatwise does not change seats or make network calls. Only `init` writes a file: your local audit policy.
 
 Seatwise is a working name. It is an independent project and is not affiliated with or endorsed by Figma.
 
@@ -85,9 +85,59 @@ There are no releases yet. To build from source you need [Rust](https://www.rust
 ```sh
 git clone https://github.com/callmesukhi/seatwise.git
 cd seatwise
-cargo build --release
+cargo build --release --locked
 ./target/release/seatwise --help
 ```
+
+### Try the sample
+
+Use the bundled policy and 12 fictional people. No setup or Figma account is required:
+
+```sh
+./target/release/seatwise doctor examples/people.sample.csv --config examples/seatwise.toml
+./target/release/seatwise audit examples/people.sample.csv --config examples/seatwise.toml --as-of 2026-12-20
+```
+
+The audit starts with counts, not individual identities:
+
+```text
+Seat audit  |  2026-12-20 UTC  |  Read-only
+12 audited, 0 excluded, 0 quarantined
+
+    3  Proposed changes
+          1  Collab -> View
+          1  Full -> Dev
+          1  Full -> View
+    4  Manual reviews
+    5  Keep current seat
+
+No seats changed.
+```
+
+In a terminal, type `c` for changes, `r` for manual reviews or `k` for keeps, then press Enter. Details include **email addresses and activity evidence**. For groups larger than five, use `n` and `p` to page through results and Enter to return to the menu. Press Enter or `q` at the menu to finish. Browsing never approves a change.
+
+### Audit your own export
+
+```sh
+./target/release/seatwise init
+./target/release/seatwise doctor people.csv
+./target/release/seatwise audit
+```
+
+1. `init` guides you through the inactivity window, new-hire and paid-seat grace periods, and guest handling. Review the choices before saving. Setup always uses audit-only mode, dry run and administrator protection. It never overwrites a file.
+2. `doctor` validates the configuration. Add your CSV path to check the schema and imported records. It reports record numbers and import problems, not seat recommendations. It doesn't verify export freshness or connect to Figma.
+3. `audit` asks for the CSV path and its **UTC export date**. Use the date you downloaded the export, not the date you run the audit. The command also accepts both inputs as arguments, as in the sample.
+
+### Run without prompts
+
+```sh
+./target/release/seatwise init --defaults
+./target/release/seatwise audit people.csv --as-of 2026-12-20 --show summary
+```
+
+When stdin or stdout isn't a terminal, `init` requires `--defaults` and `audit` requires both the CSV path and `--as-of YYYY-MM-DD`. By default, redirected audits show **totals only**. To include personal details explicitly, use `--show changes`, `--show reviews`, `--show keeps` or `--show all`. Any `--show` choice skips the menu. Keep detailed output out of shared logs. Set `NO_COLOR=1` for plain terminal output.
+
+`doctor` exits nonzero for import issues such as missing activity columns, invalid values and quarantined records. `audit` still evaluates usable records, counts quarantined and excluded people separately, and succeeds even when recommendations require manual review. An unreadable configuration, an unusable export or a file with only quarantined records fails the audit.
 
 ### Audit an export in Rust
 
@@ -97,9 +147,11 @@ Run the [library example](examples/audit.rs) with the bundled synthetic export a
 cargo run --locked --example audit
 ```
 
-The 12 synthetic records produce five keeps, four manual reviews and three proposed changes: one Full to Dev, one Full to View and one Collab to View. No proposal is an approval. Application settings and batch limits do not filter audit findings.
-
 For your own data, pass a file or another `std::io::Read` to `seatwise::read_people`, inspect `people.quarantined()`, then call `seatwise::audit(&people, &config, export_date)`. Supply the UTC date of the export, not the date you happen to run the audit. The library doesn't infer export freshness from someone's last activity.
+
+### How audits handle evidence
+
+Application settings and batch limits do not filter audit findings.
 
 **Import rules.** Use a UTF-8 CSV with the [documented People columns](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). Column order doesn't matter. Duplicate headers, missing core columns, unreadable input and a header without records stop the import. The importer sets aside rows with the wrong field count, invalid emails or unknown seats, plus **every** occurrence of a duplicate email after trimming and lowercasing. Record numbers count the header as 1, even with quoted multiline fields. Other people are still audited.
 
@@ -109,7 +161,7 @@ For everyone else, missing activity columns, invalid or future dates, missing da
 
 ## Configuration
 
-The library can load and validate `seatwise.toml`. The CLI does not load it yet. [`examples/seatwise.toml`](examples/seatwise.toml) documents the settings and defaults. Unknown keys are rejected, and credentials never belong in the file.
+`init` creates `seatwise.toml` in the current directory. `doctor` and `audit` require that file. Use `--config <PATH>` with any command to choose a different location. Edit the file to customize individual product windows or protect specific users. [`examples/seatwise.toml`](examples/seatwise.toml) documents the settings and defaults. Unknown keys are rejected, and credentials never belong in the file.
 
 [`examples/people.sample.csv`](examples/people.sample.csv) is a small synthetic People CSV. Everyone in it is fictional, all addresses use reserved example domains, and the values are illustrative.
 
@@ -118,7 +170,7 @@ The library can load and validate `seatwise.toml`. The CLI does not load it yet.
 | Phase | Deliverable |
 |---|---|
 | 0. Feasibility | Confirm API capabilities, licensing, release approval and test environments. |
-| 1. Audit engine | Project foundation, CSV engine and configurable policies (available in Rust), interactive CLI and reports (planned). |
+| 1. Audit engine | CSV audits, configurable policies and interactive CLI available. Report exports and financial analysis planned. |
 | 2. Figma Direct | SCIM inventory, supported seat updates, approval and verification. |
 | 3. Identity providers | Okta and Microsoft Entra ID integrations, group mapping by immutable group IDs, and sync verification. |
 | 4. Automation | Scheduled audits, notifications, approval workflows and recovery. |
