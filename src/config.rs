@@ -1,0 +1,833 @@
+//! `seatwise.toml` configuration.
+//!
+//! A [`Config`] can only be created by parsing and validating TOML (or from
+//! [`Config::default`]), so an invalid or unsafe configuration cannot exist.
+//! Unknown keys are rejected: credentials never belong in this file, and a typo
+//! must not silently fall back to a default.
+//!
+//! Approval of changes is always required. There is deliberately no setting to
+//! turn it off.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use thiserror::Error;
+
+use crate::change::ChangeDirection;
+use crate::product::Product;
+use crate::user::{InvalidEmail, UserEmail};
+
+/// Conventional configuration file name.
+pub const DEFAULT_FILE_NAME: &str = "seatwise.toml";
+/// Configuration format version this release reads.
+pub const CURRENT_VERSION: u32 = 1;
+/// Default inactivity window per product, in days.
+pub const DEFAULT_INACTIVITY_DAYS: u32 = 90;
+/// Allowed inactivity window, in days.
+pub const INACTIVITY_DAYS_MIN: u32 = 30;
+/// Allowed inactivity window, in days.
+pub const INACTIVITY_DAYS_MAX: u32 = 730;
+/// Default grace period, in days.
+pub const DEFAULT_GRACE_DAYS: u32 = 30;
+/// Longest allowed grace period, in days.
+pub const GRACE_DAYS_MAX: u32 = 365;
+/// Default limit on changes applied in one run.
+pub const DEFAULT_MAX_CHANGES_PER_RUN: u32 = 25;
+/// Highest allowed limit on changes applied in one run.
+pub const MAX_CHANGES_PER_RUN_LIMIT: u32 = 500;
+
+/// How the organization manages Figma seats, and therefore how approved changes
+/// would be applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ManagementMode {
+    /// Analyze and report only. Administrators make changes themselves.
+    AuditOnly,
+    /// Update seats through Figma's SCIM API, for people whose seats no
+    /// identity provider controls. (Not implemented yet.)
+    FigmaDirect,
+    /// Change identity-provider group membership and let the existing SCIM sync
+    /// update Figma. (Not implemented yet.)
+    IdentityProvider,
+}
+
+impl ManagementMode {
+    /// The value used in `seatwise.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ManagementMode::AuditOnly => "audit_only",
+            ManagementMode::FigmaDirect => "figma_direct",
+            ManagementMode::IdentityProvider => "identity_provider",
+        }
+    }
+
+    /// Whether this mode can ever apply changes.
+    #[must_use]
+    pub const fn can_apply_changes(self) -> bool {
+        !matches!(self, ManagementMode::AuditOnly)
+    }
+}
+
+impl fmt::Display for ManagementMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The organization's Figma plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FigmaPlan {
+    /// Professional (also used by most higher-education teams).
+    Professional,
+    /// Organization.
+    Organization,
+    /// Enterprise.
+    Enterprise,
+    /// Figma for Government.
+    Government,
+    /// Figma for Education, K-12 (Enterprise-based).
+    EducationK12,
+}
+
+impl FigmaPlan {
+    /// The value used in `seatwise.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FigmaPlan::Professional => "professional",
+            FigmaPlan::Organization => "organization",
+            FigmaPlan::Enterprise => "enterprise",
+            FigmaPlan::Government => "government",
+            FigmaPlan::EducationK12 => "education_k12",
+        }
+    }
+
+    /// Whether admins can download the People CSV. Figma documents it for the
+    /// Organization and Enterprise plans; Professional does not have it.
+    #[must_use]
+    pub const fn has_people_csv_export(self) -> bool {
+        !matches!(self, FigmaPlan::Professional)
+    }
+
+    /// Whether Figma supports managing seat types through SCIM on this plan.
+    #[must_use]
+    pub const fn supports_scim_seat_management(self) -> bool {
+        matches!(
+            self,
+            FigmaPlan::Enterprise | FigmaPlan::Government | FigmaPlan::EducationK12
+        )
+    }
+}
+
+impl fmt::Display for FigmaPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How guests are treated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuestHandling {
+    /// Include guests in reports, but never apply changes to them.
+    #[default]
+    ReportOnly,
+    /// Leave guests out of the audit entirely.
+    Exclude,
+    /// Treat guests like members.
+    Include,
+}
+
+/// Safety limits for applying changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Safety {
+    dry_run: bool,
+    max_changes_per_run: u32,
+}
+
+impl Safety {
+    /// Whether runs only show what would change. Defaults to `true`.
+    #[must_use]
+    pub const fn dry_run(self) -> bool {
+        self.dry_run
+    }
+
+    /// Most changes a single run may apply; larger batches stop for review.
+    #[must_use]
+    pub const fn max_changes_per_run(self) -> u32 {
+        self.max_changes_per_run
+    }
+}
+
+/// Inactivity window per product, in days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InactivityDays {
+    design: u32,
+    dev_mode: u32,
+    figjam: u32,
+    slides: u32,
+    make: u32,
+    sites: u32,
+    buzz: u32,
+    weave: u32,
+}
+
+impl InactivityDays {
+    /// Days without activity after which `product` counts as unused.
+    #[must_use]
+    pub const fn for_product(self, product: Product) -> u32 {
+        match product {
+            Product::Design => self.design,
+            Product::DevMode => self.dev_mode,
+            Product::FigJam => self.figjam,
+            Product::Slides => self.slides,
+            Product::Make => self.make,
+            Product::Sites => self.sites,
+            Product::Buzz => self.buzz,
+            Product::Weave => self.weave,
+        }
+    }
+}
+
+/// Audit policies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Policies {
+    new_hire_grace_days: u32,
+    new_paid_seat_grace_days: u32,
+    guest_handling: GuestHandling,
+    protect_admins: bool,
+    protected_users: Vec<UserEmail>,
+    apply_upgrades: bool,
+    apply_downgrades: bool,
+}
+
+impl Policies {
+    /// Days after `date_added` during which a person is not recommended for a
+    /// change.
+    #[must_use]
+    pub const fn new_hire_grace_days(&self) -> u32 {
+        self.new_hire_grace_days
+    }
+
+    /// Days after `paid_seat_date_assigned` during which a paid seat is not
+    /// recommended for a change.
+    #[must_use]
+    pub const fn new_paid_seat_grace_days(&self) -> u32 {
+        self.new_paid_seat_grace_days
+    }
+
+    /// How guests are treated.
+    #[must_use]
+    pub const fn guest_handling(&self) -> GuestHandling {
+        self.guest_handling
+    }
+
+    /// Whether organization admins are never recommended for a change.
+    #[must_use]
+    pub const fn protect_admins(&self) -> bool {
+        self.protect_admins
+    }
+
+    /// People who are never recommended for a change.
+    #[must_use]
+    pub fn protected_users(&self) -> &[UserEmail] {
+        &self.protected_users
+    }
+
+    /// Whether `user` is listed in `protected_users`.
+    #[must_use]
+    pub fn is_protected(&self, user: &UserEmail) -> bool {
+        self.protected_users.contains(user)
+    }
+
+    /// Whether approved changes in `direction` may be applied at all. Both are
+    /// off by default, so a new configuration can only report.
+    #[must_use]
+    pub const fn may_apply(&self, direction: ChangeDirection) -> bool {
+        match direction {
+            ChangeDirection::Upgrade => self.apply_upgrades,
+            ChangeDirection::Downgrade => self.apply_downgrades,
+        }
+    }
+}
+
+/// A validated Seatwise configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    mode: ManagementMode,
+    figma_plan: Option<FigmaPlan>,
+    safety: Safety,
+    inactivity_days: InactivityDays,
+    policies: Policies,
+}
+
+impl Config {
+    /// Parses and validates `seatwise.toml` content.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Parse`] for malformed TOML, unknown keys or wrong
+    /// value types, and [`ConfigError::Invalid`] listing every rule the values
+    /// break.
+    pub fn from_toml_str(text: &str) -> Result<Self, ConfigError> {
+        let raw: RawConfig = toml::from_str(text)?;
+        validate(raw).map_err(ConfigError::Invalid)
+    }
+
+    /// Reads, parses and validates a configuration file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Read`] if the file cannot be read, otherwise the
+    /// errors of [`Config::from_toml_str`].
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
+        let path = path.as_ref();
+        let text = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::from_toml_str(&text)
+    }
+
+    /// How seats are managed.
+    #[must_use]
+    pub const fn mode(&self) -> ManagementMode {
+        self.mode
+    }
+
+    /// The organization's Figma plan, if configured.
+    #[must_use]
+    pub const fn figma_plan(&self) -> Option<FigmaPlan> {
+        self.figma_plan
+    }
+
+    /// Safety limits.
+    #[must_use]
+    pub const fn safety(&self) -> Safety {
+        self.safety
+    }
+
+    /// Inactivity windows.
+    #[must_use]
+    pub const fn inactivity_days(&self) -> InactivityDays {
+        self.inactivity_days
+    }
+
+    /// Audit policies.
+    #[must_use]
+    pub const fn policies(&self) -> &Policies {
+        &self.policies
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        validate(RawConfig::default()).expect("built-in defaults are valid")
+    }
+}
+
+/// Errors from loading a configuration.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    /// The file could not be read.
+    #[error("could not read {}: {source}", path.display())]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// The underlying error.
+        source: std::io::Error,
+    },
+    /// The TOML is malformed, has unknown keys, or has values of the wrong type.
+    #[error("could not parse configuration: {0}")]
+    Parse(#[from] toml::de::Error),
+    /// Values break one or more rules.
+    #[error("invalid configuration:{}", bullet_list(.0))]
+    Invalid(Vec<ConfigIssue>),
+}
+
+fn bullet_list(issues: &[ConfigIssue]) -> String {
+    issues
+        .iter()
+        .map(|issue| format!("\n  - {issue}"))
+        .collect()
+}
+
+/// A rule a configuration value breaks.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ConfigIssue {
+    /// `version` is not one this release understands.
+    #[error("version = {found} is not supported; this release reads version {CURRENT_VERSION}")]
+    UnsupportedVersion {
+        /// The version in the file.
+        found: u32,
+    },
+    /// Hybrid management is planned but not available yet.
+    #[error(
+        "mode = \"hybrid\" is planned but not supported yet; use audit_only, figma_direct or identity_provider"
+    )]
+    HybridNotSupported,
+    /// A number is outside its allowed range.
+    #[error("{key} = {value} is outside the allowed range {min}..={max}")]
+    OutOfRange {
+        /// The setting.
+        key: String,
+        /// The configured value.
+        value: u32,
+        /// Smallest allowed value.
+        min: u32,
+        /// Largest allowed value.
+        max: u32,
+    },
+    /// `dry_run = false` in a mode that never changes anything.
+    #[error("safety.dry_run = false has no effect in audit_only mode, which never changes seats")]
+    DryRunOffInAuditOnly,
+    /// The plan has no People CSV export.
+    #[error(
+        "figma_plan = \"{0}\" has no People CSV export, which Seatwise needs; Figma offers it on Organization and Enterprise plans"
+    )]
+    NoPeopleCsvExport(FigmaPlan),
+    /// A mode that applies changes needs to know the plan.
+    #[error(
+        "mode = \"{0}\" requires figma_plan, so Seatwise can check that your plan supports SCIM seat management"
+    )]
+    PlanRequired(ManagementMode),
+    /// The plan does not support SCIM seat management.
+    #[error(
+        "mode = \"{mode}\" needs SCIM seat management, which Figma offers on Enterprise, Government and Education (K-12) plans, not \"{plan}\""
+    )]
+    NoScimSeatManagement {
+        /// The configured mode.
+        mode: ManagementMode,
+        /// The configured plan.
+        plan: FigmaPlan,
+    },
+    /// An entry in `protected_users` is not an email address.
+    #[error("policies.protected_users: {0}")]
+    InvalidProtectedUser(InvalidEmail),
+    /// An entry in `protected_users` appears more than once.
+    #[error("policies.protected_users lists {0} more than once")]
+    DuplicateProtectedUser(UserEmail),
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    version: Option<u32>,
+    #[serde(default)]
+    mode: RawMode,
+    figma_plan: Option<FigmaPlan>,
+    #[serde(default)]
+    safety: RawSafety,
+    #[serde(default)]
+    inactivity_days: RawInactivityDays,
+    #[serde(default)]
+    policies: RawPolicies,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawMode {
+    #[default]
+    AuditOnly,
+    FigmaDirect,
+    IdentityProvider,
+    Hybrid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawSafety {
+    dry_run: bool,
+    max_changes_per_run: u32,
+}
+
+impl Default for RawSafety {
+    fn default() -> Self {
+        Self {
+            dry_run: true,
+            max_changes_per_run: DEFAULT_MAX_CHANGES_PER_RUN,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawInactivityDays {
+    design: u32,
+    dev_mode: u32,
+    figjam: u32,
+    slides: u32,
+    make: u32,
+    sites: u32,
+    buzz: u32,
+    weave: u32,
+}
+
+impl Default for RawInactivityDays {
+    fn default() -> Self {
+        Self {
+            design: DEFAULT_INACTIVITY_DAYS,
+            dev_mode: DEFAULT_INACTIVITY_DAYS,
+            figjam: DEFAULT_INACTIVITY_DAYS,
+            slides: DEFAULT_INACTIVITY_DAYS,
+            make: DEFAULT_INACTIVITY_DAYS,
+            sites: DEFAULT_INACTIVITY_DAYS,
+            buzz: DEFAULT_INACTIVITY_DAYS,
+            weave: DEFAULT_INACTIVITY_DAYS,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawPolicies {
+    new_hire_grace_days: u32,
+    new_paid_seat_grace_days: u32,
+    guest_handling: GuestHandling,
+    protect_admins: bool,
+    protected_users: Vec<String>,
+    apply_upgrades: bool,
+    apply_downgrades: bool,
+}
+
+impl Default for RawPolicies {
+    fn default() -> Self {
+        Self {
+            new_hire_grace_days: DEFAULT_GRACE_DAYS,
+            new_paid_seat_grace_days: DEFAULT_GRACE_DAYS,
+            guest_handling: GuestHandling::default(),
+            protect_admins: true,
+            protected_users: Vec::new(),
+            apply_upgrades: false,
+            apply_downgrades: false,
+        }
+    }
+}
+
+fn check_range(issues: &mut Vec<ConfigIssue>, key: String, value: u32, min: u32, max: u32) {
+    if !(min..=max).contains(&value) {
+        issues.push(ConfigIssue::OutOfRange {
+            key,
+            value,
+            min,
+            max,
+        });
+    }
+}
+
+fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
+    let mut issues = Vec::new();
+
+    if let Some(found) = raw.version.filter(|v| *v != CURRENT_VERSION) {
+        issues.push(ConfigIssue::UnsupportedVersion { found });
+    }
+
+    let mode = match raw.mode {
+        RawMode::AuditOnly => Some(ManagementMode::AuditOnly),
+        RawMode::FigmaDirect => Some(ManagementMode::FigmaDirect),
+        RawMode::IdentityProvider => Some(ManagementMode::IdentityProvider),
+        RawMode::Hybrid => {
+            issues.push(ConfigIssue::HybridNotSupported);
+            None
+        }
+    };
+
+    if let Some(plan) = raw.figma_plan.filter(|plan| !plan.has_people_csv_export()) {
+        issues.push(ConfigIssue::NoPeopleCsvExport(plan));
+    }
+    if let Some(mode) = mode.filter(|mode| mode.can_apply_changes()) {
+        match raw.figma_plan {
+            None => issues.push(ConfigIssue::PlanRequired(mode)),
+            Some(plan) if !plan.supports_scim_seat_management() => {
+                issues.push(ConfigIssue::NoScimSeatManagement { mode, plan });
+            }
+            Some(_) => {}
+        }
+    }
+
+    if mode == Some(ManagementMode::AuditOnly) && !raw.safety.dry_run {
+        issues.push(ConfigIssue::DryRunOffInAuditOnly);
+    }
+    check_range(
+        &mut issues,
+        "safety.max_changes_per_run".into(),
+        raw.safety.max_changes_per_run,
+        1,
+        MAX_CHANGES_PER_RUN_LIMIT,
+    );
+
+    let inactivity_days = InactivityDays {
+        design: raw.inactivity_days.design,
+        dev_mode: raw.inactivity_days.dev_mode,
+        figjam: raw.inactivity_days.figjam,
+        slides: raw.inactivity_days.slides,
+        make: raw.inactivity_days.make,
+        sites: raw.inactivity_days.sites,
+        buzz: raw.inactivity_days.buzz,
+        weave: raw.inactivity_days.weave,
+    };
+    for product in Product::ALL {
+        check_range(
+            &mut issues,
+            format!("inactivity_days.{}", product.config_key()),
+            inactivity_days.for_product(product),
+            INACTIVITY_DAYS_MIN,
+            INACTIVITY_DAYS_MAX,
+        );
+    }
+
+    let policies = raw.policies;
+    for (key, value) in [
+        ("policies.new_hire_grace_days", policies.new_hire_grace_days),
+        (
+            "policies.new_paid_seat_grace_days",
+            policies.new_paid_seat_grace_days,
+        ),
+    ] {
+        check_range(&mut issues, key.into(), value, 0, GRACE_DAYS_MAX);
+    }
+
+    let mut protected_users = Vec::new();
+    let mut seen = BTreeSet::new();
+    for entry in &policies.protected_users {
+        match UserEmail::parse(entry) {
+            Ok(email) if !seen.insert(email.clone()) => {
+                issues.push(ConfigIssue::DuplicateProtectedUser(email));
+            }
+            Ok(email) => protected_users.push(email),
+            Err(err) => issues.push(ConfigIssue::InvalidProtectedUser(err)),
+        }
+    }
+
+    match mode {
+        Some(mode) if issues.is_empty() => Ok(Config {
+            mode,
+            figma_plan: raw.figma_plan,
+            safety: Safety {
+                dry_run: raw.safety.dry_run,
+                max_changes_per_run: raw.safety.max_changes_per_run,
+            },
+            inactivity_days,
+            policies: Policies {
+                new_hire_grace_days: policies.new_hire_grace_days,
+                new_paid_seat_grace_days: policies.new_paid_seat_grace_days,
+                guest_handling: policies.guest_handling,
+                protect_admins: policies.protect_admins,
+                protected_users,
+                apply_upgrades: policies.apply_upgrades,
+                apply_downgrades: policies.apply_downgrades,
+            },
+        }),
+        _ => Err(issues),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issues(text: &str) -> Vec<ConfigIssue> {
+        match Config::from_toml_str(text) {
+            Err(ConfigError::Invalid(issues)) => issues,
+            other => panic!("expected validation issues, got {other:?}"),
+        }
+    }
+
+    fn parse_error(text: &str) -> String {
+        match Config::from_toml_str(text) {
+            Err(ConfigError::Parse(err)) => err.to_string(),
+            other => panic!("expected a parse error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_file_uses_safe_defaults() {
+        let config = Config::from_toml_str("").unwrap();
+        assert_eq!(config, Config::default());
+        assert_eq!(config.mode(), ManagementMode::AuditOnly);
+        assert_eq!(config.figma_plan(), None);
+        assert!(config.safety().dry_run());
+        assert_eq!(config.safety().max_changes_per_run(), 25);
+        for product in Product::ALL {
+            assert_eq!(config.inactivity_days().for_product(product), 90);
+        }
+        let policies = config.policies();
+        assert_eq!(policies.new_hire_grace_days(), 30);
+        assert_eq!(policies.new_paid_seat_grace_days(), 30);
+        assert_eq!(policies.guest_handling(), GuestHandling::ReportOnly);
+        assert!(policies.protect_admins());
+        assert!(policies.protected_users().is_empty());
+        assert!(!policies.may_apply(ChangeDirection::Upgrade));
+        assert!(!policies.may_apply(ChangeDirection::Downgrade));
+    }
+
+    #[test]
+    fn parses_a_figma_direct_configuration() {
+        let config = Config::from_toml_str(
+            r#"
+            version = 1
+            mode = "figma_direct"
+            figma_plan = "enterprise"
+
+            [safety]
+            dry_run = false
+            max_changes_per_run = 10
+
+            [inactivity_days]
+            dev_mode = 60
+
+            [policies]
+            guest_handling = "exclude"
+            protected_users = ["Ada@Example.com"]
+            apply_downgrades = true
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.mode(), ManagementMode::FigmaDirect);
+        assert_eq!(config.figma_plan(), Some(FigmaPlan::Enterprise));
+        assert!(!config.safety().dry_run());
+        assert_eq!(config.safety().max_changes_per_run(), 10);
+        assert_eq!(config.inactivity_days().for_product(Product::DevMode), 60);
+        assert_eq!(config.inactivity_days().for_product(Product::Design), 90);
+        let policies = config.policies();
+        assert_eq!(policies.guest_handling(), GuestHandling::Exclude);
+        assert!(policies.is_protected(&UserEmail::parse("ada@example.com").unwrap()));
+        assert!(policies.may_apply(ChangeDirection::Downgrade));
+        assert!(!policies.may_apply(ChangeDirection::Upgrade));
+    }
+
+    #[test]
+    fn rejects_unknown_keys_including_secrets() {
+        assert!(parse_error(r#"api_token = "not-a-real-token""#).contains("api_token"));
+        assert!(parse_error("[safety]\nmax_changes = 5").contains("max_changes"));
+        assert!(parse_error("[inactivity_days]\nphotoshop = 90").contains("photoshop"));
+    }
+
+    #[test]
+    fn approval_cannot_be_turned_off() {
+        assert!(parse_error("[policies]\nrequire_approval = false").contains("require_approval"));
+        assert!(parse_error("require_approval = false").contains("require_approval"));
+    }
+
+    #[test]
+    fn rejects_wrong_value_types() {
+        parse_error("[safety]\nmax_changes_per_run = -1");
+        parse_error(
+            r#"[safety]
+dry_run = "no""#,
+        );
+        parse_error(r#"mode = "delete_users""#);
+        parse_error(r#"figma_plan = "starter""#);
+    }
+
+    #[test]
+    fn hybrid_mode_is_reserved_for_later() {
+        assert_eq!(
+            issues(r#"mode = "hybrid""#),
+            [ConfigIssue::HybridNotSupported]
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_versions() {
+        assert_eq!(
+            issues("version = 2"),
+            [ConfigIssue::UnsupportedVersion { found: 2 }]
+        );
+    }
+
+    #[test]
+    fn reports_every_out_of_range_value() {
+        let found = issues(
+            r#"
+            [safety]
+            max_changes_per_run = 0
+            [inactivity_days]
+            design = 7
+            weave = 731
+            [policies]
+            new_hire_grace_days = 366
+            "#,
+        );
+        let keys: Vec<_> = found
+            .iter()
+            .map(|issue| match issue {
+                ConfigIssue::OutOfRange { key, .. } => key.as_str(),
+                other => panic!("unexpected issue {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "safety.max_changes_per_run",
+                "inactivity_days.design",
+                "inactivity_days.weave",
+                "policies.new_hire_grace_days",
+            ]
+        );
+        assert!(!issues("[safety]\nmax_changes_per_run = 501").is_empty());
+    }
+
+    #[test]
+    fn dry_run_cannot_be_disabled_in_audit_only_mode() {
+        assert_eq!(
+            issues("[safety]\ndry_run = false"),
+            [ConfigIssue::DryRunOffInAuditOnly]
+        );
+    }
+
+    #[test]
+    fn enforces_plan_capabilities() {
+        assert_eq!(
+            issues(r#"figma_plan = "professional""#),
+            [ConfigIssue::NoPeopleCsvExport(FigmaPlan::Professional)]
+        );
+        assert_eq!(
+            issues(r#"mode = "figma_direct""#),
+            [ConfigIssue::PlanRequired(ManagementMode::FigmaDirect)]
+        );
+        assert_eq!(
+            issues("mode = \"identity_provider\"\nfigma_plan = \"organization\""),
+            [ConfigIssue::NoScimSeatManagement {
+                mode: ManagementMode::IdentityProvider,
+                plan: FigmaPlan::Organization,
+            }]
+        );
+        for plan in ["enterprise", "government", "education_k12"] {
+            let text = format!("mode = \"identity_provider\"\nfigma_plan = \"{plan}\"");
+            assert!(
+                Config::from_toml_str(&text).is_ok(),
+                "{plan} supports SCIM seats"
+            );
+        }
+        assert!(Config::from_toml_str(r#"figma_plan = "organization""#).is_ok());
+    }
+
+    #[test]
+    fn validates_protected_users() {
+        let found = issues(
+            r#"
+            [policies]
+            protected_users = ["ada@example.com", "not-an-email", "ADA@example.com"]
+            "#,
+        );
+        assert_eq!(found.len(), 2);
+        assert!(matches!(found[0], ConfigIssue::InvalidProtectedUser(_)));
+        assert_eq!(
+            found[1],
+            ConfigIssue::DuplicateProtectedUser(UserEmail::parse("ada@example.com").unwrap())
+        );
+    }
+
+    #[test]
+    fn invalid_configuration_lists_every_issue() {
+        let err = Config::from_toml_str("mode = \"hybrid\"\nversion = 3").unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("version = 3"), "{message}");
+        assert!(message.contains("hybrid"), "{message}");
+    }
+}

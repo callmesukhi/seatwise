@@ -1,0 +1,32 @@
+# Security policy
+
+## Supported versions
+
+Seatwise has no releases yet. Security fixes are made on the `main` branch.
+
+## Reporting a vulnerability
+
+Please **do not** report security vulnerabilities through public issues, discussions or pull requests.
+
+Report them privately through GitHub's private vulnerability reporting: open the repository's **Security** tab and select **Report a vulnerability**.
+
+Please include:
+
+- a description of the issue and its impact;
+- steps to reproduce it, or a proof of concept;
+- the affected version or commit.
+
+Use synthetic data only. Never include real People CSV exports, employee details or credentials in a report.
+
+## Scope
+
+We are especially interested in issues that could:
+
+- change, deactivate or remove someone's Figma access unintentionally;
+- bypass approval, dry-run or change limits;
+- expose credentials or People data;
+- compromise the build or its dependencies.
+
+## What to expect
+
+Seatwise is maintained on a best-effort basis. We aim to acknowledge reports within a week, keep you informed while we work on a fix, and credit you when the fix is published unless you'd rather stay anonymous. Please give us a reasonable amount of time to release a fix before you disclose the issue publicly.
