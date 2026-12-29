@@ -4,7 +4,7 @@ Thanks for your interest in Seatwise. The project is in early development, so pl
 
 ## Development setup
 
-You need [Rust](https://www.rust-lang.org/tools/install) 1.85 or later (the `rust-version` in `Cargo.toml`).
+You need [Rust](https://www.rust-lang.org/tools/install) 1.85 or later (the `rust-version` in `Cargo.toml`). Linux builds also need `pkg-config` and OpenSSL development headers.
 
 Before you open a pull request, run the same checks as CI:
 
@@ -17,15 +17,18 @@ cargo deny check   # optional locally; install with `cargo install cargo-deny --
 
 ## Ground rules
 
-Seatwise will change real people's access to Figma, so contributions must keep these properties:
+Seatwise can change real people's access to Figma, so contributions must keep these properties:
 
 - **Seat changes only.** Code must never deactivate people, remove them from an organization, or change admin roles. A `SeatChange` can only move someone between Full, Dev, Collab and View. Keep it that way.
 - **No guessing.** When evidence is missing or ambiguous, produce a review, not a change.
 - **Approval is always required.** Don't add options that skip it.
+- **One owner per seat.** SCIM provisioning isn't proof of direct ownership. Preserve the ID allowlist, fresh export, snapshot, preflight and independent verification checks.
 - **Local-first.** No telemetry, and no network calls outside an explicitly configured integration.
 - **No secrets in files or logs.** Credentials belong in the operating system's credential manager.
 - **Synthetic data only.** Tests, examples and issues must use fictional people with reserved domains such as `example.com`. Never commit or attach a real People CSV export. `.gitignore` excludes CSV files outside `examples/` and `tests/fixtures/` to help with this.
 - **Your own work.** Only contribute code and content you have the right to release under the MIT license.
+
+Figma Direct tests use synthetic responses intercepted by `src/figma/scim/mock.rs`. They must never require tenant credentials, contact Figma or change the developer's credential store. Keep real snapshots and SCIM responses out of issues and commits.
 
 ## Dependencies
 

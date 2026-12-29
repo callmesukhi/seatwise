@@ -47,7 +47,7 @@ pub enum ManagementMode {
     /// Analyze and report only. Administrators make changes themselves.
     AuditOnly,
     /// Update seats through Figma's SCIM API, for people whose seats no
-    /// identity provider controls. (Not implemented yet.)
+    /// identity provider controls.
     FigmaDirect,
     /// Change identity-provider group membership and let the existing SCIM sync
     /// update Figma. (Not implemented yet.)
@@ -128,6 +128,35 @@ impl fmt::Display for FigmaPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// Non-secret settings for a single Figma SCIM tenant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FigmaDirect {
+    tenant_id: String,
+    allowed_user_ids: BTreeSet<String>,
+}
+
+impl FigmaDirect {
+    /// The tenant from Figma's SAML settings, not a URL.
+    #[must_use]
+    pub fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+
+    /// Figma user IDs whose seats an administrator confirmed are not IdP-managed.
+    /// An empty set permits inventory and previews, but no changes.
+    #[must_use]
+    pub fn allowed_user_ids(&self) -> &BTreeSet<String> {
+        &self.allowed_user_ids
+    }
+}
+
+// IDs are opaque decimal strings, never URL fragments or floating-point values.
+pub(crate) fn valid_figma_id(id: &str) -> bool {
+    (1..=20).contains(&id.len())
+        && !id.starts_with('0')
+        && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// How guests are treated.
@@ -327,6 +356,7 @@ impl Billing {
 pub struct Config {
     mode: ManagementMode,
     figma_plan: Option<FigmaPlan>,
+    figma_direct: Option<FigmaDirect>,
     safety: Safety,
     inactivity_days: InactivityDays,
     policies: Policies,
@@ -371,6 +401,12 @@ impl Config {
     #[must_use]
     pub const fn figma_plan(&self) -> Option<FigmaPlan> {
         self.figma_plan
+    }
+
+    /// Optional tenant settings. Local audits do not require or use them.
+    #[must_use]
+    pub const fn figma_direct(&self) -> Option<&FigmaDirect> {
+        self.figma_direct.as_ref()
     }
 
     /// Safety limits.
@@ -479,6 +515,14 @@ pub enum ConfigIssue {
         /// The configured plan.
         plan: FigmaPlan,
     },
+    /// The tenant cannot be used as a Figma SCIM path segment.
+    #[error("figma_direct.tenant_id must be a positive decimal ID (1-20 digits, no leading zero)")]
+    InvalidTenantId,
+    /// The ownership allowlist contains invalid or repeated IDs.
+    #[error(
+        "figma_direct.allowed_user_ids must contain unique positive decimal IDs (1-20 digits, no leading zeros)"
+    )]
+    InvalidAllowedUserIds,
     /// An entry in `protected_users` is not an email address.
     #[error("policies.protected_users: {0}")]
     InvalidProtectedUser(InvalidEmail),
@@ -503,6 +547,7 @@ struct RawConfig {
     #[serde(default)]
     mode: RawMode,
     figma_plan: Option<FigmaPlan>,
+    figma_direct: Option<RawFigmaDirect>,
     #[serde(default)]
     safety: RawSafety,
     #[serde(default)]
@@ -510,6 +555,14 @@ struct RawConfig {
     #[serde(default)]
     policies: RawPolicies,
     billing: Option<Billing>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFigmaDirect {
+    tenant_id: String,
+    #[serde(default)]
+    allowed_user_ids: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -633,6 +686,22 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     }
 
+    let figma_direct = raw.figma_direct.map(|direct| {
+        if !valid_figma_id(&direct.tenant_id) {
+            issues.push(ConfigIssue::InvalidTenantId);
+        }
+        let count = direct.allowed_user_ids.len();
+        let allowed_user_ids: BTreeSet<_> = direct.allowed_user_ids.into_iter().collect();
+        if allowed_user_ids.len() != count || !allowed_user_ids.iter().all(|id| valid_figma_id(id))
+        {
+            issues.push(ConfigIssue::InvalidAllowedUserIds);
+        }
+        FigmaDirect {
+            tenant_id: direct.tenant_id,
+            allowed_user_ids,
+        }
+    });
+
     if mode == Some(ManagementMode::AuditOnly) && !raw.safety.dry_run {
         issues.push(ConfigIssue::DryRunOffInAuditOnly);
     }
@@ -703,6 +772,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         Some(mode) if issues.is_empty() => Ok(Config {
             mode,
             figma_plan: raw.figma_plan,
+            figma_direct,
             safety: Safety {
                 dry_run: raw.safety.dry_run,
                 max_changes_per_run: raw.safety.max_changes_per_run,
@@ -831,6 +901,46 @@ mod tests {
         assert!(policies.is_protected(&UserEmail::parse("ada@example.com").unwrap()));
         assert!(policies.may_apply(ChangeDirection::Downgrade));
         assert!(!policies.may_apply(ChangeDirection::Upgrade));
+        assert!(config.figma_direct().is_none());
+    }
+
+    #[test]
+    fn direct_ownership_defaults_to_no_one_and_requires_unambiguous_ids() {
+        let settings = "mode = 'figma_direct'\nfigma_plan = 'enterprise'\n[figma_direct]\n";
+        let tenant = format!("{settings}tenant_id = '123'\n");
+        let config = Config::from_toml_str(&tenant).unwrap();
+        assert!(config.figma_direct().unwrap().allowed_user_ids().is_empty());
+        for id in [
+            "",
+            "0",
+            "012",
+            "12/Users",
+            "1?x",
+            "../1",
+            " 1",
+            "\u{0661}",
+            "123456789012345678901",
+        ] {
+            assert_eq!(
+                issues(&format!("{settings}tenant_id = '{id}'")),
+                [ConfigIssue::InvalidTenantId]
+            );
+            assert_eq!(
+                issues(&format!("{tenant}allowed_user_ids = ['{id}']")),
+                [ConfigIssue::InvalidAllowedUserIds]
+            );
+        }
+        assert_eq!(
+            issues(&format!("{tenant}allowed_user_ids = ['42', '42']")),
+            [ConfigIssue::InvalidAllowedUserIds]
+        );
+        for field in [
+            "token = 'example'",
+            "base_url = 'https://example.com'",
+            "allowed_user_ids = [42]",
+        ] {
+            parse_error(&format!("{tenant}{field}"));
+        }
     }
 
     #[test]

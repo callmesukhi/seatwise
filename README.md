@@ -2,10 +2,10 @@
 
 Open-source, local-first Figma seat auditing and license optimization.
 
-Seatwise analyzes Figma's admin People CSV export on your machine, explains which seat each person needs and flags missing evidence for human review. Later releases will be able to apply approved changes through whichever system already manages your seats.
+Seatwise analyzes Figma's admin People CSV export on your machine, explains which seat each person needs and flags missing evidence for human review. You can make changes manually or use [Figma Direct](#figma-direct) to apply and verify selected seat changes.
 
 > [!IMPORTANT]
-> **Status: early development.** The CLI and Rust library support read-only CSV audits. The CLI also estimates costs and exports reports. Seatwise makes no network calls and changes no seats. It writes only the policy you create with `init` and reports you explicitly save.
+> **Early development.** Setup, diagnostics, CSV audits and reports work offline. Figma Direct is experimental and opt-in, for commercial Enterprise tenants only. Only `seatwise figma apply` can change seats. The integration has been tested with synthetic SCIM responses, not a live tenant.
 
 Seatwise is a working name. It is an independent project and is not affiliated with or endorsed by Figma.
 
@@ -15,7 +15,7 @@ Seatwise is a working name. It is an independent project and is not affiliated w
 
 1. **Audit.** Import the People CSV and evaluate each person's recent activity against your policies.
 2. **Recommend.** Propose the lowest seat tier that covers what each person actually uses, with the reason and evidence behind it.
-3. **Apply and verify** (planned). After you approve a subset of changes, apply them through the system that manages each person's seat, then confirm the seat Figma actually shows.
+3. **Apply and verify.** Select changes, review the evidence and approve the batch. Figma Direct saves a snapshot, applies the changes and checks the effective seats in Figma.
 
 The audit engine does not know or care which identity provider you use. It only decides which seat a person needs. Separate integrations decide how to apply a change.
 
@@ -24,7 +24,7 @@ The audit engine does not know or care which identity provider you use. It only 
 | Mode | Config value | How changes happen |
 |---|---|---|
 | Audit only | `audit_only` | Seatwise reports. Administrators make changes manually. This is the default. |
-| Figma Direct (planned) | `figma_direct` | Seatwise updates seats through Figma's SCIM API for people whose seats no identity provider controls. |
+| Figma Direct | `figma_direct` | Seatwise updates seats through Figma's SCIM API for explicitly listed members whose seats no identity provider controls. |
 | Identity provider (planned) | `identity_provider` | Seatwise changes group membership in your identity provider (for example Okta or Microsoft Entra ID), and your existing SCIM sync updates Figma. |
 | Hybrid (planned) | – | Some people are managed through an identity provider and others directly, for example contractors or guests. |
 
@@ -34,14 +34,15 @@ Whatever the mode, one person's seat is only ever managed by one system.
 
 The configuration validator checks the declared `figma_plan`. It doesn't connect to Figma or verify individual users' eligibility.
 
-| `figma_plan` | `audit_only` | `figma_direct` or `identity_provider` |
-|---|---|---|
-| Not specified | Allowed | Plan required |
-| `professional` | No People CSV | Not supported |
-| `organization` | Allowed | No SCIM seat management |
-| `enterprise`, `government`, `education_k12` | Allowed | Allowed |
+| `figma_plan` | `audit_only` | `figma_direct` or `identity_provider` policy | Live `figma` commands |
+|---|---|---|---|
+| Not specified | Allowed | Plan required | Not supported |
+| `professional` | No People CSV | Not supported | Not supported |
+| `organization` | Allowed | No SCIM seat management | Not supported |
+| `enterprise` | Allowed | Allowed | Figma Direct only |
+| `government`, `education_k12` | Allowed | Allowed | Not supported |
 
-Audits require a [People CSV export](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). SCIM provisioning alone is not enough for [SCIM seat management](https://help.figma.com/hc/en-us/articles/22773906477591-Manage-seats-via-SCIM-using-Okta). Direct changes will also require a SCIM-managed member whose seat isn't controlled by an identity provider.
+Audits require a [People CSV export](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). SCIM provisioning alone is not enough for [SCIM seat management](https://help.figma.com/hc/en-us/articles/360048787534). Figma's [SCIM schema](https://developers.figma.com/docs/rest-api/scim-supported-schemas/) marks seat roles as Enterprise-only, and Figma for Government uses a different host. Don't use Government credentials with this client.
 
 ### Which seat covers which activity
 
@@ -60,18 +61,18 @@ The mapping selects the lowest qualifying tier (View, Collab, Dev, Full) only wh
 
 ## Safety principles
 
-The audit engine and future integrations follow these rules:
+The audit engine and integrations follow these rules:
 
 - **One system per seat.** Never let two systems manage the same person's seat.
 - **Downgrading never deprovisions.** A seat change can only move someone between Full, Dev, Collab and View. Seatwise cannot express deactivating someone (in Figma's SCIM API, `active=false` removes the person from the organization), removing them, or changing an admin role.
 - **Dry run by default, approval always.** Nothing changes without explicit approval, and approval cannot be switched off.
 - **Change limits.** A run that would make more changes than `max_changes_per_run` stops for additional review.
-- **Snapshot before changes.** Previous seats and group memberships are recorded so changes can be reverted.
-- **Idempotent changes.** Retrying an interrupted run never duplicates a change.
+- **Snapshot before changes.** Figma Direct records the selected members' IDs and previous seats before sending any changes.
+- **Idempotent changes.** If the target seat is already effective, Seatwise skips the update.
 - **Verify the effective seat.** An accepted API request is not the same as a changed seat; Seatwise checks what Figma actually shows.
 - **Missing evidence goes to a human.** Ambiguous or missing data is flagged for review, never guessed.
 - **Protected people.** Admins are protected by default, and new hires and newly assigned seats get grace periods.
-- **Local-first, no telemetry.** Your People data stays on your machine.
+- **Local-first, no telemetry.** Seatwise never uploads the CSV or reports. Only explicit Figma Direct operations contact Figma.
 - **Credentials in the OS keychain.** Tokens never go in configuration files.
 
 ### Freed capacity is not the same as savings
@@ -80,7 +81,7 @@ Moving someone to View frees a paid seat for someone else, but according to Figm
 
 ## Quick start
 
-There are no releases yet. To build from source you need [Rust](https://www.rust-lang.org/tools/install) 1.85 or later:
+There are no releases yet. To build from source you need [Rust](https://www.rust-lang.org/tools/install) 1.85 or later. Linux builds also need `pkg-config` and OpenSSL development headers for native TLS.
 
 ```sh
 git clone https://github.com/callmesukhi/seatwise.git
@@ -202,6 +203,58 @@ Application settings and batch limits do not filter audit findings.
 
 For everyone else, missing activity columns, invalid or future dates, missing dates needed for grace periods and completely blank activity require review. Recent viewing with a blank corresponding edit date blocks a downgrade. Dev Mode has no edit column, so its use date counts directly. Before July 2026, Figma included Make activity in Design dates; those dates require review if they still fall within either product's window.
 
+## Figma Direct
+
+Use this only for a **commercial Enterprise** tenant you administer. If an identity provider (IdP) assigns someone's seat, leave them out of Figma Direct. SCIM tells Seatwise who is provisioned, not who controls their seat. The People CSV is still the source of activity evidence.
+
+### Connect and preview
+
+In Figma Admin, find the tenant ID under **SAML SSO** and obtain an authorized **SCIM Provisioning** token. This is **not** a personal access token for the regular REST API. See [Figma's SCIM prerequisites](https://developers.figma.com/docs/rest-api/scim/#scim-prerequisites).
+
+Edit the top-level settings in `seatwise.toml` before the first table and add `[figma_direct]`. Replace the fictional tenant ID. Keep `dry_run = true` under `[safety]`.
+
+```toml
+mode = "figma_direct"
+figma_plan = "enterprise"
+
+[figma_direct]
+tenant_id = "123"
+allowed_user_ids = []
+```
+
+`login` takes a hidden terminal prompt, not a flag, file or environment variable. It stores the token locally by tenant and does **not** check remote access. Seatwise uses macOS Keychain, Windows Credential Manager or the Linux kernel keyring. Linux entries can expire and don't survive reboot; log in again if needed. There's no plaintext fallback. `seatwise figma logout` removes the local token after confirmation; revoke it separately at Figma.
+
+> [!NOTE]
+> `inventory`, `preview` and `apply` read `https://www.figma.com/scim/v2/{tenantId}/Users` over HTTPS. Figma says [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind accounts to its SCIM table. Preview never sends a seat update, but use `audit` instead if you want no remote interaction at all.
+
+```sh
+./target/release/seatwise figma login
+./target/release/seatwise figma inventory
+./target/release/seatwise figma inventory --show-users
+./target/release/seatwise figma preview people.csv --as-of 2026-12-20
+```
+
+`inventory` checks access and counts SCIM users by seat, not everyone in the CSV. `preview` compares audit proposals with live seats and explains why changes are blocked. Both default to counts. `--show-users` reveals Figma IDs and emails; `preview --show-changes` reveals individual proposals and reasons. Keep detailed output private.
+
+Confirm ownership independently before adding any IDs, for example `allowed_user_ids = ["42", "43"]`. Use quoted, unique decimal Figma user IDs, not emails or IdP IDs. An empty list allows **no changes**. Remove IDs before handing seat management to another system. Under `[policies]`, enable only the intended directions (`apply_downgrades` or `apply_upgrades`); both default to `false`. Preview again before applying. Offline audit findings and billing estimates still include proposals that cannot be applied directly.
+
+### Approve a batch
+
+Use a fresh export from the same tenant. Set `[safety]`'s `dry_run` to `false` only when ready, and check `max_changes_per_run` (default 25). Replace `YYYY-MM-DD` with the actual **UTC export date**, not the run date. Only today or yesterday is accepted for changes; Seatwise relies on the date you supply.
+
+```sh
+mkdir -p snapshots
+./target/release/seatwise figma apply people.csv --as-of YYYY-MM-DD --snapshot snapshots/before.json
+```
+
+1. **Check eligibility.** Only proposed changes for SCIM-provisioned CSV members can be selected. Guests, admins, missing evidence and protected people cannot be changed. The normalized CSV email must match both the SCIM `userName` and primary email. Seatwise requires a listed ID, explicit `figmaAdmin: false` and a single known seat role matching the export. If Figma omits `active`, current SCIM membership plus the fresh provisioned member record is accepted. Explicit inactivity is never accepted.
+2. **Select and confirm.** Nothing starts selected. Use the arrows and Space, then Enter to review the selected IDs, emails, seats and evidence. Type the displayed confirmation, for example `APPLY 2`. Press `q` in the selector or Enter at confirmation to cancel. An oversized selection stops the run instead of being truncated. Both input and output must be terminals; there is no unattended approval flag.
+3. **Snapshot, update and verify.** Seatwise saves a new private JSON file before any write. For each selected person it queries Figma by email, rechecks identity and seat, and skips an already effective change. The only write is a [seat-only PATCH](https://developers.figma.com/docs/rest-api/scim-endpoints/#patch-users-endpoint) replacing `roles` with the target `seatType`. Seatwise then queries Figma again to verify the effective seat. It never sends `active` or `figmaAdmin`.
+
+**If interrupted or stopped:** the snapshot lists the tenant, timestamps, source record numbers, IDs, previous seats and targets, not emails or credentials. It's a recovery reference, **not** a receipt. Use a private directory (`0600` files on Unix; restrict the directory's permissions on Windows) and keep snapshots out of version control. A failed snapshot prevents all updates.
+
+Figma doesn't advertise ETags or atomic batches. Avoid concurrent changes. If a recheck fails, a request is rejected or a write can't be verified, Seatwise stops with a nonzero exit and reports progress. It doesn't automatically retry or roll back. Check actual seats against the snapshot in Figma before retrying or restoring anything. Use a new snapshot path on the next run and return to dry run when finished.
+
 ## Configuration
 
 `init` creates `seatwise.toml` in the current directory. `doctor` and `audit` require that file. Use `--config <PATH>` with any command to choose a different location. Edit the file to customize individual product windows or protect specific users. [`examples/seatwise.toml`](examples/seatwise.toml) documents the settings and defaults. Unknown keys are rejected, and credentials never belong in the file.
@@ -214,7 +267,7 @@ For everyone else, missing activity columns, invalid or future dates, missing da
 |---|---|
 | 0. Feasibility | Confirm API capabilities, licensing, release approval and test environments. |
 | 1. Audit engine | CSV audits, configurable policies, interactive CLI, local reports and billing estimates available. |
-| 2. Figma Direct | SCIM inventory, supported seat updates, approval and verification. |
+| 2. Figma Direct | Experimental Enterprise SCIM inventory, interactive approval, seat-only updates and verification available. |
 | 3. Identity providers | Okta and Microsoft Entra ID integrations, group mapping by immutable group IDs, and sync verification. |
 | 4. Automation | Scheduled audits, notifications, approval workflows and recovery. |
 | 5. Community | Provider SDK, additional identity providers and an optional self-hosted dashboard. |

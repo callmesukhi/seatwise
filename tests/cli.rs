@@ -48,13 +48,126 @@ fn help_lists_every_subcommand() {
     let output = seatwise(&["--help"]);
     assert!(output.status.success());
     let stdout = text(&output.stdout);
-    for subcommand in ["audit", "init", "doctor"] {
+    for subcommand in ["audit", "init", "doctor", "figma"] {
         assert!(
             stdout.contains(subcommand),
             "help is missing {subcommand}:\n{stdout}"
         );
     }
     assert!(stdout.contains("never deactivates"), "{stdout}");
+    let figma = seatwise(&["figma", "--help"]);
+    assert!(figma.status.success());
+    for command in ["login", "logout", "inventory", "preview", "apply"] {
+        assert!(text(&figma.stdout).contains(command));
+    }
+}
+
+const DIRECT: &str = r#"
+    mode = "figma_direct"
+    figma_plan = "enterprise"
+    [figma_direct]
+    tenant_id = "123"
+    allowed_user_ids = ["42"]
+    [safety]
+    dry_run = false
+    [policies]
+    apply_downgrades = true
+"#;
+
+#[test]
+fn figma_checks_mode_plan_and_tenant_before_access_and_leaves_audits_offline() {
+    let dir = Workspace::new("direct");
+    let path = dir.0.join("seatwise.toml");
+    for (policy, hint) in [
+        (String::new(), "mode"),
+        (
+            DIRECT.replacen("figma_direct", "identity_provider", 1),
+            "mode",
+        ),
+        (
+            DIRECT.replace("enterprise", "government"),
+            "commercial Enterprise",
+        ),
+        (
+            DIRECT.replace("enterprise", "education_k12"),
+            "commercial Enterprise",
+        ),
+        (
+            "mode = 'figma_direct'\nfigma_plan = 'enterprise'".into(),
+            "tenant_id",
+        ),
+        (
+            format!("{DIRECT}\n[figma_direct.credentials]\ntoken = 'do-not-print'"),
+            "line",
+        ),
+    ] {
+        fs::write(&path, policy).unwrap();
+        let output = run_in(&dir.0, &["figma", "inventory"]);
+        let error = text(&output.stderr);
+        assert!(!output.status.success() && error.contains(hint), "{error}");
+        assert!(!error.contains("do-not-print"));
+    }
+    fs::write(&path, DIRECT).unwrap();
+    fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
+    assert!(run_in(&dir.0, &["doctor", "people.csv"]).status.success());
+    let audit = run_in(&dir.0, &["audit", "people.csv", "--as-of", "2026-12-20"]);
+    assert!(audit.status.success());
+    assert!(text(&audit.stdout).contains("3  Proposed changes"));
+    assert!(!text(&audit.stdout).contains('@'));
+    let preview = run_in(
+        &dir.0,
+        &["figma", "preview", "missing.csv", "--as-of", "2026-12-20"],
+    );
+    assert!(!preview.status.success() && text(&preview.stderr).contains("cannot open People CSV"));
+}
+
+#[test]
+fn figma_credentials_and_approval_cannot_be_supplied_on_the_command_line_or_piped() {
+    let dir = Workspace::new("interactive");
+    let path = dir.0.join("seatwise.toml");
+    fs::write(&path, DIRECT).unwrap();
+    for args in [
+        vec!["figma", "login", "do-not-print"],
+        vec!["figma", "login", "--token", "do-not-print"],
+        vec![
+            "figma",
+            "--config",
+            "seatwise.toml",
+            "login",
+            "--token=do-not-print",
+        ],
+    ] {
+        let output = run_in(&dir.0, &args);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(text(&output.stderr).contains("hidden prompt"));
+        assert!(!text(&output.stderr).contains("do-not-print"));
+    }
+    for subcommand in ["login", "logout"] {
+        let output = run_in(&dir.0, &["figma", subcommand]);
+        assert!(!output.status.success() && text(&output.stderr).contains("terminal"));
+    }
+    let now = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let args = [
+        "figma",
+        "apply",
+        "people.csv",
+        "--as-of",
+        &now,
+        "--snapshot",
+        "before.json",
+    ];
+    let output = run_in(&dir.0, &args);
+    assert!(!output.status.success() && text(&output.stderr).contains("interactive terminal"));
+    let mut bypass = args.to_vec();
+    bypass.push("--yes");
+    assert!(!run_in(&dir.0, &bypass).status.success());
+    fs::write(&path, DIRECT.replace("dry_run = false", "")).unwrap();
+    let output = run_in(&dir.0, &args);
+    assert!(!output.status.success() && text(&output.stderr).contains("dry_run"));
+    assert!(!dir.0.join("before.json").exists());
 }
 
 #[test]

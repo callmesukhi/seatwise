@@ -16,7 +16,7 @@ Please include:
 - steps to reproduce it, or a proof of concept;
 - the affected version or commit.
 
-Use synthetic data only. Never include real People CSV exports, employee details or credentials in a report.
+Use synthetic data only. Never include real People CSV exports, SCIM responses, snapshots, employee details or credentials in a report.
 
 ## Scope
 
