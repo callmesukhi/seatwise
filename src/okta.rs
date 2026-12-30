@@ -28,8 +28,11 @@ pub(crate) struct Policy<'a> {
 
 impl<'a> Policy<'a> {
     pub(crate) fn new(config: &'a Config) -> Result<Self, &'static str> {
-        if config.mode() != ManagementMode::IdentityProvider {
-            return Err("Okta commands require mode = \"identity_provider\"");
+        if !matches!(
+            config.mode(),
+            ManagementMode::IdentityProvider | ManagementMode::Hybrid
+        ) {
+            return Err("Okta commands require mode = \"identity_provider\" or \"hybrid\"");
         }
         if config.figma_plan() != Some(FigmaPlan::Enterprise) {
             return Err("Okta currently supports commercial Figma Enterprise tenants only");
@@ -152,6 +155,7 @@ impl<'a> Client<'a> {
             self.policy.config,
             as_of,
             &live,
+            "okta",
             |id, change, seat| inventory.owner(self.groups, id, change, seat),
         );
         Ok((preview, live.len()))
@@ -166,6 +170,7 @@ impl<'a> Client<'a> {
     fn preflight(&self, candidate: &Change) -> Result<Seat, Error> {
         let change = &candidate.change;
         if self.groups.id(change.current()) != candidate.assignment.source
+            || !self.policy.config.routes_to("okta", candidate.user_id())
             || self.groups.id(change.target()) != candidate.assignment.destination
             || !self.policy.config.policies().may_apply(change.direction())
         {

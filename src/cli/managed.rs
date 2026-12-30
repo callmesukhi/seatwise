@@ -225,6 +225,12 @@ pub(super) fn summary<T>(
     )?;
     writeln!(
         ui.out,
+        "Figma roster: {} matched, {} require review (all imported rows)",
+        people.rows().len() - plan.unmatched.len(),
+        plan.unmatched.len()
+    )?;
+    writeln!(
+        ui.out,
         "{audited} audited, {} excluded, {} quarantined, {} manual reviews, {} keeps",
         people.rows().len() - audited,
         people.quarantined().len(),
@@ -263,6 +269,9 @@ pub(super) fn show_proposals<P: Provider>(
     client: &P,
     preview: &Preview<P::Assignment>,
 ) -> Result<()> {
+    for (record, reason) in &preview.unmatched {
+        writeln!(ui.out, "  Record {record}  |  Figma roster: {reason}")?;
+    }
     for candidate in &preview.eligible {
         explain(ui, client, candidate)?;
     }

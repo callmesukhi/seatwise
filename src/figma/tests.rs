@@ -264,6 +264,30 @@ fn a_csv_admin_or_guest_is_not_writable_even_when_included_in_audit() {
 }
 
 #[test]
+fn hybrid_routes_only_the_named_population_and_counts_non_proposals() {
+    use crate::okta::mock as okta;
+    let text = format!(
+        "{}\n[figma_direct]\ntenant_id='123'\nallowed_user_ids=['42']\n[ownership]\nokta=['43']",
+        okta::POLICY.replace("identity_provider", "hybrid")
+    );
+    let config = Config::from_toml_str(&text).unwrap();
+    let people = [okta::ADA, okta::BEA, ("44", "cy@example.com")];
+    let preview = okta::preview(&config, &people, Seat::Full);
+    assert_eq!(preview.eligible.len(), 1);
+    assert_eq!(preview.eligible[0].user_id(), "43");
+    assert_eq!(preview.blocked.len(), 2);
+    assert!(preview.blocked.iter().all(|b| b.2 == Block::Route));
+    let (client, _) = client(&config, [users(&[user("42", "casey@example.com", "Full")])]);
+    let export = read_people(SAMPLE.as_bytes()).unwrap();
+    let direct = client
+        .direct
+        .preview(&export, date(2026, 12, 20), &client.inventory().unwrap());
+    assert_eq!(direct.unmatched.len(), 11);
+    assert_eq!(direct.eligible.len(), 1);
+    assert_eq!(direct.eligible[0].user_id(), "42");
+}
+
+#[test]
 fn omitted_verification_requires_an_independent_fresh_binding_and_never_overrides_false() {
     let mut account = user("42", ADA, "Full");
     account["emails"] = json!({"primary":true,"value":ADA});

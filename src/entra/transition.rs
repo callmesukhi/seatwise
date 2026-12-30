@@ -47,6 +47,7 @@ impl Client<'_> {
     fn preflight(&self, candidate: &Change) -> Result<(Mapping, bool), Error> {
         let change = &candidate.change;
         if candidate.assignment.source.seat != change.current()
+            || !self.policy.config.routes_to("entra", candidate.user_id())
             || candidate.assignment.destination.seat != change.target()
             || !self.policy.config.policies().may_apply(change.direction())
         {

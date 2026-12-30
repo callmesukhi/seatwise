@@ -56,7 +56,7 @@ The People CSV provides activity evidence in every mode. SCIM tells you about as
 | [Okta](docs/okta.md) | `identity_provider` | Move users between dedicated assignment groups. Verify the effective seat in Figma. |
 | [Microsoft Entra ID](docs/entra.md) | `identity_provider` | Move users between dedicated security groups. Verify group-derived app roles and the effective Figma seat. |
 
-Configure one provider only. Hybrid management is not supported. Check [plan requirements](docs/first-audit.md#plan-requirements) before setting up a connection.
+For mixed populations, [hybrid management](docs/approvals.md#hybrid-ownership) routes disjoint sets of Figma user IDs to named providers. Check [plan requirements](docs/first-audit.md#plan-requirements) before setting up a connection.
 
 ## Safety principles
 

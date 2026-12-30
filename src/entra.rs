@@ -34,8 +34,11 @@ pub(crate) struct Policy<'a> {
 
 impl<'a> Policy<'a> {
     pub(crate) fn new(config: &'a Config) -> Result<Self, &'static str> {
-        if config.mode() != ManagementMode::IdentityProvider {
-            return Err("Entra commands require mode = \"identity_provider\"");
+        if !matches!(
+            config.mode(),
+            ManagementMode::IdentityProvider | ManagementMode::Hybrid
+        ) {
+            return Err("Entra commands require mode = \"identity_provider\" or \"hybrid\"");
         }
         if config.figma_plan() != Some(FigmaPlan::Enterprise) {
             return Err("Entra currently supports commercial Figma Enterprise tenants only");
@@ -128,6 +131,7 @@ impl<'a> Client<'a> {
             self.policy.config,
             as_of,
             &live,
+            "entra",
             |id, change, seat| roster.owner(&mapping, id, change, seat),
         );
         // Only query individual role grants for otherwise eligible proposals.

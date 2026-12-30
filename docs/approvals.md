@@ -16,7 +16,19 @@ An offline proposal must pass additional checks before you can select it:
 - The normalized email must match the live Figma `userName` and one unambiguous primary email. If Figma omits `verified`, pass `--directory directory.csv` with a [trusted verified binding](first-audit.md#trusted-directory-evidence) to the same Figma ID from today or yesterday UTC. An explicit `false`, a conflicting binding or a stale directory match blocks the change even when the other source is positive. Figma must report `figmaAdmin: false`. Explicit inactivity blocks changes. If `active` is omitted, SCIM membership and the fresh provisioned member record are required for a write.
 - One known `seatType` role must agree with the CSV. The provider must confirm ownership, identity and any group or role mappings. An already effective target doesn't need a write.
 
-Preview shows counts and reasons for skipped proposals. `--show-changes` adds individual emails, IDs and evidence. Keep terminal history and logs private. **Dry run prevents writes, not live reads.**
+Preview compares the whole imported roster (including keeps, reviews and excluded guests) with Figma's eligible identities and seat values. Only proposed moves undergo provider-specific assignment checks. `--show-changes` adds unmatched record numbers and reasons, individual emails, IDs and evidence. Keep terminal history and logs private. **Dry run prevents writes, not live reads.**
+
+### Hybrid ownership
+
+Set `mode = "hybrid"` and `figma_plan = "enterprise"`. Configure the provider blocks for the **same Figma tenant**. Keep Direct IDs in `figma_direct.allowed_user_ids`, and add one list per configured identity provider, for example:
+
+```toml
+[ownership]
+okta = ["44", "45"]
+entra = ["46"]
+```
+
+Use native Figma IDs, not emails or directory identifiers. Omit providers you haven't configured. An empty list assigns nobody. Duplicate IDs, cross-tenant connections and unknown providers invalidate the configuration. Unassigned people stay report-only. Run preview, apply and verify separately for each owner with the same policy, using a separate snapshot per batch. Policy changes invalidate saved plans. These routes are an administrator's declaration, not a way to override upstream automation: check for competing systems first.
 
 ## Save a live review plan
 

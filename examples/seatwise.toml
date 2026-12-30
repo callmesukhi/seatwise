@@ -16,8 +16,10 @@ version = 1
 #                        for people whose seats no identity provider controls.
 #   "identity_provider"  Change Okta or Entra group membership and let the
 #                        existing SCIM integration update Figma.
-# "hybrid" (some people managed directly, others through an identity provider) is
-# planned. Whatever the mode, one person's seat is never managed by two systems.
+#   "hybrid"             Explicitly partition one Figma tenant by native Figma ID.
+# In hybrid mode use [figma_direct].allowed_user_ids for Direct, and an
+# [ownership] table with one list per configured IdP, e.g. okta = ["44"].
+# IDs cannot overlap. Unlisted people stay report-only.
 mode = "audit_only"
 
 # Your Figma plan. Required for figma_direct and identity_provider, which need

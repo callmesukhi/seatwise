@@ -61,6 +61,8 @@ pub enum ManagementMode {
     /// Change identity-provider group membership and let the existing SCIM sync
     /// update Figma.
     IdentityProvider,
+    /// Route disjoint sets of Figma IDs to explicitly selected seat owners.
+    Hybrid,
 }
 
 impl ManagementMode {
@@ -71,6 +73,7 @@ impl ManagementMode {
             ManagementMode::AuditOnly => "audit_only",
             ManagementMode::FigmaDirect => "figma_direct",
             ManagementMode::IdentityProvider => "identity_provider",
+            ManagementMode::Hybrid => "hybrid",
         }
     }
 
@@ -376,6 +379,7 @@ impl Billing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub(crate) directory: Directory,
+    pub(crate) ownership: BTreeMap<String, String>,
     mode: ManagementMode,
     figma_plan: Option<FigmaPlan>,
     figma_direct: Option<FigmaDirect>,
@@ -388,6 +392,16 @@ pub struct Config {
 }
 
 impl Config {
+    /// The unique owner of an explicitly assigned Figma ID in hybrid mode.
+    /// Unassigned IDs remain report-only.
+    pub fn owner_for(&self, figma_id: &str) -> Option<&str> {
+        self.ownership.get(figma_id).map(String::as_str)
+    }
+
+    pub(crate) fn routes_to(&self, provider: &str, id: &str) -> bool {
+        self.mode != ManagementMode::Hybrid || self.owner_for(id) == Some(provider)
+    }
+
     /// Parses and validates `seatwise.toml` content.
     ///
     /// # Errors
@@ -511,11 +525,11 @@ pub enum ConfigIssue {
         /// The version in the file.
         found: u32,
     },
-    /// Hybrid management is planned but not available yet.
+    /// Hybrid routing cannot choose one owner safely.
     #[error(
-        "mode = \"hybrid\" is planned but not supported yet; use audit_only, figma_direct or identity_provider"
+        "hybrid requires one Figma tenant, configured owners and disjoint Figma IDs in [ownership] and figma_direct.allowed_user_ids"
     )]
-    HybridNotSupported,
+    InvalidOwnership,
     /// A number is outside its allowed range.
     #[error("{key} = {value} is outside the allowed range {min}..={max}")]
     OutOfRange {
@@ -560,7 +574,7 @@ pub enum ConfigIssue {
     )]
     InvalidAllowedUserIds,
     /// Two providers would claim seat ownership in the same policy.
-    #[error("configure only one seat owner: [figma_direct], [okta] or [entra]")]
+    #[error("configure only one seat owner outside hybrid mode; [ownership] requires hybrid mode")]
     ConflictingProviders,
     /// Invalid non-secret Okta connection or assignment settings.
     #[error("okta.{0}")]
@@ -596,6 +610,7 @@ struct RawConfig {
     mode: RawMode,
     figma_plan: Option<FigmaPlan>,
     figma_direct: Option<RawFigmaDirect>,
+    ownership: Option<BTreeMap<String, Vec<String>>>,
     okta: Option<Okta>,
     entra: Option<Entra>,
     #[serde(default)]
@@ -718,19 +733,16 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
     }
 
     let mode = match raw.mode {
-        RawMode::AuditOnly => Some(ManagementMode::AuditOnly),
-        RawMode::FigmaDirect => Some(ManagementMode::FigmaDirect),
-        RawMode::IdentityProvider => Some(ManagementMode::IdentityProvider),
-        RawMode::Hybrid => {
-            issues.push(ConfigIssue::HybridNotSupported);
-            None
-        }
+        RawMode::AuditOnly => ManagementMode::AuditOnly,
+        RawMode::FigmaDirect => ManagementMode::FigmaDirect,
+        RawMode::IdentityProvider => ManagementMode::IdentityProvider,
+        RawMode::Hybrid => ManagementMode::Hybrid,
     };
 
     if let Some(plan) = raw.figma_plan.filter(|plan| !plan.has_people_csv_export()) {
         issues.push(ConfigIssue::NoPeopleCsvExport(plan));
     }
-    if let Some(mode) = mode.filter(|mode| mode.can_apply_changes()) {
+    if mode.can_apply_changes() {
         match raw.figma_plan {
             None => issues.push(ConfigIssue::PlanRequired(mode)),
             Some(plan) if !plan.supports_scim_seat_management() => {
@@ -756,17 +768,35 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     });
 
-    let providers = [
-        figma_direct.is_some(),
-        raw.okta.is_some(),
-        raw.entra.is_some(),
-    ];
-    if providers
-        .into_iter()
-        .filter(|&configured| configured)
-        .count()
-        > 1
-    {
+    let mut tenants = BTreeMap::new();
+    if let Some(okta) = &raw.okta {
+        tenants.insert("okta", okta.figma_tenant_id());
+    }
+    if let Some(entra) = &raw.entra {
+        tenants.insert("entra", entra.figma_tenant_id());
+    }
+    let mut ownership = BTreeMap::new();
+    if mode == ManagementMode::Hybrid {
+        let routes = raw.ownership.unwrap_or_default();
+        let mut valid = tenants
+            .keys()
+            .copied()
+            .eq(routes.keys().map(String::as_str));
+        if let Some(direct) = &figma_direct {
+            tenants.insert("figma_direct", direct.tenant_id());
+            for id in direct.allowed_user_ids() {
+                ownership.insert(id.clone(), "figma_direct".to_owned());
+            }
+        }
+        for (provider, ids) in routes {
+            for id in ids {
+                valid &= valid_figma_id(&id) && ownership.insert(id, provider.clone()).is_none();
+            }
+        }
+        if !valid || tenants.values().collect::<BTreeSet<_>>().len() != 1 {
+            issues.push(ConfigIssue::InvalidOwnership);
+        }
+    } else if raw.ownership.is_some() || tenants.len() + usize::from(figma_direct.is_some()) > 1 {
         issues.push(ConfigIssue::ConflictingProviders);
     }
     if let Some(okta) = &raw.okta {
@@ -776,7 +806,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         entra.validate(&mut issues);
     }
 
-    if mode == Some(ManagementMode::AuditOnly) && !raw.safety.dry_run {
+    if mode == ManagementMode::AuditOnly && !raw.safety.dry_run {
         issues.push(ConfigIssue::DryRunOffInAuditOnly);
     }
     check_range(
@@ -857,9 +887,10 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     }
 
-    match mode {
-        Some(mode) if issues.is_empty() => Ok(Config {
+    if issues.is_empty() {
+        Ok(Config {
             directory: Directory::default(),
+            ownership,
             mode,
             figma_plan: raw.figma_plan,
             figma_direct,
@@ -882,8 +913,9 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
                 apply_upgrades: policies.apply_upgrades,
                 apply_downgrades: policies.apply_downgrades,
             },
-        }),
-        _ => Err(issues),
+        })
+    } else {
+        Err(issues)
     }
 }
 
@@ -1062,11 +1094,34 @@ dry_run = "no""#,
     }
 
     #[test]
-    fn hybrid_mode_is_reserved_for_later() {
-        assert_eq!(
-            issues(r#"mode = "hybrid""#),
-            [ConfigIssue::HybridNotSupported]
-        );
+    fn hybrid_routes_disjoint_native_ids_and_rejects_ambiguous_owners() {
+        let text = r#"mode = "hybrid"
+            figma_plan = "enterprise"
+            [figma_direct]
+            tenant_id = "123"
+            allowed_user_ids = ["42"]
+            [okta]
+            domain = "example.okta.com"
+            app_id = "0oaExample"
+            figma_tenant_id = "123"
+            [ownership]
+            okta = ["43"]
+        "#;
+        let config = Config::from_toml_str(text).unwrap();
+        assert_eq!(config.owner_for("42"), Some("figma_direct"));
+        assert!(config.routes_to("okta", "43"));
+        assert!(!config.routes_to("figma_direct", "43"));
+        assert!(!config.routes_to("okta", "44"));
+        for bad in [
+            text.replace("43", "42"),
+            text.replace("43", "043"),
+            text.replace("okta =", "entra ="),
+            text.replace("figma_tenant_id = \"123\"", "figma_tenant_id = \"456\""),
+            text.replace("hybrid", "identity_provider"),
+            text.replace("okta = [\"43\"]", ""),
+        ] {
+            assert!(Config::from_toml_str(&bad).is_err());
+        }
     }
 
     #[test]
