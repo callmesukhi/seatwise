@@ -22,6 +22,7 @@ pub(crate) enum Adapter<'a> {
     Slack(&'a str),
     Copilot(&'a str),
     MicrosoftCopilot(&'a str),
+    Gitlab(&'a str),
 }
 
 #[derive(Default)]
@@ -253,6 +254,103 @@ fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<
     Err("Copilot pagination limit exceeded; no partial output")
 }
 
+fn numeric_id(id: &str) -> bool {
+    id.parse::<u64>()
+        .is_ok_and(|n| n != 0 && n.to_string() == id)
+}
+
+fn gitlab(
+    agent: &Agent,
+    auth: &HeaderValue,
+    group: &str,
+    today: Date,
+    expected: usize,
+) -> Result<Users> {
+    #[derive(Deserialize)]
+    struct Member {
+        id: u64,
+        email: Option<String>,
+        state: String,
+        membership_type: String,
+        removable: bool,
+        last_activity_on: Option<String>,
+        last_login_at: Option<String>,
+    }
+    if !(1..=10_000).contains(&expected) {
+        return Err("expected 1-10000 billed GitLab users; otherwise use a mapped CSV");
+    }
+    let mut users = Users::new();
+    let url = format!("https://gitlab.com/api/v4/groups/{group}/billable_members");
+    let pages = expected.div_ceil(100);
+    for page in 1..=pages {
+        let response = successful(
+            agent
+                .get(&url)
+                .header("Authorization", auth.clone())
+                .query("per_page", "100")
+                .query("page", page.to_string())
+                .call()
+                .map_err(|_| TRANSPORT)?,
+        )?;
+        // Do not follow remote URLs. Require the server's counts and page sequence
+        // to corroborate the independently supplied billing roster on every page.
+        let header = |name: &str| {
+            let mut values = response.headers().get_all(name).iter();
+            let value = values
+                .next()
+                .ok_or(INVALID)?
+                .to_str()
+                .map_err(|_| INVALID)?;
+            if values.next().is_some() {
+                return Err(INVALID);
+            }
+            Ok(value)
+        };
+        let next = if page < pages {
+            (page + 1).to_string()
+        } else {
+            String::new()
+        };
+        if header("x-total")? != expected.to_string()
+            || header("x-page")? != page.to_string()
+            || header("x-next-page")? != next
+        {
+            return Err("GitLab billing roster or pagination mismatch");
+        }
+        let members: Vec<Member> = http::read_json(response).map_err(|_| INVALID)?;
+        if members.len() != (expected - users.len()).min(100) {
+            return Err(INVALID);
+        }
+        for member in members {
+            let activity = member
+                .last_activity_on
+                .as_deref()
+                .and_then(|date| evidence::date(date, today));
+            let login = member
+                .last_login_at
+                .map(|t| utc(t.parse().map_err(|_| INVALID)?, today))
+                .transpose()?
+                .flatten();
+            let usage = Usage {
+                email: member
+                    .email
+                    .as_deref()
+                    .map(UserEmail::parse)
+                    .transpose()
+                    .map_err(|_| INVALID)?,
+                last: activity.map(|day| login.map_or(day, |login| login.max(day))),
+                protected: member.state != "active"
+                    || !member.removable
+                    || member.membership_type != "group_member",
+            };
+            if member.id == 0 || users.insert(member.id.to_string(), usage).is_some() {
+                return Err(INVALID);
+            }
+        }
+    }
+    Ok(users)
+}
+
 fn microsoft_copilot(
     agent: &Agent,
     auth: &HeaderValue,
@@ -354,6 +452,7 @@ impl<'a> Adapter<'a> {
         let adapter = match application.collection {
             Collection::Directory if account.starts_with('C') => Self::Google(account),
             Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
+            Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
             Collection::CopilotReport => {
                 if ObjectId::try_from(account.to_owned())?.as_str() != account || p.days > 180 {
                     return Err(
@@ -392,6 +491,7 @@ impl<'a> Adapter<'a> {
         match self {
             Self::Google(_) => "last_login",
             Self::Slack(_) => "last_access",
+            Self::Gitlab(_) => "last_gitlab_activity",
             Self::Copilot(_) | Self::MicrosoftCopilot(_) => "last_copilot_activity",
         }
     }
@@ -400,6 +500,7 @@ impl<'a> Adapter<'a> {
         match self {
             Self::Google(_) => "google-workspace",
             Self::Slack(_) => "slack",
+            Self::Gitlab(_) => "gitlab",
             Self::Copilot(_) => "github-copilot",
             Self::MicrosoftCopilot(_) => "microsoft-365-copilot",
         }
@@ -428,7 +529,11 @@ impl<'a> Adapter<'a> {
         let tenant = index("account")?;
         let protected = index(&p.protected)?;
         let account = match self {
-            Self::Google(a) | Self::Slack(a) | Self::Copilot(a) | Self::MicrosoftCopilot(a) => *a,
+            Self::Google(a)
+            | Self::Slack(a)
+            | Self::Copilot(a)
+            | Self::MicrosoftCopilot(a)
+            | Self::Gitlab(a) => *a,
         };
         if headers
             .iter()
@@ -447,6 +552,8 @@ impl<'a> Adapter<'a> {
             let user = &row[id];
             let valid_id = if matches!(self, Self::MicrosoftCopilot(_)) {
                 ObjectId::try_from(user.to_owned())?.as_str() == user
+            } else if matches!(self, Self::Gitlab(_)) {
+                numeric_id(user)
             } else {
                 !user.is_empty() && user.bytes().all(|b| b.is_ascii_alphanumeric())
             };
@@ -467,6 +574,16 @@ impl<'a> Adapter<'a> {
         let users = match self {
             Self::Google(a) => google(agent, &auth, a, as_of)?,
             Self::Slack(a) => slack(agent, &auth, a, as_of)?,
+            Self::Gitlab(a) => {
+                if ids.len() != records.len() {
+                    return Err("expected one GitLab billing row per user");
+                }
+                let billed = gitlab(agent, &auth, a, as_of, ids.len())?;
+                if !ids.keys().eq(billed.keys()) {
+                    return Err("GitLab billable members do not match the trusted roster");
+                }
+                billed
+            }
             Self::MicrosoftCopilot(a) => {
                 if ids.len() != records.len() {
                     return Err("expected one Microsoft 365 Copilot add-on per principal");
@@ -523,6 +640,93 @@ mod tests {
     use super::*;
     use crate::figma::mock::{Requests, agent, response};
     use serde_json::json;
+
+    #[test]
+    fn gitlab_cross_checks_billed_ids_and_protects_indirect_members() {
+        let mut policy = Policy {
+            signals: vec!["last_gitlab_activity".into(), "last_active".into()],
+            plan: "free".into(),
+            ..Policy::default()
+        };
+        assert!(Adapter::for_policy("gitlab", "42", &policy).is_err());
+        policy.plan = "premium".into();
+        for invalid in ["0", "0042", "group", "1/2"] {
+            assert!(Adapter::for_policy("gitlab", invalid, &policy).is_err());
+        }
+        let adapter = Adapter::for_policy("gitlab", "42", &policy).unwrap();
+        let date = jiff::civil::date(2026, 12, 1);
+        let mut input =
+            "account,user_id,email,license,protected,assigned_on,last_active\n".to_string();
+        let mut members = Vec::new();
+        for id in 1..=101 {
+            input.push_str(&format!(
+                "42,{id},member{id}@example.com,paid,false,2025-01-01,2025-10-01\n"
+            ));
+            members.push(json!({
+                "id":id, "state":"active", "membership_type":"group_member", "removable":true,
+                "last_activity_on":"2026-01-01", "last_login_at":"2026-03-01T23:10:00-05:00"
+            }));
+        }
+        members[0]["membership_type"] = json!("group_invite");
+        members[1]["removable"] = json!(false);
+        members[2]["last_activity_on"] = json!(null);
+        members[3]["state"] = json!("blocked");
+        let page = |number: usize, next: &str, data: serde_json::Value| {
+            let mut r = response(200, data).unwrap();
+            r.headers_mut().insert("x-page", number.into());
+            r.headers_mut().insert("x-next-page", next.parse().unwrap());
+            r.headers_mut().insert("x-total", "101".parse().unwrap());
+            Ok(r)
+        };
+        let first = || page(1, "2", json!(&members[..100]));
+        let mut wrong = members[100].clone();
+        wrong["email"] = json!("mismatch@example.com");
+        let requests = Requests::default();
+        let client = agent(
+            "gitlab.com",
+            "Bearer sample",
+            [
+                response(429, json!({})),
+                response(302, json!({})),
+                response(200, json!([])),
+                page(1, "3", json!(&members[..100])),
+                page(1, "2", json!(&members[..99])),
+                first(),
+                page(2, "", json!([members[0]])),
+                first(),
+                page(2, "", json!([wrong])),
+                first(),
+                page(2, "", json!([members[100]])),
+            ],
+            &requests,
+        );
+        let fetch =
+            |input: &str| adapter.enrich(&client, "sample", &policy, input.as_bytes(), date);
+        assert!(fetch(&input.replace("42,1,", "41,1,")).is_err());
+        assert!(fetch(&input.replace("42,1,", "42,01,")).is_err());
+        assert!(requests.lock().unwrap().is_empty());
+        for _ in 0..7 {
+            assert!(fetch(&input).is_err());
+        }
+        let output = String::from_utf8(fetch(&input).unwrap()).unwrap();
+        let rows = output.lines().skip(1).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 101);
+        for i in [0, 1, 3] {
+            assert!(rows[i].contains(",paid,true,"));
+        }
+        assert!(rows[2].ends_with(",gitlab,2026-12-01,"));
+        assert!(
+            rows[100].ends_with(",paid,false,2025-01-01,2025-10-01,gitlab,2026-12-01,2026-03-02")
+        );
+        let requests = requests.lock().unwrap();
+        assert!(requests.iter().all(|r| r.method() == "GET"
+            && r.body().is_empty()
+            && r.uri().path() == "/api/v4/groups/42/billable_members"
+            && matches!(
+                r.uri().query(),
+                Some("per_page=100&page=1" | "per_page=100&page=2")
+            )));
+    }
 
     #[test]
     fn graph_copilot_requires_tenant_refresh_exact_roster_and_directory_proof() {

@@ -31,10 +31,12 @@ pub enum Collection {
     CopilotSeats,
     /// Licensed Microsoft 365 Copilot usage, not GitHub Copilot or free Chat.
     CopilotReport,
+    /// GitLab.com billable users of one top-level group.
+    GitlabMembers,
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 3;
+pub const CATALOG_VERSION: u32 = 4;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -182,6 +184,15 @@ impl Application {
                 },
                 "Organization Copilot seats API, not SCIM. Requires owner access; do not remove organization membership.",
                 self.source,
+            ),
+            "gitlab" => (
+                match plan {
+                    "premium" | "ultimate" => Conditional,
+                    "free" => Unsupported,
+                    _ => Unknown,
+                },
+                "GitLab.com group SCIM requires group SAML SSO. Deprovisioning can remove group access; it is not a seat downgrade.",
+                "https://docs.gitlab.com/user/group/saml_sso/scim_setup/",
             ),
             _ => {
                 return Provisioning {
@@ -440,13 +451,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.box.com/",
         "Review folder ownership, sharing and legal holds.",
     ),
-    template(
-        ENGINEERING,
-        "gitlab",
-        "GitLab",
-        "https://docs.gitlab.com/",
-        "Check inherited memberships, automation and project ownership.",
-    ),
+    Application {
+        id: "gitlab",
+        category: ENGINEERING,
+        name: "GitLab",
+        collection: Collection::GitlabMembers,
+        activity: "GitLab.com: reconcile billable members of a top-level group. Corroborate account activity with independent use in this namespace.",
+        actions: "Manual only. Check project, subgroup and invited access. Guest is billable on Premium; check all roles on Ultimate. Never disable a GitLab.com account.",
+        source: "https://docs.gitlab.com/api/group_members/#list-all-billable-group-members",
+        signals: &["last_gitlab_activity", "last_active"],
+    },
     template(
         ENGINEERING,
         "jetbrains",
@@ -766,6 +780,16 @@ impl Profile {
                     })
                 {
                     return Err("Copilot profiles can only keep or propose removing the add-on");
+                }
+                if app.id == "gitlab"
+                    && policy.licenses.values().any(|rule| {
+                        matches!(
+                            rule.inactive,
+                            evidence::Action::Deactivate | evidence::Action::Suspend
+                        )
+                    })
+                {
+                    return Err("GitLab group reviews must not suspend or deactivate an account");
                 }
                 if let Some(contract) = &self.contract {
                     contract.validate()?;

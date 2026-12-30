@@ -50,6 +50,7 @@ impl Application {
             "figma" => &["professional", "organization", "enterprise"],
             "slack" => &["free", "pro", "business-plus", "enterprise"],
             "github-copilot" => &["business", "enterprise"],
+            "gitlab" => &["free", "premium", "ultimate"],
             "zoom" => &["business", "education", "enterprise"],
             "salesforce" => &[
                 "professional",
@@ -90,6 +91,14 @@ impl Application {
                 Some(
                     "Global Graph v1.0: Reports.Read.All plus tenant and user reads; see the application guide for permissions",
                 ),
+            ),
+            Collection::GitlabMembers => (
+                match plan {
+                    "premium" | "ultimate" => Conditional,
+                    "free" => Unsupported,
+                    _ => Unknown,
+                },
+                Some("GitLab.com REST v4: top-level group Owner with read_api access"),
             ),
             Collection::Mapped | Collection::Template => (Unsupported, None),
         };

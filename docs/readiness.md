@@ -12,6 +12,8 @@ Before **separately authorized** live read certification, use an isolated test s
 
 For Microsoft 365 Copilot, compare **licensed add-ons only**, not unlicensed Chat activity or the base suite. Check the Graph refresh date rather than the download date. Try concealed or reassigned principals, a different tenant, mismatched object IDs, missing directory pages and delayed reports. Never substitute today's date or treat an unknown signal as inactivity.
 
+For GitLab.com, compare the full top-level group's billable membership with the billing view. Include invited, inherited, non-removable and multi-project members, plus an owner protected in the roster. Check pagination headers, hidden emails, recent logins and missing activity. Confirm that namespace-specific evidence remains independent of the API and reconcile peak overages separately.
+
 ## Check local inputs
 
 Use a private directory, a complete People CSV and its actual UTC export date. These commands don't read credentials or contact any service:

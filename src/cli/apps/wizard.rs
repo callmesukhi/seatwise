@@ -110,11 +110,7 @@ pub(super) fn configure(
     }
     ui.step("Manual recommendations only. Unmapped licenses require review.")?;
     if !recommended {
-        rules(
-            ui,
-            &mut p,
-            matches!(app.id, "github-copilot" | "microsoft-365-copilot"),
-        )?;
+        rules(ui, &mut p, app.id)?;
     }
     if p.licenses.values().any(|rule| rule.inactive.access_risk()) {
         writeln!(
@@ -321,7 +317,7 @@ pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()>
     Ok(())
 }
 
-fn rules(ui: &mut Terminal<'_>, p: &mut Policy, addon_only: bool) -> Result<()> {
+fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &str) -> Result<()> {
     loop {
         let key = ui.prompt("License key to configure (Enter to finish):")?;
         if key.is_empty() {
@@ -330,11 +326,11 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, addon_only: bool) -> Result<()> 
         if !valid_key(&key) || p.licenses.contains_key(&key) {
             return Err("use distinct lowercase license keys".into());
         }
-        let value = if addon_only {
-            ui.prompt("Inactive add-on proposal (keep or remove_addon) [keep]:")?
-        } else {
-            ui.prompt("Inactive proposal (keep, downgrade, unassign, remove_addon, remove_access, suspend, deactivate) [keep]:")?
-        };
+        let value = ui.prompt(match app {
+            "github-copilot" | "microsoft-365-copilot" => "Inactive add-on proposal (keep or remove_addon) [keep]:",
+            "gitlab" => "Inactive group proposal (keep, downgrade, unassign, remove_addon, remove_access) [keep]:",
+            _ => "Inactive proposal (keep, downgrade, unassign, remove_addon, remove_access, suspend, deactivate) [keep]:",
+        })?;
         let inactive = if value.is_empty() {
             Action::Keep
         } else {
