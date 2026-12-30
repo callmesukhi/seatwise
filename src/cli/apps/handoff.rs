@@ -214,7 +214,7 @@ fn reviewed(
                 evaluation
                     .rows
                     .iter()
-                    .map(|r| detail(r, original_emails))
+                    .map(|r| super::audit_record(r, original_emails))
                     .collect(),
             )
     {

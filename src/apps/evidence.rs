@@ -317,6 +317,32 @@ pub enum Outcome {
     Propose(Action),
 }
 
+/// How a signal contributes to an entitlement decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalKind {
+    /// General use of the product.
+    Ordinary,
+    /// A feature specific to the current tier.
+    Premium,
+    /// An included service lost by relinquishing this tier.
+    Bundled,
+}
+
+/// One dated observation. An absent or invalid value is unknown, never stale.
+pub struct Observation {
+    /// Mapped CSV column.
+    pub column: String,
+    /// The role of this observation in the policy.
+    pub kind: SignalKind,
+    /// Effective inactivity threshold for this column.
+    pub window_days: u32,
+    /// Valid UTC activity date, if available.
+    pub last: Option<Date>,
+    /// Whether the date is within the window, or `None` without a valid date.
+    pub recent: Option<bool>,
+}
+
 /// Private record, not part of aggregate serialization.
 pub struct Finding {
     /// CSV record number including the header.
@@ -339,6 +365,8 @@ pub struct Finding {
     pub last_active: Option<Date>,
     /// Most recent premium activity if requested.
     pub premium: Option<Date>,
+    /// Only the activity columns relevant to this assignment.
+    pub observations: Vec<Observation>,
     /// Evidence-based result.
     pub outcome: Outcome,
     /// Explanation without personal information.
@@ -540,21 +568,40 @@ pub(super) fn evaluate_for(
         if let Some(base) = rule.and_then(|r| r.requires.as_ref()) {
             required_bases.insert((email.clone(), base.clone()));
         }
-        let premium_column = rule.and_then(|r| r.premium_activity.as_deref());
-        let premium = premium_column.and_then(|c| date(get(c), as_of));
-        let activity = |columns: &[String]| {
+        let observe = |column: &String, kind| {
+            let last = date(get(column), as_of);
+            let window_days = policy.window_for(column);
+            Observation {
+                column: column.clone(),
+                kind,
+                window_days,
+                last,
+                recent: last.map(|day| recent(day, as_of, window_days)),
+            }
+        };
+        let mut observations: Vec<_> = policy
+            .signals
+            .iter()
+            .map(|c| observe(c, SignalKind::Ordinary))
+            .collect();
+        let bundle = rule.map_or(&[][..], |r| r.bundled_activity.as_slice());
+        observations.extend(bundle.iter().map(|c| observe(c, SignalKind::Bundled)));
+        let premium_signal = rule
+            .and_then(|r| r.premium_activity.as_ref())
+            .map(|c| observe(c, SignalKind::Premium));
+        let premium = premium_signal.as_ref().and_then(|s| s.last);
+        let activity = |kind| {
             let mut latest = None::<Date>;
             let mut active = false;
-            for column in columns {
-                let day = date(get(column), as_of)?;
+            for signal in observations.iter().filter(|s| s.kind == kind) {
+                let day = signal.last?;
                 latest = Some(latest.map_or(day, |d| d.max(day)));
-                active |= recent(day, as_of, policy.window_for(column));
+                active |= signal.recent?;
             }
             latest.map(|day| (day, active))
         };
-        let ordinary = activity(&policy.signals);
-        let bundle = rule.map_or(&[][..], |r| r.bundled_activity.as_slice());
-        let bundled = activity(bundle);
+        let ordinary = activity(SignalKind::Ordinary);
+        let bundled = activity(SignalKind::Bundled);
         let last_active = if bundle.is_empty() {
             ordinary.map(|(day, _)| day)
         } else {
@@ -576,11 +623,11 @@ pub(super) fn evaluate_for(
             ("false", Some(_), Some(r), Some(_)) => {
                 if bundled.is_some_and(|(_, active)| active) {
                     (Outcome::Keep, "recent bundled service activity")
-                } else if premium_column.is_some() && premium.is_none() {
+                } else if premium_signal.is_some() && premium.is_none() {
                     (Outcome::Review, "missing or invalid premium evidence")
-                } else if premium
-                    .zip(premium_column)
-                    .is_some_and(|(day, column)| recent(day, as_of, policy.window_for(column)))
+                } else if premium_signal
+                    .as_ref()
+                    .is_some_and(|s| s.recent == Some(true))
                 {
                     (Outcome::Keep, "recent premium activity")
                 } else if !active {
@@ -588,7 +635,7 @@ pub(super) fn evaluate_for(
                         Outcome::Propose(r.inactive),
                         "all configured activity outside window",
                     )
-                } else if premium_column.is_some() {
+                } else if premium_signal.is_some() {
                     (
                         Outcome::Propose(Action::Downgrade),
                         "active without recent premium activity",
@@ -613,6 +660,7 @@ pub(super) fn evaluate_for(
                 .entry((email.clone(), target))
                 .or_insert(0usize) += 1;
         }
+        observations.extend(premium_signal);
         result.push(Finding {
             record: i + 2,
             email,
@@ -629,6 +677,7 @@ pub(super) fn evaluate_for(
             target: rule.and_then(|r| r.target.clone()),
             last_active,
             premium,
+            observations,
             outcome,
             reason,
         });
@@ -752,6 +801,9 @@ mod tests {
         assert_eq!(rows[0].classification, Classification::Inactive);
         assert_eq!(rows[1].classification, Classification::Underutilized);
         assert_eq!(rows[1].last_active, Some(ago(31)));
+        assert_eq!(rows[1].observations[0].recent, Some(false));
+        assert_eq!(rows[1].observations[1].recent, Some(true));
+        assert_eq!(rows[4].observations.len(), 2);
         assert_eq!(rows[2].outcome, Outcome::Keep);
         assert_eq!(rows[3].outcome, Outcome::Keep);
         policy.coverage_days = Some(120);
@@ -776,6 +828,13 @@ mod tests {
         assert_eq!(rows[0].outcome, Outcome::Keep);
         assert_eq!(rows[1].outcome, Outcome::Review);
         assert_eq!(rows[2].outcome, Outcome::Review);
+        let invalid = rows[2]
+            .observations
+            .iter()
+            .find(|s| s.column == "mail")
+            .unwrap();
+        assert_eq!(invalid.kind, SignalKind::Bundled);
+        assert_eq!((invalid.last, invalid.recent), (None, None));
         assert_eq!(rows[3].outcome, Outcome::Propose(Action::Downgrade));
         assert_eq!(rows[3].classification, Classification::Underutilized);
     }

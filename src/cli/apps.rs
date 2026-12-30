@@ -1273,6 +1273,21 @@ fn detail(r: &Finding, email: bool) -> serde_json::Value {
     result
 }
 
+fn audit_record(row: &Finding, emails: bool) -> serde_json::Value {
+    let mut record = detail(row, emails);
+    record["activity"] = row
+        .observations
+        .iter()
+        .map(|s| {
+            json!({
+                "column": s.column, "kind": s.kind, "window_days": s.window_days,
+                "last": s.last.map(|day| day.to_string()), "recent": s.recent
+            })
+        })
+        .collect();
+    record
+}
+
 fn decision_counts(changes: usize, reviews: usize, keeps: usize) -> String {
     format!("proposals: {changes} | reviews: {reviews} | keeps: {keeps}")
 }
@@ -1399,7 +1414,7 @@ pub(super) fn audit(
             report["review_id"] = json!(review_id);
             report["records"] = rows
                 .iter()
-                .map(|r| detail(r, level == ReportDetails::Emails))
+                .map(|r| audit_record(r, level == ReportDetails::Emails))
                 .collect();
         }
         export_json(file, &report)?;
@@ -1493,11 +1508,17 @@ fn display_rows(ui: &mut Terminal<'_>, rows: &[Finding], group: Show) -> Result<
             write!(ui.out, "  |  Owner: {owner:?}")?;
         }
         writeln!(ui.out, "\n    {}", row.reason)?;
-        if let Some(last) = row.last_active {
-            writeln!(ui.out, "    Last qualifying activity: {last}")?;
-        }
-        if let Some(premium) = row.premium {
-            writeln!(ui.out, "    Last premium use: {premium}")?;
+        for signal in &row.observations {
+            let state = match (signal.last, signal.recent) {
+                (Some(day), Some(true)) => format!("{day}, recent"),
+                (Some(day), Some(false)) => format!("{day}, outside window"),
+                _ => "unknown".to_owned(),
+            };
+            writeln!(
+                ui.out,
+                "    {:?} {}: {state} ({} days)",
+                signal.kind, signal.column, signal.window_days
+            )?;
         }
     }
     Ok(())

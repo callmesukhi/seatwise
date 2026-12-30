@@ -13,7 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Profile, ReportDetails, Result, Show, Summary, Terminal, decision_counts, detail,
+    Profile, ReportDetails, Result, Show, Summary, Terminal, audit_record, decision_counts,
     evaluate_bytes, export_json, load, load_config, parse_date, profiles, source, summarize,
 };
 use crate::apps::{
@@ -409,7 +409,13 @@ fn collect(
         (
             summarize(p, as_of, &evaluation),
             detailed.then_some(evaluation.id),
-            detailed.then(|| evaluation.rows.iter().map(|r| detail(r, emails)).collect()),
+            detailed.then(|| {
+                evaluation
+                    .rows
+                    .iter()
+                    .map(|r| audit_record(r, emails))
+                    .collect()
+            }),
         )
     };
     let notice_deadline = p

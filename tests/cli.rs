@@ -1178,8 +1178,44 @@ fn custom_signal_windows_affect_proposals_without_breaking_reader_limits() {
         "meetings.csv",
         "--as-of",
         "2026-12-20",
+        "--export",
+        "observations.json",
+        "--report-details",
+        "records",
     ]);
     assert!(text(&audit.stdout).contains("proposals: 0 | reviews: 0 | keeps: 1"));
+    assert!(!text(&audit.stdout).contains("last_hosted"));
+    let saved = fs::read_to_string(dir.0.join("observations.json")).unwrap();
+    assert!(!saved.contains('@'));
+    let report: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let activity = &report["records"][0]["activity"];
+    assert_eq!(
+        activity[1],
+        serde_json::json!({
+            "column":"last_hosted", "kind":"ordinary", "window_days":60,
+            "last":"2026-08-01", "recent":false
+        })
+    );
+    assert_eq!(
+        activity[2],
+        serde_json::json!({
+            "column":"last_paid_feature", "kind":"premium", "window_days":180,
+            "last":"2026-08-01", "recent":true
+        })
+    );
+    let shown = run(&[
+        "audit",
+        "--app",
+        "zoom",
+        "meetings.csv",
+        "--as-of",
+        "2026-12-20",
+        "--show",
+        "keeps",
+    ]);
+    let screen = text(&shown.stdout);
+    assert!(screen.contains("last_hosted: 2026-08-01, outside window (60 days)"));
+    assert!(screen.contains("last_paid_feature: 2026-08-01, recent (180 days)"));
     let gong = |name: &str, column: &str| {
         assert!(
             run(&[
@@ -2608,6 +2644,7 @@ fn shared_group_blocks_even_a_scoped_audit_and_changed_grants_invalidate_portfol
     let saved: serde_json::Value = serde_json::from_str(&file).unwrap();
     let item = &saved["worklists"]["sales"]["items"][0];
     assert_eq!(item["owner"], "direct_scim");
+    assert!(item.get("activity").is_none());
     assert!(item["route"].as_str().unwrap().contains("SCIM client"));
     assert_eq!(
         saved["worklists"]["training"]["items"][0]["grant"],
