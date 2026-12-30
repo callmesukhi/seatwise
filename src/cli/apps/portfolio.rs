@@ -1,0 +1,434 @@
+//! Consolidate local subscriptions without merging identities or converting currencies.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::{
+    Profile, ReportDetails, Result, Show, Summary, Terminal, detail, evaluate_bytes, export_json,
+    load_config, parse_date, profiles, source, summarize,
+};
+use crate::apps::{
+    contracts::{Projection, Stock},
+    find, valid_key,
+};
+use crate::cli::{
+    export::{Row, decimal},
+    export_source, load_audit_people,
+    managed::read_artifact,
+    review,
+};
+use crate::people::{fresh_export, today};
+use crate::report::{Impact, Report};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    version: u8,
+    summary: Summary,
+    detail_level: ReportDetails,
+    notice_deadline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    records: Option<Vec<Value>>,
+}
+
+#[derive(Serialize, Deserialize, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Costs {
+    subscriptions: usize,
+    current_monthly_cents: i128,
+    next_month_savings_cents: i128,
+    renewal_annual_savings_cents: i128,
+}
+
+#[derive(Serialize, Deserialize, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Totals {
+    audited: usize,
+    changes: usize,
+    reviews: usize,
+    keeps: usize,
+    excluded: usize,
+    quarantined: usize,
+    without_estimate: usize,
+    currencies: BTreeMap<String, Costs>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Portfolio {
+    version: u8,
+    kind: String,
+    run_date: String,
+    detail_level: ReportDetails,
+    reports: BTreeMap<String, Entry>,
+    totals: Totals,
+}
+
+const INVALID: &str = "expected consistent aggregate-only portfolio reports";
+
+fn totals(reports: &BTreeMap<String, Entry>) -> Result<Totals> {
+    let mut total = Totals::default();
+    for entry in reports.values() {
+        let s = &entry.summary;
+        if s.changes
+            .checked_add(s.reviews)
+            .and_then(|count| count.checked_add(s.keeps))
+            != Some(s.audited)
+        {
+            return Err(INVALID.into());
+        }
+        for (dest, value) in [
+            (&mut total.audited, s.audited),
+            (&mut total.changes, s.changes),
+            (&mut total.reviews, s.reviews),
+            (&mut total.keeps, s.keeps),
+            (&mut total.excluded, s.excluded),
+            (&mut total.quarantined, s.quarantined),
+        ] {
+            *dest = dest.checked_add(value).ok_or(INVALID)?;
+        }
+        if let Some(b) = &s.billing {
+            if b.currency.len() != 3
+                || !b.currency.bytes().all(|b| b.is_ascii_uppercase())
+                || b.current_monthly_cents < 0
+                || s.quarantined != 0
+                || s.limitation.is_some()
+            {
+                return Err(INVALID.into());
+            }
+            let c = total.currencies.entry(b.currency.clone()).or_default();
+            c.subscriptions += 1;
+            c.current_monthly_cents += i128::from(b.current_monthly_cents);
+            c.next_month_savings_cents += i128::from(b.next_month_savings_cents);
+            c.renewal_annual_savings_cents += i128::from(b.renewal_annual_savings_cents);
+        } else {
+            total.without_estimate += 1;
+        }
+    }
+    Ok(total)
+}
+
+fn display(ui: &mut Terminal<'_>, portfolio: &Portfolio) -> Result<()> {
+    let t = &portfolio.totals;
+    writeln!(
+        ui.out,
+        "{} UTC | {} subscriptions | {} audited assignments | {} proposals | {} reviews | {} keeps | {} excluded | {} quarantined",
+        portfolio.run_date,
+        portfolio.reports.len(),
+        t.audited,
+        t.changes,
+        t.reviews,
+        t.keeps,
+        t.excluded,
+        t.quarantined
+    )?;
+    for (currency, c) in &t.currencies {
+        writeln!(
+            ui.out,
+            "{currency} ({} priced) | monthly {} | estimated next-month savings {} | potential annual renewal savings {}",
+            c.subscriptions,
+            decimal(c.current_monthly_cents),
+            decimal(c.next_month_savings_cents),
+            decimal(c.renewal_annual_savings_cents)
+        )?;
+    }
+    if t.without_estimate > 0 {
+        writeln!(
+            ui.out,
+            "{} subscriptions excluded from financial totals.",
+            t.without_estimate
+        )?;
+    }
+    Ok(())
+}
+
+fn figma(p: &Profile, report: &Report) -> Result<Summary> {
+    let s = &report.summary;
+    let billing = if let Some(b) = &s.billing {
+        let (next, renewal) = match b.impact {
+            Impact::Prepaid {
+                additional_monthly_cost_cents,
+                annual_renewal_savings_cents,
+                ..
+            } => (-additional_monthly_cost_cents, annual_renewal_savings_cents),
+            Impact::PerAssignment {
+                next_month_savings_cents,
+            } => (next_month_savings_cents, next_month_savings_cents * 12),
+        };
+        let mut inventory = BTreeMap::new();
+        for tier in &s.seats {
+            let c = tier.capacity.as_ref();
+            inventory.insert(
+                tier.seat.as_str().to_string(),
+                Stock {
+                    assigned: tier.assigned,
+                    projected: tier.projected,
+                    purchased: c.map(|c| u32::try_from(c.purchased)).transpose()?,
+                    unused_now: c.map(|c| c.unused_now),
+                    reusable_after: c.map(|c| c.reusable_after),
+                    additional_needed: c.map_or(0, |c| c.additional_needed),
+                },
+            );
+        }
+        Some(Projection {
+            currency: b.currency.clone(),
+            current_monthly_cents: b.current_monthly_cents.try_into()?,
+            next_month_savings_cents: next.try_into()?,
+            renewal_annual_savings_cents: renewal.try_into()?,
+            inventory,
+        })
+    } else {
+        None
+    };
+    Ok(Summary {
+        application: p.application.clone(),
+        workspace: p.workspace.clone(),
+        as_of: s.as_of.clone(),
+        audited: s.audited,
+        changes: s.changes,
+        reviews: s.reviews,
+        keeps: s.keeps,
+        excluded: s.excluded,
+        quarantined: s.quarantined,
+        activity_gaps: s.activity_gaps,
+        billing,
+        limitation: s.limitation.clone(),
+    })
+}
+
+#[derive(Default)]
+struct Coverage {
+    workspaces: BTreeSet<(String, String)>,
+    accounts: BTreeSet<(String, String)>,
+    inventories: BTreeSet<(String, [u8; 32])>,
+}
+
+impl Coverage {
+    fn check(&mut self, p: &Profile, account: Option<&str>, bytes: &[u8]) -> Result<()> {
+        let key = |value: String| (p.application.clone(), value);
+        if !self.workspaces.insert(key(p.workspace.clone()))
+            || account.is_some_and(|a| !self.accounts.insert(key(a.to_ascii_lowercase())))
+            || !self
+                .inventories
+                .insert((p.application.clone(), Sha256::digest(bytes).into()))
+        {
+            return Err("duplicate subscription, account or inventory; audit overlapping profiles separately".into());
+        }
+        Ok(())
+    }
+}
+
+fn collect(
+    ui: &mut Terminal<'_>,
+    p: &Profile,
+    coverage: &mut Coverage,
+    date: Date,
+    scheduled: bool,
+    show: Show,
+    level: ReportDetails,
+) -> Result<Entry> {
+    let (csv, as_of, inbox) = source(Some(p), None, None, None)?;
+    if csv.is_none() && inbox.is_none() {
+        return Err("save a dated inventory or inbox first".into());
+    }
+    let (path, as_of) = export_source(ui, csv, as_of, inbox)?;
+    if as_of > date || (scheduled && !fresh_export(as_of, date)) {
+        return Err("future export or stale scheduled input; check the UTC export date".into());
+    }
+    let bytes = fs::read(&path).map_err(|_| "cannot read saved inventory")?;
+    let detailed = level != ReportDetails::Summary;
+    let emails = level == ReportDetails::Emails;
+    let (summary, review_id, records) = if let Some(file) = &p.config {
+        let config = load_config(file)?;
+        let tenant = config
+            .figma_direct()
+            .map(|f| f.tenant_id())
+            .or_else(|| config.okta().map(|o| o.figma_tenant_id()))
+            .or_else(|| config.entra().map(|e| e.figma_tenant_id()))
+            .or_else(|| {
+                config
+                    .providers()
+                    .values()
+                    .next()
+                    .map(|v| v.figma_tenant_id())
+            });
+        coverage.check(p, tenant.or(p.account.as_deref()), &bytes)?;
+        let people = load_audit_people(&path, bytes.as_slice())?;
+        let report = Report::audit(&people, &config, as_of, false);
+        review::details(ui, &report.records, show, false, None)?;
+        let records = if detailed {
+            Some(
+                report
+                    .records
+                    .iter()
+                    .map(|(n, r)| serde_json::to_value(Row::new(*n, r, emails)))
+                    .collect::<std::result::Result<_, _>>()?,
+            )
+        } else {
+            None
+        };
+        (figma(p, &report)?, None, records)
+    } else {
+        coverage.check(p, p.account.as_deref(), &bytes)?;
+        let (rows, id) = evaluate_bytes(p, &bytes, as_of)?;
+        super::display_rows(ui, &rows, show)?;
+        (
+            summarize(p, as_of, &rows),
+            detailed.then_some(id),
+            detailed.then(|| rows.iter().map(|r| detail(r, emails)).collect()),
+        )
+    };
+    let notice_deadline = p
+        .renewal
+        .as_ref()
+        .map(|r| r.deadline())
+        .transpose()?
+        .map(|d| d.to_string());
+    Ok(Entry {
+        version: 1,
+        summary,
+        detail_level: level,
+        notice_deadline,
+        review_id,
+        records,
+    })
+}
+
+pub(in crate::cli) fn run(
+    ui: &mut Terminal<'_>,
+    only: &[String],
+    scheduled: bool,
+    show: Option<Show>,
+    export: Option<&Path>,
+    level: ReportDetails,
+) -> Result<ExitCode> {
+    let date = today();
+    let selection: BTreeSet<_> = only.iter().collect();
+    let mut entries = profiles()?;
+    if !selection.is_empty() {
+        entries.retain(|(key, _)| selection.contains(key));
+        if entries.len() != only.len() {
+            return Err("unknown or duplicate profile selection".into());
+        }
+    }
+    if entries.is_empty() {
+        return Err("no application profiles; run `seatwise app` first".into());
+    }
+    let mut coverage = Coverage::default();
+    let mut reports = BTreeMap::new();
+    let mut output = Vec::new();
+    let mut screen = Terminal {
+        out: &mut output,
+        input: None,
+        color: ui.color,
+    };
+    let mut attention = false;
+    for (key, p) in entries {
+        writeln!(screen.out, "\n{key} / {}", p.application)?;
+        let entry = collect(
+            &mut screen,
+            &p,
+            &mut coverage,
+            date,
+            scheduled,
+            show.unwrap_or(Show::Summary),
+            level,
+        )
+        .map_err(|e| format!("profile {key}: {e}"))?;
+        let s = &entry.summary;
+        writeln!(
+            screen.out,
+            "{} | {} audited | {} proposals | {} reviews | {} keeps",
+            s.as_of, s.audited, s.changes, s.reviews, s.keeps
+        )?;
+        if let Some(message) = &s.limitation {
+            writeln!(screen.out, "No estimate: {message}")?;
+        }
+        if s.activity_gaps {
+            writeln!(screen.out, "Incomplete activity coverage.")?;
+        }
+        attention |=
+            s.activity_gaps || s.limitation.is_some() || s.changes + s.reviews + s.quarantined > 0;
+        if let Some(deadline) = &entry.notice_deadline {
+            if (parse_date(deadline)? - date).get_days() <= 90 {
+                writeln!(screen.out, "Renewal notice due by {deadline}.")?;
+                attention = true;
+            }
+        }
+        reports.insert(key, entry);
+    }
+    let portfolio = Portfolio {
+        version: 1,
+        kind: "portfolio".into(),
+        run_date: date.to_string(),
+        detail_level: level,
+        totals: totals(&reports)?,
+        reports,
+    };
+    if let Some(path) = export {
+        export_json(path, &portfolio)?;
+    }
+    display(ui, &portfolio)?;
+    ui.out.write_all(&output)?;
+    writeln!(ui.out, "No licenses changed.")?;
+    Ok(if scheduled && attention {
+        ExitCode::from(3)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+pub(super) fn history(ui: &mut Terminal<'_>, files: &[PathBuf]) -> Result<()> {
+    let mut series = BTreeMap::new();
+    let mut scope = None;
+    for path in files {
+        let p: Portfolio = serde_json::from_slice(&read_artifact(path, "portfolio summary", 16)?)
+            .map_err(|_| INVALID)?;
+        let date = parse_date(&p.run_date)?;
+        if p.version != 1
+            || p.kind != "portfolio"
+            || p.detail_level != ReportDetails::Summary
+            || p.reports.is_empty()
+            || date > today()
+            || p.totals != totals(&p.reports)?
+        {
+            return Err(INVALID.into());
+        }
+        let mut subscriptions = BTreeSet::new();
+        for (key, e) in &p.reports {
+            let s = &e.summary;
+            if !valid_key(key)
+                || e.version != 1
+                || e.detail_level != ReportDetails::Summary
+                || e.records.is_some()
+                || e.review_id.is_some()
+                || !valid_key(&s.workspace)
+                || find(&s.application).is_none()
+                || parse_date(&s.as_of)? > date
+                || !subscriptions.insert((s.application.clone(), s.workspace.clone()))
+            {
+                return Err(INVALID.into());
+            }
+        }
+        if scope
+            .replace(subscriptions.clone())
+            .is_some_and(|previous| previous != subscriptions)
+            || series.insert(date, p).is_some()
+        {
+            return Err("compare the same portfolio with one report per run date".into());
+        }
+    }
+    for p in series.values() {
+        display(ui, p)?;
+    }
+    Ok(())
+}

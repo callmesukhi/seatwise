@@ -85,6 +85,21 @@ Replace the fictional account and dates. Use today's UTC inventory, including st
 
 No matching activity leaves the field blank, never proof of inactivity. Readers require an independent signal alongside the API column. Inconsistent tenant or identity, rate limiting, malformed responses or exceeding the 100-page limit fail without saving a partial roster. Use a mapped export if the endpoint isn't available. No reader changes licenses.
 
+## Portfolio audits
+
+```sh
+seatwise audit --all --export portfolio.json
+seatwise audit --all --only design,training --export selected.json --report-details records
+seatwise audit --all --scheduled --export fresh.json
+seatwise app history earlier.json portfolio.json
+```
+
+Every profile needs its own saved dated CSV or trusted inbox. `--only` selects specific profile keys. Use a unique workspace per subscription. Duplicate workspaces, vendor accounts or byte-identical inventories within one application stop consolidation. Independently check for overlapping bundles and differently formatted copies: Seatwise cannot discover them. Use single-profile audits for overlapping subscriptions. Never price a bundled add-on twice.
+
+Counts are **assignments, not unique people**. Each entry retains its own evidence date and inventory. The portfolio shows only priced subscriptions in each currency subtotal and counts missing estimates separately. For per-assignment billing the annual equivalent is twelve next-month reductions, not additional savings. For prepaid billing next-month savings can be negative due to top-ups. Review deadlines within 90 days, including overdue notices. `--show changes` reveals individual proposals on screen; JSON stays aggregate-only unless you specify `--report-details records` or `emails`. Detailed portfolios also work as `review --from` inputs for mapped applications. Figma uses its own People engine; use a standalone Figma audit when supplying `--directory` or `--activity`.
+
+For [one-shot scheduling](reports.md#schedule-an-offline-audit) use a new summary filename every run. All inputs must be from today or yesterday UTC. No network calls, prompts, writes to vendors or automatic handoffs. Exit 3 means proposals, reviews, evidence gaps, withheld estimates or a notice deadline needing attention. Missing inputs, duplicate coverage or a stale scheduled export fail the batch without a partial report. Use `app history` with one aggregate report per UTC run date and the same set of subscriptions. It displays counts and financial projections in date order, not realized savings.
+
 ## Contracts and deadlines
 
 Use `seatwise contracts list` and `seatwise renewals --within 90` from the private directory. An optional `[renewal]` table on any profile records a quoted `date` and `notice_days` (0–730). Deadlines are calendar days, not business days. Passed deadlines stay visible; renewals are never assumed.

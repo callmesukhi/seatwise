@@ -350,7 +350,7 @@ fn guided_export(ui: &mut Terminal<'_>, report: &Report) -> Result<()> {
     Ok(())
 }
 
-fn details(
+pub(super) fn details(
     ui: &mut Terminal<'_>,
     records: &[(usize, Recommendation)],
     group: Show,

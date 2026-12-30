@@ -16,6 +16,7 @@ use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::{self, CATALOG, Profile};
 
 pub(super) mod handoff;
+pub(super) mod portfolio;
 mod wizard;
 
 const ROOT: &str = "seatwise.d";
@@ -30,6 +31,12 @@ pub struct AppMenu {
 /// Application catalog and profile operations.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum AppCommand {
+    /// Compare aggregate-only portfolio JSON files by run date.
+    History {
+        /// Summary files produced by audit --all.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
     /// Browse supported applications, optionally filtering by product name.
     Catalog {
         /// Search text or product key.
@@ -241,6 +248,7 @@ fn list(ui: &mut Terminal<'_>) -> Result<()> {
 
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Result<()> {
     match &menu.command {
+        Some(AppCommand::History { files }) => portfolio::history(ui, files),
         Some(
             op @ (AppCommand::Login { profile }
             | AppCommand::Logout { profile }
@@ -415,6 +423,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                             directory: None,
                             activity: None,
                             command: Command::Audit {
+                                all: false,
+                                only: vec![],
                                 app: Some(choice),
                                 csv: None,
                                 as_of: None,
@@ -511,6 +521,7 @@ pub(super) fn renewals(ui: &mut Terminal<'_>, within: Option<u16>) -> Result<()>
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Summary {
     pub application: String,
     pub workspace: String,
@@ -519,6 +530,9 @@ pub(super) struct Summary {
     pub changes: usize,
     pub reviews: usize,
     pub keeps: usize,
+    pub excluded: usize,
+    pub quarantined: usize,
+    pub activity_gaps: bool,
     pub billing: Option<crate::apps::contracts::Projection>,
     pub limitation: Option<String>,
 }
@@ -546,6 +560,12 @@ fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
         changes,
         reviews,
         keeps: rows.len() - changes - reviews,
+        excluded: 0,
+        quarantined: 0,
+        activity_gaps: profile
+            .policy
+            .as_ref()
+            .is_some_and(|p| p.coverage_days.is_some_and(|n| n < p.days)),
         billing,
         limitation,
     }
@@ -572,12 +592,16 @@ pub(super) fn export_json(path: &Path, report: &impl Serialize) -> Result<()> {
 }
 
 fn evaluate(profile: &Profile, path: &Path, date: Date) -> Result<(Vec<Finding>, String)> {
+    let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
+    evaluate_bytes(profile, &bytes, date)
+}
+
+fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<(Vec<Finding>, String)> {
     let policy = profile
         .policy
         .as_ref()
         .ok_or("use the Figma review workflow for People exports")?;
-    let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
-    let rows = evidence::evaluate(bytes.as_slice(), policy, date)?;
+    let rows = evidence::evaluate(bytes, policy, date)?;
     let mut digest = Sha256::new();
     digest.update(serde_json::to_vec(&(
         env!("CARGO_PKG_VERSION"),
@@ -585,7 +609,7 @@ fn evaluate(profile: &Profile, path: &Path, date: Date) -> Result<(Vec<Finding>,
         profile,
         date.to_string(),
     ))?);
-    digest.update(&bytes);
+    digest.update(bytes);
     Ok((rows, super::managed::hex_digest(digest.finalize())))
 }
 
@@ -643,6 +667,14 @@ pub(super) fn audit(
     } else {
         show.unwrap_or(Show::Summary)
     };
+    display_rows(ui, &rows, group)?;
+    writeln!(ui.out, "No licenses changed.")?;
+    Ok(summary.changes + summary.reviews > 0
+        || summary.limitation.is_some()
+        || summary.activity_gaps)
+}
+
+fn display_rows(ui: &mut Terminal<'_>, rows: &[Finding], group: Show) -> Result<()> {
     for row in rows.iter().filter(|r| match group {
         Show::Summary => false,
         Show::Changes => matches!(r.outcome, Outcome::Propose(_)),
@@ -652,6 +684,5 @@ pub(super) fn audit(
     }) {
         writeln!(ui.out, "{}", detail(row, true))?;
     }
-    writeln!(ui.out, "No licenses changed.")?;
-    Ok(summary.changes + summary.reviews > 0 || summary.limitation.is_some())
+    Ok(())
 }

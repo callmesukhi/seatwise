@@ -1,7 +1,6 @@
 //! Export a manual review queue, never a provider plan or a source of authorization.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -76,8 +75,17 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         return Err("review requires today's or yesterday's UTC inventory".into());
     }
     let (mut rows, id) = evaluate(&profile, &path, date)?;
-    let previous: Value = serde_json::from_reader(fs::File::open(&options.from)?)
-        .map_err(|_| "cannot read the reviewed application report")?;
+    let saved: Value = serde_json::from_slice(&crate::cli::managed::read_artifact(
+        &options.from,
+        "reviewed report",
+        64,
+    )?)
+    .map_err(|_| "cannot read the reviewed application report")?;
+    let previous = if saved["kind"] == "portfolio" && saved["version"] == 1 {
+        &saved["reports"][&options.app]
+    } else {
+        &saved
+    };
     let original_emails = previous["detail_level"] == "emails";
     if previous["version"] != 1
         || previous["review_id"] != id

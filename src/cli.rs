@@ -87,9 +87,15 @@ pub enum Command {
         within: Option<u16>,
     },
     /// Audit a named application, or a standalone Figma People CSV, without changing seats.
-    #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app"]).multiple(true)),
-              group(clap::ArgGroup::new("dated").args(["as_of","inbox","app"]).multiple(true)))]
+    #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app","all"]).multiple(true)),
+              group(clap::ArgGroup::new("dated").args(["as_of","inbox","app","all"]).multiple(true)))]
     Audit {
+        /// Audit saved profiles together, offline. Portfolio exports use JSON.
+        #[arg(long, conflicts_with_all=["app","csv","inbox","as_of","departments","directory","activity"])]
+        all: bool,
+        /// Restrict --all to these profile keys (repeat or comma separate).
+        #[arg(long, requires = "all", value_delimiter = ',')]
+        only: Vec<String>,
         /// Profile key from `seatwise app list`.
         #[arg(long)]
         app: Option<String>,
@@ -233,7 +239,9 @@ pub enum Show {
 }
 
 /// How much personal information to save in a report, independent of `--show`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportDetails {
     /// Aggregate counts and any configured financial estimates.
@@ -440,6 +448,8 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         Command::Entra(command) => entra::run(ui, &config()?, command),
         Command::Provider { name, command } => provider::run(ui, &config()?, *name, command),
         Command::Audit {
+            all,
+            only,
             app,
             csv,
             inbox,
@@ -456,6 +466,19 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 if export.is_none() || show.is_some() || report_details.is_some() || *departments {
                     return Err("--scheduled requires --export and only supports totals".into());
                 }
+            }
+            if *all {
+                if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                    return Err("portfolio audits use each profile's own configuration".into());
+                }
+                return apps::portfolio::run(
+                    ui,
+                    only,
+                    *scheduled,
+                    *show,
+                    export.as_deref(),
+                    report_details.unwrap_or_default(),
+                );
             }
             let profile = app.as_deref().map(apps::load).transpose()?;
             if profile.is_some() && cli.config != Path::new(DEFAULT_FILE_NAME) {

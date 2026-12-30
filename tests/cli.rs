@@ -1051,6 +1051,151 @@ fn report_workspace(label: &str) -> Workspace {
 }
 
 #[test]
+fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() {
+    let dir = mapped_workspace("portfolio");
+    fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
+    fs::write(dir.0.join("seatwise.toml"), PREPAID).unwrap();
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let add = run_in(
+        &dir.0,
+        &[
+            "app",
+            "add",
+            "figma",
+            "--csv",
+            "people.csv",
+            "--as-of",
+            &today,
+        ],
+    );
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    let path = dir.0.join("seatwise.d/training.toml");
+    let config = fs::read_to_string(&path)
+        .unwrap()
+        .replace("2026-12-20", &today);
+    fs::write(&path, &config).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    let scheduled = run(&["audit", "--all", "--scheduled", "--export", "all.json"]);
+    assert_eq!(
+        scheduled.status.code(),
+        Some(3),
+        "{}",
+        text(&scheduled.stderr)
+    );
+    let saved = read("all.json");
+    assert!(!text(&scheduled.stdout).contains('@') && !saved.to_string().contains('@'));
+    assert_eq!(saved["totals"]["audited"], 17);
+    assert_eq!(
+        saved["totals"]["currencies"]["USD"]["current_monthly_cents"],
+        33500
+    );
+    assert_eq!(
+        saved["reports"]["training"]["summary"]["billing"]["inventory"]["basic"]["additional_needed"],
+        1
+    );
+    assert_eq!(
+        saved["reports"]["figma"]["summary"]["billing"]["inventory"]["Full"]["purchased"],
+        8
+    );
+    assert!(run(&["app", "history", "all.json"]).status.success());
+    assert!(
+        !run(&["app", "history", "all.json", "all.json"])
+            .status
+            .success()
+    );
+    fs::write(&path, config.replace("USD", "CAD")).unwrap();
+    let separate = run(&[
+        "audit",
+        "--all",
+        "--export",
+        "split.json",
+        "--report-details",
+        "records",
+    ]);
+    assert!(separate.status.success(), "{}", text(&separate.stderr));
+    let split = read("split.json");
+    assert_eq!(
+        split["totals"]["currencies"]["CAD"]["current_monthly_cents"],
+        10900
+    );
+    assert_eq!(
+        split["totals"]["currencies"]["USD"]["current_monthly_cents"],
+        22600
+    );
+    assert!(!split.to_string().contains('@') && split["reports"]["training"]["records"].is_array());
+    assert!(!run(&["app", "history", "split.json"]).status.success());
+    let review = run(&[
+        "review",
+        "--app",
+        "training",
+        "--from",
+        "split.json",
+        "--record",
+        "3",
+        "--export",
+        "queue.json",
+    ]);
+    assert!(review.status.success(), "{}", text(&review.stderr));
+    assert_eq!(
+        read("queue.json")["selected_scenario"]["billing"]["inventory"]["basic"]["additional_needed"],
+        0
+    );
+    let selected = run(&["audit", "--all", "--only", "training", "--show", "changes"]);
+    assert!(text(&selected.stdout).contains('@') && !text(&selected.stdout).contains("figma"));
+}
+
+#[test]
+fn portfolio_fails_without_partial_output_for_duplicate_missing_or_stale_inventories() {
+    let dir = mapped_workspace("portfolio-block");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let other = dir.0.join("seatwise.d/another.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    for bad in [
+        config.clone(),
+        config.replace("sample\"", "duplicate\""),
+        config
+            .replace("sample\"", "another\"")
+            .replace("licenses.sample.csv", "missing.csv"),
+    ] {
+        fs::write(&other, bad).unwrap();
+        let failed = run_in(
+            &dir.0,
+            &[
+                "audit",
+                "--all",
+                "--show",
+                "all",
+                "--export",
+                "partial.json",
+            ],
+        );
+        assert!(
+            !failed.status.success()
+                && failed.stdout.is_empty()
+                && !dir.0.join("partial.json").exists()
+        );
+    }
+    fs::remove_file(other).unwrap();
+    fs::write(path, config.replace("2026-12-20", "2001-01-01")).unwrap();
+    for flags in [
+        vec!["--scheduled"],
+        vec!["--app", "training"],
+        vec!["--only", "missing"],
+        vec!["--only", "training,training"],
+    ] {
+        let mut args = vec!["audit", "--all", "--export", "partial.json"];
+        args.extend(flags);
+        assert!(!run_in(&dir.0, &args).status.success() && !dir.0.join("partial.json").exists());
+    }
+}
+
+#[test]
 fn scheduled_audits_are_offline_private_and_distinguish_findings_from_errors() {
     let dir = report_workspace("scheduled");
     fs::write(dir.0.join("seatwise.toml"), ENTRA).unwrap();

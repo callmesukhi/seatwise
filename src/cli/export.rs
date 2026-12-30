@@ -87,7 +87,7 @@ struct Export<'a> {
 }
 
 #[derive(Serialize)]
-struct Row<'a> {
+pub(super) struct Row<'a> {
     record: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     email: Option<&'a str>,
@@ -125,7 +125,7 @@ impl<'a> Export<'a> {
 }
 
 impl<'a> Row<'a> {
-    fn new(record: usize, rec: &'a Recommendation, emails: bool) -> Self {
+    pub(super) fn new(record: usize, rec: &'a Recommendation, emails: bool) -> Self {
         let (decision, confidence, evidence) = match rec.decision() {
             Decision::Change { confidence, .. } => (
                 "Change",
