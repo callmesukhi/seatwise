@@ -894,7 +894,7 @@ fn catalog_distinguishes_manual_from_live_and_suggests_product_signals() {
             if key == "github-copilot" {
                 "copilot_seats"
             } else {
-                "mapped"
+                "copilot_report"
             }
         );
         assert!(run_in(&dir.0, &["app", "add", key]).status.success());
@@ -992,6 +992,106 @@ fn recommended_policy_requires_corroboration_and_exact_license_keys() {
         "{}",
         text(&audit.stderr)
     );
+}
+
+#[test]
+fn licensed_copilot_report_is_not_suite_evidence_and_conflicts_go_to_review() {
+    let dir = Workspace::new("licensed-copilot");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let key = "microsoft-365-copilot";
+    assert!(
+        run(&["app", "add", key, "--recommended", "--coverage-days", "180"])
+            .status
+            .success()
+    );
+    assert!(text(&run(&["app", "check", key]).stdout).contains("Offline Graph CSV import"));
+    let roster = "email,license,protected,assigned_on\n\
+                  jo@example.com,copilot,false,2025-01-01\n\
+                  lee@example.com,copilot,false,2025-01-01\n\
+                  ren@example.com,copilot,false,2025-01-01\n\
+                  pat@example.com,copilot,false,2025-01-01\n\
+                  obi@example.com,copilot,false,2025-01-01\n";
+    let report = "Report Refresh Date,User Principal Name,Report Period,Last Activity Date,Word Copilot Last Activity Date,Microsoft Teams Copilot Last Activity Date,Active Usage Days for all apps\n\
+                  2026-12-20,LEE@example.com,180,2026-12-16,,2026-12-16,1\n\
+                  2026-12-20,jo@example.com,180,2026-08-01,2026-07-01,,3\n\
+                  2026-12-20,ren@example.com,180,,,,0\n\
+                  2026-12-20,pat@example.com,180,2026-07-14,2026-12-15,,2\n\
+                  2026-12-20,obi@example.com,180,2025-07-01,,,1\n";
+    fs::write(dir.0.join("roster.csv"), roster).unwrap();
+    let import = |data: &str, days: &str| {
+        fs::write(dir.0.join("graph.csv"), data).unwrap();
+        run(&[
+            "app",
+            "import",
+            key,
+            "--roster",
+            "roster.csv",
+            "--report",
+            "graph.csv",
+            "--period",
+            days,
+            "--as-of",
+            "2026-12-20",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    for bad in [
+        report.replace("jo@example.com", "concealed"),
+        report.replace("jo@", "ren@"),
+        report.replace("jo@", "other@"),
+        report.replace("Word Copilot Last Activity Date", "Last Activity Date"),
+        report.replace("Microsoft Teams Copilot", "Other"),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace(",180,", ",90,"),
+    ] {
+        assert!(!import(&bad, "180").status.success());
+    }
+    assert!(
+        !import(&report.replace(",180,", ",30,"), "30")
+            .status
+            .success()
+    );
+    let result = import(report, "180");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let audit = run(&[
+        "audit",
+        "--app",
+        key,
+        "joined.csv",
+        "--as-of",
+        "2026-12-20",
+        "--export",
+        "review.json",
+        "--report-details",
+        "records",
+    ]);
+    assert!(
+        text(&audit.stdout).contains("proposals: 1 | reviews: 3 | keeps: 1"),
+        "{}",
+        text(&audit.stderr)
+    );
+    let review = fs::read_to_string(dir.0.join("review.json")).unwrap();
+    assert!(review.contains("remove_addon") && !review.contains('@'));
+    assert!(run(&["app", "add", "microsoft-365"]).status.success());
+    assert!(
+        !run(&[
+            "audit",
+            "--app",
+            "microsoft-365",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20"
+        ])
+        .status
+        .success()
+    );
+    let profile = dir.0.join(format!("seatwise.d/{key}.toml"));
+    let invalid = fs::read_to_string(&profile)
+        .unwrap()
+        .replace("remove_addon", "deactivate");
+    fs::write(profile, invalid).unwrap();
+    assert!(!run(&["app", "check", key]).status.success());
 }
 
 #[test]

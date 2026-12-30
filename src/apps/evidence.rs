@@ -319,6 +319,13 @@ pub(crate) fn evaluate_for(
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
+        if headers.contains_key("account")
+            && profile
+                .and_then(|p| p.account.as_deref())
+                .is_some_and(|account| get("account") != account)
+        {
+            return Err("inventory account does not match the configured account");
+        }
         if let Some((profile, stamp)) = &binding {
             if get("seatwise_app") != profile.application
                 || get("seatwise_as_of") != stamp

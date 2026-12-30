@@ -70,18 +70,18 @@ pub enum AppCommand {
     },
     /// Join a local Microsoft Graph usage CSV to a trusted assignment inventory.
     Import {
-        /// Microsoft 365 or Teams profile.
+        /// Microsoft 365, Teams or Microsoft 365 Copilot profile.
         profile: String,
         /// Authoritative roster, using exact user principal names.
         #[arg(long)]
         roster: PathBuf,
-        /// Active user detail or Teams user activity detail CSV from Graph.
+        /// Graph v1.0 active user, Teams activity or licensed Copilot usage detail CSV.
         #[arg(long)]
         report: PathBuf,
         /// UTC report refresh date and roster date.
         #[arg(long, value_parser = parse_date)]
         as_of: Date,
-        /// Actual report period in days (7, 30, 90 or 180).
+        /// Actual period covering the policy (30, 90 or 180 days; Copilot: 90 or 180).
         #[arg(long)]
         period: u32,
         /// New private enriched CSV.
@@ -92,10 +92,10 @@ pub enum AppCommand {
     Fetch {
         /// Local profile key.
         profile: String,
-        /// Today's trusted assignment inventory including stable user_id values.
+        /// Trusted inventory including stable user_id values.
         #[arg(long)]
         roster: PathBuf,
-        /// UTC inventory date (must be today).
+        /// UTC inventory date (today, or Microsoft 365 Copilot's exact report refresh date).
         #[arg(long,value_parser=parse_date)]
         as_of: Date,
         /// New private enriched CSV. Never overwrites input.
@@ -340,6 +340,18 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
                 ui.out,
                 "Optional reader configured. Permissions and upstream ownership not verified."
             )?;
+        } else if app.capabilities(plan).activity_import == apps::Support::Supported {
+            if p.signals == app.signals && p.days <= 180 {
+                writeln!(
+                    ui.out,
+                    "Offline Graph CSV import available via `seatwise app import`. No live reader configured."
+                )?;
+            } else {
+                writeln!(
+                    ui.out,
+                    "Graph import requires the catalog signals and a window of at most 180 days. Use mapped CSV."
+                )?;
+            }
         } else {
             writeln!(ui.out, "Mapped CSV only. No reader configured.")?;
         }
@@ -448,11 +460,15 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 roster, as_of, out, ..
             } = op
             {
-                if *as_of != crate::people::today()
-                    || !out.extension().is_some_and(|s| s == "csv")
-                    || out.try_exists()?
+                let today = crate::people::today();
+                if *as_of > today
+                    || (*as_of != today
+                        && !matches!(adapter, apps::usage::Adapter::MicrosoftCopilot(_)))
                 {
-                    return Err("use today's UTC inventory date and a new .csv output path".into());
+                    return Err("use today's UTC inventory date or the actual Microsoft 365 Copilot refresh date".into());
+                }
+                if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
+                    return Err("use a new .csv output path".into());
                 }
                 let input = fs::read(roster).map_err(|_| "cannot read the trusted roster")?;
                 let token = credential.read()?;
@@ -526,6 +542,12 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             }
             if !signal.is_empty() {
                 policy.signals.clone_from(signal);
+            }
+            if signal.is_empty()
+                && account.is_some()
+                && app.collection == apps::Collection::CopilotReport
+            {
+                policy.signals.push("last_active".into());
             }
             save(
                 ui,

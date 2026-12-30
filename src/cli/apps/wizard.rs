@@ -85,13 +85,25 @@ pub(super) fn configure(
         let account =
             ui.prompt("Vendor account ID for optional activity reads (Enter for offline only):")?;
         if !account.is_empty() {
+            if app.collection == crate::apps::Collection::CopilotReport && p.signals == app.signals
+            {
+                writeln!(
+                    ui.out,
+                    "Live reports also require an independent Copilot usage date in last_active."
+                )?;
+                p.signals.push("last_active".into());
+            }
             Adapter::for_policy(app.id, &account, &p)?;
             profile.account = Some(account);
         }
     }
     ui.step("Manual recommendations only. Unmapped licenses require review.")?;
     if !recommended {
-        rules(ui, &mut p)?;
+        rules(
+            ui,
+            &mut p,
+            matches!(app.id, "github-copilot" | "microsoft-365-copilot"),
+        )?;
     }
     if !p.licenses.is_empty() && ui.confirm("Configure contract pricing?", false)? {
         profile.contract = Some(pricing(ui, &p)?);
@@ -117,7 +129,7 @@ pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()>
     Ok(())
 }
 
-fn rules(ui: &mut Terminal<'_>, p: &mut Policy) -> Result<()> {
+fn rules(ui: &mut Terminal<'_>, p: &mut Policy, addon_only: bool) -> Result<()> {
     loop {
         let key = ui.prompt("License key to configure (Enter to finish):")?;
         if key.is_empty() {
@@ -126,7 +138,11 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy) -> Result<()> {
         if !valid_key(&key) || p.licenses.contains_key(&key) {
             return Err("use distinct lowercase license keys".into());
         }
-        let value = ui.prompt("Inactive proposal (keep, downgrade, unassign, remove_addon, remove_access, suspend, deactivate) [keep]:")?;
+        let value = if addon_only {
+            ui.prompt("Inactive add-on proposal (keep or remove_addon) [keep]:")?
+        } else {
+            ui.prompt("Inactive proposal (keep, downgrade, unassign, remove_addon, remove_access, suspend, deactivate) [keep]:")?
+        };
         let inactive = if value.is_empty() {
             Action::Keep
         } else {

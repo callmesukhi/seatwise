@@ -19,7 +19,7 @@ pub mod verification;
 pub enum Collection {
     /// Native Figma CSV parser and optional supplemental activity.
     People,
-    /// Operator-normalized data only.
+    /// Operator-normalized data, optionally joined to a local usage report.
     Mapped,
     /// Named starting point for a customer-defined CSV, with no verified vendor policy.
     Template,
@@ -29,10 +29,12 @@ pub enum Collection {
     AccessLogs,
     /// Mapped inventory plus optional organization Copilot seat activity.
     CopilotSeats,
+    /// Licensed Microsoft 365 Copilot usage, not GitHub Copilot or free Chat.
+    CopilotReport,
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 2;
+pub const CATALOG_VERSION: u32 = 3;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -298,8 +300,8 @@ pub const CATALOG: &[Application] = &[
         id: "microsoft-365-copilot",
         category: AI,
         name: "Microsoft 365 Copilot",
-        collection: Collection::Mapped,
-        activity: "Mapped CSV. Copilot usage user detail: check report period, refresh and add-on coverage. Not GitHub Copilot.",
+        collection: Collection::CopilotReport,
+        activity: "Graph v1.0 licensed Copilot usage detail CSV or opt-in commercial Graph read. Excludes unlicensed Copilot Chat. Check refresh date and unobscured principals.",
         actions: "Manual only. Review the add-on, not the underlying suite license.",
         source: "https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail",
         signals: &["last_copilot_activity"],
@@ -745,6 +747,16 @@ impl Profile {
             ("figma", _, _) => return Err("a Figma profile requires only a Figma policy file"),
             (_, None, Some(policy)) => {
                 policy.validate()?;
+                if matches!(app.id, "github-copilot" | "microsoft-365-copilot")
+                    && policy.licenses.values().any(|rule| {
+                        !matches!(
+                            rule.inactive,
+                            evidence::Action::Keep | evidence::Action::RemoveAddon
+                        )
+                    })
+                {
+                    return Err("Copilot profiles can only keep or propose removing the add-on");
+                }
                 if let Some(contract) = &self.contract {
                     contract.validate()?;
                 }

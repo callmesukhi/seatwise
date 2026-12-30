@@ -85,6 +85,12 @@ impl Application {
                 },
                 Some("organization owner, Copilot seat read access"),
             ),
+            Collection::CopilotReport => (
+                Conditional,
+                Some(
+                    "Global Graph v1.0: Reports.Read.All plus tenant and user reads; see the application guide for permissions",
+                ),
+            ),
             Collection::Mapped | Collection::Template => (Unsupported, None),
         };
         Capabilities {
@@ -93,7 +99,10 @@ impl Application {
             } else {
                 Manual
             },
-            activity_import: if matches!(self.id, "microsoft-365" | "microsoft-teams") {
+            activity_import: if matches!(
+                self.id,
+                "microsoft-365" | "microsoft-teams" | "microsoft-365-copilot"
+            ) {
                 Supported
             } else {
                 Unsupported

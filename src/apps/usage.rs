@@ -10,6 +10,7 @@ use ureq::{
 };
 
 use super::evidence::{self, Policy};
+use crate::config::ObjectId;
 use crate::{UserEmail, http};
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -20,6 +21,7 @@ pub(crate) enum Adapter<'a> {
     Google(&'a str),
     Slack(&'a str),
     Copilot(&'a str),
+    MicrosoftCopilot(&'a str),
 }
 
 #[derive(Default)]
@@ -31,13 +33,17 @@ struct Usage {
 
 type Users = BTreeMap<String, Usage>;
 
-fn read<T: serde::de::DeserializeOwned>(response: Response<Body>) -> Result<T> {
+fn successful(response: Response<Body>) -> Result<Response<Body>> {
     match response.status().as_u16() {
-        200 => http::read_json(response).map_err(|_| INVALID),
+        200 => Ok(response),
         401 | 403 => Err("activity access denied; check token, plan and permissions"),
         429 => Err("activity service rate limit reached; retry later"),
         _ => Err("activity service did not return a successful response"),
     }
+}
+
+fn read<T: serde::de::DeserializeOwned>(response: Response<Body>) -> Result<T> {
+    http::read_json(successful(response)?).map_err(|_| INVALID)
 }
 
 fn utc(t: Timestamp, today: Date) -> Result<Option<Date>> {
@@ -247,6 +253,97 @@ fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<
     Err("Copilot pagination limit exceeded; no partial output")
 }
 
+fn microsoft_copilot(
+    agent: &Agent,
+    auth: &HeaderValue,
+    account: &str,
+    roster: &BTreeMap<String, &UserEmail>,
+    as_of: Date,
+) -> Result<Users> {
+    const BASE: &str = "https://graph.microsoft.com/v1.0";
+    const USERS: &str = "https://graph.microsoft.com/v1.0/users?";
+    #[derive(Deserialize)]
+    struct Page<T> {
+        value: Vec<T>,
+        #[serde(
+            rename = "@odata.nextLink",
+            default,
+            deserialize_with = "http::present"
+        )]
+        next: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Organization {
+        id: ObjectId,
+    }
+    #[derive(Deserialize)]
+    struct User {
+        id: ObjectId,
+        #[serde(rename = "userPrincipalName")]
+        principal: String,
+    }
+    let get = |url: &str| {
+        agent
+            .get(url)
+            .header("Authorization", auth.clone())
+            .header("Cache-Control", "no-store")
+            .call()
+            .map_err(|_| TRANSPORT)
+    };
+    let orgs: Page<Organization> = read(get(&format!("{BASE}/organization?$select=id"))?)?;
+    if orgs.next.is_some() || !matches!(orgs.value.as_slice(), [org] if org.id.as_str() == account)
+    {
+        return Err("Graph tenant does not match the configured directory");
+    }
+    let mut response = successful(get(&format!(
+        "{BASE}/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D180')"
+    ))?)?;
+    let csv = response
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|_| INVALID)?;
+    let mut report = super::graph::parse("microsoft-365-copilot", &csv, as_of, 180)?;
+    if report.len() != roster.len() || !roster.values().all(|email| report.contains_key(*email)) {
+        return Err("licensed Copilot principals do not match the trusted roster");
+    }
+    // The usage CSV has no immutable ID. Check each UPN independently against the directory.
+    let mut users = Users::new();
+    let first = format!("{USERS}$select=id,userPrincipalName&$top=999");
+    pages(|cursor| {
+        let page: Page<User> = read(get(cursor.unwrap_or(&first))?)?;
+        for user in page.value {
+            let Some(expected) = roster.get(user.id.as_str()) else {
+                continue;
+            };
+            let email = UserEmail::parse(&user.principal).map_err(|_| INVALID)?;
+            if &email != *expected {
+                return Err("Entra object ID and roster principal do not match");
+            }
+            let usage = report.remove(&email).ok_or(INVALID)?;
+            users.insert(
+                user.id.to_string(),
+                Usage {
+                    email: Some(email),
+                    last: usage.dates[0],
+                    protected: false,
+                },
+            );
+        }
+        if page.next.as_ref().is_some_and(|url| {
+            !url.starts_with(USERS) || url.len() == USERS.len() || url.contains('#')
+        }) {
+            return Err(INVALID);
+        }
+        Ok(page.next)
+    })?;
+    if !report.is_empty() {
+        return Err("incomplete Entra identity coverage for Copilot users");
+    }
+    Ok(users)
+}
+
 impl<'a> Adapter<'a> {
     pub fn for_policy(app: &str, account: &'a str, p: &Policy) -> Result<Self> {
         use super::Collection;
@@ -257,6 +354,14 @@ impl<'a> Adapter<'a> {
         let adapter = match application.collection {
             Collection::Directory if account.starts_with('C') => Self::Google(account),
             Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
+            Collection::CopilotReport => {
+                if ObjectId::try_from(account.to_owned())?.as_str() != account || p.days > 180 {
+                    return Err(
+                        "use a lowercase Entra tenant GUID and at most 180 days for Copilot activity",
+                    );
+                }
+                Self::MicrosoftCopilot(account)
+            }
             Collection::CopilotSeats
                 if account.len() <= 39
                     && !account.starts_with('-')
@@ -287,7 +392,7 @@ impl<'a> Adapter<'a> {
         match self {
             Self::Google(_) => "last_login",
             Self::Slack(_) => "last_access",
-            Self::Copilot(_) => "last_copilot_activity",
+            Self::Copilot(_) | Self::MicrosoftCopilot(_) => "last_copilot_activity",
         }
     }
 
@@ -296,6 +401,7 @@ impl<'a> Adapter<'a> {
             Self::Google(_) => "google-workspace",
             Self::Slack(_) => "slack",
             Self::Copilot(_) => "github-copilot",
+            Self::MicrosoftCopilot(_) => "microsoft-365-copilot",
         }
     }
 
@@ -305,9 +411,9 @@ impl<'a> Adapter<'a> {
         token: &str,
         p: &Policy,
         input: &[u8],
-        today: Date,
+        as_of: Date,
     ) -> Result<Vec<u8>> {
-        let original = evidence::evaluate(input, p, today)?;
+        let original = evidence::evaluate(input, p, as_of)?;
         let mut csv = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .from_reader(input);
@@ -322,7 +428,7 @@ impl<'a> Adapter<'a> {
         let tenant = index("account")?;
         let protected = index(&p.protected)?;
         let account = match self {
-            Self::Google(a) | Self::Slack(a) | Self::Copilot(a) => *a,
+            Self::Google(a) | Self::Slack(a) | Self::Copilot(a) | Self::MicrosoftCopilot(a) => *a,
         };
         if headers
             .iter()
@@ -339,9 +445,13 @@ impl<'a> Adapter<'a> {
         for (row, source) in csv.records().zip(&original) {
             let row = row.map_err(|_| "invalid roster")?;
             let user = &row[id];
+            let valid_id = if matches!(self, Self::MicrosoftCopilot(_)) {
+                ObjectId::try_from(user.to_owned())?.as_str() == user
+            } else {
+                !user.is_empty() && user.bytes().all(|b| b.is_ascii_alphanumeric())
+            };
             if &row[tenant] != account
-                || user.is_empty()
-                || !user.bytes().all(|b| b.is_ascii_alphanumeric())
+                || !valid_id
                 || ids
                     .insert(user.to_owned(), &source.email)
                     .is_some_and(|v| v != &source.email)
@@ -355,10 +465,16 @@ impl<'a> Adapter<'a> {
         }
         let auth = http::authorization("Bearer", token).ok_or("invalid application credential")?;
         let users = match self {
-            Self::Google(a) => google(agent, &auth, a, today)?,
-            Self::Slack(a) => slack(agent, &auth, a, today)?,
+            Self::Google(a) => google(agent, &auth, a, as_of)?,
+            Self::Slack(a) => slack(agent, &auth, a, as_of)?,
+            Self::MicrosoftCopilot(a) => {
+                if ids.len() != records.len() {
+                    return Err("expected one Microsoft 365 Copilot add-on per principal");
+                }
+                microsoft_copilot(agent, &auth, a, &ids, as_of)?
+            }
             Self::Copilot(a) => {
-                let seats = copilot(agent, &auth, a, today)?;
+                let seats = copilot(agent, &auth, a, as_of)?;
                 if ids.len() != records.len() || !ids.keys().eq(seats.keys()) {
                     return Err("Copilot assignments do not match the trusted roster");
                 }
@@ -367,7 +483,7 @@ impl<'a> Adapter<'a> {
         };
         let mut output = csv::Writer::from_writer(Vec::new());
         let failed = "cannot encode activity CSV";
-        let stamp = today.to_string();
+        let stamp = as_of.to_string();
         output
             .write_record(
                 headers
@@ -407,6 +523,93 @@ mod tests {
     use super::*;
     use crate::figma::mock::{Requests, agent, response};
     use serde_json::json;
+
+    #[test]
+    fn graph_copilot_requires_tenant_refresh_exact_roster_and_directory_proof() {
+        let tenant = "11111111-1111-4111-8111-111111111111";
+        let id = "22222222-2222-4222-8222-222222222222";
+        let csv = "Report Refresh Date,Report Period,User Principal Name,Last Activity Date,Word Copilot Last Activity Date,Microsoft Teams Copilot Last Activity Date\n\
+            2026-12-01,180,lee@example.com,2026-08-10,,2026-08-09\n";
+        let roster = format!(
+            "account,user_id,email,license,protected,assigned_on,last_active\n{tenant},{id},lee@example.com,copilot,false,2025-01-01,2026-07-10\n"
+        );
+        let date = "2026-12-01".parse().unwrap();
+        let policy = Policy {
+            signals: vec!["last_copilot_activity".into(), "last_active".into()],
+            ..Policy::default()
+        };
+        let adapter = Adapter::for_policy("microsoft-365-copilot", tenant, &policy).unwrap();
+        let requests = Requests::default();
+        let report = |text: &str| {
+            Ok(Response::builder()
+                .status(200)
+                .body(Body::builder().data(text.to_owned()))
+                .unwrap())
+        };
+        let org = || response(200, json!({"value":[{"id": tenant}]}));
+        let users = |principal: &str| {
+            response(
+                200,
+                json!({"value":[{"id":id,"userPrincipalName":principal}]}),
+            )
+        };
+        let client = agent(
+            "graph.microsoft.com",
+            "Bearer sample",
+            [
+                response(200, json!({"value":[{"id": id}]})),
+                org(),
+                response(302, json!({})),
+                org(),
+                report(&csv.replace("2026-12-01", "2026-11-30")),
+                org(),
+                report(&csv.replace("lee@", "someone@")),
+                org(),
+                report(csv),
+                users("other@example.com"),
+                org(),
+                report(csv),
+                response(
+                    200,
+                    json!({"value":[],"@odata.nextLink":"https://other.example.com/v1.0/users?next=2"}),
+                ),
+                org(),
+                report(csv),
+                response(200, json!({"value":[]})),
+                org(),
+                report(csv),
+                response(
+                    200,
+                    json!({"value":[],"@odata.nextLink":"https://graph.microsoft.com/v1.0/users?$skiptoken=after"}),
+                ),
+                users("LEE@example.com"),
+            ],
+            &requests,
+        );
+        let fetch =
+            |input: &str| adapter.enrich(&client, "sample", &policy, input.as_bytes(), date);
+        assert!(fetch(&roster.replace(id, "wrong")).is_err());
+        assert!(requests.lock().unwrap().is_empty());
+        for _ in 0..7 {
+            assert!(fetch(&roster).is_err());
+        }
+        let output = String::from_utf8(fetch(&roster).unwrap()).unwrap();
+        assert!(output.ends_with(",microsoft-365-copilot,2026-12-01,2026-08-10\n"));
+        let requests = requests.lock().unwrap();
+        assert!(requests.iter().all(|r| r.method() == "GET"
+            && r.body().is_empty()
+            && !r.uri().to_string().contains(id)
+            && !r.uri().to_string().contains("lee")));
+        assert_eq!(requests[0].uri().path(), "/v1.0/organization");
+        assert_eq!(
+            requests[2].uri().path(),
+            "/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D180')"
+        );
+        assert_eq!(
+            requests.last().unwrap().uri().query(),
+            Some("$skiptoken=after")
+        );
+    }
 
     #[test]
     fn copilot_requires_exact_roster_and_does_not_guess_missing_telemetry() {
