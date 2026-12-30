@@ -19,6 +19,7 @@ const TRANSPORT: &str = "activity request failed; check connectivity and TLS";
 pub(crate) enum Adapter<'a> {
     Google(&'a str),
     Slack(&'a str),
+    Copilot(&'a str),
 }
 
 #[derive(Default)]
@@ -44,7 +45,7 @@ fn utc(t: Timestamp, today: Date) -> Result<Option<Date>> {
     if date > today {
         return Err("activity occurs after the inventory date");
     }
-    Ok((t.as_second() > 0).then_some(date))
+    Ok((date > jiff::civil::date(1970, 1, 1)).then_some(date))
 }
 
 fn pages(mut visit: impl FnMut(Option<&str>) -> Result<Option<String>>) -> Result<()> {
@@ -179,11 +180,83 @@ fn slack(agent: &Agent, auth: &HeaderValue, team: &str, today: Date) -> Result<U
     Ok(users)
 }
 
+fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<Users> {
+    #[derive(Deserialize)]
+    struct Page {
+        total_seats: usize,
+        seats: Vec<Seat>,
+    }
+    #[derive(Deserialize)]
+    struct Seat {
+        assignee: Assignee,
+        last_activity_at: Option<String>,
+        pending_cancellation_date: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Assignee {
+        id: u64,
+    }
+    let mut users = Users::new();
+    let mut total = None;
+    let url = format!("https://api.github.com/orgs/{org}/copilot/billing/seats");
+    for number in 1..=100 {
+        let page: Page = read(
+            agent
+                .get(&url)
+                .header("Authorization", auth.clone())
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "seatwise")
+                .header("X-GitHub-Api-Version", "2026-03-10")
+                .query("per_page", "100")
+                .query("page", number.to_string())
+                .call()
+                .map_err(|_| TRANSPORT)?,
+        )?;
+        if total
+            .replace(page.total_seats)
+            .is_some_and(|n| n != page.total_seats)
+            || page.seats.len() != page.total_seats.saturating_sub(users.len()).min(100)
+        {
+            return Err(INVALID);
+        }
+        for seat in page.seats {
+            let usage = Usage {
+                last: match seat.last_activity_at {
+                    Some(t) => utc(t.parse().map_err(|_| INVALID)?, today)?,
+                    None => None,
+                },
+                protected: seat.pending_cancellation_date.is_some(),
+                email: None,
+            };
+            if seat.assignee.id == 0 || users.insert(seat.assignee.id.to_string(), usage).is_some()
+            {
+                return Err(INVALID);
+            }
+        }
+        if users.len() == page.total_seats {
+            return Ok(users);
+        }
+    }
+    Err("Copilot pagination limit exceeded; no partial output")
+}
+
 impl<'a> Adapter<'a> {
     pub fn for_policy(app: &str, account: &'a str, p: &Policy) -> Result<Self> {
-        let adapter = match (app, p.plan.as_str()) {
-            ("google-workspace", _) if account.starts_with('C') => Self::Google(account),
-            ("slack", "pro" | "business-plus") if account.starts_with('T') => Self::Slack(account),
+        use super::Collection;
+        let collection = super::find(app).ok_or("unknown application")?.collection;
+        let adapter = match (collection, p.plan.as_str()) {
+            (Collection::Directory, _) if account.starts_with('C') => Self::Google(account),
+            (Collection::AccessLogs, "pro" | "business-plus") if account.starts_with('T') => {
+                Self::Slack(account)
+            }
+            (Collection::CopilotSeats, "business" | "enterprise")
+                if account.len() <= 39
+                    && !account.starts_with('-')
+                    && !account.ends_with('-')
+                    && !account.contains("--") =>
+            {
+                Self::Copilot(account)
+            }
             _ => {
                 return Err(
                     "no live reader for this application, plan or account; use a mapped CSV",
@@ -191,7 +264,12 @@ impl<'a> Adapter<'a> {
             }
         };
         let signal = adapter.signal();
-        if !p.signals.iter().any(|s| s == signal) || p.signals.len() < 2 {
+        if !p.signals.iter().any(|s| s == signal)
+            || p.signals.len() < 2
+            || p.signals
+                .iter()
+                .any(|s| matches!(s.as_str(), "user_id" | "account"))
+        {
             return Err("configure the API signal and at least one independent activity column");
         }
         Ok(adapter)
@@ -201,6 +279,7 @@ impl<'a> Adapter<'a> {
         match self {
             Self::Google(_) => "last_login",
             Self::Slack(_) => "last_access",
+            Self::Copilot(_) => "last_copilot_activity",
         }
     }
 
@@ -227,7 +306,7 @@ impl<'a> Adapter<'a> {
         let tenant = index("account")?;
         let protected = index(&p.protected)?;
         let account = match self {
-            Self::Google(a) | Self::Slack(a) => *a,
+            Self::Google(a) | Self::Slack(a) | Self::Copilot(a) => *a,
         };
         if headers.iter().any(|h| h == self.signal())
             || p.signals
@@ -260,6 +339,13 @@ impl<'a> Adapter<'a> {
         let users = match self {
             Self::Google(a) => google(agent, &auth, a, today)?,
             Self::Slack(a) => slack(agent, &auth, a, today)?,
+            Self::Copilot(a) => {
+                let seats = copilot(agent, &auth, a, today)?;
+                if ids.len() != records.len() || !ids.keys().eq(seats.keys()) {
+                    return Err("Copilot assignments do not match the trusted roster");
+                }
+                seats
+            }
         };
         let mut output = csv::Writer::from_writer(Vec::new());
         let failed = "cannot encode activity CSV";
@@ -298,6 +384,55 @@ mod tests {
     use super::*;
     use crate::figma::mock::{Requests, agent, response};
     use serde_json::json;
+
+    #[test]
+    fn copilot_requires_exact_roster_and_does_not_guess_missing_telemetry() {
+        let policy = Policy {
+            plan: "enterprise".into(),
+            signals: vec!["last_copilot_activity".into(), "last_active".into()],
+            ..Policy::default()
+        };
+        let reader = Adapter::for_policy("github-copilot", "example", &policy).unwrap();
+        let requests = Requests::default();
+        let seat = json!({"assignee":{"id":42},"last_activity_at":null});
+        let client = agent(
+            "api.github.com",
+            "Bearer sample",
+            [
+                response(200, json!({"total_seats":1,"seats":[seat]})),
+                response(
+                    200,
+                    json!({"total_seats":1,"seats":[{"assignee":{"id":43}}]}),
+                ),
+                response(200, json!({"total_seats":2,"seats":[seat]})),
+                response(200, json!({"total_seats":2,"seats":[seat,seat]})),
+                response(403, json!({"message":"sensitive"})),
+            ],
+            &requests,
+        );
+        let input=b"account,user_id,email,license,protected,assigned_on,last_active\nexample,42,lee@example.com,paid,false,2025-01-01,2026-02-10\n";
+        let fetch = || {
+            reader.enrich(
+                &client,
+                "sample",
+                &policy,
+                input,
+                "2026-12-01".parse().unwrap(),
+            )
+        };
+        assert!(
+            String::from_utf8(fetch().unwrap())
+                .unwrap()
+                .ends_with("2026-02-10,\n")
+        );
+        for _ in 0..4 {
+            assert!(!fetch().unwrap_err().contains("sensitive"));
+        }
+        let captured = requests.lock().unwrap();
+        assert!(captured.iter().all(
+            |r| r.method() == "GET" && r.uri().path() == "/orgs/example/copilot/billing/seats"
+        ));
+    }
 
     #[test]
     fn directory_binds_identity_and_protects_admins() {

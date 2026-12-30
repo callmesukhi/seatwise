@@ -30,6 +30,9 @@ pub enum AppCommand {
     Catalog {
         /// Search text or product key.
         query: Option<String>,
+        /// Print the versioned application and collection metadata.
+        #[arg(long)]
+        json: bool,
     },
     /// Store a read-only application token using the OS credential manager.
     Login {
@@ -285,7 +288,25 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 credential.save(ui, "Token stored, not verified. Only `app fetch` connects.")
             }
         }
-        Some(AppCommand::Catalog { query }) => catalog(ui, query.as_deref().unwrap_or_default()),
+        Some(AppCommand::Catalog { query, json: true }) => {
+            let q = query.as_deref().unwrap_or_default().to_ascii_lowercase();
+            let matches: Vec<_> = CATALOG
+                .iter()
+                .filter(|a| a.id.contains(&q) || a.name.to_ascii_lowercase().contains(&q))
+                .collect();
+            if matches.is_empty() {
+                return Err("no matching application".into());
+            }
+            writeln!(
+                ui.out,
+                "{}",
+                json!({"version":apps::CATALOG_VERSION,"applications":matches})
+            )?;
+            Ok(())
+        }
+        Some(AppCommand::Catalog { query, json: false }) => {
+            catalog(ui, query.as_deref().unwrap_or_default())
+        }
         Some(AppCommand::List) => list(ui),
         Some(AppCommand::Add {
             application,

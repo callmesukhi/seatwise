@@ -8,13 +8,34 @@ pub(crate) mod contracts;
 pub mod evidence;
 pub(crate) mod usage;
 
+/// Supported application evidence paths, not vendor write permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Collection {
+    /// Native Figma CSV parser and optional supplemental activity.
+    People,
+    /// Operator-normalized data only.
+    Mapped,
+    /// Mapped inventory plus optional Google Directory data.
+    Directory,
+    /// Mapped inventory plus optional Slack access logs.
+    AccessLogs,
+    /// Mapped inventory plus optional organization Copilot seat activity.
+    CopilotSeats,
+}
+
+/// Increment when the bundled capability assessment changes.
+pub const CATALOG_VERSION: u32 = 1;
+
 /// A catalog entry describes the connector, not the permissions of a tenant.
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct Application {
     /// Stable identifier used in profiles.
     pub id: &'static str,
     /// Product name for display.
     pub name: &'static str,
+    /// Collection implemented by this build.
+    pub collection: Collection,
     /// Evidence and plan constraints.
     pub activity: &'static str,
     /// What Seatwise can do, not every operation the vendor might offer.
@@ -30,6 +51,7 @@ pub const CATALOG: &[Application] = &[
     Application {
         id: "figma",
         name: "Figma",
+        collection: Collection::People,
         activity: "People CSV (Organization/Enterprise); product edits and Dev Mode. Enterprise Activity Logs supplement, never replace, the CSV.",
         actions: "Seat changes only. Commercial Enterprise: experimental Figma Direct, Okta or Entra, with approval. Never deactivate.",
         source: "https://developers.figma.com/docs/rest-api/scim-endpoints/",
@@ -38,6 +60,7 @@ pub const CATALOG: &[Application] = &[
     Application {
         id: "gong",
         name: "Gong",
+        collection: Collection::Mapped,
         activity: "Mapped CSV. Insights export or Stats API (api:stats:user-actions). Derive last use from dated actions, not period totals.",
         actions: "Manual only. Check the report validity date and recording ownership.",
         source: "https://help.gong.io/apidocs/stats",
@@ -46,6 +69,7 @@ pub const CATALOG: &[Application] = &[
     Application {
         id: "outreach",
         name: "Outreach",
+        collection: Collection::Mapped,
         activity: "Mapped CSV. Admin user export and activity view. A 30-day email count alone cannot establish 90 days of inactivity.",
         actions: "Manual only. Review sequences and mailbox ownership before locking a seat.",
         source: "https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities",
@@ -54,6 +78,7 @@ pub const CATALOG: &[Application] = &[
     Application {
         id: "zoominfo",
         name: "ZoomInfo",
+        collection: Collection::Mapped,
         activity: "Mapped CSV only. Native activity, credit semantics and plan access unverified. Confirm coverage with your administrator.",
         actions: "Manual only. No assumption that unused credits release a seat.",
         source: "docs/applications.md",
@@ -62,7 +87,8 @@ pub const CATALOG: &[Application] = &[
     Application {
         id: "slack",
         name: "Slack",
-        activity: "Mapped CSV or opt-in access logs on paid teams (admin user token). Includes API traffic; corroborate with independent usage.",
+        collection: Collection::AccessLogs,
+        activity: "Mapped CSV or opt-in access logs (pro or business-plus, admin user token). Includes API traffic; corroborate with independent usage.",
         actions: "Manual only. Check billing rules and shared workspace access.",
         source: "https://docs.slack.dev/reference/methods/team.accessLogs/",
         signals: &["last_access", "last_active"],
@@ -70,6 +96,7 @@ pub const CATALOG: &[Application] = &[
     Application {
         id: "zoom",
         name: "Zoom",
+        collection: Collection::Mapped,
         activity: "Mapped CSV. Combine Active Host reports (Usage reports permission; one month per report) with a complete license inventory.",
         actions: "Manual only. Check paid features, recordings and scheduled meetings before a Basic downgrade.",
         source: "https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073",
@@ -78,14 +105,84 @@ pub const CATALOG: &[Application] = &[
     Application {
         id: "google-workspace",
         name: "Google Workspace",
+        collection: Collection::Directory,
         activity: "Mapped CSV or opt-in Directory API last login (admin.directory.user.readonly). Login is not app-specific use.",
         actions: "Manual only. Check automatic license assignment and data retention.",
         source: "https://developers.google.com/workspace/admin/directory/reference/rest/v1/users",
         signals: &["last_login", "last_active"],
     },
     Application {
+        id: "microsoft-365",
+        name: "Microsoft 365",
+        collection: Collection::Mapped,
+        activity: "Mapped CSV. Graph active user detail (Reports.Read.All): use last activity for each licensed service. Check refresh date and anonymization.",
+        actions: "Manual only. Review bundled services, group licensing and retention before unassigning.",
+        source: "https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0",
+        signals: &[
+            "last_exchange",
+            "last_teams",
+            "last_sharepoint",
+            "last_onedrive",
+        ],
+    },
+    Application {
+        id: "microsoft-365-copilot",
+        name: "Microsoft 365 Copilot",
+        collection: Collection::Mapped,
+        activity: "Mapped CSV. Copilot usage user detail: check report period, refresh and add-on coverage. Not GitHub Copilot.",
+        actions: "Manual only. Review the add-on, not the underlying suite license.",
+        source: "https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail",
+        signals: &["last_copilot_activity"],
+    },
+    Application {
+        id: "salesforce",
+        name: "Salesforce",
+        collection: Collection::Mapped,
+        activity: "Mapped CSV. Login History includes API logins and failed attempts. Normalize successful logins and corroborate with actual use.",
+        actions: "Manual only. Freezing does not free a license. Review record ownership, integrations and reassignment before deactivation.",
+        source: "https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5",
+        signals: &["last_login", "last_active"],
+    },
+    Application {
+        id: "github",
+        name: "GitHub Enterprise Cloud",
+        collection: Collection::Mapped,
+        activity: "Mapped CSV. Use dated enterprise activity; a dormant flag alone cannot establish a longer window.",
+        actions: "Manual only. Check outside collaborators, automation, repository ownership and managed accounts.",
+        source: "https://docs.github.com/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users",
+        signals: &["last_enterprise_activity"],
+    },
+    Application {
+        id: "github-copilot",
+        name: "GitHub Copilot",
+        collection: Collection::CopilotSeats,
+        activity: "Mapped CSV or opt-in organization seats API (business or enterprise, owner). IDE telemetry gaps require independent evidence.",
+        actions: "Manual only. Review the add-on and assignment source, never remove organization membership.",
+        source: "https://docs.github.com/en/rest/copilot/copilot-user-management",
+        signals: &["last_copilot_activity", "last_active"],
+    },
+    Application {
+        id: "jira",
+        name: "Atlassian Jira",
+        collection: Collection::Mapped,
+        activity: "Mapped CSV. Cloud administration export: last active in Jira, not the organization rollup.",
+        actions: "Manual only. Check project ownership and other products assigned through shared groups.",
+        source: "https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/",
+        signals: &["last_jira"],
+    },
+    Application {
+        id: "confluence",
+        name: "Atlassian Confluence",
+        collection: Collection::Mapped,
+        activity: "Mapped CSV. Cloud administration export: last active in Confluence, not Jira activity.",
+        actions: "Manual only. Check space ownership, guest access and shared groups.",
+        source: "https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/",
+        signals: &["last_confluence"],
+    },
+    Application {
         id: "custom",
         name: "Custom application",
+        collection: Collection::Mapped,
         activity: "Mapped CSV. Choose one or more activity columns supported by your export.",
         actions: "Manual review only. Configure entitlement rules before proposing changes.",
         source: "docs/applications.md",

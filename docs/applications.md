@@ -46,6 +46,12 @@ The export day is day zero. A date exactly `days` old is outside the window (def
 | `zoom` | [Active Host reports](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) span at most one month. Combine periods and normalize `last_hosted`. Check paid-feature requirements separately. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
 | `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
+| `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
+| `microsoft-365-copilot` | [Copilot usage detail](https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail). Track separately from the base subscription. |
+| `salesforce` | [Login history](https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5): filter successes, include API activity and check actual use. [Freezing](https://help.salesforce.com/s/articleView?id=users_freeze.htm&language=en_US&type=0) does not release a license. |
+| `github` | [Enterprise dormancy](https://docs.github.com/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is not a dated signal. Obtain qualifying activity dates before using a different window. |
+| `github-copilot` | [Organization seats API](https://docs.github.com/en/rest/copilot/copilot-user-management) is in preview. IDE activity depends on telemetry. |
+| `jira`, `confluence` | [Per-product last active](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag. Map one product at a time, not the organization-wide date. |
 
 ### Explicit read-only activity enrichment (experimental)
 
@@ -64,7 +70,9 @@ Replace the fictional account and dates. Use today's UTC inventory, including st
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
 - Slack: `--account T... --plan pro` or `business-plus`, workspace user token with the broad `admin` scope. Use offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
 
-No matching activity leaves the field blank, never proof of inactivity. Readers require an independent signal alongside the API column. Inconsistent tenant or identity, rate limiting, malformed responses or exceeding the pagination limit fail without saving a partial roster. Use a mapped export if the endpoint isn't available. Neither adapter grants access to change licenses.
+- GitHub Copilot: `--account example-org --plan business` or `enterprise`, GitHub.com organization owner with read access to Copilot seats (classic token: `read:org`). Use the organization login and numeric assignee IDs. Each billed ID must occur exactly once in both sources. Pending cancellations are protected. Corroborate `last_copilot_activity` with independent Copilot usage, not commits or GitHub logins.
+
+No matching activity leaves the field blank, never proof of inactivity. Readers require an independent signal alongside the API column. Inconsistent tenant or identity, rate limiting, malformed responses or exceeding the 100-page limit fail without saving a partial roster. Use a mapped export if the endpoint isn't available. No reader changes licenses.
 
 ## Contracts and deadlines
 

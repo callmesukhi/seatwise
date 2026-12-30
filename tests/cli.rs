@@ -795,6 +795,35 @@ fn no_arguments_shows_help_and_fails() {
 }
 
 #[test]
+fn catalog_distinguishes_manual_from_live_and_suggests_product_signals() {
+    let dir = Workspace::new("products");
+    let result = run_in(&dir.0, &["app", "catalog", "copilot", "--json"]);
+    let catalog: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let products = catalog["applications"].as_array().unwrap();
+    assert_eq!(products.len(), 2);
+    for product in products {
+        let key = product["id"].as_str().unwrap();
+        assert_eq!(
+            product["collection"],
+            if key == "github-copilot" {
+                "copilot_seats"
+            } else {
+                "mapped"
+            }
+        );
+        assert!(run_in(&dir.0, &["app", "add", key]).status.success());
+        let profile = fs::read_to_string(dir.0.join(format!("seatwise.d/{key}.toml"))).unwrap();
+        assert!(profile.contains("last_copilot_activity"));
+        assert_eq!(profile.contains("last_active"), key == "github-copilot");
+    }
+    let error = run_in(
+        &dir.0,
+        &["app", "login", "github-copilot", "example-secret"],
+    );
+    assert!(!error.status.success() && !text(&error.stderr).contains("example-secret"));
+}
+
+#[test]
 fn named_figma_audit_reuses_policy_and_never_mixes_export_dates() {
     let dir = report_workspace("named-figma");
     let add = [
