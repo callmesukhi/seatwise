@@ -99,7 +99,7 @@ pub enum Command {
         /// Profile key from `seatwise app list`.
         #[arg(long)]
         app: Option<String>,
-        /// Figma People CSV. Prompted for in a terminal if omitted.
+        /// Figma People CSV or mapped assignment CSV for --app. Prompted for if not saved.
         csv: Option<PathBuf>,
         /// Pick up the newest fresh people-YYYY-MM-DD.csv in this trusted delivery directory.
         #[arg(long, value_name = "DIR", conflicts_with_all = ["csv", "as_of"])]
@@ -110,7 +110,7 @@ pub enum Command {
         /// Skip the review menu. Only summary omits emails and activity details.
         #[arg(long, value_enum)]
         show: Option<Show>,
-        /// Save a new .html, .csv, .json, .md or .xlsx report and skip the menu.
+        /// Save a new .json report. Single Figma audits also support .html, .csv, .md and .xlsx.
         #[arg(long, value_name = "PATH")]
         export: Option<PathBuf>,
         /// File contents, independent of --show. Defaults to summary (no personal details).
@@ -468,6 +468,9 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 }
             }
             if *all {
+                if cli.directory.is_some() || cli.activity.is_some() {
+                    return Err("use a single Figma audit with --directory or --activity".into());
+                }
                 if cli.config != Path::new(DEFAULT_FILE_NAME) {
                     return Err("portfolio audits use each profile's own configuration".into());
                 }
@@ -582,7 +585,7 @@ fn export_source(
         None => {
             let answer = ui.prompt("CSV path:")?;
             if answer.is_empty() {
-                return Err("a People CSV path is required".into());
+                return Err("a CSV path is required".into());
             }
             PathBuf::from(answer)
         }

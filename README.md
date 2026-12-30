@@ -5,11 +5,30 @@ Seatwise audits application licenses locally from the command line. It explains 
 **Start offline.** No account, API token or network connection is needed to audit a file. Seatwise doesn't upload your CSV or reports and has no telemetry.
 
 > [!IMPORTANT]
-> **Development branch.** For published builds, see the [0.2.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.2.0/README.md) or [0.1.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.1.0/README.md). Live Figma and directory integrations are experimental, opt-in and limited to commercial Figma Enterprise. They have been exercised with synthetic responses, not live tenants.
+> **1.0.0-dev is not a stable release.** For published builds, see the [0.2.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.2.0/README.md) or [0.1.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.1.0/README.md). All live integrations are experimental and opt-in. The new readers have been exercised with synthetic responses, not certified against live tenants.
 
 Run `seatwise` in a terminal to choose an application, or `seatwise app catalog` for capability notes. In a private working directory, `seatwise app add figma --name design --config seatwise.toml` registers an existing policy. Run `seatwise app list` and `seatwise audit --app design`. Each profile in `seatwise.d/` uses paths relative to that working directory. Supply `--csv FILE --as-of YYYY-MM-DD` or `--inbox DIR` when adding a profile to save a default source. Override both the CSV and its date together. Existing Figma commands continue to work without profiles.
 
-See [application workspaces](docs/applications.md) for mapped exports, custom inactivity signals and per-license recommendations.
+## Choose an application
+
+| Evidence path | Applications |
+|---|---|
+| Native People CSV, optional supplemental activity | Figma |
+| Mapped inventory with optional read-only API enrichment | Google Workspace, Slack, GitHub Copilot |
+| Mapped CSV with product-specific guidance | Gong, Outreach, Zoom, Microsoft 365, Microsoft 365 Copilot, Salesforce, GitHub Enterprise Cloud, Jira, Confluence |
+| Operator-supplied evidence; native capabilities unverified | ZoomInfo, custom applications |
+
+**Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
+
+```sh
+seatwise app catalog slack --plan business-plus
+seatwise app check sales
+seatwise audit --app sales --export reviewed.json --report-details records
+seatwise audit --all --export portfolio.json
+seatwise renewals --within 90
+```
+
+The last four commands assume a configured `sales` profile and saved inputs. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
 
 ## Quick start
 
@@ -27,7 +46,7 @@ seatwise audit examples/people.sample.csv --config examples/seatwise.toml --as-o
 
 The [sample](examples/people.sample.csv) has 12 fictional people. Expect **3 proposed changes, 4 manual reviews and 5 keeps**. Remove `--show summary` in a terminal to explore the evidence. For example, Casey's recent Dev Mode use supports moving from Full to Dev. Jules has no dated activity, so Seatwise asks for review rather than assuming inactivity.
 
-### Audit your own export
+### Audit your own Figma export
 
 Save your [Figma People CSV](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests) as `people.csv` in a private directory outside the checkout. From that directory:
 
@@ -57,7 +76,7 @@ The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group
 
 ## Choose a seat owner
 
-The People CSV provides activity evidence in every mode. SCIM tells you about assignments, not how people use each product. The audit recommends a seat; an optional integration can apply and verify the changes you approve. **Only one system should manage a person's seat.** If ownership is unclear, stay in audit-only mode.
+For **Figma**, the People CSV provides activity evidence in every mode. SCIM tells you about assignments, not how people use each product. On commercial Figma Enterprise an optional integration can apply and verify the changes you approve. **Only one system should manage a person's seat.** If ownership is unclear, stay in audit-only mode.
 
 | Owner | `mode` in `seatwise.toml` | What Seatwise can do |
 |---|---|---|
@@ -72,10 +91,11 @@ Check [plan requirements](docs/first-audit.md#plan-requirements) before setting 
 
 ## Safety principles
 
-- **A seat change isn't account removal.** Only Full, Dev, Collab and View are valid. In Figma SCIM, `active=false` removes a person from the organization. Seatwise never sends it or changes `figmaAdmin`. View must retain access.
+- **A Figma seat change isn't account removal.** Only Full, Dev, Collab and View are valid. In Figma SCIM, `active=false` removes a person from the organization. Seatwise never sends it or changes `figmaAdmin`. View must retain access.
+- **No automatic deactivation.** For other applications, selected worklists can flag access loss for separate human review. They do not authorize a change. Never disable someone's organization identity to reclaim an application license.
 - **Review before writing.** Dry run and admin protection are on by default. Both change directions start disabled. Only `figma`, `okta` and `entra` can change assignments, through `apply` or [monthly selection](docs/approvals.md#monthly-selection). Both paths require fresh data, terminal selection and exact confirmation, even with a saved plan. The default limit is 25 changes per run.
 - **Record and verify.** Seatwise saves a private snapshot and execution receipt, rechecks assignments, skips verified targets and stops on uncertainty. An accepted request isn't proof that a seat changed. [Recheck the snapshot](docs/approvals.md#recheck-a-snapshot) without replaying writes.
-- **Keep credentials local.** Tokens belong in the OS credential manager, never the policy file. `doctor`, `audit` (including scheduled runs), `history` and ordinary `monthly` stay offline. Provider reads and changes, optional setup connection checks, `monthly --live`, `activity fetch` and actual webhook delivery require explicit action. Figma GET Users can bind accounts to SCIM even in dry run.
+- **Keep credentials local.** Tokens belong in the OS credential manager, never the policy file. `doctor`, `audit` (including scheduled runs), `history` and ordinary `monthly` stay offline. Provider reads and changes, optional setup connection checks, `monthly --live`, `app fetch`, `activity fetch` and actual webhook delivery require explicit action. Figma GET Users can bind accounts to SCIM even in dry run.
 
 Moving someone to View can free a paid seat for someone else. It [doesn't reduce a prepaid subscription mid-term](https://help.figma.com/hc/en-us/articles/360039960434-Compare-and-manage-seats-in-Figma). Seatwise reports reusable capacity separately from estimated savings.
 
@@ -83,4 +103,4 @@ Moving someone to View can free a paid seat for someone else. It [doesn't reduce
 
 [Release notes](CHANGELOG.md) · [Release checklist](docs/releasing.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Private security reporting](SECURITY.md) · [MIT license](LICENSE)
 
-Seatwise is an independent project, not affiliated with or endorsed by Figma.
+Seatwise is an independent project, not affiliated with or endorsed by the listed vendors.

@@ -11,6 +11,10 @@ Start with `seatwise --version` and `seatwise --help`. Use `seatwise COMMAND --h
 | Example files aren't found | Run the sample from the checkout or extracted archive directory, not Cargo's `bin` directory. |
 | Checksum or revision mismatch, or the OS blocks the binary | Don't run the binary or bypass security controls. Check the [archive instructions](docs/install.md#verify-a-prerelease-archive) or build from a trusted checkout. |
 
+## Application profiles
+
+Run `seatwise app list` in the private working directory and `seatwise app check PROFILE` to inspect the saved plan and evidence settings offline. A named application is not necessarily a live connector. See the [application guide](docs/applications.md) for required normalized fields, reader prerequisites, JSON-only portfolio exports and notice deadlines. If `review` reports drift, audit the current input again and reselect proposals. Do not relabel an old export or edit a report to force a match.
+
 ## Policy and CSV
 
 `seatwise doctor` checks the policy and local prerequisites. `seatwise doctor people.csv` also checks import issues. Add `--as-of YYYY-MM-DD` to check the declared export date and `--directory directory.csv` for export-day coverage. Missing mappings and stale dates are advisory: a valid policy can still be used for discovery and historical audits. Invalid settings, inconsistent activity extracts and import issues exit nonzero. [These checks](docs/readiness.md#check-local-inputs) don't read credentials, prove live access or evaluate recommendations.

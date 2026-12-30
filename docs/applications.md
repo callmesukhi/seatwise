@@ -47,7 +47,9 @@ Inspect the report and choose only actual proposal record numbers. Use a saved C
 
 ## Where to get evidence
 
-`app catalog` lists sources and suggested **normalized** columns. These are not raw-file parsers or vendor inactivity definitions. Choose a threshold and signals that your subscription actually covers. The plan is operator-declared; confirm APIs, role permissions and availability in your tenant. Unknown capabilities are not enabled.
+`app catalog` lists sources and suggested **normalized** columns. These are not raw-file parsers or vendor inactivity definitions. Choose a threshold and signals that your subscription actually covers. The plan is operator-declared; confirm APIs, role permissions and availability in your tenant. `seatwise app catalog slack --plan pro --json` returns versioned metadata. The provisioning status (`documented`, `conditional`, `unsupported` or `unknown`) applies only to the operation in the accompanying note. For example, a Pro workspace can have access logs without [Slack SCIM](https://docs.slack.dev/admins/scim-api/). [Atlassian Guard](https://support.atlassian.com/security-and-access-policies/docs/atlassian-guard-product-and-plan-availability/) is separate from the product edition. Unknown does not mean unsupported.
+
+`seatwise app check sales` validates the profile and, when an account is configured, checks reader and plan compatibility locally. It does not read credentials, verify upstream permissions or prove a subscription is safe to change. Use `audit` to validate the actual data.
 
 | Key | Source or limitation |
 |---|---|
@@ -80,10 +82,9 @@ Replace the fictional account and dates. Use today's UTC inventory, including st
 
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
 - Slack: `--account T... --plan pro` or `business-plus`, workspace user token with the broad `admin` scope. Use offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
-
 - GitHub Copilot: `--account example-org --plan business` or `enterprise`, GitHub.com organization owner with read access to Copilot seats (classic token: `read:org`). Use the organization login and numeric assignee IDs. Each billed ID must occur exactly once in both sources. Pending cancellations are protected. Corroborate `last_copilot_activity` with independent Copilot usage, not commits or GitHub logins.
 
-No matching activity leaves the field blank, never proof of inactivity. Readers require an independent signal alongside the API column. Inconsistent tenant or identity, rate limiting, malformed responses or exceeding the 100-page limit fail without saving a partial roster. Use a mapped export if the endpoint isn't available. No reader changes licenses.
+No matching activity leaves the field blank, never proof of inactivity. Readers require an independent signal alongside the API column. Inconsistent tenant or identity, rate limiting, malformed responses or exceeding the 100-page limit fail without saving a partial roster. The reserved `seatwise_app` and `seatwise_as_of` fields bind enriched rows to the declared app, account and UTC date during import. These are consistency checks, not proof of authenticity. Use a mapped export if the endpoint isn't available. No reader changes licenses.
 
 ## Portfolio audits
 

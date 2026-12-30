@@ -122,6 +122,16 @@ def smoke_test(directory, binary, version):
         raise SystemExit("Unexpected sample audit totals or detail level")
     if "@" in output or "@" in saved or "recommendations" in report:
         raise SystemExit("Individual results in sample summary")
+    (directory / "seatwise.d").mkdir()
+    shutil.copyfile(directory / "examples/custom.toml", directory / "seatwise.d/demo.toml")
+    run("app", "add", "figma", "--config", "examples/seatwise.toml", "--csv",
+        "examples/people.sample.csv", "--as-of", "2026-12-20")
+    portfolio = run("audit", "--all", "--export", "portfolio.json")
+    data = (directory / "portfolio.json").read_text(encoding="utf-8")
+    totals = json.loads(data)["totals"]
+    if totals["audited"] != 17 or totals["changes"] != 5 or "@" in data or "@" in portfolio:
+        raise SystemExit("Unexpected portfolio totals or detail level")
+    run("app", "history", "portfolio.json")
     print(doctor, end="")
     print(output)
 

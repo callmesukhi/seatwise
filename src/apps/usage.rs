@@ -83,14 +83,17 @@ fn google(agent: &Agent, auth: &HeaderValue, account: &str, today: Date) -> Resu
         is_admin: bool,
         is_delegated_admin: bool,
         suspended: bool,
-        #[serde(default)]
         archived: bool,
     }
     let mut users = Users::new();
     pages(|token| {
-        let mut req=agent.get("https://admin.googleapis.com/admin/directory/v1/users")
-            .header("Authorization",auth.clone()).query("customer",account).query("maxResults","500")
-            .query("fields","nextPageToken,users(id,customerId,primaryEmail,lastLoginTime,isAdmin,isDelegatedAdmin,suspended,archived)");
+        let fields = "nextPageToken,users(id,customerId,primaryEmail,lastLoginTime,isAdmin,isDelegatedAdmin,suspended,archived)";
+        let mut req = agent
+            .get("https://admin.googleapis.com/admin/directory/v1/users")
+            .header("Authorization", auth.clone())
+            .query("customer", account)
+            .query("maxResults", "500")
+            .query("fields", fields);
         if let Some(token) = token {
             req = req.query("pageToken", token);
         }
@@ -124,6 +127,7 @@ fn slack(agent: &Agent, auth: &HeaderValue, team: &str, today: Date) -> Result<U
     struct Identity {
         ok: bool,
         team_id: String,
+        enterprise_id: Option<String>,
     }
     #[derive(Deserialize)]
     struct Page {
@@ -147,6 +151,9 @@ fn slack(agent: &Agent, auth: &HeaderValue, team: &str, today: Date) -> Result<U
             .send_empty()
             .map_err(|_| TRANSPORT)?,
     )?;
+    if identity.enterprise_id.is_some() {
+        return Err("Slack Enterprise workspaces require a mapped CSV");
+    }
     if !identity.ok || identity.team_id != team {
         return Err("Slack token does not match this workspace");
     }
@@ -283,6 +290,14 @@ impl<'a> Adapter<'a> {
         }
     }
 
+    fn application(&self) -> &'static str {
+        match self {
+            Self::Google(_) => "google-workspace",
+            Self::Slack(_) => "slack",
+            Self::Copilot(_) => "github-copilot",
+        }
+    }
+
     pub fn enrich(
         &self,
         agent: &Agent,
@@ -308,7 +323,9 @@ impl<'a> Adapter<'a> {
         let account = match self {
             Self::Google(a) | Self::Slack(a) | Self::Copilot(a) => *a,
         };
-        if headers.iter().any(|h| h == self.signal())
+        if headers
+            .iter()
+            .any(|h| h == self.signal() || matches!(h, "seatwise_app" | "seatwise_as_of"))
             || p.signals
                 .iter()
                 .any(|h| h != self.signal() && index(h).is_err())
@@ -349,8 +366,13 @@ impl<'a> Adapter<'a> {
         };
         let mut output = csv::Writer::from_writer(Vec::new());
         let failed = "cannot encode activity CSV";
+        let stamp = today.to_string();
         output
-            .write_record(headers.iter().chain([self.signal()]))
+            .write_record(
+                headers
+                    .iter()
+                    .chain(["seatwise_app", "seatwise_as_of", self.signal()]),
+            )
             .map_err(|_| failed)?;
         for (row, source) in records.iter().zip(original) {
             let usage = users.get(&row[id]);
@@ -372,7 +394,7 @@ impl<'a> Adapter<'a> {
                 }
             });
             output
-                .write_record(fields.chain([date.as_str()]))
+                .write_record(fields.chain([self.application(), stamp.as_str(), date.as_str()]))
                 .map_err(|_| failed)?;
         }
         output.into_inner().map_err(|_| failed)
@@ -423,7 +445,7 @@ mod tests {
         assert!(
             String::from_utf8(fetch().unwrap())
                 .unwrap()
-                .ends_with("2026-02-10,\n")
+                .ends_with("github-copilot,2026-12-01,\n")
         );
         for _ in 0..4 {
             assert!(!fetch().unwrap_err().contains("sensitive"));
@@ -438,13 +460,16 @@ mod tests {
     fn directory_binds_identity_and_protects_admins() {
         let requests = Requests::default();
         let user = json!({"id":"42","primaryEmail":"lee@example.com","customerId":"C123","isAdmin":true,
-            "isDelegatedAdmin":false,"suspended":false,"lastLoginTime":"2026-02-05T01:00:00+02:00"});
+            "isDelegatedAdmin":false,"suspended":false,"archived":false,"lastLoginTime":"2026-02-05T01:00:00+02:00"});
+        let mut incomplete = user.clone();
+        incomplete.as_object_mut().unwrap().remove("archived");
         let client = agent(
             "admin.googleapis.com",
             "Bearer sample",
             [
                 response(200, json!({"users":[],"nextPageToken":"after"})),
                 response(200, json!({"users":[user]})),
+                response(200, json!({"users":[incomplete]})),
             ],
             &requests,
         );
@@ -463,13 +488,80 @@ mod tests {
             )
             .unwrap();
         let csv = String::from_utf8(out).unwrap();
-        assert!(csv.contains("paid,true,2025-01-01,2026-02-10,2026-02-04"));
+        assert!(
+            Adapter::Google("C123")
+                .enrich(
+                    &client,
+                    "sample",
+                    &policy,
+                    input,
+                    "2026-12-01".parse().unwrap()
+                )
+                .is_err()
+        );
+        assert!(
+            csv.contains("paid,true,2025-01-01,2026-02-10,google-workspace,2026-12-01,2026-02-04")
+        );
         assert!(
             requests.lock().unwrap()[1]
                 .uri()
                 .query()
                 .unwrap()
                 .contains("pageToken=after")
+        );
+    }
+
+    #[test]
+    fn slack_keeps_latest_access_without_device_data_and_binds_the_export() {
+        let requests = Requests::default();
+        let client = agent(
+            "slack.com",
+            "Bearer sample",
+            [
+                response(200, json!({"ok":true,"team_id":"T1"})),
+                response(
+                    200,
+                    json!({"ok":true,"logins":[{"user_id":"U1","date_last":1735689600,"ip":"192.0.2.1"}],"response_metadata":{"next_cursor":"next"}}),
+                ),
+                response(
+                    200,
+                    json!({"ok":true,"logins":[{"user_id":"U1","date_last":1704067200,"user_agent":"private"}],"response_metadata":{"next_cursor":""}}),
+                ),
+            ],
+            &requests,
+        );
+        let profile: super::super::Profile = toml::from_str(
+            r#"
+            version=1
+            application="slack"
+            workspace="example"
+            account="T1"
+            [policy]
+            plan="pro"
+            signals=["last_access","last_active"]
+            licenses.pro={ inactive="unassign" }
+        "#,
+        )
+        .unwrap();
+        let p = profile.policy.as_ref().unwrap();
+        let input=b"account,user_id,email,license,protected,assigned_on,last_active\nT1,U1,lee@example.com,pro,false,2024-01-01,2025-01-01\nT1,U2,jo@example.com,pro,false,2024-01-01,2025-01-01\n";
+        let date = jiff::civil::date(2026, 12, 1);
+        let out = Adapter::for_policy("slack", "T1", p)
+            .unwrap()
+            .enrich(&client, "sample", p, input, date)
+            .unwrap();
+        let rows = evidence::evaluate_for(out.as_slice(), p, date, Some(&profile)).unwrap();
+        assert_eq!(rows[0].last_active, Some(jiff::civil::date(2025, 1, 1)));
+        assert_eq!(rows[1].outcome, evidence::Outcome::Review);
+        assert!(
+            evidence::evaluate_for(out.as_slice(), p, date.yesterday().unwrap(), Some(&profile))
+                .is_err()
+        );
+        let data = String::from_utf8(out).unwrap();
+        assert!(!data.contains("192.0.2.1") && !data.contains("private"));
+        assert!(
+            evidence::evaluate_for(data.replace("T1", "T2").as_bytes(), p, date, Some(&profile))
+                .is_err()
         );
     }
 
@@ -483,6 +575,7 @@ mod tests {
             "Bearer sample",
             [
                 response(200, identity.clone()),
+                response(200, json!({"ok":true,"team_id":"T1","enterprise_id":"E1"})),
                 response(200, identity),
                 response(200, page.clone()),
                 response(200, page),
@@ -494,6 +587,8 @@ mod tests {
         assert!(slack(&client, &auth, "T2", date).is_err());
         assert_eq!(requests.lock().unwrap().len(), 1);
         assert!(slack(&client, &auth, "T1", date).is_err());
-        assert_eq!(requests.lock().unwrap().len(), 4);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert!(slack(&client, &auth, "T1", date).is_err());
+        assert_eq!(requests.lock().unwrap().len(), 5);
     }
 }

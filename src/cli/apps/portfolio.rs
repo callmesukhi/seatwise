@@ -11,8 +11,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Profile, ReportDetails, Result, Show, Summary, Terminal, detail, evaluate_bytes, export_json,
-    load_config, parse_date, profiles, source, summarize,
+    Profile, ReportDetails, Result, Show, Summary, Terminal, decision_counts, detail,
+    evaluate_bytes, export_json, load, load_config, parse_date, profiles, source, summarize,
 };
 use crate::apps::{
     contracts::{Projection, Stock},
@@ -121,13 +121,11 @@ fn display(ui: &mut Terminal<'_>, portfolio: &Portfolio) -> Result<()> {
     let t = &portfolio.totals;
     writeln!(
         ui.out,
-        "{} UTC | {} subscriptions | {} audited assignments | {} proposals | {} reviews | {} keeps | {} excluded | {} quarantined",
+        "{} UTC | subscriptions: {} | audited assignments: {} | {} | {} excluded | {} quarantined",
         portfolio.run_date,
         portfolio.reports.len(),
         t.audited,
-        t.changes,
-        t.reviews,
-        t.keeps,
+        decision_counts(t.changes, t.reviews, t.keeps),
         t.excluded,
         t.quarantined
     )?;
@@ -312,14 +310,18 @@ pub(in crate::cli) fn run(
     level: ReportDetails,
 ) -> Result<ExitCode> {
     let date = today();
-    let selection: BTreeSet<_> = only.iter().collect();
-    let mut entries = profiles()?;
-    if !selection.is_empty() {
-        entries.retain(|(key, _)| selection.contains(key));
-        if entries.len() != only.len() {
-            return Err("unknown or duplicate profile selection".into());
+    let entries = if only.is_empty() {
+        profiles()?
+    } else {
+        let selection: BTreeSet<_> = only.iter().collect();
+        if selection.len() != only.len() {
+            return Err("duplicate profile selection".into());
         }
-    }
+        selection
+            .into_iter()
+            .map(|key| Ok((key.clone(), load(key)?)))
+            .collect::<Result<Vec<_>>>()?
+    };
     if entries.is_empty() {
         return Err("no application profiles; run `seatwise app` first".into());
     }
@@ -347,8 +349,10 @@ pub(in crate::cli) fn run(
         let s = &entry.summary;
         writeln!(
             screen.out,
-            "{} | {} audited | {} proposals | {} reviews | {} keeps",
-            s.as_of, s.audited, s.changes, s.reviews, s.keeps
+            "{} | {} audited | {}",
+            s.as_of,
+            s.audited,
+            decision_counts(s.changes, s.reviews, s.keeps)
         )?;
         if let Some(message) = &s.limitation {
             writeln!(screen.out, "No estimate: {message}")?;

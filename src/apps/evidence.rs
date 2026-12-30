@@ -136,10 +136,7 @@ impl Policy {
         if !(30..=730).contains(&self.days) || self.grace_days > 365 || self.signals.is_empty() {
             return Err("expected activity signals, 30-730 inactivity days and 0-365 grace days");
         }
-        let mut headers = BTreeSet::new();
-        if self.owner == Owner::Hybrid {
-            headers.insert("owner");
-        }
+        let mut headers = BTreeSet::from(["owner", "seatwise_app", "seatwise_as_of"]);
         for h in [&self.email, &self.license, &self.protected, &self.assigned]
             .into_iter()
             .chain(&self.signals)
@@ -228,6 +225,15 @@ pub fn evaluate(
     policy: &Policy,
     as_of: Date,
 ) -> Result<Vec<Finding>, &'static str> {
+    evaluate_for(reader, policy, as_of, None)
+}
+
+pub(crate) fn evaluate_for(
+    reader: impl Read,
+    policy: &Policy,
+    as_of: Date,
+    profile: Option<&super::Profile>,
+) -> Result<Vec<Finding>, &'static str> {
     policy.validate()?;
     let mut csv = csv::ReaderBuilder::new()
         .trim(csv::Trim::All)
@@ -246,6 +252,18 @@ pub fn evaluate(
     if !headers.contains_key(&policy.email) || !headers.contains_key(&policy.license) {
         return Err("missing mapped identity or license column");
     }
+    let enriched = headers.contains_key("seatwise_app") || headers.contains_key("seatwise_as_of");
+    let binding = if enriched {
+        let profile = profile.ok_or("use a matching application profile for enriched data")?;
+        let account = profile
+            .account
+            .as_deref()
+            .ok_or("enriched data requires a vendor account")?;
+        super::usage::Adapter::for_policy(&profile.application, account, policy)?;
+        Some((profile.application.as_str(), account, as_of.to_string()))
+    } else {
+        None
+    };
     let mut grants = BTreeSet::new();
     let mut grant_counts = BTreeMap::new();
     let mut destinations = BTreeMap::new();
@@ -253,6 +271,16 @@ pub fn evaluate(
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
+        if let Some((app, account, stamp)) = &binding {
+            if get("seatwise_app") != *app
+                || get("account") != *account
+                || get("seatwise_as_of") != stamp
+            {
+                return Err(
+                    "enriched inventory does not match application, account or export date",
+                );
+            }
+        }
         let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;
         let license = get(&policy.license);
         if email.as_str().chars().any(char::is_control) || !valid_key(license) {
@@ -366,4 +394,39 @@ pub fn evaluate(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflicting_grants_and_short_retention_cannot_create_savings() {
+        let mut policy: Policy = toml::from_str(
+            r#"
+            licenses.pro = { inactive = "downgrade", target = "basic" }
+            licenses.team = { inactive = "downgrade", target = "basic" }
+            licenses.basic = { inactive = "keep" }
+            licenses.admin = { inactive = "remove_access" }
+        "#,
+        )
+        .unwrap();
+        let input = "email,license,protected,assigned_on,last_active\n\
+            jo@example.com,pro,false,2024-01-01,2025-01-02\n\
+            jo@example.com,team,false,2024-01-01,2025-01-02\n\
+            jo@example.com,admin,false,2024-01-01,2025-01-02\n\
+            lee@example.com,team,false,2024-01-01,1970-01-01\n\
+            sam@example.com,team,false,2024-01-01,2025-01-02";
+        let run =
+            |p: &Policy| evaluate(input.as_bytes(), p, jiff::civil::date(2026, 1, 1)).unwrap();
+        let rows = run(&policy);
+        assert!(
+            rows[..4]
+                .iter()
+                .all(|r| r.outcome == Outcome::Review && r.target.is_none())
+        );
+        assert_eq!(rows[4].outcome, Outcome::Propose(Action::Downgrade));
+        policy.coverage_days = Some(30);
+        assert!(run(&policy).iter().all(|r| r.outcome == Outcome::Review));
+    }
 }

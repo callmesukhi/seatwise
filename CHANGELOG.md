@@ -1,5 +1,15 @@
 # Seatwise release notes
 
+## Unreleased (1.0.0-dev)
+
+This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
+
+- Choose applications interactively or use `app catalog`, `app add` and `app check`. [Verified archives](docs/install.md#install-the-verified-cli-for-your-user) include a per-user installer. No automatic download, update, signing or notarization.
+- [Mapped inventories](docs/applications.md) support multiple activity signals, optional premium-feature evidence, manual recommendations and explicit ownership. Optional Google Workspace, Slack and GitHub Copilot readers enrich an independently trusted inventory. Other catalog entries do not imply live connectors.
+- Configure per-tier terms and notice deadlines, compare currency-separated projections with `audit --all`, and review local portfolio history. `review` exports selected manual instructions, never provider commands. New reports and worklists are JSON.
+
+**Upgrading from 0.2.0:** Keep existing Figma policies, snapshots and receipts. No profile migration is required. `seatwise` without arguments in a terminal now opens application selection; use `--help` for help. Existing explicit Figma commands and noninteractive audits retain their behavior. To add a Figma profile, run `seatwise app add figma --name design --config seatwise.toml` in your private directory. Recreate review artifacts with the current build. Do not enable live use without the [separate pilot checks](docs/readiness.md).
+
 ## 0.2.0 (prerelease)
 
 **Upgrading from 0.1.0:** Recreate [saved review plans](docs/approvals.md#save-a-live-review-plan) with `preview --save-plan`. Plans now include seat ownership and any directory or Activity Logs evidence in their checks. Keep your [version 1 snapshots](docs/approvals.md#recheck-a-snapshot) and receipts; they remain readable.

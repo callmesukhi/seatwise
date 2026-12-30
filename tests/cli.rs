@@ -49,8 +49,21 @@ fn help_lists_every_subcommand() {
     assert!(output.status.success());
     let stdout = text(&output.stdout);
     for subcommand in [
-        "audit", "init", "doctor", "figma", "okta", "entra", "activity", "notify", "history",
-        "provider", "monthly",
+        "audit",
+        "init",
+        "doctor",
+        "figma",
+        "okta",
+        "entra",
+        "activity",
+        "notify",
+        "history",
+        "provider",
+        "monthly",
+        "app",
+        "review",
+        "contracts",
+        "renewals",
     ] {
         assert!(
             stdout.contains(subcommand),
@@ -795,6 +808,78 @@ fn no_arguments_shows_help_and_fails() {
 }
 
 #[test]
+fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
+    let dir = Workspace::new("installer with spaces");
+    let (script, binary, bin) = if cfg!(windows) {
+        ("install.cmd", "seatwise.exe", "Seatwise/bin")
+    } else {
+        ("install.command", "seatwise", ".local/bin")
+    };
+    fs::copy(script, dir.0.join(script)).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_seatwise"), dir.0.join(binary)).unwrap();
+    let dest = dir.0.join(bin).join(binary);
+    let install = || {
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = Command::new("cmd.exe");
+            cmd.args(["/d", "/c", script]);
+            cmd
+        } else {
+            Command::new(dir.0.join(script))
+        };
+        cmd.env("HOME", &dir.0)
+            .env("LOCALAPPDATA", &dir.0)
+            .current_dir(&dir.0)
+            .output()
+            .unwrap()
+    };
+    assert!(!install().status.success() && !dest.exists());
+    fs::write(dir.0.join("REVISION"), "example").unwrap();
+    let result = install();
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let output = Command::new(&dest).arg("--version").output().unwrap();
+    assert_eq!(
+        text(&output.stdout).trim(),
+        format!("seatwise {}", env!("CARGO_PKG_VERSION"))
+    );
+    fs::write(&dest, "existing").unwrap();
+    assert!(!install().status.success());
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "existing");
+}
+
+#[test]
+fn offline_check_distinguishes_vendor_provisioning_from_read_eligibility() {
+    let dir = Workspace::new("eligibility");
+    for (plan, scope, allowed) in [
+        ("free", "Unsupported", false),
+        ("pro", "Unsupported", true),
+        ("business-plus", "Documented", true),
+        ("enterprise", "Documented", false),
+        ("trial", "Unknown", false),
+    ] {
+        let add = run_in(
+            &dir.0,
+            &[
+                "app",
+                "add",
+                "slack",
+                "--name",
+                plan,
+                "--account",
+                "T123",
+                "--plan",
+                plan,
+            ],
+        );
+        assert!(add.status.success(), "{}", text(&add.stderr));
+        let check = run_in(&dir.0, &["app", "check", plan]);
+        assert_eq!(check.status.success(), allowed);
+        assert!(text(&check.stdout).contains(scope));
+    }
+    let result = run_in(&dir.0, &["app", "login", "examplesecret"]);
+    assert!(!result.status.success() && !text(&result.stderr).contains("examplesecret"));
+}
+
+#[test]
 fn catalog_distinguishes_manual_from_live_and_suggests_product_signals() {
     let dir = Workspace::new("products");
     let result = run_in(&dir.0, &["app", "catalog", "copilot", "--json"]);
@@ -880,7 +965,8 @@ fn mapped_audit_separates_dormancy_from_feature_usage_and_keeps_exports_private(
     );
     let screen = text(&output.stdout);
     assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(screen.contains("2 proposals | 1 reviews | 2 keeps"));
+    assert!(screen.contains("proposals: 2 | reviews: 1 | keeps: 2"));
+    assert!(screen.contains("Record 2") && screen.contains("pro -> basic"));
     assert!(
         screen.contains("active without recent premium")
             && screen.contains("all configured activity outside")
@@ -899,7 +985,7 @@ fn mapped_audit_separates_dormancy_from_feature_usage_and_keeps_exports_private(
     ] {
         fs::write(&input, csv).unwrap();
         let result = run_in(&dir.0, &["audit", "--app", "training"]);
-        assert!(result.status.success() && text(&result.stdout).contains("0 proposals"));
+        assert!(result.status.success() && text(&result.stdout).contains("proposals: 0"));
     }
     fs::write(
         &input,
@@ -929,6 +1015,7 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     let profile = dir.0.join("seatwise.d/training.toml");
     let original = fs::read_to_string(&profile)
         .unwrap()
+        .replace("\r\n", "\n")
         .replace("2026-12-20", &today)
         .replace("owner = \"manual\"", "owner = \"hybrid\"\nmax_changes = 1");
     fs::write(&profile, &original).unwrap();
@@ -951,7 +1038,7 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     };
     let output = audit("review.json");
     assert!(
-        text(&output.stdout).contains("1 proposals | 1 reviews"),
+        text(&output.stdout).contains("proposals: 1 | reviews: 1"),
         "{}",
         text(&output.stderr)
     );
@@ -973,6 +1060,11 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     for selection in ["2,2", "2,3", "3", "4"] {
         assert!(!review("review.json", selection, &[]).status.success());
     }
+    let mut edited: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("review.json")).unwrap()).unwrap();
+    edited["summary"]["billing"]["next_month_savings_cents"] = serde_json::json!(99999);
+    fs::write(dir.0.join("edited.json"), edited.to_string()).unwrap();
+    assert!(!review("edited.json", "2", &[]).status.success());
     fs::write(&inventory, csv.replace("lee@", "lynn@")).unwrap();
     assert!(!review("review.json", "2", &[]).status.success());
     fs::write(&inventory, csv).unwrap();
@@ -1146,6 +1238,9 @@ fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() 
         read("queue.json")["selected_scenario"]["billing"]["inventory"]["basic"]["additional_needed"],
         0
     );
+    let invalid = run(&["--directory", "missing.csv", "audit", "--all"]);
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    fs::write(dir.0.join("seatwise.d/figma.toml"), "invalid").unwrap();
     let selected = run(&["audit", "--all", "--only", "training", "--show", "changes"]);
     assert!(text(&selected.stdout).contains('@') && !text(&selected.stdout).contains("figma"));
 }

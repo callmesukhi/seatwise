@@ -27,6 +27,31 @@ pub enum Collection {
 /// Increment when the bundled capability assessment changes.
 pub const CATALOG_VERSION: u32 = 1;
 
+/// Plan-specific provisioning evidence. Never authorization to modify assignments.
+#[derive(Debug, Serialize)]
+pub struct Provisioning {
+    /// Eligibility for the specific capability named in `note`.
+    pub status: Availability,
+    /// Scope of the assessment and other prerequisites.
+    pub note: &'static str,
+    /// Official vendor documentation, when available.
+    pub source: Option<&'static str>,
+}
+
+/// Unknown is deliberately distinct from a documented lack of support.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    /// Listed edition, still subject to administrator permissions.
+    Documented,
+    /// Additional requirements or entitlement checks are necessary.
+    Conditional,
+    /// Excluded by the vendor for this edition.
+    Unsupported,
+    /// Not established for this product and plan.
+    Unknown,
+}
+
 /// A catalog entry describes the connector, not the permissions of a tenant.
 #[derive(Debug, Serialize)]
 pub struct Application {
@@ -44,6 +69,90 @@ pub struct Application {
     pub source: &'static str,
     /// Suggested normalized headers, not claims about native export formats.
     pub signals: &'static [&'static str],
+}
+
+impl Application {
+    /// Evaluate the declared edition offline, separately from Seatwise's readers.
+    pub fn provisioning(&self, plan: &str) -> Provisioning {
+        use Availability::*;
+        let (status, note, source) = match self.id {
+            "figma" => (
+                match plan {
+                    "enterprise" => Documented,
+                    "organization" | "professional" => Unsupported,
+                    _ => Unknown,
+                },
+                "SCIM seat management, not just user provisioning. Seatwise live commands require commercial Enterprise.",
+                self.source,
+            ),
+            "slack" => (
+                match plan {
+                    "business-plus" | "enterprise" => Documented,
+                    "free" | "pro" => Unsupported,
+                    _ => Unknown,
+                },
+                "User and group SCIM requires Business+ or Enterprise, independently of access logs.",
+                "https://docs.slack.dev/admins/scim-api/",
+            ),
+            "zoom" => (
+                match plan {
+                    "business" | "education" | "enterprise" => Conditional,
+                    _ => Unknown,
+                },
+                "Okta SCIM plan assignment requires an approved vanity URL and configured licensed app assignments.",
+                "https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0058988",
+            ),
+            "gong" => (
+                Conditional,
+                "Okta SCIM documented; confirm tenant entitlement and seat assignment rules.",
+                "https://help.gong.io/docs/okta-provisioning-setup",
+            ),
+            "outreach" => (
+                Conditional,
+                "SCIM licensing and locking documented. Confirm access and CRM ownership; locking prevents sign-in.",
+                "https://support.outreach.io/support/solutions/articles/159000426344-outreach-scim-protocol",
+            ),
+            "confluence" | "jira" => (
+                Conditional,
+                "Confirm Atlassian Guard user provisioning separately from the product plan. Default groups cannot be managed by SCIM.",
+                "https://support.atlassian.com/provisioning-users/docs/understand-user-provisioning/",
+            ),
+            "salesforce" => (
+                match plan {
+                    "enterprise" | "unlimited" | "performance" | "developer" => Documented,
+                    "professional" => Conditional,
+                    _ => Unknown,
+                },
+                "General API access only, not SCIM. Professional requires a Web Services API add-on.",
+                "https://help.salesforce.com/s/articleView?id=000385436&language=en_US&type=1",
+            ),
+            "github" => (
+                Conditional,
+                "Check Enterprise Managed Users and provisioning ownership. Removing an IdP assignment may disable access, not just a license.",
+                "https://docs.github.com/enterprise-cloud@latest/admin/identity-and-access-management/provisioning-user-accounts-for-enterprise-managed-users/configuring-scim-provisioning-for-enterprise-managed-users",
+            ),
+            "github-copilot" => (
+                match plan {
+                    "business" | "enterprise" => Documented,
+                    _ => Unknown,
+                },
+                "Organization Copilot seats API, not SCIM. Requires owner access; do not remove organization membership.",
+                self.source,
+            ),
+            _ => {
+                return Provisioning {
+                    status: Unknown,
+                    note: "Plan-specific provisioning not verified. Confirm with the administrator.",
+                    source: None,
+                };
+            }
+        };
+        Provisioning {
+            status,
+            note,
+            source: Some(source),
+        }
+    }
 }
 
 /// Applications available in this build. Discovery never contacts a vendor.

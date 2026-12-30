@@ -2,6 +2,12 @@
 
 Start offline. A valid configuration, successful login or matching group name doesn't establish that a seat change is safe. The live clients are experimental. Synthetic tests exercise the request and response paths, not a real tenant's entitlements, identity links, assignment priority or synchronization.
 
+## Mapped applications
+
+These are manual-only, including direct, middleware and IdP routes. Start with `seatwise app catalog KEY --plan PLAN`, `seatwise app check PROFILE` and the [mapped inventory guide](applications.md). Compare imported counts to a complete billing roster, not an activity report. Reconcile apparent savings against the contract and remaining prepaid term. Test unknown licenses, protected users, short retention, multiple grants, missing evidence and conflicting authorities. Confirm `review` rejects a stale or modified inventory and includes only selected proposals. An operator must independently verify all proposed changes, including whether access loss would actually release a license.
+
+Before **separately authorized** live read certification, use an isolated test subscription with fake users. Confirm the exact edition, credential permissions, immutable IDs and independent signal coverage. Compare all pages against the admin view. Check that Google admin and suspended accounts stay protected, Slack API traffic isn't mistaken for human activity, and absent Copilot telemetry never triggers removal. Confirm that wrong accounts, partial reads, rate limits and mismatched Copilot rosters produce no enriched file. Inspect the output in a text editor for unintended fields and verify no token, IP address or device data was added. Forget the credential and revoke the test grant. Record the tested revision and limitations privately. Reader approval is not write approval.
+
 ## Check local inputs
 
 Use a private directory, a complete People CSV and its actual UTC export date. These commands don't read credentials or contact any service:

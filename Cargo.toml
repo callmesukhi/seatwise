@@ -1,6 +1,6 @@
 [package]
 name = "seatwise"
-version = "0.3.0-dev"
+version = "1.0.0-dev"
 edition = "2024"
 rust-version = "1.85"
 description = "Local-first SaaS license auditing and optimization."

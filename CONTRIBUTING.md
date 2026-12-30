@@ -23,6 +23,10 @@ Run `cargo run --locked --example audit` from the checkout to try the [Rust exam
 
 To integrate another directory, see the [provider SDK](docs/providers.md#custom-providers) and run `cargo run --locked --example provider`. Keep the audit engine provider-independent. Resolving a group does not prove that moving a member preserves access.
 
+### Extend the application catalog
+
+Start with `seatwise::apps::find` and `seatwise::apps::evidence::evaluate` for normalized inventories. The latter takes a reader, a `Policy` and an explicit UTC date and returns per-assignment `Finding`s, never write handles. An independent collector can emit [mapped data](docs/applications.md#evidence-contract) without loading a plugin or passing credentials to Seatwise. Use `app catalog --json` for versioned discovery. A new built-in entry needs an official source, explicit plan limits or unknowns, synthetic coverage and a catalog version bump. Keep application reads explicit, fixed-host and separate from Figma identity providers. Do not turn a mapped proposal into an executable command.
+
 ## Ground rules
 
 Seatwise can change real people's access to Figma, so contributions must keep these properties:

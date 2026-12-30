@@ -17,6 +17,8 @@ pub(super) fn configure(
     if !plan.is_empty() {
         p.plan = plan;
     }
+    let provisioning = app.provisioning(&p.plan);
+    writeln!(ui.out, "{:?}: {}", provisioning.status, provisioning.note)?;
     let owner =
         ui.prompt("Owner (direct, okta, entra, pingone, idp, middleware, hybrid) [manual]:")?;
     if !owner.is_empty() {

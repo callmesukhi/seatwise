@@ -44,6 +44,14 @@ pub enum AppCommand {
         /// Print the versioned application and collection metadata.
         #[arg(long)]
         json: bool,
+        /// Assess vendor prerequisites for a declared edition, e.g. business-plus.
+        #[arg(long)]
+        plan: Option<String>,
+    },
+    /// Check profile settings, plan prerequisites and reader eligibility offline.
+    Check {
+        /// Local profile key.
+        profile: String,
     },
     /// Store a read-only application token using the OS credential manager.
     Login {
@@ -189,19 +197,42 @@ fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
     Ok(())
 }
 
-fn catalog(ui: &mut Terminal<'_>, query: &str) -> Result<()> {
+fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result<()> {
     let q = query.to_ascii_lowercase();
-    let mut found = false;
-    for app in CATALOG
+    let matches: Vec<_> = CATALOG
         .iter()
         .filter(|a| a.id.contains(&q) || a.name.to_ascii_lowercase().contains(&q))
-    {
-        found = true;
+        .collect();
+    if matches.is_empty() {
+        return Err("no matching application".into());
+    }
+    if json {
+        let applications: Vec<_> = matches
+            .iter()
+            .map(|app| {
+                let mut data = json!(app);
+                data["provisioning"] = json!(app.provisioning(plan));
+                data
+            })
+            .collect();
+        writeln!(
+            ui.out,
+            "{}",
+            json!({"version":apps::CATALOG_VERSION,"applications":applications})
+        )?;
+        return Ok(());
+    }
+    for app in matches {
         writeln!(
             ui.out,
             "{} ({})\n  {}\n  {}\n  {}",
             app.name, app.id, app.activity, app.actions, app.source
         )?;
+        let access = app.provisioning(plan);
+        writeln!(ui.out, "  {:?}: {}", access.status, access.note)?;
+        if let Some(url) = access.source.filter(|url| *url != app.source) {
+            writeln!(ui.out, "  {url}")?;
+        }
         if !app.signals.is_empty() {
             writeln!(
                 ui.out,
@@ -210,9 +241,57 @@ fn catalog(ui: &mut Terminal<'_>, query: &str) -> Result<()> {
             )?;
         }
     }
-    if !found {
-        return Err("no matching application".into());
+    Ok(())
+}
+
+fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
+    let profile = load(key)?;
+    let app = profile.validate()?;
+    let config = profile.config.as_deref().map(load_config).transpose()?;
+    let plan = profile
+        .policy
+        .as_ref()
+        .map(|p| p.plan.as_str())
+        .or_else(|| config.as_ref()?.figma_plan().map(|p| p.as_str()))
+        .unwrap_or("unknown");
+    let vendor = app.provisioning(plan);
+    writeln!(
+        ui.out,
+        "{} | plan {plan} (declared)\n{}\n{:?}: {}\n{}",
+        app.name, app.activity, vendor.status, vendor.note, app.actions
+    )?;
+    if let Some(p) = &profile.policy {
+        writeln!(
+            ui.out,
+            "Owner: {:?} | {} rules | {} days | handoff limit {}",
+            p.owner,
+            p.licenses.len(),
+            p.days,
+            p.max_changes
+        )?;
+        if p.licenses.is_empty() {
+            writeln!(
+                ui.out,
+                "No license rules. Unmapped assignments need review."
+            )?;
+        }
+        if let Some(account) = &profile.account {
+            apps::usage::Adapter::for_policy(app.id, account, p)?;
+            writeln!(
+                ui.out,
+                "Optional reader configured. Permissions and upstream ownership not verified."
+            )?;
+        } else {
+            writeln!(ui.out, "Mapped CSV only. No reader configured.")?;
+        }
     }
+    if profile.csv.is_none() && profile.inbox.is_none() {
+        writeln!(
+            ui.out,
+            "No saved source. Supply a dated CSV for each audit."
+        )?;
+    }
+    writeln!(ui.out, "Offline settings check only. No credentials read.")?;
     Ok(())
 }
 
@@ -249,12 +328,14 @@ fn list(ui: &mut Terminal<'_>) -> Result<()> {
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Result<()> {
     match &menu.command {
         Some(AppCommand::History { files }) => portfolio::history(ui, files),
+        Some(AppCommand::Check { profile }) => check(ui, profile),
         Some(
             op @ (AppCommand::Login { profile }
             | AppCommand::Logout { profile }
             | AppCommand::Fetch { profile, .. }),
         ) => {
-            let p = load(profile)?;
+            let p = load(profile)
+                .map_err(|_| "cannot load application profile; check `seatwise app list`")?;
             let account = p
                 .account
                 .as_deref()
@@ -300,25 +381,12 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 credential.save(ui, "Token stored, not verified. Only `app fetch` connects.")
             }
         }
-        Some(AppCommand::Catalog { query, json: true }) => {
-            let q = query.as_deref().unwrap_or_default().to_ascii_lowercase();
-            let matches: Vec<_> = CATALOG
-                .iter()
-                .filter(|a| a.id.contains(&q) || a.name.to_ascii_lowercase().contains(&q))
-                .collect();
-            if matches.is_empty() {
-                return Err("no matching application".into());
-            }
-            writeln!(
-                ui.out,
-                "{}",
-                json!({"version":apps::CATALOG_VERSION,"applications":matches})
-            )?;
-            Ok(())
-        }
-        Some(AppCommand::Catalog { query, json: false }) => {
-            catalog(ui, query.as_deref().unwrap_or_default())
-        }
+        Some(AppCommand::Catalog { query, json, plan }) => catalog(
+            ui,
+            query.as_deref().unwrap_or_default(),
+            plan.as_deref().unwrap_or("unknown"),
+            *json,
+        ),
         Some(AppCommand::List) => list(ui),
         Some(AppCommand::Add {
             application,
@@ -372,7 +440,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 },
             )
         }
-        None if ui.input.is_none() => catalog(ui, ""),
+        None if ui.input.is_none() => catalog(ui, "", "unknown", false),
         None => {
             ui.step("Seatwise / Applications")?;
             list(ui)?;
@@ -382,7 +450,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 "" => Ok(()),
                 "+" => {
                     let query = ui.prompt("Search applications (Enter for all):")?;
-                    catalog(ui, &query)?;
+                    catalog(ui, &query, "unknown", false)?;
                     let id = ui.prompt("Application key:")?;
                     let app = apps::find(&id).ok_or("unknown application")?;
                     let key = ui.prompt("Profile key (Enter for application key):")?;
@@ -580,6 +648,10 @@ fn detail(r: &Finding, email: bool) -> serde_json::Value {
     result
 }
 
+fn decision_counts(changes: usize, reviews: usize, keeps: usize) -> String {
+    format!("proposals: {changes} | reviews: {reviews} | keeps: {keeps}")
+}
+
 pub(super) fn export_json(path: &Path, report: &impl Serialize) -> Result<()> {
     if !path.extension().is_some_and(|e| e == "json") {
         return Err("use a new .json file for application reports".into());
@@ -601,7 +673,7 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<(Vec<Fi
         .policy
         .as_ref()
         .ok_or("use the Figma review workflow for People exports")?;
-    let rows = evidence::evaluate(bytes, policy, date)?;
+    let rows = evidence::evaluate_for(bytes, policy, date, Some(profile))?;
     let mut digest = Sha256::new();
     digest.update(serde_json::to_vec(&(
         env!("CARGO_PKG_VERSION"),
@@ -626,14 +698,15 @@ pub(super) fn audit(
     let summary = summarize(profile, date, &rows);
     writeln!(
         ui.out,
-        "{} / {} | {date} UTC | manual only\n{} assignments | {} proposals | {} reviews | {} keeps",
+        "{} / {} | {date} UTC | manual only\nassignments: {} | {}",
         summary.application,
         summary.workspace,
         summary.audited,
-        summary.changes,
-        summary.reviews,
-        summary.keeps
+        decision_counts(summary.changes, summary.reviews, summary.keeps)
     )?;
+    if summary.activity_gaps {
+        writeln!(ui.out, "Incomplete activity coverage.")?;
+    }
     if let Some(b) = &summary.billing {
         writeln!(
             ui.out,
@@ -682,7 +755,33 @@ fn display_rows(ui: &mut Terminal<'_>, rows: &[Finding], group: Show) -> Result<
         Show::Keeps => r.outcome == Outcome::Keep,
         Show::All => true,
     }) {
-        writeln!(ui.out, "{}", detail(row, true))?;
+        write!(
+            ui.out,
+            "\n  Record {}  {}  |  {}",
+            row.record,
+            row.email.as_str().escape_debug(),
+            row.license
+        )?;
+        match row.outcome {
+            Outcome::Keep => write!(ui.out, "  |  Keep")?,
+            Outcome::Review => write!(ui.out, "  |  Manual review")?,
+            Outcome::Propose(action) => {
+                if let Some(target) = &row.target {
+                    write!(ui.out, " -> {target}")?;
+                }
+                write!(ui.out, "  |  Proposed: {action:?}")?;
+            }
+        }
+        if let Some(owner) = row.owner {
+            write!(ui.out, "  |  Owner: {owner:?}")?;
+        }
+        writeln!(ui.out, "\n    {}", row.reason)?;
+        if let Some(last) = row.last_active {
+            writeln!(ui.out, "    Last qualifying activity: {last}")?;
+        }
+        if let Some(premium) = row.premium {
+            writeln!(ui.out, "    Last premium use: {premium}")?;
+        }
     }
     Ok(())
 }

@@ -21,7 +21,9 @@ Open **Actions > Release candidate > Run workflow** and select **main**. Other r
 | macOS 15 Intel | `x86_64-apple-darwin` | `.tar.gz` |
 | Windows 2025 x64 | `x86_64-pc-windows-msvc` | `.zip` |
 
-Each job installs from the locked checkout, packages the CLI, extracts it in a new directory and runs `--version`, `doctor` and a summary-only audit. The smoke report stays in the temporary directory. A successful job uploads `seatwise-<target>` for seven days. Don't promote a partial set or mix runs.
+Each job installs from the locked checkout, packages the CLI, extracts it in a new directory and runs `--version`, `doctor`, a Figma summary, a two-application portfolio and history. It also exercises the user installer in a temporary home and compares the installed executable to the archive. The smoke reports stay in the temporary directory. A successful job uploads `seatwise-<target>` for seven days. Don't promote a partial set or mix runs.
+
+For a stable release, replace the development suffix only after compatibility review. Validate the published 0.2 Figma workflows, each [application reader](readiness.md#mapped-applications), plan documentation and supported operating systems. Require an approved publisher identity and verify the final platform signatures, macOS notarization and release digests. An unsigned development archive or a synthetic API test is not certification.
 
 ## Verify each download
 

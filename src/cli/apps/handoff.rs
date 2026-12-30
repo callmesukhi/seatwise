@@ -89,6 +89,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
     let original_emails = previous["detail_level"] == "emails";
     if previous["version"] != 1
         || previous["review_id"] != id
+        || previous["summary"] != serde_json::to_value(summarize(&profile, date, &rows))?
         || (!original_emails && previous["detail_level"] != "records")
         || previous["records"]
             != Value::Array(rows.iter().map(|r| detail(r, original_emails)).collect())
