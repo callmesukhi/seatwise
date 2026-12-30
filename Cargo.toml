@@ -9,7 +9,7 @@ repository = "https://github.com/callmesukhi/seatwise"
 readme = "README.md"
 keywords = ["figma", "licenses", "scim", "audit", "cli"]
 categories = ["command-line-utilities"]
-# Private until the open-source release is approved.
+# Keep registry publication disabled until separately approved.
 publish = false
 
 [lints.rust]

@@ -1,0 +1,90 @@
+# Review plans, approval and recovery
+
+Use this guide only after configuring **one** experimental provider for a commercial Figma Enterprise tenant: [Figma Direct](figma-direct.md), [Okta](okta.md) or [Microsoft Entra ID](entra.md). Each guide explains the required access, ownership checks and credential prompts. If you only want recommendations, use an [offline audit](first-audit.md).
+
+The examples use `figma`. **For an identity provider, replace `figma` with `okta` or `entra` throughout.** Don't switch to Direct to work around a blocked group change. Preview, apply and verify read live assignments. Figma [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind accounts to its SCIM table.
+
+Enter tokens only through the hidden `login` prompt, never in flags, environment variables or files. Seatwise uses macOS Keychain, Windows Credential Manager or the Linux kernel keyring. Linux entries can expire and don't survive reboot. There's no plaintext fallback. `logout` asks before removing a local entry; revoke access separately at the provider.
+
+## Check eligibility
+
+Use a complete People export from the same tenant. Keep `dry_run = true`. Under `[policies]` enable only the directions to consider: `apply_downgrades` and `apply_upgrades` both default to `false`. Check `max_changes_per_run` before previewing. Consider a limit of 1 for an isolated pilot.
+
+An offline proposal must pass additional checks before you can select it:
+
+- The CSV must identify a SCIM-provisioned member, not a guest or administrator. Keeps and manual reviews aren't actionable.
+- The normalized email must match the live Figma `userName` and one unambiguous primary email, which must not be explicitly unverified. Figma must report `figmaAdmin: false`. Explicit inactivity blocks changes. If `active` is omitted, SCIM membership and the fresh provisioned member record are required for a write.
+- One known `seatType` role must agree with the CSV. The provider must confirm ownership, identity and any group or role mappings. An already effective target doesn't need a write.
+
+Preview shows counts and reasons for skipped proposals. `--show-changes` adds individual emails, IDs and evidence. Keep terminal history and logs private. **Dry run prevents writes, not live reads.**
+
+## Save a live review plan
+
+Create private `plans` and `snapshots` directories. Use `umask 077` on Unix or restrict the directories' inherited permissions on Windows. Replace `YYYY-MM-DD` with the actual UTC export date. A plain preview can examine older exports, but saving a plan and applying changes require **today or yesterday UTC**.
+
+```sh
+seatwise figma preview people.csv --as-of YYYY-MM-DD --save-plan plans/review.plan.json
+```
+
+The new JSON file contains **all eligible proposals**, including CSV record numbers, immutable IDs, assignments, previous and target seats, reasons and confidence. It records the export date, mapping version and SHA-256 fingerprints of the CSV bytes and effective policy. These are comparisons, not signatures. `--show-changes` affects the screen only.
+
+**A plan is not authorization.** `apply --plan` reads the original CSV and rebuilds proposals from live assignments. The regenerated plan must match byte for byte. Even reformatting the JSON, editing an unused CSV column, changing a limit or changing the set of eligible users stops approval. Changing `dry_run` or report-only billing terms doesn't invalidate the plan. Never edit a plan to select a subset; preview again if anything has changed.
+
+## Approve a batch
+
+Avoid concurrent provisioning or policy changes. Check the provider, tenant and intended directions again. Set `dry_run = false` under `[safety]` only when ready. Use the same CSV and export date and a **new** snapshot filename:
+
+```sh
+seatwise figma apply people.csv --as-of YYYY-MM-DD --plan plans/review.plan.json --snapshot snapshots/before.json
+```
+
+1. **Select people.** Nothing is selected by default. Use the arrows to move, Space to toggle, Enter to review or `q` to cancel. An empty selection cancels. A selection over the limit stops instead of being truncated.
+2. **Review the evidence.** Confirm the exact identities, seat ownership, effective assignments, target seats, reasons and file paths. Type the exact displayed confirmation, for example `APPLY 2` for two people. Press Enter instead to cancel. Both input and output must be terminals. Omitting `--plan` skips only the saved comparison, never the live checks or approval.
+3. **Check the outcome.** If either execution file already exists or can't be saved, Seatwise sends no changes. It rechecks each assignment, skips an already effective target and verifies changes in Figma. The identity providers add the destination before removing the source and check both systems up to four times per stage, two seconds apart. A failed check, uncertain write, pending sync or receipt error stops further changes with a nonzero exit.
+
+**Return to `dry_run = true` after the attempt, including cancellation or failure.** The CLI doesn't edit your policy. Never schedule `apply` or replay an interrupted batch.
+
+## Read an execution receipt
+
+For the command above, keep these two files together:
+
+| File | What it tells you |
+|---|---|
+| `before.json` | Who was selected, **including people never reached**. Records original and target seats, tenant and user IDs, group IDs for identity providers and app role IDs for Entra. |
+| `before.receipt.jsonl` | What Seatwise recorded, one timestamped JSON event per line. `approved` links the provider and ordered record numbers to the SHA-256 of the exact snapshot bytes. |
+
+Seatwise saves `started` before each attempt. A `result` of `verified` or `already_at_target` means it observed the target. A finished batch ends with `completed` and counts. `stopped` lists the remaining `not_attempted` records.
+
+| Stopped status or missing event | What is known |
+|---|---|
+| `not_sent` | The preflight stopped the move before a write. |
+| `patch_failed`, `destination_add_failed`, `source_removal_failed` | The named request failed. See `outcome`: `rejected` or `unknown`. An earlier step might have succeeded. |
+| `source_removal_not_sent` | The destination add was accepted. Seatwise didn't send the source removal. Check both groups. |
+| `pending`, `unverified` | A request was accepted but the target wasn't confirmed. |
+| `started` without an outcome, or an incomplete line | The outcome is unknown. Do not infer success or retry. |
+
+Plans, snapshots and receipts omit names, emails and tokens. IDs, record numbers, activity dates and hashes can still identify people. Seatwise creates new files only (`0600` on Unix). Keep these files out of version control, issues and shared logs. Follow your organization's retention policy.
+
+## Recheck a snapshot
+
+Keep dry run on. Choose **only the matching command** with the original pre-change JSON snapshot, not the plan or receipt:
+
+```sh
+seatwise figma verify --snapshot snapshots/before.json
+seatwise okta verify --snapshot snapshots/before.json
+seatwise entra verify --snapshot snapshots/before.json
+```
+
+`verify` uses GET requests only. It needs the matching provider configuration and read credentials, not the CSV, write permissions or an unexpired export. It accepts version 1 snapshots without receipts, up to 1 MiB and 500 records. The separate review plan limit is 16 MiB.
+
+Totals describe **current state**, not which actions Seatwise performed. Add `--show-records` to see logical CSV record numbers. Verification exits nonzero unless every target is confirmed.
+
+| Observation | Next step |
+|---|---|
+| Verified at target | No move needed. For an IdP this requires the destination-only assignment and effective Figma seat. |
+| Still at source | Check the receipt. This person might never have been attempted. |
+| Synchronization pending | Check provisioning logs and allow the sync cycle to finish. Recheck with `verify`, not `apply`. |
+| Both memberships present | Inspect ownership, assignments and effective seat in both systems. Never remove the last assignment to grant View. |
+| Needs manual review | Resolve identity, eligibility, mapping or unexpected seat differences with the administrator. |
+
+`verify` never edits the execution files, retries a write, resumes a move or rolls back. Resolve partial moves independently before starting a fresh preview. See [troubleshooting](../SUPPORT.md#provider-commands) if verification itself fails.

@@ -1,0 +1,79 @@
+# Reports, billing and scheduled audits
+
+Start with a [local audit](first-audit.md). Reports use the CSV and policy only. They don't query live assignments or tell you which changes a provider would accept.
+
+## Choose what to save
+
+In a private directory, create a `reports` subdirectory. Use `e` in the audit menu or pass `--export` to save a new file and skip the menu. Replace `YYYY-MM-DD` with the UTC export date.
+
+```sh
+seatwise audit people.csv --as-of YYYY-MM-DD --export reports/summary.html
+seatwise audit people.csv --as-of YYYY-MM-DD --export reports/review.xlsx --report-details records
+```
+
+**`--show` controls the screen. `--report-details` controls the file.** Looking at individual results doesn't opt you into saving them, and requesting a detailed file doesn't print the details.
+
+| `--report-details` | File contents |
+|---|---|
+| `summary` (default) | Counts, proposed moves, assigned and projected seats by tier, and any configured financial estimates. |
+| `records` | Summary plus logical CSV record number, seat, decision, proposed target if any, confidence and evidence or review gaps. |
+| `emails` | Everything in `records` plus normalized email addresses. |
+
+Record 1 is the header. A multiline CSV record counts once; excluded and quarantined records leave gaps. Record numbers can identify people when combined with the source file. Even summaries can contain contract prices. Use a new filename every time. Files are created with mode `0600` on Unix; restrict the parent directory's permissions on Windows. Keep reports out of version control and shared logs.
+
+| Extension | How to use it |
+|---|---|
+| `.html`, `.md` | Read a standalone HTML file offline or view a Markdown document. |
+| `.json` | Read the summary, `seats`, `transitions` and billing fields. `recommendations` appears only for detailed reports. |
+| `.csv` | Filter the `section` column for `audit`, `transition`, `seat`, `billing` or `recommendation`. Formula-like emails get a leading apostrophe. |
+| `.xlsx` | Open the workbook in a spreadsheet application that recalculates formulas. Emails are text. For data beyond Excel's precision or size limits, use CSV or JSON. |
+
+## Estimate billing impact
+
+Without `[billing]` there are no price estimates. Use a complete export for the population covered by the contract. The starting inventory counts **all accepted rows**, even excluded guests. The projection assumes every proposed move and leaves all other seats unchanged. If any records are quarantined or assignments exceed purchases in any tier, Seatwise withholds capacity and cost estimates but still makes recommendations.
+
+To try the calculation, add this table to a **copy** of the [example policy](../examples/seatwise.toml). These are fictional amounts, not Figma prices:
+
+```toml
+[billing]
+model = "prepaid"
+currency = "USD"
+monthly_price_cents = { full = 2450, dev = 1000, collab = 500 }
+purchased = { full = 8, dev = 2, collab = 2 }
+```
+
+Use a three-letter uppercase currency and whole, nonnegative monthly prices for all paid tiers. Prices and `_cents` fields in exports are hundredths of the currency (2450 means 24.50). View is free. Negative savings mean a cost increase.
+
+For the [sample](first-audit.md#try-the-sample), Full assignments fall from 7 to 5, Dev rises from 2 to 3 and Collab falls from 2 to 1. What that means depends on the contract:
+
+- **Prepaid:** set `model = "prepaid"` and include `purchased`. Moving to View [doesn't reduce a subscription mid-term](https://help.figma.com/hc/en-us/articles/360039960434-Compare-and-manage-seats-in-Figma). Three Full seats would be reusable, but they don't cover the extra Dev seat, which could cost USD 10.00 per month. Immediate savings are zero. Potential renewal savings are `(226.00 - 157.50) × 12 = USD 822.00` per year, **including** USD 294.00 of already unused capacity.
+- **Per assignment:** set `model = "per_assignment"` and remove `purchased`. Use this only if the next full month is billed on actual assignments. At the same rates, the projected monthly cost falls from USD 201.50 to USD 157.50.
+
+The estimates assume unchanged prices and exclude taxes and proration. Prices never change a recommendation.
+
+## Schedule an offline audit
+
+Use cron, launchd or Task Scheduler to run `audit --scheduled` **once per completed export**. Seatwise doesn't install a job, fetch data, read credentials or contact providers, even in a live management mode. It requires the CSV, the actual UTC export date (**today or yesterday**) and a new report path. It never prompts and rejects both `--show` and `--report-details`.
+
+For example, put `seatwise.toml`, a complete `people.csv`, its export date in `people.export-date` (one line, `YYYY-MM-DD`) and a `reports` directory in a private working directory. Point a Unix scheduler at a script like this, replacing both absolute paths:
+
+```sh
+#!/bin/sh
+set -eu
+umask 077
+cd /path/to/private-directory
+exported=$(cat people.export-date)
+exec /path/to/seatwise audit --scheduled people.csv \
+  --as-of "$exported" --export "reports/audit-$exported.json"
+```
+
+Supply the CSV and date together before the job starts. Never substitute the scheduler's clock or the file modification time. This example saves one report per export date; choose a different filename for a second run. On Windows, set the task's working directory and use the absolute path to `seatwise.exe`. Protect scheduler logs too.
+
+| Exit | Meaning for `audit --scheduled` |
+|---|---|
+| `0` | Summary saved. No findings need attention. |
+| `3` | Summary saved. Check proposed changes, manual reviews, quarantined records, activity column gaps or withheld estimates. |
+| `1` | Execution failed, for example a stale date, unusable CSV, invalid policy or existing output file. |
+| `2` | Invalid command-line arguments. |
+
+Treat `3` as a request to review the report, **not** a failed job to retry. Ordinary `audit` still succeeds with findings. Never schedule provider changes: [approval requires a terminal](approvals.md).
