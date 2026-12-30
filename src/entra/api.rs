@@ -63,10 +63,12 @@ pub(crate) enum Error {
 }
 
 impl Error {
-    pub(super) fn write_outcome(&self) -> &'static str {
+    pub(super) fn write_outcome(&self) -> http::WriteFailure {
         match self {
-            Self::Transport | Self::Status(200..=299 | 408 | 500..=599) => "outcome unknown",
-            _ => "rejected",
+            Self::Transport | Self::Status(200..=299 | 408 | 500..=599) => {
+                http::WriteFailure::Unknown
+            }
+            _ => http::WriteFailure::Rejected,
         }
     }
 }

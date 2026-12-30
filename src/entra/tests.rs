@@ -2,12 +2,12 @@ use serde_json::{Value, json};
 
 use super::api::Error as GraphError;
 use super::mock::*;
-use super::transition::ApplyError;
 use super::*;
 use crate::Seat::{Collab, Dev, Full, View};
 use crate::figma::Outcome;
 use crate::figma::mock::{self as http, Requests, inactive, response, users};
 use crate::http::READ_ATTEMPTS;
+use crate::snapshot::Verification;
 
 fn writes(requests: &Requests) -> Vec<String> {
     requests
@@ -753,7 +753,7 @@ fn verify_classifies_current_state_long_after_approval_without_writing() {
         let mut pages = discovered();
         pages.extend(graph);
         let (client, requests) = client(&dry_run, pages, [figma]);
-        assert_eq!(client.verify(&records).unwrap(), [expected]);
+        assert_eq!(client.verify(&records).unwrap(), [(2, expected)]);
         assert!(writes(&requests).is_empty());
     }
     let mut pages = discovered();

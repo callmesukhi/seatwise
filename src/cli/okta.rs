@@ -5,14 +5,14 @@ use std::path::PathBuf;
 
 use clap::Subcommand;
 use jiff::civil::Date;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::credential::Credential;
-use super::managed::{self, Action, Provider};
+use super::managed::{self, Action, Provider, Status};
 use super::{Result, Terminal, parse_date};
 use crate::config::{Okta, OktaAuth};
 use crate::figma::{Outcome, Preview};
-use crate::okta::{Api, Assignment, Change, Client, Policy};
+use crate::okta::{Api, ApplyError, Assignment, Change, Client, Policy, parse_snapshot};
 use crate::{Config, People};
 
 /// Manage an existing Okta-to-Figma SCIM integration.
@@ -42,6 +42,10 @@ pub enum OktaCommand {
         /// Also display individual changes, emails, IDs and reasons.
         #[arg(long)]
         show_changes: bool,
+        /// Save eligible proposals and evidence to a new private JSON file. Requires
+        /// an export from today or yesterday UTC. This is not approval.
+        #[arg(long, value_name = "PATH")]
+        save_plan: Option<PathBuf>,
     },
     /// Approve Okta membership changes in a terminal and verify the effective Figma seats.
     Apply {
@@ -50,9 +54,21 @@ pub enum OktaCommand {
         /// UTC export date, today or yesterday.
         #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
         as_of: Date,
-        /// New private JSON file for the selected users' pre-change seats and groups.
+        /// New private JSON snapshot. A .receipt.jsonl file is saved beside it.
         #[arg(long, value_name = "PATH")]
         snapshot: PathBuf,
+        /// Require an exact match with this saved preview before interactive selection.
+        #[arg(long, value_name = "PATH")]
+        plan: Option<PathBuf>,
+    },
+    /// Recheck a saved selection without resuming a move. GET only; Figma may bind SCIM accounts.
+    Verify {
+        /// Pre-change JSON snapshot saved by `okta apply`.
+        #[arg(long, value_name = "PATH")]
+        snapshot: PathBuf,
+        /// Also show each CSV record number and its current status.
+        #[arg(long)]
+        show_records: bool,
     },
 }
 
@@ -104,14 +120,17 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &OktaCommand)
             csv,
             as_of,
             show_changes,
+            save_plan,
         } => {
             policy.groups()?;
             managed::run(
                 ui,
+                config,
                 csv,
                 *as_of,
                 Action::Preview {
                     show_changes: *show_changes,
+                    save_plan: save_plan.as_deref(),
                 },
                 connect,
             )
@@ -120,9 +139,29 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &OktaCommand)
             csv,
             as_of,
             snapshot,
+            plan,
         } => {
             policy.check_apply(*as_of)?;
-            managed::run(ui, csv, *as_of, Action::Apply { snapshot }, connect)
+            managed::run(
+                ui,
+                config,
+                csv,
+                *as_of,
+                Action::Apply {
+                    snapshot,
+                    plan: plan.as_deref(),
+                },
+                connect,
+            )
+        }
+        OktaCommand::Verify {
+            snapshot,
+            show_records,
+        } => {
+            policy.groups()?;
+            let records = parse_snapshot(&managed::read_snapshot(snapshot)?, policy)?;
+            let results = connect()?.verify(&records)?;
+            managed::show_verification(ui, Some("Okta"), &results, *show_records)
         }
     }
 }
@@ -158,6 +197,7 @@ fn show_groups(ui: &mut Terminal<'_>, settings: &Okta, api: &Api<'_>) -> Result<
 
 impl Provider for Client<'_> {
     type Assignment = Assignment;
+    type ApplyError = ApplyError;
     const NAME: &'static str = "Okta";
     const CONFIRM: &'static str = "Confirm the identities and Figma tenant, that Okta alone manages these seats, and that the groups are dedicated to this app and not externally managed.";
 
@@ -191,21 +231,21 @@ impl Provider for Client<'_> {
     }
 
     fn snapshot(&self, batch: &[&Change]) -> Value {
-        let settings = self.policy.settings;
-        let changes: Vec<_> = batch.iter().map(|c| {
-            json!({
-                "record": c.record, "figma_user_id": c.user_id(), "okta_user_id": c.assignment.user_id,
-                "previous_seat": c.change.current(), "target_seat": c.change.target(),
-                "previous_group_id": c.assignment.source, "target_group_id": c.assignment.destination,
-            })
-        }).collect();
-        json!({
-            "provider": "okta", "domain": settings.domain(), "app_id": settings.app_id(),
-            "figma_tenant_id": settings.figma_tenant_id(), "changes": changes,
-        })
+        self.snapshot_data(batch)
     }
 
-    fn submit(&self, candidate: &Change, as_of: Date) -> Result<Outcome> {
-        Ok(self.apply_one(candidate, as_of)?)
+    fn submit(&self, candidate: &Change, as_of: Date) -> std::result::Result<Outcome, ApplyError> {
+        self.apply_one(candidate, as_of)
+    }
+
+    fn failure(error: &ApplyError) -> Status {
+        match error {
+            ApplyError::Preflight(_) => Status::NotSent,
+            ApplyError::Add { outcome, .. } => Status::DestinationAddFailed(*outcome),
+            ApplyError::Retained(_) => Status::SourceRemovalNotSent,
+            ApplyError::Remove { outcome, .. } => Status::SourceRemovalFailed(*outcome),
+            ApplyError::Unverified(_) => Status::Unverified,
+            ApplyError::Pending => Status::Pending,
+        }
     }
 }

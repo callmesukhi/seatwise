@@ -28,6 +28,7 @@ pub mod recommendation;
 mod report;
 pub mod seat;
 pub mod seat_requirements;
+mod snapshot;
 pub mod user;
 
 pub use audit::audit;

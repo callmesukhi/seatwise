@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{ConfigIssue, valid_figma_id};
 use crate::Seat;
 
 /// How to present an administrator-supplied Okta token. There is no fallback.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OktaAuth {
     /// Scoped OAuth 2.0 access token from the org authorization server.
@@ -17,7 +17,7 @@ pub enum OktaAuth {
 }
 
 /// Non-secret settings for one Okta app and its downstream Figma tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Okta {
     domain: String,
@@ -29,7 +29,7 @@ pub struct Okta {
 }
 
 /// Immutable Okta group IDs, not display names or Group Push mappings.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OktaGroups {
     full: String,

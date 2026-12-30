@@ -2,7 +2,7 @@ use jiff::civil::Date;
 
 use super::{Change, Client, Error, Evidence, Mapping, Position, api};
 use crate::figma::Outcome;
-use crate::http::{READ_ATTEMPTS, pause};
+use crate::http::{READ_ATTEMPTS, WriteFailure, pause};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ApplyError {
@@ -12,7 +12,7 @@ pub(crate) enum ApplyError {
         "destination add {outcome}: {error}. No source removal sent; check Entra before retrying"
     )]
     Add {
-        outcome: &'static str,
+        outcome: WriteFailure,
         error: api::Error,
     },
     #[error(
@@ -23,7 +23,7 @@ pub(crate) enum ApplyError {
         "destination added, source removal {outcome}: {error}. Check both groups before retrying"
     )]
     Remove {
-        outcome: &'static str,
+        outcome: WriteFailure,
         error: api::Error,
     },
     #[error("membership updates accepted but not verified: {0}. Review Entra and Figma")]

@@ -5,6 +5,113 @@ use super::mock::*;
 use super::*;
 use crate::Seat::{Collab, Dev, Full, View};
 use crate::figma::mock::{self as http, Reply, Requests, inactive, response};
+use crate::snapshot::Verification;
+
+fn old_snapshot(config: &Config, users: &[Person]) -> Value {
+    let preview = preview(config, users, Full);
+    let (reader, _) = client(config, vec![], []);
+    let mut saved = reader.snapshot_data(&preview.eligible.iter().collect::<Vec<_>>());
+    saved["version"] = json!(1);
+    saved["created_at"] = json!("2001-01-02T00:00:00Z");
+    saved["export_date"] = json!("2001-01-01");
+    saved
+}
+
+#[test]
+fn recovery_rejects_different_orgs_invalid_identities_and_group_drift() {
+    let config = Config::from_toml_str(POLICY).unwrap();
+    let snapshot = old_snapshot(&config, &[ADA, BEA]);
+    let policy = Policy::new(&config).unwrap();
+    let parse = |data: &Value| parse_snapshot(data.to_string().as_bytes(), policy);
+    assert_eq!(parse(&snapshot).unwrap().len(), 2);
+    for (pointer, value) in [
+        ("/provider", json!("figma_direct")),
+        ("/domain", json!("other.okta.com")),
+        ("/app_id", json!("0oaOther")),
+        ("/figma_tenant_id", json!("124")),
+        ("/changes/0/record", json!(1)),
+        ("/changes/1/okta_user_id", json!("00u42")),
+        ("/changes/0/okta_user_id", json!("00u42/other")),
+        ("/changes/1/figma_user_id", json!("42")),
+        ("/changes/0/previous_group_id", json!("00gDev")),
+        ("/changes/0/target_group_id", json!("00gOther")),
+        ("/changes/0/previous_seat", json!("Admin")),
+    ] {
+        let mut altered = snapshot.clone();
+        *altered.pointer_mut(pointer).unwrap() = value;
+        assert!(parse(&altered).is_err(), "{pointer}");
+    }
+    let mut extra = snapshot;
+    extra["changes"][0]["active"] = json!(false);
+    assert!(parse(&extra).is_err());
+}
+
+#[test]
+fn recovery_reads_both_systems_and_never_completes_partial_moves() {
+    use Verification::{AtSource, Overlap, Pending, Review, Verified};
+    let config = Config::from_toml_str(POLICY).unwrap();
+    let saved = old_snapshot(&config, &[ADA]).to_string();
+    let dry = Config::from_toml_str(
+        &POLICY
+            .replace("dry_run = false", "")
+            .replace("apply_downgrades = true", ""),
+    )
+    .unwrap();
+    let records = parse_snapshot(saved.as_bytes(), Policy::new(&dry).unwrap()).unwrap();
+    for (app, memberships, figma, expected) in [
+        (View, &[View][..], View, Verified),
+        (View, &[View], Full, Pending),
+        (Full, &[View], Full, Pending),
+        (Full, &[Full], Full, AtSource),
+        (Full, &[Full, View], Full, Overlap),
+        (Full, &[Full], View, Review),
+        (View, &[View], Dev, Review),
+        (View, &[View, Dev], View, Review),
+        (View, &[], View, Review),
+    ] {
+        let mut pages: Vec<_> = discovery().into_iter().map(ok).collect();
+        pages.extend(state(ADA, app, memberships));
+        pages.extend(memberships.iter().map(|_| ok(json!([]))));
+        let (reader, requests) = client(&dry, pages, [scim(ADA, figma)]);
+        assert_eq!(reader.verify(&records).unwrap(), [(2, expected)]);
+        assert!(requests.lock().unwrap().iter().all(|r| r.method() == "GET"));
+    }
+    let mut syncing = app_user(ADA, View);
+    syncing["syncState"] = json!("SYNCING");
+    for (account, rules, downstream, expected) in [
+        (syncing, json!([]), ADA, Pending),
+        (app_user(BEA, View), json!([]), ADA, Review),
+        (app_user(ADA, View), json!([]), BEA, Review),
+        (
+            app_user(ADA, View),
+            json!([{"id":"0prExample"}]),
+            ADA,
+            Review,
+        ),
+    ] {
+        let mut pages: Vec<_> = discovery().into_iter().map(ok).collect();
+        let [_, groups] = state(ADA, View, &[View]);
+        pages.extend([ok(account), groups, ok(rules)]);
+        let (reader, requests) = client(&dry, pages, [scim(downstream, View)]);
+        assert_eq!(reader.verify(&records).unwrap(), [(2, expected)]);
+        assert!(requests.lock().unwrap().iter().all(|r| r.method() == "GET"));
+    }
+    let (denied, _) = client(&dry, vec![response(403, Value::Null)], []);
+    assert!(matches!(
+        denied.verify(&records),
+        Err(Error::Okta(ApiError::Access))
+    ));
+    let (failed, requests) = client(
+        &dry,
+        before_add(ADA, View),
+        [Err(ureq::Error::BadUri(ADA.1.into()))],
+    );
+    assert!(matches!(
+        failed.verify(&records),
+        Err(Error::Figma(figma::ScimError::Transport))
+    ));
+    assert!(requests.lock().unwrap().iter().all(|r| r.method() == "GET"));
+}
 
 #[test]
 fn discovery_uses_the_selected_auth_scheme_and_returns_prioritized_immutable_ids() {

@@ -1,15 +1,16 @@
 //! Live Figma eligibility shared by seat owners, and Figma Direct updates.
 
 mod scim;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::civil::Date;
 use thiserror::Error;
 
 use crate::audit::audit_records;
 use crate::config::FigmaDirect;
-use crate::people::Role;
+use crate::people::{Role, fresh_export};
 use crate::{
     ChangeDirection, Confidence, Config, Decision, FigmaPlan, ManagementMode, People, Reason, Seat,
     SeatChange,
@@ -18,6 +19,7 @@ use crate::{
 #[cfg(test)]
 pub(crate) use scim::mock;
 pub(crate) use scim::{Client, Error as ScimError, Inventory, Reader};
+pub(crate) use snapshot::parse_snapshot;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Direct<'a> {
@@ -25,15 +27,13 @@ pub(crate) struct Direct<'a> {
     pub(crate) settings: &'a FigmaDirect,
 }
 
-pub(crate) fn today() -> Date {
-    TimeZone::UTC.to_datetime(Timestamp::now()).date()
-}
+pub(crate) use crate::people::today;
 
 pub(crate) fn check_apply(config: &Config, as_of: Date, today: Date) -> Result<(), &'static str> {
     if config.safety().dry_run() {
         return Err("safety.dry_run is enabled; use preview instead of apply");
     }
-    if !(0..=1).contains(&(today - as_of).get_days()) {
+    if !fresh_export(as_of, today) {
         return Err("applying changes requires an export from today or yesterday (UTC)");
     }
     let policies = config.policies();
@@ -203,11 +203,15 @@ pub(crate) enum ApplyError {
     Policy(&'static str),
     #[error("PATCH rejected: {0}")]
     Rejected(scim::Error),
-    #[error("PATCH outcome unknown: {0}. Check Figma before retrying")]
+    #[error("PATCH outcome unknown: {0}. Recheck with `seatwise figma verify --snapshot <PATH>`")]
     Unknown(scim::Error),
-    #[error("PATCH accepted but not verified: {0}. Check Figma before retrying")]
+    #[error(
+        "PATCH accepted but not verified: {0}. Recheck with `seatwise figma verify --snapshot <PATH>`"
+    )]
     Unverified(scim::Error),
-    #[error("PATCH accepted but the target seat is not yet visible. Check Figma before retrying")]
+    #[error(
+        "PATCH accepted but the target seat is not yet visible. Recheck with `seatwise figma verify --snapshot <PATH>`"
+    )]
     Pending,
 }
 

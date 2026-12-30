@@ -43,7 +43,7 @@ impl fmt::Display for ObjectId {
 }
 
 /// One Microsoft Entra directory, its Figma enterprise app and downstream tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entra {
     tenant_id: ObjectId,
@@ -53,7 +53,7 @@ pub struct Entra {
 }
 
 /// Administrator-confirmed security group object IDs, not names or role IDs.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntraGroups {
     full: ObjectId,

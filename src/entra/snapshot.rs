@@ -3,18 +3,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Assignment, Change, Client, Error, Policy, Position, api};
-use crate::config::{MAX_CHANGES_PER_RUN_LIMIT, ObjectId, valid_figma_id};
+use crate::config::ObjectId;
 use crate::figma::ScimError;
+use crate::snapshot::{Verification, valid_batch};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
-    pub(crate) record: usize,
+    record: usize,
     figma_user_id: String,
     assignment: Assignment,
 }
@@ -42,15 +42,15 @@ pub(crate) fn parse_snapshot(
 ) -> Result<Vec<Record>, &'static str> {
     let groups = policy.groups()?;
     let data: Snapshot = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-    let created = data.created_at.parse::<Timestamp>().map_err(|_| INVALID)?;
-    let exported = data.export_date.parse::<Date>().map_err(|_| INVALID)?;
-    if data.version != 1
-        || data.provider != "entra"
-        || created.to_string() != data.created_at
-        || exported.to_string() != data.export_date
-        || !(0..=1).contains(&(TimeZone::UTC.to_datetime(created).date() - exported).get_days())
-        || data.changes.is_empty()
-        || data.changes.len() > MAX_CHANGES_PER_RUN_LIMIT as usize
+    if data.provider != "entra"
+        || !valid_batch(
+            data.version,
+            &data.created_at,
+            &data.export_date,
+            data.changes
+                .iter()
+                .map(|r| (r.record, r.figma_user_id.as_str())),
+        )
     {
         return Err(INVALID);
     }
@@ -61,17 +61,11 @@ pub(crate) fn parse_snapshot(
     {
         return Err(MISMATCH);
     }
-    let mut records = BTreeSet::new();
-    let mut figma = BTreeSet::new();
     let mut users = BTreeSet::new();
     let mut roles = BTreeMap::new();
     for row in &data.changes {
         let assignment = &row.assignment;
-        if row.record < 2
-            || !records.insert(row.record)
-            || !valid_figma_id(&row.figma_user_id)
-            || !figma.insert(&row.figma_user_id)
-            || !users.insert(&assignment.user_id)
+        if !users.insert(&assignment.user_id)
             || assignment.source.seat == assignment.destination.seat
         {
             return Err(INVALID);
@@ -94,15 +88,6 @@ pub(crate) fn parse_snapshot(
     Ok(data.changes)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verification {
-    Verified,
-    Pending,
-    AtSource,
-    Overlap,
-    Review,
-}
-
 impl Client<'_> {
     pub(crate) fn snapshot_data(&self, batch: &[&Change]) -> Value {
         let settings = self.policy.settings;
@@ -121,7 +106,7 @@ impl Client<'_> {
         })
     }
 
-    pub(crate) fn verify(&self, records: &[Record]) -> Result<Vec<Verification>, Error> {
+    pub(crate) fn verify(&self, records: &[Record]) -> Result<Vec<(usize, Verification)>, Error> {
         let mapping = self.graph.check_mapping(self.groups)?;
         if records.iter().any(|r| !r.assignment.matches(&mapping)) {
             return Err(api::Error::Mapping.into());
@@ -162,7 +147,7 @@ impl Client<'_> {
                 ) => Verification::Review,
                 Err(error) => return Err(error),
             };
-            results.push(outcome);
+            results.push((row.record, outcome));
         }
         Ok(results)
     }

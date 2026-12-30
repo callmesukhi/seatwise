@@ -139,7 +139,7 @@ impl fmt::Display for FigmaPlan {
 }
 
 /// Non-secret settings for a single Figma SCIM tenant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FigmaDirect {
     tenant_id: String,
     allowed_user_ids: BTreeSet<String>,
@@ -168,7 +168,7 @@ pub(crate) fn valid_figma_id(id: &str) -> bool {
 }
 
 /// How guests are treated.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GuestHandling {
     /// Include guests in reports, but never apply changes to them.
@@ -202,7 +202,7 @@ impl Safety {
 }
 
 /// Inactivity window per product, in days.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct InactivityDays {
     design: u32,
     dev_mode: u32,

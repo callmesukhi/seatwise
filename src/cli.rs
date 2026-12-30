@@ -11,7 +11,7 @@ mod setup;
 
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -20,7 +20,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use jiff::civil::Date;
 
 use crate::config::DEFAULT_FILE_NAME;
-use crate::people::HeaderError;
+use crate::people::{HeaderError, fresh_export, today};
 use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
@@ -68,6 +68,10 @@ pub enum Command {
         /// File contents, independent of --show. Defaults to summary (no personal details).
         #[arg(long, value_enum, requires = "export")]
         report_details: Option<ReportDetails>,
+        /// Run once offline for a scheduler. Save totals only; use today's or yesterday's UTC export.
+        /// Exit 3 for findings or incomplete evidence, 0 for a clear audit.
+        #[arg(long, requires_all = ["csv", "as_of", "export"], conflicts_with_all = ["show", "report_details"])]
+        scheduled: bool,
     },
     /// Create a new audit-only policy file. Never overwrites an existing file.
     Init {
@@ -80,10 +84,10 @@ pub enum Command {
         /// Figma People CSV to check for import problems.
         csv: Option<PathBuf>,
     },
-    /// Manage a Figma Direct connection, preview changes or approve a batch.
+    /// Manage a Figma Direct connection, preview, approve or verify changes.
     #[command(subcommand)]
     Figma(FigmaCommand),
-    /// Check Okta assignment groups, preview changes or approve a batch.
+    /// Check Okta assignment groups, preview, approve or verify changes.
     #[command(subcommand)]
     Okta(OktaCommand),
     /// Check Microsoft Entra ID groups, preview, approve or verify changes.
@@ -157,8 +161,11 @@ pub fn run(cli: &Cli) -> ExitCode {
         out: &mut output,
         color,
     };
-    match execute(cli, &mut ui).and_then(|()| ui.out.flush().map_err(Into::into)) {
-        Ok(()) => ExitCode::SUCCESS,
+    match execute(cli, &mut ui).and_then(|code| {
+        ui.out.flush()?;
+        Ok(code)
+    }) {
+        Ok(code) => code,
         Err(error) => {
             eprintln!("seatwise {}: {error}", cli.command.name());
             ExitCode::FAILURE
@@ -207,7 +214,7 @@ impl Terminal<'_> {
     }
 }
 
-fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
+fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     match &cli.command {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv } => doctor(ui, &cli.config, csv.as_deref()),
@@ -220,7 +227,20 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
             show,
             export,
             report_details,
+            scheduled,
         } => {
+            if *scheduled {
+                ui.input = None;
+                ui.color = false;
+                if export.is_none() || show.is_some() || report_details.is_some() {
+                    return Err("--scheduled requires --export and only supports totals".into());
+                }
+                if !as_of.is_some_and(|date| fresh_export(date, today())) {
+                    return Err(
+                        "scheduled audits require an export from today or yesterday (UTC)".into(),
+                    );
+                }
+            }
             if ui.input.is_none() && (csv.is_none() || as_of.is_none()) {
                 return Err(
                     "without a terminal, use `seatwise audit <CSV> --as-of YYYY-MM-DD`".into(),
@@ -242,7 +262,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
                     PathBuf::from(answer)
                 }
             };
-            let people = load_audit_people(&path)?;
+            let people = load_audit_people(&path, open_csv(&path)?)?;
             let date = match as_of {
                 Some(date) => *date,
                 None => loop {
@@ -260,9 +280,21 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
                 *show,
                 export.as_deref(),
                 report_details.unwrap_or_default(),
-            )
+            )?;
+            let summary = &report.summary;
+            if *scheduled
+                && (summary.changes > 0
+                    || summary.reviews > 0
+                    || summary.quarantined > 0
+                    || summary.activity_gaps
+                    || summary.limitation.is_some())
+            {
+                return Ok(ExitCode::from(3));
+            }
+            Ok(())
         }
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn load_config(path: &Path) -> Result<Config> {
@@ -300,10 +332,14 @@ fn load_config(path: &Path) -> Result<Config> {
     })
 }
 
-fn load_people(path: &Path) -> Result<People> {
+fn open_csv(path: &Path) -> Result<File> {
     let file = path.to_string_lossy();
-    let reader = File::open(path)
-        .map_err(|error| format!("cannot open People CSV {}: {error}", file.escape_debug()))?;
+    File::open(path)
+        .map_err(|error| format!("cannot open People CSV {}: {error}", file.escape_debug()).into())
+}
+
+fn load_people(path: &Path, reader: impl Read) -> Result<People> {
+    let file = path.to_string_lossy();
     read_people(reader).map_err(|error| {
         let detail = match error {
             ImportError::Header(HeaderError::Duplicate(_)) => "duplicate column name".into(),
@@ -317,19 +353,19 @@ fn load_people(path: &Path) -> Result<People> {
     })
 }
 
-fn load_audit_people(path: &Path) -> Result<People> {
-    let people = load_people(path)?;
+fn load_audit_people(path: &Path, reader: impl Read) -> Result<People> {
+    let people = load_people(path, reader)?;
     if people.rows().is_empty() {
         return Err("all records were quarantined; run `seatwise doctor <CSV>` for details".into());
     }
     Ok(people)
 }
 
-fn write_private_file(
+fn write_private_file<T>(
     path: &Path,
     kind: &str,
-    write: impl FnOnce(File) -> Result<()>,
-) -> Result<()> {
+    write: impl FnOnce(File) -> Result<T>,
+) -> Result<T> {
     let mut options = File::options();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -342,16 +378,13 @@ fn write_private_file(
         io::ErrorKind::AlreadyExists => format!("{name} already exists. Choose a new {kind} path."),
         _ => format!("cannot create {name}: {error}"),
     })?;
-    if let Err(error) = write(file) {
+    write(file).map_err(|error| {
         if let Err(cleanup) = fs::remove_file(path) {
-            return Err(format!(
-                "cannot write {name}: {error}; cannot remove partial file: {cleanup}"
-            )
-            .into());
+            return format!("cannot write {name}: {error}; cannot remove partial file: {cleanup}")
+                .into();
         }
-        return Err(format!("cannot write {name}: {error}").into());
-    }
-    Ok(())
+        format!("cannot write {name}: {error}").into()
+    })
 }
 
 fn gap_text(gap: &EvidenceGap) -> String {
@@ -376,7 +409,7 @@ fn doctor(ui: &mut Terminal<'_>, path: &Path, csv: Option<&Path>) -> Result<()> 
         )?;
         return Ok(());
     };
-    let people = load_people(csv)?;
+    let people = load_people(csv, open_csv(csv)?)?;
     writeln!(
         ui.out,
         "People CSV: {} imported, {} quarantined",
@@ -425,7 +458,7 @@ mod tests {
             .unwrap();
         let mut input = &b"examples/people.sample.csv\nbad date\n2026-12-20\nr\nq\n"[..];
         let mut out = Vec::new();
-        execute(
+        let code = execute(
             &cli,
             &mut Terminal {
                 input: Some(&mut input),
@@ -434,6 +467,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
         let screen = String::from_utf8(out).unwrap();
         let (summary, details) = screen.split_once("Individual details").unwrap();
         assert!(summary.contains("enter the UTC export date"));
@@ -460,7 +494,7 @@ mod tests {
         let answers = format!("c\ne\n\ne\n{}\ninvalid\n\nq\n", path.display());
         let mut input = answers.as_bytes();
         let mut out = Vec::new();
-        execute(
+        let code = execute(
             &cli,
             &mut Terminal {
                 input: Some(&mut input),
@@ -469,6 +503,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
         let screen = String::from_utf8(out).unwrap();
         assert!(screen.contains("Report saved."), "{screen}");
         let saved = fs::read_to_string(&path).unwrap();

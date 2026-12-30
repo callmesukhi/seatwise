@@ -16,14 +16,15 @@ Please include:
 - steps to reproduce it, or a proof of concept;
 - the affected version or commit.
 
-Use synthetic data only. Never include real People CSV exports, provider responses, group memberships, snapshots, employee details or credentials in a report.
+Use synthetic data only. Never include real People CSV exports, audit reports, provider responses, group memberships, review plans, snapshots, receipts, employee details or credentials in a report.
 
 ## Scope
 
 We are especially interested in issues that could:
 
 - change someone's Okta or Microsoft Entra ID memberships or Figma access unintentionally, including deprovisioning;
-- bypass approval, dry-run or change limits;
+- bypass approval, fresh input checks, dry-run or change limits;
+- cause a scheduled audit or snapshot verification to change assignments;
 - expose credentials or People data;
 - compromise the build or its dependencies.
 

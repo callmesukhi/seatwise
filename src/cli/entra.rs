@@ -1,21 +1,17 @@
 #[cfg(test)]
 mod tests;
 
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::Subcommand;
 use jiff::civil::Date;
 use serde_json::Value;
 
 use super::credential::Credential;
-use super::managed::{self, Action, Provider};
+use super::managed::{self, Action, Provider, Status};
 use super::{Result, Terminal, parse_date};
 use crate::config::Entra;
-use crate::entra::{
-    Assignment, Change, Client, Graph, Policy, Record, Verification, parse_snapshot,
-};
+use crate::entra::{ApplyError, Assignment, Change, Client, Graph, Policy, parse_snapshot};
 use crate::figma::{Outcome, Preview};
 use crate::{Config, People};
 
@@ -46,6 +42,10 @@ pub enum EntraCommand {
         /// Also display individual changes, emails, IDs and reasons.
         #[arg(long)]
         show_changes: bool,
+        /// Save eligible proposals and evidence to a new private JSON file. Requires
+        /// an export from today or yesterday UTC. This is not approval.
+        #[arg(long, value_name = "PATH")]
+        save_plan: Option<PathBuf>,
     },
     /// Approve Entra membership changes in a terminal and verify the effective Figma seats.
     Apply {
@@ -54,9 +54,12 @@ pub enum EntraCommand {
         /// UTC export date, today or yesterday.
         #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
         as_of: Date,
-        /// New private JSON file for the selected users' seats, groups and roles.
+        /// New private JSON snapshot. A .receipt.jsonl file is saved beside it.
         #[arg(long, value_name = "PATH")]
         snapshot: PathBuf,
+        /// Require an exact match with this saved preview before interactive selection.
+        #[arg(long, value_name = "PATH")]
+        plan: Option<PathBuf>,
     },
     /// Recheck a saved selection without resuming a move. GET only; Figma may bind SCIM accounts.
     Verify {
@@ -119,14 +122,17 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &EntraCommand
             csv,
             as_of,
             show_changes,
+            save_plan,
         } => {
             policy.groups()?;
             managed::run(
                 ui,
+                config,
                 csv,
                 *as_of,
                 Action::Preview {
                     show_changes: *show_changes,
+                    save_plan: save_plan.as_deref(),
                 },
                 connect,
             )
@@ -135,17 +141,29 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &EntraCommand
             csv,
             as_of,
             snapshot,
+            plan,
         } => {
             policy.check_apply(*as_of)?;
-            managed::run(ui, csv, *as_of, Action::Apply { snapshot }, connect)
+            managed::run(
+                ui,
+                config,
+                csv,
+                *as_of,
+                Action::Apply {
+                    snapshot,
+                    plan: plan.as_deref(),
+                },
+                connect,
+            )
         }
         EntraCommand::Verify {
             snapshot,
             show_records,
         } => {
             policy.groups()?;
-            let records = read_snapshot(snapshot, policy)?;
-            show_verification(ui, &connect()?, &records, *show_records)
+            let records = parse_snapshot(&managed::read_snapshot(snapshot)?, policy)?;
+            let results = connect()?.verify(&records)?;
+            managed::show_verification(ui, Some("Entra"), &results, *show_records)
         }
     }
 }
@@ -180,66 +198,9 @@ fn show_groups(ui: &mut Terminal<'_>, graph: &Graph<'_>) -> Result<()> {
     Ok(())
 }
 
-fn read_snapshot(path: &Path, policy: Policy<'_>) -> Result<Vec<Record>> {
-    const MAX_BYTES: u64 = 1024 * 1024;
-    let info = fs::metadata(path).map_err(|_| "cannot open Entra snapshot")?;
-    if !info.is_file() || info.len() > MAX_BYTES {
-        return Err("expected an Entra snapshot file of at most 1 MiB".into());
-    }
-    let mut data = Vec::new();
-    File::open(path)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut data)?;
-    if data.len() > MAX_BYTES as usize {
-        return Err("Entra snapshot exceeds 1 MiB".into());
-    }
-    Ok(parse_snapshot(&data, policy)?)
-}
-
-fn show_verification(
-    ui: &mut Terminal<'_>,
-    client: &Client<'_>,
-    records: &[Record],
-    show_records: bool,
-) -> Result<()> {
-    let results = client.verify(records)?;
-    writeln!(ui.out, "Entra and Figma  |  Current status, read-only")?;
-    for (status, label) in [
-        (Verification::Verified, "Verified at target"),
-        (Verification::Pending, "Synchronization pending"),
-        (
-            Verification::AtSource,
-            "Still at source (possibly not attempted)",
-        ),
-        (
-            Verification::Overlap,
-            "Both memberships present; check both groups",
-        ),
-        (Verification::Review, "Needs manual review"),
-    ] {
-        let count = results.iter().filter(|&&v| v == status).count();
-        writeln!(ui.out, "{count:>5}  {label}")?;
-        if show_records {
-            for (row, &outcome) in records.iter().zip(&results) {
-                if outcome == status {
-                    writeln!(ui.out, "         Record {}", row.record)?;
-                }
-            }
-        }
-    }
-    if results
-        .iter()
-        .any(|&outcome| outcome != Verification::Verified)
-    {
-        return Err(
-            "not all targets verified. Review current assignments; no changes sent.".into(),
-        );
-    }
-    Ok(())
-}
-
 impl Provider for Client<'_> {
     type Assignment = Assignment;
+    type ApplyError = ApplyError;
     const NAME: &'static str = "Microsoft Entra ID";
     const CONFIRM: &'static str = "Confirm these identities and the app's Figma tenant, assigned-only provisioning, and that Entra alone controls these seats. The four groups must be dedicated to this app with no external management or other access effects.";
 
@@ -280,7 +241,18 @@ impl Provider for Client<'_> {
         self.snapshot_data(batch)
     }
 
-    fn submit(&self, candidate: &Change, as_of: Date) -> Result<Outcome> {
-        Ok(self.apply_one(candidate, as_of)?)
+    fn submit(&self, candidate: &Change, as_of: Date) -> std::result::Result<Outcome, ApplyError> {
+        self.apply_one(candidate, as_of)
+    }
+
+    fn failure(error: &ApplyError) -> Status {
+        match error {
+            ApplyError::Preflight(_) => Status::NotSent,
+            ApplyError::Add { outcome, .. } => Status::DestinationAddFailed(*outcome),
+            ApplyError::Retained(_) => Status::SourceRemovalNotSent,
+            ApplyError::Remove { outcome, .. } => Status::SourceRemovalFailed(*outcome),
+            ApplyError::Unverified(_) => Status::Unverified,
+            ApplyError::Pending => Status::Pending,
+        }
     }
 }
