@@ -1,9 +1,9 @@
 [package]
 name = "seatwise"
-version = "0.2.0"
+version = "0.3.0-dev"
 edition = "2024"
 rust-version = "1.85"
-description = "Local-first Figma seat auditing and license optimization."
+description = "Local-first SaaS license auditing and optimization."
 license = "MIT"
 repository = "https://github.com/callmesukhi/seatwise"
 readme = "README.md"

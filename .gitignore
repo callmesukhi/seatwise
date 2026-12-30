@@ -13,3 +13,4 @@
 !/examples/*.csv
 !/tests/fixtures/**/*.csv
 /seatwise.toml
+seatwise.d/

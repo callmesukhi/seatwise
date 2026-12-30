@@ -40,6 +40,10 @@ On every platform, **compare `REVISION` with the full commit for the release tag
 
 Run `./seatwise --version` on Linux or macOS, or `.\seatwise.exe --version` in PowerShell. Use that executable path in place of `seatwise` for the [sample audit](first-audit.md#try-the-sample). No Rust installation is needed.
 
+### Install the verified CLI for your user
+
+In archives built with the new installers, double-click `install.command` on macOS, run `./install.command` on Linux, or double-click `install.cmd` on Windows (requires Windows PowerShell). They install just the adjacent CLI into `~/.local/bin` or `%LOCALAPPDATA%\Seatwise\bin`, without administrator rights, network calls, profile edits or overwriting another installation. Add that directory to your user `PATH` if needed. Keep the extracted guides and examples separately. To update, verify the new archive, move the existing executable aside and run the new installer. To remove, delete only the installed executable after the logout steps below. Older archives, including v0.2.0, don't include installers.
+
 ## Prerequisites
 
 To **build from source**, install Git and [Rust with Cargo](https://www.rust-lang.org/tools/install) (Rust 1.85 or newer). Check `rustc --version` and `cargo --version` in a new terminal. Cargo needs network access to fetch dependencies.

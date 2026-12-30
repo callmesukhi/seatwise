@@ -1,6 +1,7 @@
 //! Local setup, read-only seat audits and opt-in provider commands.
 
 mod activity;
+mod apps;
 mod credential;
 mod doctor;
 mod entra;
@@ -30,6 +31,7 @@ use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
 pub use activity::ActivityCommand;
+pub use apps::{AppCommand, AppMenu};
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
 pub use managed::monthly::Monthly;
@@ -39,15 +41,15 @@ pub use provider::ProviderCommand;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// Local-first Figma seat auditing and license optimization.
+/// Local-first application license auditing and optimization.
 #[derive(Debug, Parser)]
 #[command(
     name = "seatwise",
     version,
     arg_required_else_help = true,
-    long_about = "Audit a Figma People CSV locally. Live integrations require explicit commands.\n\
+    long_about = "Audit application licenses locally. Live integrations require explicit commands.\n\
                   Seatwise never deactivates people or removes them from your organization.",
-    after_help = "Start with `seatwise init`, then run `seatwise audit` for a guided audit."
+    after_help = "Start with `seatwise app`. For a standalone Figma audit use `seatwise init` and `seatwise audit`."
 )]
 pub struct Cli {
     /// Policy file to read, or create with init.
@@ -67,14 +69,19 @@ pub struct Cli {
 /// Subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
-    /// Audit a People CSV and review recommendations without changing seats.
-    #[command(group(clap::ArgGroup::new("source").args(["csv","inbox"])),
-              group(clap::ArgGroup::new("dated").args(["as_of","inbox"])))]
+    /// Choose an application, browse capabilities or configure a local workspace.
+    App(AppMenu),
+    /// Audit a named application, or a standalone Figma People CSV, without changing seats.
+    #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app"]).multiple(true)),
+              group(clap::ArgGroup::new("dated").args(["as_of","inbox","app"]).multiple(true)))]
     Audit {
+        /// Profile key from `seatwise app list`.
+        #[arg(long)]
+        app: Option<String>,
         /// Figma People CSV. Prompted for in a terminal if omitted.
         csv: Option<PathBuf>,
         /// Pick up the newest fresh people-YYYY-MM-DD.csv in this trusted delivery directory.
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["csv", "as_of"])]
         inbox: Option<PathBuf>,
         /// UTC date the CSV was exported. Prompted for in a terminal if omitted.
         #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
@@ -228,6 +235,7 @@ impl Command {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Command::App(_) => "app",
             Command::Audit { .. } => "audit",
             Command::Monthly(_) => "monthly",
             Command::Activity(_) => "activity",
@@ -367,8 +375,8 @@ fn check_evidence(cli: &Cli) -> Result<()> {
 
 fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     check_evidence(cli)?;
-    let config = || -> Result<Config> {
-        let mut policy = load_config(&cli.config)?;
+    let config_at = |path: &Path| -> Result<Config> {
+        let mut policy = load_config(path)?;
         if let Some(path) = &cli.directory {
             policy = policy.with_directory(
                 File::open(path).map_err(|_| "cannot open trusted directory CSV")?,
@@ -379,7 +387,9 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         }
         Ok(policy)
     };
+    let config = || config_at(&cli.config);
     match &cli.command {
+        Command::App(menu) => apps::run(ui, &cli.config, menu),
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv, as_of } => doctor::run(ui, &config()?, csv.as_deref(), *as_of),
         Command::Monthly(options) => managed::monthly::run(ui, &config()?, options),
@@ -404,6 +414,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         Command::Entra(command) => entra::run(ui, &config()?, command),
         Command::Provider { name, command } => provider::run(ui, &config()?, *name, command),
         Command::Audit {
+            app,
             csv,
             inbox,
             as_of,
@@ -420,6 +431,16 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                     return Err("--scheduled requires --export and only supports totals".into());
                 }
             }
+            let profile = app.as_deref().map(apps::load).transpose()?;
+            if profile.is_some() && cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("use the profile's policy instead of --config with --app".into());
+            }
+            let (csv, as_of, inbox) =
+                apps::source(profile.as_ref(), csv.as_deref(), *as_of, inbox.as_deref())?;
+            let policy = profile
+                .as_ref()
+                .and_then(|p| p.config.as_deref())
+                .unwrap_or(&cli.config);
             if ui.input.is_none() && inbox.is_none() && (csv.is_none() || as_of.is_none()) {
                 return Err(
                     "without a terminal, use `seatwise audit <CSV> --as-of YYYY-MM-DD`".into(),
@@ -427,11 +448,11 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             }
             ui.step(&format!(
                 "Seatwise / Read-only audit\n\n[1/3] Load policies from {}",
-                cli.config.to_string_lossy().escape_debug()
+                policy.to_string_lossy().escape_debug()
             ))?;
-            let config = config()?;
+            let config = config_at(policy)?;
             ui.step("[2/3] Import Figma People")?;
-            let (path, date) = export_source(ui, csv.as_deref(), *as_of, inbox.as_deref())?;
+            let (path, date) = export_source(ui, csv, as_of, inbox)?;
             if *scheduled && !fresh_export(date, today()) {
                 return Err(
                     "scheduled audits require an export from today or yesterday (UTC)".into(),

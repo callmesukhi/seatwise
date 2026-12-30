@@ -139,6 +139,10 @@ def package(target, metadata):
             destination = bundle / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, destination)
+        installer = "install.cmd" if windows else "install.command"
+        shutil.copyfile(installer, bundle / installer)
+        if not windows:
+            (bundle / installer).chmod(0o755)
         write_notices(bundle, metadata)
         shutil.copy2(installed, bundle / binary)
         (bundle / "REVISION").write_text(revision + "\n", encoding="ascii")
@@ -151,6 +155,13 @@ def package(target, metadata):
     with TemporaryDirectory() as temp:
         shutil.unpack_archive(archive, temp)
         smoke_test(Path(temp) / name, binary, version)
+        directory = Path(temp) / name
+        with TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, LOCALAPPDATA=home)
+            subprocess.run([str(directory / installer)], cwd=directory, env=env, check=True)
+            installed = Path(home) / ("Seatwise" if windows else ".local") / "bin" / binary
+            if installed.read_bytes() != (directory / binary).read_bytes():
+                raise SystemExit("Installed binary differs from the release")
 
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = f"{digest}  {archive.name}\n"

@@ -1,9 +1,9 @@
-//! Seatwise: local-first Figma seat auditing and license optimization.
+//! Seatwise: local-first license auditing and optimization.
 //!
 //! Read a People CSV with [`read_people`] and evaluate it with [`audit()`].
 //! Neither operation applies changes or makes network calls.
 //!
-//! The types in this crate encode the project's safety model:
+//! The Figma connector retains the following safety model:
 //!
 //! * [`Seat`] is exactly Figma's four seat types.
 //! * [`SeatChange`] can only move a person between two different seats. It cannot
@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod apps;
 pub mod audit;
 pub mod change;
 pub mod cli;

@@ -1,11 +1,13 @@
 # Seatwise
 
-Seatwise audits Figma seats locally from the command line. Give it a People CSV and it explains which seats to keep, which to change and which need human review. Add contract terms to estimate costs and reusable capacity.
+Seatwise audits application licenses locally from the command line. It explains which licenses to keep, which to change and which need human review. Add contract terms to estimate costs and reusable capacity.
 
 **Start offline.** No account, API token or network connection is needed to audit a file. Seatwise doesn't upload your CSV or reports and has no telemetry.
 
 > [!IMPORTANT]
-> **Early development.** This guide covers [Seatwise 0.2.0](CHANGELOG.md#020-prerelease). If `seatwise --version` prints `seatwise 0.1.0`, use the [0.1.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.1.0/README.md). Live Figma and directory integrations are experimental, opt-in and limited to commercial Figma Enterprise. They have been exercised with synthetic responses, not live tenants.
+> **Development branch.** For published builds, see the [0.2.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.2.0/README.md) or [0.1.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.1.0/README.md). Live Figma and directory integrations are experimental, opt-in and limited to commercial Figma Enterprise. They have been exercised with synthetic responses, not live tenants.
+
+Run `seatwise` in a terminal to choose an application, or `seatwise app catalog` for capability notes. In a private working directory, `seatwise app add figma --name design --config seatwise.toml` registers an existing policy. Run `seatwise app list` and `seatwise audit --app design`. Each profile in `seatwise.d/` uses paths relative to that working directory. Supply `--csv FILE --as-of YYYY-MM-DD` or `--inbox DIR` when adding a profile to save a default source. Override both the CSV and its date together. Existing Figma commands continue to work without profiles.
 
 ## Quick start
 

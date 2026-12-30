@@ -794,6 +794,35 @@ fn no_arguments_shows_help_and_fails() {
     assert!(text(&output.stderr).contains("Usage"));
 }
 
+#[test]
+fn named_figma_audit_reuses_policy_and_never_mixes_export_dates() {
+    let dir = report_workspace("named-figma");
+    let add = [
+        "app",
+        "add",
+        "figma",
+        "--name",
+        "design",
+        "--csv",
+        "people.csv",
+        "--as-of",
+        "2026-12-20",
+    ];
+    assert!(run_in(&dir.0, &add).status.success());
+    assert!(!run_in(&dir.0, &add).status.success());
+    let named = run_in(&dir.0, &["audit", "--app", "design"]);
+    let legacy = run_in(&dir.0, &["audit", "people.csv", "--as-of", "2026-12-20"]);
+    assert!(named.status.success() && !named.stdout.is_empty());
+    assert_eq!(named.stdout, legacy.stdout);
+    for args in [
+        vec!["audit", "--app", "design", "--as-of", "2026-12-21"],
+        vec!["audit", "--app", "../design"],
+        vec!["app", "add", "unknown"],
+    ] {
+        assert!(!run_in(&dir.0, &args).status.success());
+    }
+}
+
 const PREPAID: &str = r#"
     [billing]
     model = "prepaid"
