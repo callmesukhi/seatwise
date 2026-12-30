@@ -7,6 +7,7 @@ use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::portfolio::{Coverage, figma_tenant};
 use super::{Result, Terminal, export_json, load_config, parse_date, profiles};
 use crate::cli::export::decimal;
 use crate::people::today;
@@ -117,20 +118,18 @@ pub(in crate::cli) fn reconcile(
     export: Option<&Path>,
 ) -> Result<()> {
     let mut subscriptions = BTreeMap::new();
+    let mut coverage = Coverage::default();
     for (_, profile) in profiles()? {
-        let currency = if let Some(config) = profile.config {
-            load_config(&config)?
-                .billing()
-                .map(|b| b.currency().to_owned())
+        let account = profile.account.as_deref();
+        let currency = if let Some(config) = &profile.config {
+            let config = load_config(config)?;
+            coverage.check_subscription(&profile, figma_tenant(&config).or(account))?;
+            config.billing().map(|b| b.currency().to_owned())
         } else {
+            coverage.check_subscription(&profile, account)?;
             profile.contract.map(|c| c.currency)
         };
-        if subscriptions
-            .insert((profile.application, profile.workspace), currency)
-            .is_some()
-        {
-            return Err("duplicate application and workspace; check profiles".into());
-        }
+        subscriptions.insert((profile.application, profile.workspace), currency);
     }
     let mut input = csv::Reader::from_path(invoices).map_err(|_| "cannot open invoice CSV")?;
     let mut seen = BTreeSet::new();

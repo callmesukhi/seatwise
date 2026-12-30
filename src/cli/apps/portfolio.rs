@@ -378,18 +378,43 @@ pub(super) struct Coverage {
 }
 
 impl Coverage {
-    pub(super) fn check(&mut self, p: &Profile, account: Option<&str>, bytes: &[u8]) -> Result<()> {
+    pub(super) fn check_subscription(&mut self, p: &Profile, account: Option<&str>) -> Result<()> {
         let key = |value: String| (p.application.clone(), value);
         if !self.workspaces.insert(key(p.workspace.clone()))
             || account.is_some_and(|a| !self.accounts.insert(key(a.to_ascii_lowercase())))
-            || !self
-                .inventories
-                .insert((p.application.clone(), Sha256::digest(bytes).into()))
         {
-            return Err("duplicate subscription, account or inventory; audit overlapping profiles separately".into());
+            return Err(
+                "duplicate subscription or vendor account; check profiles for overlap".into(),
+            );
         }
         Ok(())
     }
+
+    pub(super) fn check(&mut self, p: &Profile, account: Option<&str>, bytes: &[u8]) -> Result<()> {
+        self.check_subscription(p, account)?;
+        if !self
+            .inventories
+            .insert((p.application.clone(), Sha256::digest(bytes).into()))
+        {
+            return Err("duplicate inventory; audit overlapping profiles separately".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn figma_tenant(config: &crate::Config) -> Option<&str> {
+    config
+        .figma_direct()
+        .map(|f| f.tenant_id())
+        .or_else(|| config.okta().map(|o| o.figma_tenant_id()))
+        .or_else(|| config.entra().map(|e| e.figma_tenant_id()))
+        .or_else(|| {
+            config
+                .providers()
+                .values()
+                .next()
+                .map(|v| v.figma_tenant_id())
+        })
 }
 
 fn collect(
@@ -414,19 +439,7 @@ fn collect(
     let emails = level == ReportDetails::Emails;
     let (summary, review_id, records) = if let Some(file) = &p.config {
         let config = load_config(file)?;
-        let tenant = config
-            .figma_direct()
-            .map(|f| f.tenant_id())
-            .or_else(|| config.okta().map(|o| o.figma_tenant_id()))
-            .or_else(|| config.entra().map(|e| e.figma_tenant_id()))
-            .or_else(|| {
-                config
-                    .providers()
-                    .values()
-                    .next()
-                    .map(|v| v.figma_tenant_id())
-            });
-        coverage.check(p, tenant.or(p.account.as_deref()), &bytes)?;
+        coverage.check(p, figma_tenant(&config).or(p.account.as_deref()), &bytes)?;
         let people = load_audit_people(&path, bytes.as_slice())?;
         let report = Report::audit(&people, &config, as_of, false);
         review::details(ui, &report.records, show, false, None)?;

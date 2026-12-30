@@ -1228,7 +1228,9 @@ pub(super) fn renewals(
     let count = subscriptions.len();
     let mut entries = Vec::new();
     let mut missing = Vec::new();
+    let mut coverage = portfolio::Coverage::default();
     for (key, p) in subscriptions {
+        coverage.check_subscription(&p, p.account.as_deref())?;
         let Some(r) = p.renewal else {
             missing.push(key);
             continue;

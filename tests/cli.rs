@@ -2625,6 +2625,61 @@ fn renewal_alerts_use_notice_dates_without_reading_inventory_or_exposing_account
 }
 
 #[test]
+fn repeated_subscription_bindings_block_renewal_and_invoice_totals_before_filtering() {
+    let dir = mapped_workspace("overlap");
+    let profiles = dir.0.join("seatwise.d");
+    let training = profiles.join("training.toml");
+    let first = format!(
+        "account='dept-west'\n{}",
+        fs::read_to_string(&training).unwrap()
+    );
+    fs::write(&training, &first).unwrap();
+    let other = profiles.join("other.toml");
+    fs::write(dir.0.join("paid.csv"),
+        "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\ncustom,sample,2025-02,USD,10000,9000,true\n").unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let notices = [
+        "renewals",
+        "--scheduled",
+        "--within",
+        "0",
+        "--export",
+        "notices.json",
+    ];
+    let invoices = [
+        "contracts",
+        "reconcile",
+        "--invoices",
+        "paid.csv",
+        "--export",
+        "totals.json",
+    ];
+    for extra in [
+        first.replace("dept-west", "east"),
+        first
+            .replace("dept-west", "DEPT-WEST")
+            .replace("workspace = \"sample\"", "workspace = \"east\""),
+    ] {
+        fs::write(&other, extra).unwrap();
+        for args in [&notices[..], &invoices[..]] {
+            let output = run(args);
+            assert_eq!(output.status.code(), Some(1));
+            assert!(
+                output.stdout.is_empty() && text(&output.stderr).contains("duplicate subscription")
+            );
+            assert!(!dir.0.join(args.last().unwrap()).exists());
+        }
+    }
+    fs::write(
+        &other,
+        first.replace("application = \"custom\"", "application = \"zoominfo\""),
+    )
+    .unwrap();
+    assert!(matches!(run(&notices).status.code(), Some(0 | 3)));
+    assert!(run(&invoices).status.success());
+}
+
+#[test]
 fn mapped_contract_separates_topups_renewal_floors_and_inconsistent_inventory() {
     let dir = mapped_workspace("contracts");
     let args = ["audit", "--app", "training"];

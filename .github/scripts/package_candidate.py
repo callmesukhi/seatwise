@@ -179,7 +179,8 @@ def check_evidence(directory, run):
         if "proposals: 0 | reviews: 1 | keeps: 0" not in audit or "@" in audit:
             raise SystemExit(f"Unexpected decisions or disclosure for {app}")
     if os.name != "nt":
-        for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv"):
+        for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
+                     "deadlines.json", "portfolio.json"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 
