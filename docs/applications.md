@@ -197,7 +197,7 @@ For [Claude Team](https://support.claude.com/en/articles/12004354-purchase-and-m
 
 ### External activity collectors
 
-Use this when a separate script or administrator supplies dated evidence for any mapped application. Seatwise doesn't run the script, transfer credentials or contact a service. Choose **Prepare or import activity evidence** in the terminal or start with the `training` profile above. Save this independent roster as `roster.csv`, without the activity columns:
+Use this when a separate script or administrator supplies dated evidence for any mapped application. Seatwise doesn't run the script, transfer credentials or contact a service. Choose **Prepare, import or fetch activity evidence** in the terminal or start with the `training` profile above. Save this independent roster as `roster.csv`, without the activity columns:
 
 ```csv
 user_id,email,license,assigned_on,protected

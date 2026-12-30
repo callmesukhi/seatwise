@@ -119,7 +119,9 @@ pub struct Rule {
 }
 
 impl Rule {
-    pub(crate) fn new(inactive: Action) -> Self {
+    /// Start a manual recommendation rule. Set `target` for a downgrade, then
+    /// validate the complete policy against the subscription with [`Scope::validate_policy`].
+    pub fn new(inactive: Action) -> Self {
         Self {
             inactive,
             target: None,

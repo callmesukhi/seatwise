@@ -11,6 +11,78 @@ const SAMPLE_PEOPLE: &str = include_str!("../examples/people.sample.csv");
 const RESERVED_DOMAINS: [&str; 3] = ["example.com", "example.net", "example.org"];
 
 #[test]
+fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
+    use seatwise::apps::{
+        collector::Scope,
+        contracts::Contract,
+        evidence::{Action, Outcome, Owner, Policy},
+        grants::Grants,
+        verification::{self, Status},
+    };
+
+    #[derive(serde::Deserialize)]
+    struct Subscription {
+        policy: Policy,
+        contract: Contract,
+    }
+    let mut sample: Subscription = toml::from_str(include_str!("../examples/custom.toml")).unwrap();
+    sample.policy.owner = Owner::Hybrid;
+    let scope = Scope {
+        application: "custom",
+        workspace: "sample",
+        account: None,
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let roster = b"user_id,email,license,assigned_on,protected,authority_id,directory_user_id\n\
+        u1,lee@example.com,pro,2025-01-01,false,dir,d1\n\
+        u2,jo@example.com,pro,2025-01-01,false,dir,d2\n";
+    let header = "format,application,workspace,account,as_of,period,user_id,email,license,last_login,last_use,last_premium";
+    let blank = scope.template(&sample.policy, roster, date, 120).unwrap();
+    assert_eq!(
+        String::from_utf8(blank).unwrap(),
+        format!(
+            "{header}\nsignals-v1,custom,sample,,2026-12-20,120,u1,lee@example.com,pro,,,\n\
+         signals-v1,custom,sample,,2026-12-20,120,u2,jo@example.com,pro,,,\n"
+        )
+    );
+    let report = format!(
+        "{header}\nsignals-v1,custom,sample,,2026-12-20,120,u2,jo@example.com,pro,2026-09-01,2026-09-01,2026-09-01\n\
+         signals-v1,custom,sample,,2026-12-20,120,u1,lee@example.com,pro,2026-12-19,2026-12-15,2026-09-01\n"
+    );
+    let joined = scope
+        .import(&sample.policy, roster, report.as_bytes(), date, 120)
+        .unwrap();
+    let roles = b"as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-12-20,dir,g1,keycloak,group,custom,sample,pro\n\
+        2026-12-20,dir,g2,keycloak,group,custom,sample,pro\n\
+        2026-12-20,dir,g2,keycloak,group,zoom,other,licensed\n";
+    let members = b"as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-12-20,dir,g1,d1,lee@example.com,false\n\
+        2026-12-20,dir,g2,d2,jo@example.com,false\n";
+    let routes =
+        Grants::from_directory(&roles[..], &members[..], "custom", "sample", date).unwrap();
+    let rows = scope
+        .evaluate(&joined[..], &sample.policy, date, Some(&routes))
+        .unwrap();
+    assert_eq!(rows[0].owner, Some(Owner::Keycloak));
+    assert_eq!(rows[0].outcome, Outcome::Propose(Action::Downgrade));
+    assert_eq!(rows[0].observations[0].recent, Some(true));
+    assert_eq!(rows[1].outcome, Outcome::Review);
+    let bill = sample.contract.project(&rows).unwrap();
+    assert_eq!(bill.inventory["pro"].projected, 1);
+    assert_eq!(bill.inventory["basic"].projected, 1);
+    assert_eq!(bill.next_month_savings_cents, 0);
+    let observed =
+        b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,sample,,2026-12-20,u1,lee@example.com,pro,false,true,false\n\
+        custom,sample,,2026-12-20,u1,lee@example.com,basic,true,true,false\n";
+    let result =
+        verification::compare(&rows, &observed[..], "custom", "sample", None, date).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[&2], Status::Matches);
+}
+
+#[test]
 fn example_config_is_valid_and_shows_the_defaults() {
     let config = Config::from_toml_str(EXAMPLE_CONFIG).expect("example config is valid");
     assert_eq!(config, Config::default());

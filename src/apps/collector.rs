@@ -91,7 +91,23 @@ impl Scope<'_> {
         Ok(())
     }
 
-    pub(super) fn validate_policy(&self, policy: &Policy) -> Result<()> {
+    /// Check application restrictions, column mappings and policy consistency
+    /// before reading a roster. This does not verify vendor permissions or coverage.
+    ///
+    /// ```
+    /// use seatwise::apps::{collector::Scope, evidence::{Action, Policy, Rule}};
+    ///
+    /// let scope = Scope { application: "custom", workspace: "training", account: None };
+    /// let mut policy = Policy::default();
+    /// let mut downgrade = Rule::new(Action::Downgrade);
+    /// downgrade.target = Some("basic".into());
+    /// policy.licenses.insert("pro".into(), downgrade);
+    /// assert!(scope.validate_policy(&policy).is_err()); // Missing destination rule
+    /// policy.licenses.insert("basic".into(), Rule::new(Action::Keep));
+    /// scope.validate_policy(&policy)?;
+    /// # Ok::<(), &'static str>(())
+    /// ```
+    pub fn validate_policy(&self, policy: &Policy) -> Result<()> {
         self.validate()?;
         policy.validate()?;
         if self.application == "figma" {
