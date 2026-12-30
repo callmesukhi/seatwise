@@ -88,30 +88,74 @@ fn user_dates(
     Ok(users)
 }
 
-fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result<NativeReport> {
+/// Acceptable continuous coverage for one report, in inclusive days.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Periods {
+    /// Only these vendor reporting periods cover the configured windows.
+    OneOf(Vec<u32>),
+    /// Any period within the limits, subject to actual evidence coverage.
+    Range {
+        /// Longest applicable signal window.
+        minimum: u32,
+        /// Importer limit, if any. Not a vendor retention guarantee.
+        maximum: Option<u32>,
+    },
+}
+
+impl Periods {
+    /// Whether a declared report period is usable for this source.
+    pub fn accepts(&self, days: u32) -> bool {
+        match self {
+            Self::OneOf(choices) => choices.contains(&days),
+            Self::Range { minimum, maximum } => {
+                days >= *minimum && maximum.is_none_or(|m| days <= m)
+            }
+        }
+    }
+}
+
+pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeReport, Periods)> {
     let app = find(scope.application).ok_or("unknown application")?;
     let format = app
         .capabilities(&policy.plan)
         .native_format
         .ok_or("no native activity import for this application and plan")?;
-    if policy.signals != app.signals || period < format.required_days(policy) {
-        return Err("use the exact catalog signals and a period covering the policy window");
+    if policy.signals != app.signals {
+        return Err("use the exact catalog signals for native imports");
     }
-    match format {
+    let minimum = format
+        .activity(policy)
+        .iter()
+        .map(|s| policy.window_for(s))
+        .max()
+        .ok_or("missing report signals")?;
+    let periods = match format {
         NativeReport::Graph => {
             let monthly = if app.id == "microsoft-365-copilot" {
                 28
             } else {
                 30
             };
-            if !matches!(period, 7 | 90 | 180) && period != monthly {
-                return Err("unsupported Graph report period for this application");
+            let choices: Vec<_> = [7, monthly, 90, 180]
+                .into_iter()
+                .filter(|d| *d >= minimum)
+                .collect();
+            if choices.is_empty() {
+                return Err("Graph imports cover at most 180 days");
             }
+            Periods::OneOf(choices)
         }
-        NativeReport::Notion if !scope.account.is_some_and(notion::valid_id) || period > 365 => {
-            return Err(
-                "Notion requires a lowercase workspace UUID and at most 365 completed UTC days",
-            );
+        NativeReport::Notion => {
+            if !scope.account.is_some_and(notion::valid_id) || minimum > 365 {
+                return Err(
+                    "Notion requires a lowercase workspace UUID and at most 365 completed UTC days",
+                );
+            }
+            Periods::Range {
+                minimum,
+                maximum: Some(365),
+            }
         }
         NativeReport::Chatgpt if scope.account.is_none() => {
             return Err("configure the ChatGPT workspace account ID before import");
@@ -119,7 +163,18 @@ fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result<NativeRepo
         NativeReport::Atlassian if scope.account.is_none() => {
             return Err("configure the exact Atlassian site label as the account before import");
         }
-        NativeReport::Chatgpt | NativeReport::Notion | NativeReport::Atlassian => {}
+        NativeReport::Chatgpt | NativeReport::Atlassian => Periods::Range {
+            minimum,
+            maximum: None,
+        },
+    };
+    Ok((format, periods))
+}
+
+fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result<NativeReport> {
+    let (format, periods) = requirements(scope, policy)?;
+    if !periods.accepts(period) {
+        return Err("report period is unsupported or too short; see `seatwise app check PROFILE`");
     }
     Ok(format)
 }
@@ -168,25 +223,24 @@ impl NativeReport {
         }
     }
 
-    pub(crate) fn available(self, scope: Scope<'_>, policy: &Policy) -> bool {
-        let period = match self {
-            Self::Graph => 180,
-            Self::Chatgpt | Self::Atlassian => self.required_days(policy),
-            Self::Notion => 365,
-        };
-        validate(scope, policy, period) == Ok(self)
+    pub(super) fn activity(self, policy: &Policy) -> &[String] {
+        match self {
+            Self::Graph => &policy.signals,
+            Self::Chatgpt | Self::Notion | Self::Atlassian => &policy.signals[..1],
+        }
     }
 
-    pub(crate) fn required_days(self, policy: &Policy) -> u32 {
+    pub(super) fn license(self) -> Option<&'static str> {
         match self {
-            Self::Graph => policy
-                .signals
-                .iter()
-                .map(|s| policy.window_for(s))
-                .max()
-                .unwrap_or(policy.days),
-            Self::Chatgpt | Self::Notion | Self::Atlassian => policy.window_for(&policy.signals[0]),
+            Self::Graph => None,
+            Self::Chatgpt => Some("chatgpt"),
+            Self::Notion => Some("member"),
+            Self::Atlassian => Some("user"),
         }
+    }
+
+    pub(super) fn needs_id(self, scope: Scope<'_>) -> bool {
+        self != Self::Graph || scope.application == "microsoft-teams"
     }
 
     fn supplied<'a>(
@@ -196,32 +250,19 @@ impl NativeReport {
         fields: &StringRecord,
         people: &[Finding],
     ) -> Result<&'a [String]> {
-        match self {
-            Self::Graph => {
-                if scope.application == "microsoft-teams" {
-                    identities(people)?;
-                }
-                Ok(&policy.signals)
-            }
-            Self::Chatgpt | Self::Notion | Self::Atlassian => {
+        if self.needs_id(scope) {
+            let ids = identities(people)?;
+            if let Some(license) = self.license() {
                 column(fields, "last_active")?;
-                let ids = identities(people)?;
-                let license = if self == Self::Notion {
-                    if !ids.keys().all(|id| notion::valid_id(id)) {
-                        return Err("expected lowercase Notion user UUIDs");
-                    }
-                    "member"
-                } else if self == Self::Atlassian {
-                    "user"
-                } else {
-                    "chatgpt"
-                };
+                if self == Self::Notion && !ids.keys().all(|id| notion::valid_id(id)) {
+                    return Err("expected lowercase Notion user UUIDs");
+                }
                 if ids.len() != people.len() || people.iter().any(|p| p.license != license) {
                     return Err("expected one standard workspace assignment per user");
                 }
-                Ok(&policy.signals[..1])
             }
         }
+        Ok(self.activity(policy))
     }
 
     /// Import a vendor report using the roster's actual UTC evidence date. This

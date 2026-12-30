@@ -1,0 +1,187 @@
+//! Profile-specific collection guidance. No files, credentials or remote calls.
+
+use serde::Serialize;
+
+use super::{
+    NativeReport, Periods, Profile,
+    collector::{self, Scope},
+    evidence::{Owner, Policy},
+    grants, reports,
+    usage::Adapter,
+};
+
+/// Evidence path, independent of how the administrator manages licenses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "format", rename_all = "snake_case")]
+pub enum SourceKind {
+    /// All evidence is already in the normalized roster.
+    Mapped,
+    /// External collector template and import.
+    #[serde(rename = "signals-v1")]
+    Collector,
+    /// Offline vendor-format import.
+    Native(NativeReport),
+    /// Optional, explicitly requested read using a separate credential.
+    Api,
+}
+
+/// Which UTC date must match the trusted inventory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceDate {
+    /// Actual inventory or directory export date.
+    Export,
+    /// Report refresh date, not the download date.
+    Refresh,
+    /// Last inclusive day in the report.
+    PeriodEnd,
+    /// A completed UTC day, never today.
+    CompletedDay,
+    /// Today's UTC inventory only.
+    Today,
+}
+
+/// Inputs for a single locally eligible path. This does not establish coverage
+/// or vendor permissions. Ownership and impact evidence are checked separately.
+#[derive(Debug, Serialize)]
+pub struct Source<'a> {
+    /// Local command or import format.
+    #[serde(flatten)]
+    pub kind: SourceKind,
+    /// Assignment fields to include for review, not including activity columns.
+    pub roster: Vec<&'a str>,
+    /// Independent activity columns on the roster, including tier-specific dates.
+    pub roster_activity: Vec<&'a str>,
+    /// Activity supplied by the report or reader. Omit these from the input roster.
+    pub supplied: Vec<&'a str>,
+    /// Exact license required for a single-entitlement native import, when applicable.
+    pub license: Option<&'static str>,
+    /// Applicable `--period` choices for file imports only.
+    pub periods: Option<Periods>,
+    /// Date to use for the roster and evidence.
+    pub date: EvidenceDate,
+}
+
+impl Adapter<'_> {
+    pub(crate) fn evidence_date(&self) -> EvidenceDate {
+        match self {
+            Self::Gong(_) => EvidenceDate::CompletedDay,
+            Self::MicrosoftCopilot(_) => EvidenceDate::Refresh,
+            _ => EvidenceDate::Today,
+        }
+    }
+}
+
+impl Profile {
+    pub(crate) fn sources(&self) -> Result<Vec<Source<'_>>, &'static str> {
+        let policy = self
+            .policy
+            .as_ref()
+            .ok_or("use the Figma People workflow")?;
+        let mut sources = self.scope().sources(policy)?;
+        for source in &mut sources {
+            match self.grants {
+                Some(grants::Source::Directory { .. }) => {
+                    source.roster.extend(["authority_id", "directory_user_id"]);
+                }
+                None if policy.owner == Owner::Hybrid => source.roster.push("owner"),
+                _ => {}
+            }
+        }
+        Ok(sources)
+    }
+}
+
+impl Scope<'_> {
+    /// Describe the paths usable with this mapping, plan and account binding.
+    /// The mapped path is always present for a valid mapped policy. A reader
+    /// that fails local prerequisites is not offered. No account value is returned.
+    pub fn sources<'p>(&self, policy: &'p Policy) -> Result<Vec<Source<'p>>, &'static str> {
+        self.validate_policy(policy)?;
+        let columns = collector::activity_columns(policy);
+        let mut sources = Vec::new();
+        let needs_id = policy
+            .licenses
+            .values()
+            .any(|rule| rule.requires.is_some() || rule.inactive.access_risk());
+        let mut add = |kind, supplied: Vec<&'p str>, id, license, periods, date| {
+            let mut roster = vec![
+                policy.email.as_str(),
+                &policy.license,
+                &policy.assigned,
+                &policy.protected,
+            ];
+            if self.account.is_some() {
+                roster.push("account");
+            }
+            if needs_id || id {
+                roster.push("user_id");
+            }
+            let roster_activity = columns
+                .iter()
+                .copied()
+                .filter(|s| !supplied.contains(s))
+                .collect();
+            sources.push(Source {
+                kind,
+                roster,
+                roster_activity,
+                supplied,
+                license,
+                periods,
+                date,
+            });
+        };
+        add(
+            SourceKind::Mapped,
+            vec![],
+            false,
+            None,
+            None,
+            EvidenceDate::Export,
+        );
+        if let Ok(signals) = collector::signals(policy) {
+            add(
+                SourceKind::Collector,
+                signals,
+                true,
+                None,
+                Some(Periods::Range {
+                    minimum: policy.required_days(),
+                    maximum: None,
+                }),
+                EvidenceDate::Export,
+            );
+        }
+        if let Ok((format, periods)) = reports::requirements(*self, policy) {
+            let date = match format {
+                NativeReport::Graph => EvidenceDate::Refresh,
+                NativeReport::Notion => EvidenceDate::CompletedDay,
+                NativeReport::Chatgpt => EvidenceDate::PeriodEnd,
+                NativeReport::Atlassian => EvidenceDate::Export,
+            };
+            add(
+                SourceKind::Native(format),
+                format.activity(policy).iter().map(String::as_str).collect(),
+                format.needs_id(*self),
+                format.license(),
+                Some(periods),
+                date,
+            );
+        }
+        if let Some(reader) = self
+            .account
+            .and_then(|id| Adapter::for_policy(self.application, id, policy).ok())
+        {
+            add(
+                SourceKind::Api,
+                vec![reader.signal()],
+                true,
+                None,
+                None,
+                reader.evidence_date(),
+            );
+        }
+        Ok(sources)
+    }
+}

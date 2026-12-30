@@ -183,6 +183,14 @@ For explicit, suggested Seatwise policies use `seatwise app add zoom --recommend
 
 `seatwise app check sales` validates the profile and, when an account is configured, checks reader and plan compatibility locally. It does not read credentials, verify upstream permissions or prove a subscription is safe to change. Use `audit` to validate the actual data.
 
+### Choose a source for a saved profile
+
+Run `seatwise app check PROFILE --json` before preparing an export. In `application_check` version 1, `capabilities` describes the declared plan. **Use `sources` for the saved mapping**: each path lists the base `roster` fields, `roster_activity` to collect independently, `supplied` columns to omit from the input roster, and the UTC date to use. Keep ownership, grants and impact evidence separately as required. The command shows configured column names but not the vendor account value, file paths or roster contents. Figma uses its own People workflow (`sources: null`).
+
+For imports, `periods.one_of` lists accepted `--period` values; `periods.range` gives inclusive limits. A null maximum is not a retention guarantee. For example, with a 60-day Notion page window and a 400-day independent `last_active` window, the native report can cover 60-365 completed days. The `signals-v1` collector has to supply both dates, so it needs at least 400 days. A 60-day range cannot show an event older than a 60-day cutoff. Use a longer report where available; missing events still need review.
+
+### Product signals
+
 | Key | Source or limitation |
 |---|---|
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |

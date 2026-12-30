@@ -13,7 +13,7 @@ use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, writ
 use super::{ReportDetails, Show};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{Grants, Source as GrantSource};
-use crate::apps::{self, CATALOG, NativeReport, Profile};
+use crate::apps::{self, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind};
 
 pub(super) mod handoff;
 pub(super) mod invoices;
@@ -58,6 +58,9 @@ pub enum AppCommand {
     Check {
         /// Local profile key.
         profile: String,
+        /// Print local collection paths, roster fields and supported report periods.
+        #[arg(long)]
+        json: bool,
     },
     /// Update a saved subscription in a terminal, retaining a private backup.
     Edit {
@@ -420,20 +423,82 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
     Ok(())
 }
 
-fn native_import(app: &apps::Application, p: &Policy, profile: &Profile) -> Option<ImportFormat> {
-    let format = app.capabilities(&p.plan).native_format?;
-    if !format.available(profile.scope(), p) {
-        return None;
-    }
-    Some(match format {
+fn native_import(format: NativeReport) -> ImportFormat {
+    match format {
         NativeReport::Graph => ImportFormat::Graph,
         NativeReport::Chatgpt => ImportFormat::Chatgpt,
         NativeReport::Notion => ImportFormat::Notion,
         NativeReport::Atlassian => ImportFormat::Atlassian,
-    })
+    }
 }
 
-fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
+fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
+    let label = match source.kind {
+        SourceKind::Mapped => "Mapped CSV",
+        SourceKind::Collector => "External collector (--format signals-v1)",
+        SourceKind::Native(NativeReport::Graph) => "Offline Graph CSV import (--format graph)",
+        SourceKind::Native(NativeReport::Chatgpt) => "ChatGPT user report (--format chatgpt)",
+        SourceKind::Native(NativeReport::Notion) => "Notion member report (--format notion)",
+        SourceKind::Native(NativeReport::Atlassian) => "Cloud directory (--format atlassian)",
+        SourceKind::Api => "Optional reader (app fetch)",
+    };
+    let date = match source.date {
+        EvidenceDate::Export => "export date",
+        EvidenceDate::Refresh => "report refresh date",
+        EvidenceDate::PeriodEnd => "inclusive period end",
+        EvidenceDate::CompletedDay => "completed day ending the report",
+        EvidenceDate::Today => "today",
+    };
+    writeln!(ui.out, "{label} | UTC {date}")?;
+    writeln!(ui.out, "  Roster: {}", source.roster.join(", "))?;
+    if let Some(license) = source.license {
+        writeln!(ui.out, "  One {license} assignment per user.")?;
+    }
+    if !source.roster_activity.is_empty() {
+        writeln!(
+            ui.out,
+            "  Include activity on roster: {}",
+            source.roster_activity.join(", ")
+        )?;
+    }
+    if !source.supplied.is_empty() {
+        writeln!(
+            ui.out,
+            "  Omit {} from roster; supplied separately.",
+            source.supplied.join(", ")
+        )?;
+    }
+    if let Some(periods) = &source.periods {
+        let days = match periods {
+            Periods::OneOf(values) => values
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" or "),
+            Periods::Range {
+                minimum,
+                maximum: Some(max),
+            } => format!("{minimum}-{max}"),
+            Periods::Range {
+                minimum,
+                maximum: None,
+            } => format!("at least {minimum}"),
+        };
+        writeln!(ui.out, "  --period: {days} days of actual coverage.")?;
+        if matches!(
+            source.kind,
+            SourceKind::Native(NativeReport::Chatgpt | NativeReport::Notion)
+        ) {
+            writeln!(
+                ui.out,
+                "  Only events inside the range count. Choose a longer period than the activity window to see older use."
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     let profile = load(key)?;
     let app = profile.validate()?;
     let config = profile.config.as_deref().map(load_config).transpose()?;
@@ -444,13 +509,47 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
         .or_else(|| config.as_ref()?.figma_plan().map(|p| p.as_str()))
         .unwrap_or("unknown");
     let vendor = app.provisioning(plan);
-    describe(ui, app, plan)?;
-    writeln!(
-        ui.out,
-        "{} | plan {plan} (declared)\n{}\n{:?}: {}\n{}",
-        app.name, app.activity, vendor.status, vendor.note, app.actions
-    )?;
-    if let Some(p) = &profile.policy {
+    if !json {
+        writeln!(ui.out, "Catalog capabilities for this plan:")?;
+        describe(ui, app, plan)?;
+        writeln!(
+            ui.out,
+            "{} | plan {plan} (declared)\n{}\n{:?}: {}\n{}",
+            app.name, app.activity, vendor.status, vendor.note, app.actions
+        )?;
+    }
+    let sources = profile
+        .policy
+        .as_ref()
+        .map(|p| {
+            if let Some(account) = profile
+                .account
+                .as_deref()
+                .filter(|_| app.reader_configured(p))
+            {
+                apps::usage::Adapter::for_policy(app.id, account, p)?;
+            }
+            profile.sources()
+        })
+        .transpose()?;
+    if json {
+        let policy = profile.policy.as_ref();
+        let windows = policy.map(|p| {
+            p.columns()
+                .map(|s| (s, p.window_for(s)))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        });
+        let report = json!({
+            "kind":"application_check", "version":1, "catalog_version":apps::CATALOG_VERSION,
+            "application":app.id, "collection":app.collection, "declared_plan":plan,
+            "capabilities":app.capabilities(plan), "provisioning":vendor,
+            "sources":sources, "window_days":windows, "coverage_days":policy.and_then(|p| p.coverage_days),
+            "owner":policy.map(|p| p.owner), "rules":policy.map(|p| p.licenses.len()),
+        });
+        writeln!(ui.out, "{report}")?;
+        return Ok(());
+    }
+    if let (Some(p), Some(sources)) = (&profile.policy, sources) {
         writeln!(
             ui.out,
             "Owner: {:?} | {} rules | {} days | handoff limit {}",
@@ -488,46 +587,52 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
                 "No license rules. Unmapped assignments need review."
             )?;
         }
-        if let Some(account) = profile
-            .account
-            .as_deref()
-            .filter(|_| app.reader_configured(p))
-        {
-            apps::usage::Adapter::for_policy(app.id, account, p)?;
+        writeln!(ui.out, "Available with this profile:")?;
+        for source in &sources {
+            show_source(ui, source)?;
+        }
+        if !sources.iter().any(|s| s.kind == SourceKind::Collector) {
+            writeln!(
+                ui.out,
+                "External collector unavailable: a date column conflicts with a signals-v1 header."
+            )?;
+        }
+        if sources.iter().any(|s| s.kind == SourceKind::Api) {
             writeln!(
                 ui.out,
                 "Optional reader configured. Permissions and upstream ownership not verified."
             )?;
         } else {
-            let source = match native_import(app, p, &profile) {
-                Some(ImportFormat::Graph) => {
-                    "Offline Graph CSV import available via `seatwise app import`."
-                }
-                Some(ImportFormat::Chatgpt) => {
-                    "Offline ChatGPT user report via `seatwise app import --format chatgpt`. Include independent last_active on the roster."
-                }
-                Some(ImportFormat::Notion) => {
-                    "Offline Notion user report via `seatwise app import --format notion`. Include independent last_active on the member roster."
-                }
-                Some(ImportFormat::Atlassian) => {
-                    "Offline Cloud directory via `seatwise app import --format atlassian`. Confirm site, UTC date and coverage separately. Include independent last_active."
-                }
-                _ if matches!(app.id, "jira" | "confluence") => {
+            writeln!(ui.out, "No live reader configured.")?;
+        }
+        if !sources
+            .iter()
+            .any(|s| matches!(s.kind, SourceKind::Native(_)))
+        {
+            let guidance = match app.id {
+                "jira" | "confluence" => {
                     "Atlassian import requires a known Cloud edition, site label as account and catalog signals. Otherwise use mapped CSV."
                 }
-                _ if app.id == "notion" => {
+                "notion" => {
                     "Notion import requires Enterprise, a lowercase workspace UUID, catalog signals and at most 365 days of page activity. Otherwise use mapped CSV."
                 }
-                _ if app.id == "chatgpt-enterprise" => {
+                "chatgpt-enterprise" => {
                     "ChatGPT import requires Enterprise or Edu, an account ID and catalog signals. Otherwise use mapped CSV."
                 }
                 _ if app.capabilities(plan).native_format == Some(NativeReport::Graph) => {
                     "Graph import requires the catalog signals and a window of at most 180 days. Use mapped CSV."
                 }
-                _ => "Mapped CSV or external collector.",
+                _ => "",
             };
-            writeln!(ui.out, "{source} No live reader configured.")?;
+            if !guidance.is_empty() {
+                writeln!(ui.out, "{guidance}")?;
+            }
         }
+    } else {
+        writeln!(
+            ui.out,
+            "Use the Figma People CSV workflow, not mapped imports."
+        )?;
     }
     if profile.csv.is_none() && profile.inbox.is_none() {
         writeln!(
@@ -576,7 +681,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         Some(AppCommand::History { files, dashboard }) => {
             portfolio::history(ui, files, dashboard.as_deref())
         }
-        Some(AppCommand::Check { profile }) => check(ui, profile),
+        Some(AppCommand::Check { profile, json }) => check(ui, profile, *json),
         Some(AppCommand::Edit { profile }) => wizard::edit(ui, profile),
         Some(AppCommand::Template(source)) => import(ui, source, None),
         Some(AppCommand::Import {
@@ -872,7 +977,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "9" => {
                 let key = ui.prompt("Profile key:")?;
-                check(ui, &key)?;
+                check(ui, &key, false)?;
             }
             "10" => {
                 let key = ui.prompt("Profile key (Enter to cancel):")?;
@@ -930,35 +1035,37 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     }
     let p = load(&profile)?;
     let app = p.validate()?;
-    let Some(policy) = &p.policy else {
+    if p.policy.is_none() {
         writeln!(
             ui.out,
             "Use Audit one profile with your Figma People export."
         )?;
         return Ok(());
-    };
-    writeln!(
-        ui.out,
-        "1  Create a blank signals-v1 template\n2  Import a completed signals-v1 file"
-    )?;
-    let native = native_import(app, policy, &p);
-    match native {
-        Some(ImportFormat::Graph) => {
-            writeln!(ui.out, "3  Import a native Microsoft Graph usage CSV")?
-        }
-        Some(ImportFormat::Chatgpt) => writeln!(
+    }
+    let sources = p.sources()?;
+    let collector = sources.iter().find(|s| s.kind == SourceKind::Collector);
+    if collector.is_some() {
+        writeln!(
             ui.out,
-            "3  Import a ChatGPT Date Range user CSV (include independent last_active on the roster)"
-        )?,
-        Some(ImportFormat::Notion) => writeln!(
+            "1  Create a blank signals-v1 template\n2  Import a completed signals-v1 file"
+        )?;
+    } else {
+        writeln!(
             ui.out,
-            "3  Import a Notion user activity CSV (completed UTC days, member roster with independent last_active)"
-        )?,
-        Some(ImportFormat::Atlassian) => writeln!(
+            "A date column conflicts with a signals-v1 header. Use a mapped CSV or rename the column."
+        )?;
+    }
+    let native = sources.iter().find_map(|s| match s.kind {
+        SourceKind::Native(format) => Some((format, s)),
+        _ => None,
+    });
+    if let Some((format, _)) = native {
+        writeln!(
             ui.out,
-            "3  Import an Atlassian Cloud directory CSV (verify site, export date and coverage; include independent last_active)"
-        )?,
-        _ => {}
+            "3  Import a native {} CSV (--format {})",
+            app.name,
+            format.key()
+        )?;
     }
     let reader = p.account.is_some() && app.has_reader();
     if reader {
@@ -967,14 +1074,19 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "4  Review optional API reader and local credential options"
         )?;
     }
-    let format = match ui.prompt("Choose a number (Enter to cancel):")?.as_str() {
-        "" => return Ok(()),
-        "1" => None,
-        "2" => Some(ImportFormat::SignalsV1),
-        "3" if native.is_some() => native,
-        "4" if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
+    if collector.is_none() && native.is_none() && !reader {
+        return Ok(());
+    }
+    let choice = ui.prompt("Choose a number (Enter to cancel):")?;
+    let (format, source) = match (choice.as_str(), collector, native) {
+        ("", ..) => return Ok(()),
+        ("1", Some(s), _) => (None, s),
+        ("2", Some(s), _) => (Some(ImportFormat::SignalsV1), s),
+        ("3", _, Some((format, s))) => (Some(native_import(format)), s),
+        ("4", ..) if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
         _ => return Err("choose an available activity source".into()),
     };
+    show_source(ui, source)?;
     let roster = ui
         .prompt("Trusted roster CSV without the supplied activity columns:")?
         .into();
@@ -984,8 +1096,13 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         None
     };
     let as_of = parse_date(&ui.prompt(
-        if matches!(format, Some(ImportFormat::Chatgpt | ImportFormat::Notion)) {
+        if matches!(
+            source.date,
+            EvidenceDate::PeriodEnd | EvidenceDate::CompletedDay
+        ) {
             "UTC period end and roster date (YYYY-MM-DD):"
+        } else if source.date == EvidenceDate::Refresh {
+            "UTC Graph refresh and inventory date (YYYY-MM-DD):"
         } else {
             "UTC export date (YYYY-MM-DD):"
         },
@@ -994,6 +1111,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         .prompt("Continuous coverage in days:")?
         .parse::<u32>()
         .map_err(|_| "expected a whole number of days")?;
+    if !source.periods.as_ref().is_some_and(|p| p.accepts(period)) {
+        return Err("choose a report period matching the displayed coverage requirements".into());
+    }
     let out = ui.prompt("New private CSV path:")?.into();
     import(
         ui,

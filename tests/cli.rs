@@ -881,6 +881,163 @@ fn offline_check_distinguishes_vendor_provisioning_from_read_eligibility() {
 }
 
 #[test]
+fn profile_sources_match_the_configured_reader_without_opening_the_roster_or_printing_account_ids()
+{
+    let dir = Workspace::new("profile-sources");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    for (plan, allowed) in [("enterprise", true), ("business", false)] {
+        assert!(
+            run(&[
+                "app",
+                "add",
+                "miro",
+                "--name",
+                plan,
+                "--plan",
+                plan,
+                "--account",
+                "987654321",
+                "--email-column",
+                "principal",
+                "--assignments",
+                "missing-grants.csv",
+                "--memberships",
+                "missing-memberships.csv",
+                "--signal-days",
+                "last_active=150",
+                "--inbox",
+                "missing-inbox",
+            ])
+            .status
+            .success()
+        );
+        let result = run(&["app", "check", plan, "--json"]);
+        assert_eq!(result.status.success(), allowed, "{}", text(&result.stderr));
+        if !allowed {
+            assert!(result.stdout.is_empty());
+            continue;
+        }
+        let raw = text(&result.stdout);
+        assert!(!raw.contains("987654321") && !raw.contains("missing-"));
+        let report: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(report["window_days"]["last_active"], 150);
+        assert_eq!(report["window_days"]["last_miro_activity"], 90);
+        let paths = report["sources"].as_array().unwrap();
+        let source = |kind: &str| paths.iter().find(|p| p["kind"] == kind).unwrap();
+        assert_eq!(source("api")["date"], "today");
+        assert_eq!(
+            source("api")["roster"],
+            serde_json::json!([
+                "principal",
+                "license",
+                "assigned_on",
+                "protected",
+                "account",
+                "user_id",
+                "authority_id",
+                "directory_user_id"
+            ])
+        );
+        assert_eq!(
+            source("api")["supplied"],
+            serde_json::json!(["last_miro_activity"])
+        );
+        assert_eq!(
+            source("api")["roster_activity"],
+            serde_json::json!(["last_active"])
+        );
+        assert_eq!(source("signals-v1")["periods"]["range"]["minimum"], 150);
+        assert_eq!(
+            source("signals-v1")["supplied"],
+            source("mapped")["roster_activity"]
+        );
+    }
+}
+
+#[test]
+fn profile_sources_separate_native_report_windows_from_independent_and_collector_dates() {
+    let dir = Workspace::new("native-sources");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let check = |key: &str| {
+        let out = run(&["app", "check", key, "--json"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["sources"].as_array().unwrap().clone()
+    };
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "notion",
+            "--plan",
+            "enterprise",
+            "--account",
+            "aaaaaaaa-1111-4111-8111-000000000001",
+            "--days",
+            "400",
+            "--signal-days",
+            "last_page_activity=60"
+        ])
+        .status
+        .success()
+    );
+    let paths = check("notion");
+    let native = paths.iter().find(|s| s["kind"] == "native").unwrap();
+    assert_eq!(native["format"], "notion");
+    assert_eq!(native["license"], "member");
+    assert_eq!(native["date"], "completed_day");
+    assert_eq!(
+        native["periods"]["range"],
+        serde_json::json!({"minimum":60,"maximum":365})
+    );
+    assert_eq!(
+        native["roster_activity"],
+        serde_json::json!(["last_active"])
+    );
+    assert_eq!(
+        native["supplied"],
+        serde_json::json!(["last_page_activity"])
+    );
+    assert_eq!(
+        paths.iter().find(|s| s["kind"] == "signals-v1").unwrap()["periods"]["range"]["minimum"],
+        400
+    );
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "microsoft-365",
+            "--signal-days",
+            "last_exchange=120"
+        ])
+        .status
+        .success()
+    );
+    let paths = check("microsoft-365");
+    let graph = paths.iter().find(|s| s["format"] == "graph").unwrap();
+    assert_eq!(graph["periods"]["one_of"], serde_json::json!([180]));
+    assert_eq!(graph["date"], "refresh");
+    assert!(
+        run(&["app", "add", "microsoft-teams", "--days", "181"])
+            .status
+            .success()
+    );
+    assert!(
+        check("microsoft-teams")
+            .iter()
+            .all(|s| s["kind"] != "native")
+    );
+    assert!(
+        run(&["app", "add", "custom", "--signal", "period"])
+            .status
+            .success()
+    );
+    let paths = check("custom");
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0]["kind"], "mapped");
+}
+
+#[test]
 fn catalog_distinguishes_manual_from_live_and_suggests_product_signals() {
     let dir = Workspace::new("products");
     let result = run_in(&dir.0, &["app", "catalog", "copilot", "--json"]);

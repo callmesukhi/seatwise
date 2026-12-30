@@ -154,6 +154,7 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
 #[test]
 fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
     use seatwise::apps::{
+        SourceKind,
         collector::Scope,
         contracts::Contract,
         evidence::{Action, Outcome, Owner, Policy},
@@ -178,6 +179,23 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
         u1,lee@example.com,pro,2025-01-01,false,dir,d1\n\
         u2,jo@example.com,pro,2025-01-01,false,dir,d2\n";
     let header = "format,application,workspace,account,as_of,period,user_id,email,license,last_login,last_use,last_premium";
+    let sources = scope.sources(&sample.policy).unwrap();
+    let collector = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Collector)
+        .unwrap();
+    assert_eq!(
+        collector.supplied,
+        ["last_login", "last_use", "last_premium"]
+    );
+    assert!(collector.roster_activity.is_empty());
+    let periods = collector.periods.as_ref().unwrap();
+    for days in [29, 89, 90, 120] {
+        assert_eq!(
+            periods.accepts(days),
+            scope.template(&sample.policy, roster, date, days).is_ok()
+        );
+    }
     let blank = scope.template(&sample.policy, roster, date, 120).unwrap();
     assert_eq!(
         String::from_utf8(blank).unwrap(),

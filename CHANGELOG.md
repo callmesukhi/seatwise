@@ -5,6 +5,7 @@
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 40 are unverified CSV templates, not integrations.
+- `app check PROFILE --json` and the guided activity menu show [which dates to collect](docs/applications.md#choose-a-source-for-a-saved-profile), which columns to omit and which report periods fit the saved policy, without reading an inventory or contacting a vendor.
 - Catalog v11 adds [Miro Enterprise](docs/applications.md#miro-enterprise) organization reads and a manual Free Restricted preset for confirmed flexible licensing. Review earlier Miro template rules: regular Enterprise and unknown plans allow only `keep`. Recreate detailed reports before selection.
 - Catalog v10 exposes manual rule choices by plan, license, destination and access risk in `app catalog --json`. The editor and validator use the same restrictions. For Claude, confirm Team or Enterprise before configuring `remove_access`; unrecognized plans now allow only `keep`.
 - Catalog v9 adds [Atlassian Cloud directory](docs/applications.md#atlassian-cloud-directory) imports. New Jira and Confluence profiles use per-site activity with independent `last_active`. Existing single-signal CSVs remain mapped only. Review policies: paid `user` access review is the only option beyond keep.

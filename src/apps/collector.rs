@@ -36,7 +36,7 @@ const MARKERS: [&str; 5] = [
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-fn signals(policy: &Policy) -> Result<Vec<&str>> {
+pub(super) fn activity_columns(policy: &Policy) -> Vec<&str> {
     let mut names: Vec<_> = policy.signals.iter().map(String::as_str).collect();
     let extra: BTreeSet<_> = policy
         .licenses
@@ -44,6 +44,11 @@ fn signals(policy: &Policy) -> Result<Vec<&str>> {
         .flat_map(|rule| rule.extra_signals().map(String::as_str))
         .collect();
     names.extend(extra);
+    names
+}
+
+pub(super) fn signals(policy: &Policy) -> Result<Vec<&str>> {
+    let names = activity_columns(policy);
     if names.iter().any(|s| FIELDS.contains(s) || s.trim() != *s) {
         return Err(
             "collector signal names must be trimmed and distinct from identity and scope columns",

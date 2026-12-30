@@ -133,9 +133,12 @@ pub(super) fn configure(
             profile.account = Some(account);
             if app.id == "notion"
                 && p.signals == app.signals
-                && capabilities
-                    .native_format
-                    .is_some_and(|format| !format.available(profile.scope(), &p))
+                && capabilities.native_format.is_some()
+                && !profile
+                    .scope()
+                    .sources(&p)?
+                    .iter()
+                    .any(|s| matches!(s.kind, crate::apps::SourceKind::Native(_)))
             {
                 return Err("Notion reports require a lowercase workspace UUID and at most 365 days of page activity".into());
             }

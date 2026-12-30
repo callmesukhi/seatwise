@@ -6,6 +6,7 @@ use jiff::civil::Date;
 
 use super::{Policy, Profile, Result, Terminal, parse_date, write_private_file};
 use crate::apps::usage::Adapter;
+use crate::apps::{EvidenceDate, SourceKind};
 use crate::cli::credential::Credential;
 use crate::people::today;
 
@@ -122,27 +123,19 @@ impl<'a> Reader<'a> {
             "1" if adapter.is_ok() => self.login(ui),
             "2" if adapter.is_ok() => {
                 let adapter = adapter?;
-                let independent: Vec<_> = self
-                    .policy
-                    .columns()
-                    .map(String::as_str)
-                    .filter(|&s| s != adapter.signal())
-                    .collect();
-                writeln!(
-                    ui.out,
-                    "Include account, user_id, roster fields and {}. Omit {}.",
-                    independent.join(", "),
-                    adapter.signal()
-                )?;
+                let sources = self.profile.sources()?;
+                let source = sources
+                    .iter()
+                    .find(|s| s.kind == SourceKind::Api)
+                    .ok_or("reader not available for this profile")?;
+                super::show_source(ui, source)?;
                 let roster = ui.prompt("Trusted roster CSV (Enter to cancel):")?;
                 if roster.is_empty() {
                     return Ok(());
                 }
-                let as_of = parse_date(&ui.prompt(match adapter {
-                    Adapter::Gong(_) => "Completed UTC inventory day (YYYY-MM-DD):",
-                    Adapter::MicrosoftCopilot(_) => {
-                        "UTC Graph refresh and inventory date (YYYY-MM-DD):"
-                    }
+                let as_of = parse_date(&ui.prompt(match source.date {
+                    EvidenceDate::CompletedDay => "Completed UTC inventory day (YYYY-MM-DD):",
+                    EvidenceDate::Refresh => "UTC Graph refresh and inventory date (YYYY-MM-DD):",
                     _ => "Today's UTC inventory date (YYYY-MM-DD):",
                 })?)?;
                 check_date(&adapter, as_of)?;
@@ -171,12 +164,12 @@ impl<'a> Reader<'a> {
 
 fn check_date(adapter: &Adapter<'_>, as_of: Date) -> Result<()> {
     let now = today();
-    match adapter {
-        Adapter::Gong(_) if as_of >= now => {
+    match adapter.evidence_date() {
+        EvidenceDate::CompletedDay if as_of >= now => {
             Err("use a completed UTC inventory day for Gong".into())
         }
-        Adapter::Gong(_) => Ok(()),
-        Adapter::MicrosoftCopilot(_) if as_of <= now => Ok(()),
+        EvidenceDate::CompletedDay => Ok(()),
+        EvidenceDate::Refresh if as_of <= now => Ok(()),
         _ if as_of != now => Err(
             "use today's UTC inventory date or the actual Microsoft 365 Copilot refresh date"
                 .into(),

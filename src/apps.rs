@@ -12,7 +12,9 @@ pub mod evidence;
 pub mod grants;
 pub(crate) mod graph;
 mod reports;
-pub use reports::NativeReport;
+pub use reports::{NativeReport, Periods};
+mod sources;
+pub use sources::{EvidenceDate, Source, SourceKind};
 pub(crate) mod usage;
 pub mod verification;
 
