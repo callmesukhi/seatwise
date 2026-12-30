@@ -128,8 +128,58 @@ def check_evidence(directory, run):
     joined = (directory / "ai.csv").read_text(encoding="utf-8")
     if not joined.rstrip().endswith(",173,2026-08-15") or "private" in joined:
         raise SystemExit("Incorrect native usage join or unexpected report metadata")
+
+    workspace = "aaaaaaaa-1111-4111-8111-000000000001"
+    member = "bbbbbbbb-2222-4222-8222-000000000002"
+    owner = "cccccccc-3333-4333-8333-000000000003"
+    (directory / "members.csv").write_text(
+        "account,user_id,email,license,assigned_on,protected,last_active\n"
+        f"{workspace},{member},lee@example.com,member,2025-01-01,false,2026-08-01\n"
+        f"{workspace},{owner},jo@example.com,member,2025-01-01,true,2026-08-01\n",
+        encoding="ascii"
+    )
+    (directory / "pages.csv").write_text(
+        "workspace_id,start_date,end_date,user_id,email,current_role,page_views,page_edits,"
+        "active_days,last_recorded_activity_at,current_teamspaces\n"
+        f"{workspace},2026-07-01,2026-12-20,{owner},jo@example.com,owner,2,0,2,2026-07-19T08:00:00Z,private\n"
+        f"{workspace},2026-07-01,2026-12-20,{member},lee@example.com,member,0,2,2,2026-12-19T08:00:00Z,private\n",
+        encoding="ascii"
+    )
+    run("app", "add", "notion", "--plan", "enterprise", "--account", workspace)
+    run("app", "import", "notion", "--format", "notion", "--roster", "members.csv",
+        "--report", "pages.csv", "--as-of", "2026-12-20", "--period", "173", "--out", "notes.csv")
+    with (directory / "notes.csv").open(newline="", encoding="utf-8") as f:
+        header, first, second = csv.reader(f)
+    if (header[-1] != "last_page_activity" or first[-1] != "2026-12-19" or second[-1]
+            or "private" in first + second):
+        raise SystemExit("Incorrect Notion member or owner activity")
+    audit = run("audit", "--app", "notion", "notes.csv", "--as-of", "2026-12-20")
+    if "proposals: 0 | reviews: 1 | keeps: 1" not in audit or "@" in audit:
+        raise SystemExit("Unexpected Notion decisions or disclosure")
+
+    (directory / "site.csv").write_text(
+        "account,user_id,email,license,assigned_on,protected,last_active\n"
+        "sample,acct:1,lee@example.com,user,2025-01-01,false,2026-07-01\n", encoding="ascii"
+    )
+    (directory / "directory.csv").write_text(
+        "User id,email,User status,Org role,Jira - sample,Last seen in Jira - sample,"
+        "Confluence - sample,Last seen in Confluence - sample,Last seen in Jira - other,Group membership\n"
+        "acct:1,lee@example.com,Active,None,User,9 Jul 2026,User,19 Dec 2026,20 Dec 2026,private\n",
+        encoding="ascii"
+    )
+    for app, expected in (("jira", "2026-07-09"), ("confluence", "2026-12-19")):
+        run("app", "add", app, "--plan", "standard", "--account", "sample")
+        run("app", "import", app, "--format", "atlassian", "--roster", "site.csv",
+            "--report", "directory.csv", "--as-of", "2026-12-20", "--period", "120",
+            "--out", f"{app}.csv")
+        joined = (directory / f"{app}.csv").read_text(encoding="utf-8")
+        if not joined.rstrip().endswith(f",120,{expected}") or "private" in joined:
+            raise SystemExit(f"Incorrect site activity or unexpected metadata for {app}")
+        audit = run("audit", "--app", app, f"{app}.csv", "--as-of", "2026-12-20")
+        if "proposals: 0 | reviews: 1 | keeps: 0" not in audit or "@" in audit:
+            raise SystemExit(f"Unexpected decisions or disclosure for {app}")
     if os.name != "nt":
-        for name in ("template.csv", "joined.csv", "ai.csv"):
+        for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 
