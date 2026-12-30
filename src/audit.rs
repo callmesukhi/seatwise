@@ -7,7 +7,7 @@ use crate::people::{DATE_ADDED, HeaderReport, PAID_SEAT_DATE_ASSIGNED, Person, R
 use crate::seat_requirements::{Requirement, minimum_seat, requirement_for};
 use crate::{
     Activity, Confidence, Config, EvidenceGap, EvidenceGaps, People, Product, Reason,
-    Recommendation, SeatChange,
+    Recommendation, Seat, SeatChange,
 };
 
 /// Evaluates each non-excluded person in export order, as of the UTC export date.
@@ -86,7 +86,12 @@ fn evaluate(
     as_of: Date,
 ) -> Recommendation {
     let policies = config.policies();
-    if let Some(reason) = protection(person, policies, as_of) {
+    let profile = config.directory.entry(&person.email, as_of);
+    let groups = profile.and_then(|entry| entry.groups.as_ref());
+    let protected = groups.is_some_and(|g| !g.is_disjoint(policies.protected_groups()));
+    if let Some(reason) = protection(person, policies, as_of)
+        .or_else(|| protected.then_some("A directory group protects this person's seat"))
+    {
         return Recommendation::keep(
             person.email.clone(),
             person.seat,
@@ -96,6 +101,12 @@ fn evaluate(
     }
 
     let mut gaps = person.gaps.clone();
+    let department = profile.and_then(|entry| entry.department.as_ref());
+    if (!policies.protected_groups().is_empty() && groups.is_none())
+        || (!policies.minimum_seat_by_department().is_empty() && department.is_none())
+    {
+        gaps.push(EvidenceGap::Directory);
+    }
     gaps.extend(header.activity_gaps());
     if !gaps.is_empty() {
         return review(person, gaps);
@@ -114,7 +125,16 @@ fn evaluate(
         .max();
     match latest {
         None => review(person, vec![EvidenceGap::NoActivity]),
-        Some(latest) => evaluate_activity(person, config.inactivity_days(), as_of, latest),
+        Some(latest) => {
+            let floor = department.and_then(|d| policies.minimum_seat_by_department().get(d));
+            evaluate_activity(
+                person,
+                config.inactivity_days(),
+                as_of,
+                latest,
+                floor.copied(),
+            )
+        }
     }
 }
 
@@ -155,6 +175,7 @@ fn evaluate_activity(
     windows: InactivityDays,
     as_of: Date,
     latest: Date,
+    floor: Option<Seat>,
 ) -> Recommendation {
     let mut requirements = Vec::new();
     let mut evidence = Vec::new();
@@ -219,7 +240,7 @@ fn evaluate_activity(
         return review(person, missing_edits);
     }
 
-    let (reason, confidence) = if evidence.is_empty() {
+    let (mut reason, confidence) = if evidence.is_empty() {
         (
             format!(
                 "All recorded activity falls outside the configured product windows; last activity on {latest}"
@@ -231,6 +252,12 @@ fn evaluate_activity(
             format!("Recent activity: {}", evidence.join("; ")),
             Confidence::High,
         )
+    };
+    let target = if let Some(floor) = floor.filter(|s| s.cost_rank() > target.cost_rank()) {
+        reason.push_str(&format!("; department policy requires at least {floor}"));
+        floor
+    } else {
+        target
     };
     let reason = Reason::new(reason).expect("activity reasons are non-empty");
     if target == person.seat {

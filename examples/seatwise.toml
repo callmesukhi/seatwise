@@ -101,6 +101,9 @@ guest_handling = "report_only"
 protect_admins = true
 # People who are never recommended for a change.
 protected_users = []
+# Optional rules require independent evidence via --directory directory.csv.
+# protected_groups = ["On call"]
+# minimum_seat_by_department = { Engineering = "Dev", Marketing = "Collab" }
 # Whether approved upgrades and downgrades may be applied at all. Both are off,
 # so a new configuration can only report. All integrations require dry_run
 # to be false, a fresh export, a snapshot and explicit approval in a terminal

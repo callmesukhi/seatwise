@@ -78,6 +78,26 @@ Edit the existing keys in `seatwise.toml`, then run `seatwise doctor`. Unknown k
 | `guest_handling` | `report_only` keeps guests' seats. `exclude` omits guest decisions; `include` evaluates guests like members. Live changes still require a non-admin member. |
 | `[safety]` and change directions | `dry_run = true`, `max_changes_per_run = 25` (1 to 500). `apply_upgrades` and `apply_downgrades` under `[policies]` both default to `false`. |
 
+### Trusted directory evidence
+
+Supply a private **independent** directory export with `--directory directory.csv` on audit, preview, apply and verification commands. Never infer verification from the People CSV or generate this file from the SCIM response it is meant to check. Use a trusted administrator-controlled source. For example:
+
+```csv
+as_of,email,figma_user_id,email_verified,department,groups
+2026-12-20,casey@example.com,42,true,Engineering,Developers;On call
+2026-12-20,emery@example.com,,true,Marketing,-
+```
+
+Use one row per normalized address. IDs are unique native Figma IDs; omit the ID for offline-only people. Use `true` only for independently verified addresses. List all effective groups separated by semicolons. `-` means confirmed no groups; a blank means unknown. Malformed rows or duplicate identities invalidate the file. The Rust API is `config.with_directory(reader)`.
+
+```toml
+[policies]
+protected_groups = ["On call"]
+minimum_seat_by_department = { Engineering = "Dev", Marketing = "Collab" }
+```
+
+Group and department matching ignores case and surrounding whitespace. Protected people keep their seat. A department minimum can raise the activity-based target but can't lower it or resolve missing evidence. When these rules need missing group or department data, including a missing row for the export date, Seatwise requests review.
+
 ### Plan requirements
 
 `figma_plan` describes the plan you declare, not a live entitlement check. For an audit you can omit it. `organization` supports audits only; `professional` lacks the required People export. `enterprise`, `government` and `education_k12` pass the SCIM plan check in the policy, but live commands support **commercial Enterprise only**. Never use Government credentials with this client. See [SCIM seat management](https://help.figma.com/hc/en-us/articles/360048787534) and [Figma's SCIM schema](https://developers.figma.com/docs/rest-api/scim-supported-schemas/).

@@ -44,6 +44,9 @@ pub struct Cli {
     /// Policy file to read, or create with init.
     #[arg(long, global = true, default_value = DEFAULT_FILE_NAME, value_name = "PATH")]
     pub config: PathBuf,
+    /// Trusted local directory CSV for protected groups, departments and verified Figma IDs.
+    #[arg(long, global = true, value_name = "CSV")]
+    pub directory: Option<PathBuf>,
     /// What to do.
     #[command(subcommand)]
     pub command: Command,
@@ -215,12 +218,21 @@ impl Terminal<'_> {
 }
 
 fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
+    let config = || -> Result<Config> {
+        let policy = load_config(&cli.config)?;
+        match &cli.directory {
+            None => Ok(policy),
+            Some(path) => Ok(policy.with_directory(
+                File::open(path).map_err(|_| "cannot open trusted directory CSV")?,
+            )?),
+        }
+    };
     match &cli.command {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
-        Command::Doctor { csv } => doctor(ui, &cli.config, csv.as_deref()),
-        Command::Figma(command) => figma::run(ui, &load_config(&cli.config)?, command),
-        Command::Okta(command) => okta::run(ui, &load_config(&cli.config)?, command),
-        Command::Entra(command) => entra::run(ui, &load_config(&cli.config)?, command),
+        Command::Doctor { csv } => doctor(ui, &config()?, csv.as_deref()),
+        Command::Figma(command) => figma::run(ui, &config()?, command),
+        Command::Okta(command) => okta::run(ui, &config()?, command),
+        Command::Entra(command) => entra::run(ui, &config()?, command),
         Command::Audit {
             csv,
             as_of,
@@ -250,7 +262,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 "Seatwise / Read-only audit\n\n[1/3] Load policies from {}",
                 cli.config.to_string_lossy().escape_debug()
             ))?;
-            let config = load_config(&cli.config)?;
+            let config = config()?;
             ui.step("[2/3] Import Figma People")?;
             let path = match csv {
                 Some(path) => path.clone(),
@@ -394,8 +406,7 @@ fn gap_text(gap: &EvidenceGap) -> String {
     }
 }
 
-fn doctor(ui: &mut Terminal<'_>, path: &Path, csv: Option<&Path>) -> Result<()> {
-    let config = load_config(path)?;
+fn doctor(ui: &mut Terminal<'_>, config: &Config, csv: Option<&Path>) -> Result<()> {
     let ok = ui.style(AnsiColor::Green);
     writeln!(
         ui.out,

@@ -11,7 +11,7 @@
 mod entra;
 mod okta;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::change::ChangeDirection;
+use crate::directory::{Directory, label};
 use crate::product::Product;
 use crate::seat::Seat;
 use crate::user::{InvalidEmail, UserEmail};
@@ -239,6 +240,8 @@ pub struct Policies {
     guest_handling: GuestHandling,
     protect_admins: bool,
     protected_users: Vec<UserEmail>,
+    protected_groups: BTreeSet<String>,
+    minimum_seat_by_department: BTreeMap<String, Seat>,
     apply_upgrades: bool,
     apply_downgrades: bool,
 }
@@ -280,6 +283,16 @@ impl Policies {
     #[must_use]
     pub fn is_protected(&self, user: &UserEmail) -> bool {
         self.protected_users.contains(user)
+    }
+
+    /// Normalized directory groups whose members keep their current seats.
+    pub fn protected_groups(&self) -> &BTreeSet<String> {
+        &self.protected_groups
+    }
+
+    /// Seat floors keyed by normalized department name.
+    pub fn minimum_seat_by_department(&self) -> &BTreeMap<String, Seat> {
+        &self.minimum_seat_by_department
     }
 
     /// Whether approved changes in `direction` may be applied at all. Both are
@@ -362,6 +375,7 @@ impl Billing {
 /// A validated Seatwise configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    pub(crate) directory: Directory,
     mode: ManagementMode,
     figma_plan: Option<FigmaPlan>,
     figma_direct: Option<FigmaDirect>,
@@ -560,6 +574,9 @@ pub enum ConfigIssue {
     /// An entry in `protected_users` appears more than once.
     #[error("policies.protected_users lists {0} more than once")]
     DuplicateProtectedUser(UserEmail),
+    /// Organization policy keys must be distinct after normalization.
+    #[error("invalid or duplicate group or department in [policies]")]
+    InvalidOrganizationPolicy,
     /// The billing currency is not a three-letter code.
     #[error("billing.currency must be three uppercase letters, for example USD")]
     InvalidCurrency,
@@ -660,6 +677,8 @@ struct RawPolicies {
     guest_handling: GuestHandling,
     protect_admins: bool,
     protected_users: Vec<String>,
+    protected_groups: Vec<String>,
+    minimum_seat_by_department: BTreeMap<String, Seat>,
     apply_upgrades: bool,
     apply_downgrades: bool,
 }
@@ -672,6 +691,8 @@ impl Default for RawPolicies {
             guest_handling: GuestHandling::default(),
             protect_admins: true,
             protected_users: Vec::new(),
+            protected_groups: Vec::new(),
+            minimum_seat_by_department: BTreeMap::new(),
             apply_upgrades: false,
             apply_downgrades: false,
         }
@@ -809,6 +830,21 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     }
 
+    let mut protected_groups = BTreeSet::new();
+    let mut minimum_seat_by_department = BTreeMap::new();
+    for group in &policies.protected_groups {
+        if !label(group).is_some_and(|key| protected_groups.insert(key)) {
+            issues.push(ConfigIssue::InvalidOrganizationPolicy);
+        }
+    }
+    for (department, seat) in policies.minimum_seat_by_department {
+        if !label(&department)
+            .is_some_and(|key| minimum_seat_by_department.insert(key, seat).is_none())
+        {
+            issues.push(ConfigIssue::InvalidOrganizationPolicy);
+        }
+    }
+
     if let Some(billing) = &raw.billing {
         if billing.currency.len() != 3 || !billing.currency.bytes().all(|b| b.is_ascii_uppercase())
         {
@@ -823,6 +859,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
 
     match mode {
         Some(mode) if issues.is_empty() => Ok(Config {
+            directory: Directory::default(),
             mode,
             figma_plan: raw.figma_plan,
             figma_direct,
@@ -840,6 +877,8 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
                 guest_handling: policies.guest_handling,
                 protect_admins: policies.protect_admins,
                 protected_users,
+                protected_groups,
+                minimum_seat_by_department,
                 apply_upgrades: policies.apply_upgrades,
                 apply_downgrades: policies.apply_downgrades,
             },

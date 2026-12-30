@@ -264,6 +264,39 @@ fn a_csv_admin_or_guest_is_not_writable_even_when_included_in_audit() {
 }
 
 #[test]
+fn omitted_verification_requires_an_independent_fresh_binding_and_never_overrides_false() {
+    let mut account = user("42", ADA, "Full");
+    account["emails"] = json!({"primary":true,"value":ADA});
+    let check = |config: &Config, account: &Value| {
+        let (client, _) = client(config, [users(std::slice::from_ref(account))]);
+        client.inventory().unwrap()[&UserEmail::parse(ADA).unwrap()].checked_seat()
+    };
+    assert_eq!(check(&policy(), &account), Err(Block::Email));
+    let directory = |date, id, verified| {
+        policy().with_directory(format!(
+            "as_of,email,figma_user_id,email_verified,department,groups\n{date},ADA@example.com,{id},{verified},Design,-\n"
+        ).as_bytes()).unwrap()
+    };
+    let config = directory(today(), "42", true);
+    assert_eq!(check(&config, &account), Ok(Seat::Full));
+    for conflict in [
+        directory(today(), "43", true),
+        directory(today(), "42", false),
+        directory(date(2001, 1, 1), "42", true),
+    ] {
+        assert_eq!(check(&conflict, &account), Err(Block::Email));
+    }
+    account["emails"]["verified"] = json!(false);
+    assert_eq!(check(&config, &account), Err(Block::Email));
+    account["emails"]["verified"] = json!(true);
+    account["externalId"] = json!("upstream");
+    assert!(matches!(
+        check(&config, &account),
+        Err(Block::Assignment(_))
+    ));
+}
+
+#[test]
 fn preview_rejects_unsafe_or_ambiguous_live_matches() {
     let config = policy();
     let people = inactive(&[ADA]);

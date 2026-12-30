@@ -38,7 +38,7 @@ Under `[policies]` enable only the direction you intend to review (`apply_downgr
 seatwise figma preview people.csv --as-of YYYY-MM-DD
 ```
 
-The summary distinguishes proposals from people who pass individual checks. `--show-changes` reveals personal details. An empty allowlist permits no changes. In addition to the [common eligibility checks](approvals.md#check-eligibility), the native ID must still be on the list when you apply.
+The summary distinguishes proposals from people who pass individual checks. `--show-changes` reveals personal details. An empty allowlist permits no changes. In addition to the [common eligibility checks](approvals.md#check-eligibility), the native ID must still be on the list when you apply. Direct also refuses a non-null `externalId` as a possible sign of upstream control. Its absence isn't proof of ownership.
 
 ## What an approved change does
 

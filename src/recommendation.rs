@@ -66,6 +66,8 @@ pub enum Confidence {
 /// A specific piece of missing or unusable evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EvidenceGap {
+    /// The organizational policy cannot be evaluated for this export.
+    Directory,
     /// No product has a recorded use or edit date.
     NoActivity,
     /// The export contains a date later than the audit reference date.
@@ -111,6 +113,9 @@ pub enum EvidenceGap {
 impl fmt::Display for EvidenceGap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            EvidenceGap::Directory => {
+                f.write_str("missing group or department evidence for this export date")
+            }
             EvidenceGap::NoActivity => f.write_str("no dated product activity was recorded"),
             EvidenceGap::FutureDate { column, date } => {
                 write!(f, "`{column}` contains a future date: {date}")

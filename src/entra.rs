@@ -110,7 +110,8 @@ impl<'a> Client<'a> {
             policy,
             groups: policy.groups().map_err(Error::Policy)?,
             graph: Graph::new(policy.settings, graph_token)?,
-            figma: Reader::new(policy.settings.figma_tenant_id(), figma_token)?,
+            figma: Reader::new(policy.settings.figma_tenant_id(), figma_token)?
+                .with_directory(&policy.config.directory),
         })
     }
 

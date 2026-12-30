@@ -54,6 +54,9 @@ fn policy_hash(config: &Config) -> Result<String> {
         "guest_handling": p.guest_handling(),
         "protect_admins": p.protect_admins(),
         "protected_users": protected,
+        "protected_groups": p.protected_groups(),
+        "department_floors": p.minimum_seat_by_department(),
+        "directory": config.directory.evidence().collect::<Vec<_>>(),
         "apply_upgrades": p.may_apply(ChangeDirection::Upgrade),
         "apply_downgrades": p.may_apply(ChangeDirection::Downgrade),
     });

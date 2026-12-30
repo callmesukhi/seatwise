@@ -13,7 +13,7 @@ Use a complete People export from the same tenant. Keep `dry_run = true`. Under 
 An offline proposal must pass additional checks before you can select it:
 
 - The CSV must identify a SCIM-provisioned member, not a guest or administrator. Keeps and manual reviews aren't actionable.
-- The normalized email must match the live Figma `userName` and one unambiguous primary email, which must not be explicitly unverified. Figma must report `figmaAdmin: false`. Explicit inactivity blocks changes. If `active` is omitted, SCIM membership and the fresh provisioned member record are required for a write.
+- The normalized email must match the live Figma `userName` and one unambiguous primary email. If Figma omits `verified`, pass `--directory directory.csv` with a [trusted verified binding](first-audit.md#trusted-directory-evidence) to the same Figma ID from today or yesterday UTC. An explicit `false`, a conflicting binding or a stale directory match blocks the change even when the other source is positive. Figma must report `figmaAdmin: false`. Explicit inactivity blocks changes. If `active` is omitted, SCIM membership and the fresh provisioned member record are required for a write.
 - One known `seatType` role must agree with the CSV. The provider must confirm ownership, identity and any group or role mappings. An already effective target doesn't need a write.
 
 Preview shows counts and reasons for skipped proposals. `--show-changes` adds individual emails, IDs and evidence. Keep terminal history and logs private. **Dry run prevents writes, not live reads.**

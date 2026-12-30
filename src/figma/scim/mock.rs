@@ -64,7 +64,7 @@ pub(crate) fn user(id: &str, email: &str, seat: &str) -> Value {
     json!({
         "schemas": [USER, FIGMA],
         "id": id, "userName": email,
-        "emails": {"value": email, "primary": "true"},
+        "emails": {"value": email, "primary": "true", "verified": true},
         "roles": [{"type": "seatType", "value": seat}],
         (FIGMA): {"figmaAdmin": false}
     })
@@ -94,7 +94,13 @@ pub(crate) fn client<const N: usize>(
 ) -> (Client<'_>, Requests) {
     let direct = Direct::new(config).unwrap();
     let (reader, requests) = reader(direct.settings.tenant_id(), replies);
-    (Client { direct, reader }, requests)
+    (
+        Client {
+            direct,
+            reader: reader.for_direct(direct),
+        },
+        requests,
+    )
 }
 
 pub(crate) fn reader(tenant: &str, replies: impl IntoIterator<Item = Reply>) -> (Reader, Requests) {

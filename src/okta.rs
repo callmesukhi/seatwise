@@ -135,7 +135,8 @@ impl<'a> Client<'a> {
             policy,
             groups: policy.groups().map_err(Error::Policy)?,
             api: Api::new(policy.settings, okta_token)?,
-            figma: Reader::new(policy.settings.figma_tenant_id(), figma_token)?,
+            figma: Reader::new(policy.settings.figma_tenant_id(), figma_token)?
+                .with_directory(&policy.config.directory),
         })
     }
 
