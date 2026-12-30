@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Seatwise has no releases yet. Security fixes are made on the `main` branch. Workflow artifacts are evaluation builds, not supported releases. Include the source commit when reporting an issue with one.
+Security fixes are made on the `main` branch. Prereleases and temporary workflow artifacts are for evaluation only. When reporting an issue with an archive, include the tag, platform and source commit from `REVISION`.
 
 ## Reporting a vulnerability
 

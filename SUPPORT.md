@@ -8,7 +8,8 @@ Start with `seatwise --version` and `seatwise --help`. Use `seatwise COMMAND --h
 |---|---|
 | `seatwise` isn't found, or the version looks wrong | Check `command -v seatwise` on Unix or `Get-Command seatwise` in PowerShell. Check Cargo's install directory and `PATH`. A local build without installation needs an explicit executable path. |
 | Rust edition, linker or OpenSSL error | Check `rustc --version` (1.85 or newer) and the [native build tools](docs/install.md#prerequisites) for your OS. Build with the committed lockfile. |
-| Example files aren't found | Run the sample from the checkout or extracted candidate directory, not Cargo's `bin` directory. |
+| Example files aren't found | Run the sample from the checkout or extracted archive directory, not Cargo's `bin` directory. |
+| Checksum or revision mismatch, or the OS blocks the binary | Don't run the binary or bypass security controls. Check the [archive instructions](docs/install.md#verify-a-prerelease-archive) or build from a trusted checkout. |
 
 ## Policy and CSV
 
@@ -48,7 +49,7 @@ Use the setup guide for [Figma Direct](docs/figma-direct.md), [Okta](docs/okta.m
 
 ## Get help
 
-Seatwise is in early development and has no releases yet.
+Seatwise is in early development. For prerelease builds, include the tag and the commit in the archive's `REVISION` file.
 
 - **Questions, bugs and ideas:** search [existing issues](https://github.com/callmesukhi/seatwise/issues) first. For a new report, include the version or commit, OS, sanitized command, expected result, actual result and exit code.
 - **Security issues:** follow [SECURITY.md](SECURITY.md). Don't open a public issue.

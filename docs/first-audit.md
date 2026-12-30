@@ -4,7 +4,7 @@ An audit answers a local question: which seats does the recorded activity suppor
 
 ## Try the sample
 
-After [installing from source](install.md), run these commands in the checkout. They use the [example policy](../examples/seatwise.toml) and [12 fictional people](../examples/people.sample.csv), not a local `seatwise.toml` or your Figma account.
+After [installation](install.md), run these commands in the checkout or extracted archive. For an archive, replace `seatwise` with `./seatwise` on Linux or macOS, or `.\seatwise.exe` in PowerShell. The commands use the [example policy](../examples/seatwise.toml) and [12 fictional people](../examples/people.sample.csv), not a local `seatwise.toml` or your Figma account.
 
 ```sh
 seatwise doctor examples/people.sample.csv --config examples/seatwise.toml

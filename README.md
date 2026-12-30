@@ -5,11 +5,13 @@ Seatwise audits Figma seats locally from the command line. Give it a People CSV 
 **Start offline.** No account, API token or network connection is needed to audit a file. Seatwise doesn't upload your CSV or reports and has no telemetry.
 
 > [!IMPORTANT]
-> **Early development.** Build from source; there are no published releases yet. Live integrations are experimental, opt-in and limited to commercial Figma Enterprise. They have been tested with synthetic responses, not live tenants.
+> **Early development.** Prereleases are for evaluation. Live integrations are experimental, opt-in and limited to commercial Figma Enterprise. They have been tested with synthetic responses, not live tenants.
 
 ## Quick start
 
-You'll need Git and Rust 1.85 or newer. Linux also needs `pkg-config` and OpenSSL development headers. See [installation](docs/install.md) for platform prerequisites, `PATH` help and a build without installing.
+Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for prerelease downloads. To try one without Rust, [verify and extract the archive](docs/install.md#verify-a-prerelease-archive), then run the [sample audit](docs/first-audit.md#try-the-sample). Binaries are unsigned and not notarized.
+
+To **build from source**, you'll need Git and Rust 1.85 or newer. Linux also needs `pkg-config` and OpenSSL development headers. See [installation](docs/install.md#prerequisites) for platform prerequisites and `PATH` help.
 
 ```sh
 git clone https://github.com/callmesukhi/seatwise.git
@@ -69,6 +71,6 @@ Moving someone to View can free a paid seat for someone else. It [doesn't reduce
 
 Future work includes notifications, more identity providers, a provider SDK and an optional self-hosted dashboard. None of these are required for local audits.
 
-[Unreleased changes](CHANGELOG.md) · [Release checklist](docs/releasing.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Private security reporting](SECURITY.md) · [MIT license](LICENSE)
+[Release notes](CHANGELOG.md) · [Release checklist](docs/releasing.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Private security reporting](SECURITY.md) · [MIT license](LICENSE)
 
-Seatwise is a working name. This independent project is not affiliated with or endorsed by Figma.
+Seatwise is an independent project, not affiliated with or endorsed by Figma.
