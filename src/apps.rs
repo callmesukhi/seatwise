@@ -713,6 +713,8 @@ pub(crate) struct Profile {
     pub inbox: Option<PathBuf>,
     pub grants: Option<grants::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_checks: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<PathBuf>,
     pub policy: Option<evidence::Policy>,
     pub contract: Option<contracts::Contract>,
@@ -746,6 +748,9 @@ impl Profile {
         }
         if self.usage.is_some() != self.contract.as_ref().is_some_and(|c| !c.meters.is_empty()) {
             return Err("configure both a usage CSV and contract meters, or neither");
+        }
+        if self.access_checks.is_some() && self.grants.is_none() {
+            return Err("access checks require independent assignment evidence");
         }
         match (app.id, &self.config, &self.policy) {
             ("figma", Some(_), None) if self.contract.is_none() && self.grants.is_none() => {}

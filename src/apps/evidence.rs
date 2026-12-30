@@ -141,6 +141,10 @@ impl Policy {
         }
         let mut headers = BTreeSet::from([
             "owner",
+            "user_id",
+            "account",
+            "directory_user_id",
+            "authority_id",
             "seatwise_app",
             "seatwise_as_of",
             "seatwise_workspace",
@@ -314,16 +318,14 @@ pub(crate) fn evaluate_for(
     };
     let mut grants = BTreeSet::new();
     let mut grant_counts = BTreeMap::new();
+    let mut id_counts = BTreeMap::new();
     let mut destinations = BTreeMap::new();
     let mut result = Vec::new();
+    let account = profile.and_then(|p| p.account.as_deref());
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
-        if headers.contains_key("account")
-            && profile
-                .and_then(|p| p.account.as_deref())
-                .is_some_and(|account| get("account") != account)
-        {
+        if account.is_some_and(|account| get("account") != account) {
             return Err("inventory account does not match the configured account");
         }
         if let Some((profile, stamp)) = &binding {
@@ -354,6 +356,9 @@ pub(crate) fn evaluate_for(
             return Err("duplicate email and license assignment");
         }
         *grant_counts.entry(email.clone()).or_insert(0usize) += 1;
+        if headers.contains_key("user_id") {
+            *id_counts.entry(get("user_id").to_owned()).or_insert(0usize) += 1;
+        }
         let route = dependencies
             .filter(|map| {
                 map.matches_identity(
@@ -468,6 +473,14 @@ pub(crate) fn evaluate_for(
                 Some("activity coverage shorter than policy window")
             } else if action.access_risk() && grant_counts[&item.email] > 1 {
                 Some("other assignments may depend on application access")
+            } else if action.access_risk()
+                && (policy.coverage_days.is_none()
+                    || item.user_id.as_ref().and_then(|id| id_counts.get(id)) != Some(&1)
+                    || !dependencies.is_some_and(|map| map.permits_review(item, action, account)))
+            {
+                Some(
+                    "access loss requires verified coverage, unique identity, grant and impact checks",
+                )
             } else if item.target.as_ref().is_some_and(|t| {
                 let key = (item.email.clone(), t.clone());
                 grants.contains(&key) || destinations.get(&key).is_some_and(|n| *n > 1)
@@ -487,6 +500,26 @@ pub(crate) fn evaluate_for(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+pub(crate) fn access_review_fixture() -> Vec<Finding> {
+    let date = jiff::civil::date(2026, 1, 1);
+    let policy: Policy =
+        toml::from_str("owner='direct'\ncoverage_days=90\nlicenses.pro.inactive='deactivate'")
+            .unwrap();
+    let grants = b"as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+        2026-01-01,custom,west,lee@example.com,pro,direct,direct,west,member1\n";
+    let checks = b"as_of,application,workspace,account,user_id,email,license,owner,action,releases_license,data_preserved,ownership_resolved,restorable,reactivation_prevented,isolated\n\
+        2026-01-01,custom,west,,u1,lee@example.com,pro,direct,deactivate,true,true,true,true,true,true\n";
+    let input = b"user_id,email,license,protected,assigned_on,last_active\n\
+        u1,lee@example.com,pro,false,2024-01-01,2024-02-01\n\
+        u2,protected@example.com,pro,true,2024-01-01,2024-02-01\n";
+    let map = Grants::read(&grants[..], "custom", "west", date)
+        .unwrap()
+        .with_access_checks(&checks[..])
+        .unwrap();
+    evaluate_with_grants(&input[..], &policy, date, &map).unwrap()
 }
 
 #[cfg(test)]

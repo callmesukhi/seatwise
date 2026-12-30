@@ -1284,7 +1284,7 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     let inventory = dir.0.join("examples/licenses.sample.csv");
     let csv = "owner,email,license,assigned_on,protected,last_login,last_use,last_premium\nokta,lee@example.com,pro,2020-01-01,false,2020-03-01,2020-04-01,2020-03-01\n,jo@example.com,pro,2020-01-01,false,2020-03-01,2020-04-01,2020-03-01\n";
     fs::write(&inventory, csv).unwrap();
-    let audit = |file| {
+    let audit = |file: &str| {
         run_in(
             &dir.0,
             &[
@@ -1330,16 +1330,81 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     fs::write(&inventory, csv.replace("lee@", "lynn@")).unwrap();
     assert!(!review("review.json", "2", &[]).status.success());
     fs::write(&inventory, csv).unwrap();
+    let risky = original.replace(
+        "inactive = \"downgrade\"\ntarget = \"basic\"\npremium_activity = \"last_premium\"",
+        "inactive = \"deactivate\"",
+    );
+    fs::write(&profile, &risky).unwrap();
+    assert!(!review("review.json", "2", &[]).status.success());
+    assert!(text(&audit("missing.json").stdout).contains("proposals: 0 | reviews: 2"));
+    assert!(
+        !review("missing.json", "2", &["--include-access-loss"])
+            .status
+            .success()
+    );
     fs::write(
         &profile,
-        original.replace(
-            "inactive = \"downgrade\"\ntarget = \"basic\"\npremium_activity = \"last_premium\"",
-            "inactive = \"deactivate\"",
+        format!(
+            "grants = 'routes.csv'\naccess_checks = 'impact.csv'\n{}",
+            risky.replace("max_changes = 1", "max_changes = 1\ncoverage_days = 90")
         ),
     )
     .unwrap();
-    assert!(!review("review.json", "2", &[]).status.success());
-    assert!(audit("new.json").status.success());
+    fs::write(
+        dir.0.join("routes.csv"),
+        format!(
+            "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+        {today},custom,sample,lee@example.com,pro,okta,group,example,team1\n"
+        ),
+    )
+    .unwrap();
+    let roster = csv
+        .replace("owner,email", "user_id,owner,email")
+        .replace("okta,lee@", "u1,okta,lee@")
+        .replace("\n,jo@", "\nu2,,jo@");
+    fs::write(&inventory, &roster).unwrap();
+    let impact = dir.0.join("impact.csv");
+    let checks = format!(
+        "as_of,application,workspace,account,user_id,email,license,owner,action,releases_license,data_preserved,ownership_resolved,restorable,reactivation_prevented,isolated\n\
+         {today},custom,sample,,u1,lee@example.com,pro,okta,deactivate,true,true,true,true,true,true\n"
+    );
+    for invalid in [
+        checks.replace(&today, "2020-01-01"),
+        checks.replace("sample,", "east,"),
+        format!("{checks}{}\n", checks.lines().nth(1).unwrap()),
+    ] {
+        fs::write(&impact, invalid).unwrap();
+        assert!(!audit("invalid.json").status.success());
+    }
+    for (i, incomplete) in [
+        checks.replace("deactivate", "suspend"),
+        checks.replace(",u1,", ",u2,"),
+        checks.replace(",okta,", ",entra,"),
+        checks.replace(
+            "true,true,true,true,true,true",
+            "true,true,true,true,false,true",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(&impact, incomplete).unwrap();
+        assert!(
+            text(&audit(&format!("hold-{i}.json")).stdout).contains("proposals: 0 | reviews: 2")
+        );
+    }
+    fs::write(&impact, &checks).unwrap();
+    fs::write(&inventory, roster.replace("u2,", "u1,")).unwrap();
+    assert!(text(&audit("ids.json").stdout).contains("proposals: 0 | reviews: 2"));
+    fs::write(&inventory, &roster).unwrap();
+    assert!(text(&audit("new.json").stdout).contains("proposals: 1 | reviews: 1"));
+    fs::write(&impact, format!("{checks}\n")).unwrap();
+    assert!(
+        !review("new.json", "2", &["--include-access-loss"])
+            .status
+            .success()
+    );
+    fs::write(&impact, &checks).unwrap();
     assert!(!review("new.json", "2", &[]).status.success());
     assert!(!dir.0.join("queue.json").exists());
     let result = review("new.json", "2", &["--include-access-loss"]);
@@ -1613,6 +1678,42 @@ fn measured_charges_use_prior_month_blocks_and_never_inflate_license_savings() {
             .to_owned()
     };
     assert_eq!(savings(&without), savings(&included));
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let month = today.first_of_month().yesterday().unwrap().to_string();
+    let fresh = csv.replace("2025-12", &month[..7]);
+    fs::write(&usage, &fresh).unwrap();
+    fs::write(&path, config.replace("2026-01-31", &today.to_string())).unwrap();
+    assert!(
+        run(&[
+            "audit",
+            "--app",
+            "training",
+            "--report-details",
+            "records",
+            "--export",
+            "audit.json"
+        ])
+        .status
+        .success()
+    );
+    let select = [
+        "review",
+        "--app",
+        "training",
+        "--from",
+        "audit.json",
+        "--record",
+        "2",
+        "--export",
+        "work.json",
+    ];
+    // Both readings round to the same block charge, but the underlying evidence changed.
+    fs::write(&usage, fresh.replace("consumption,111", "consumption,112")).unwrap();
+    assert!(!run(&select).status.success() && !dir.0.join("work.json").exists());
+    fs::write(&usage, &fresh).unwrap();
+    assert!(run(&select).status.success());
     fs::write(&path, config.replace("block_size = 10", "block_size = 0")).unwrap();
     assert!(!run(&audit).status.success());
 }

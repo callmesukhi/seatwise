@@ -116,6 +116,18 @@ pub(super) fn configure(
             matches!(app.id, "github-copilot" | "microsoft-365-copilot"),
         )?;
     }
+    if p.licenses.values().any(|rule| rule.inactive.access_risk()) {
+        writeln!(
+            ui.out,
+            "Access loss requires verified activity coverage, grant evidence and same-day impact checks. Otherwise review only."
+        )?;
+        if profile.grants.is_some() && p.coverage_days.is_some() {
+            let path = ui.prompt("Access impact CSV (Enter for review only):")?;
+            if !path.is_empty() {
+                profile.access_checks = Some(path.into());
+            }
+        }
+    }
     if !p.licenses.is_empty() && ui.confirm("Configure contract pricing?", false)? {
         let (terms, usage) = contract_terms(ui, &p)?;
         profile.usage = usage;

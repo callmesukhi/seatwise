@@ -70,10 +70,7 @@ pub fn compare(
             .user_id
             .as_deref()
             .ok_or("original inventory needs stable user_id values")?;
-        if id.is_empty()
-            || id.len() > 256
-            || id.contains('@')
-            || id.chars().any(|c| c.is_control() || c.is_whitespace())
+        if !super::grants::valid_user_id(id)
             || identities
                 .insert(id, &row.email)
                 .is_some_and(|e| e != &row.email)
@@ -161,15 +158,12 @@ pub fn compare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::evidence::{Policy, evaluate};
+    use crate::apps::evidence::access_review_fixture;
 
     #[test]
     fn access_loss_cannot_be_confirmed_by_an_unassigned_license() {
         let date = jiff::civil::date(2026, 1, 1);
-        let policy: Policy = toml::from_str("licenses.pro.inactive = 'deactivate'").unwrap();
-        let input = b"user_id,email,license,protected,assigned_on,last_active\n\
-            u1,lee@example.com,pro,false,2024-01-01,2024-02-01\n";
-        let rows = evaluate(&input[..], &policy, date).unwrap();
+        let rows = access_review_fixture();
         let evidence = b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
             custom,west,,2026-01-01,u1,lee@example.com,pro,false,false,false\n";
         let result = compare(&rows, &evidence[..], "custom", "west", None, date).unwrap();

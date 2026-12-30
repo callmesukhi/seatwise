@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use super::{evidence::Owner, valid_key};
+use super::{
+    evidence::{Action, Finding, Owner},
+    valid_key,
+};
 use crate::UserEmail;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -81,16 +84,54 @@ fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 256 && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+pub(super) fn valid_user_id(id: &str) -> bool {
+    valid_id(id) && !id.contains('@')
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessCheck {
+    as_of: String,
+    application: String,
+    workspace: String,
+    account: String,
+    user_id: String,
+    email: String,
+    license: String,
+    owner: Owner,
+    action: Action,
+    releases_license: bool,
+    data_preserved: bool,
+    ownership_resolved: bool,
+    restorable: bool,
+    reactivation_prevented: bool,
+    isolated: bool,
+}
+
 type Key = (UserEmail, String);
 
 /// Per-subscription view of an organization-wide assignment export.
 pub struct Grants {
     pub(super) date: Date,
+    application: String,
+    workspace: String,
     assignments: BTreeMap<Key, Option<(Owner, GrantKind)>>,
     directory_ids: BTreeMap<Key, (String, String)>,
+    checks: BTreeMap<Key, AccessCheck>,
 }
 
 impl Grants {
+    fn empty(application: &str, workspace: &str, date: Date) -> Self {
+        Self {
+            date,
+            application: application.to_owned(),
+            workspace: workspace.to_owned(),
+            assignments: BTreeMap::new(),
+            directory_ids: BTreeMap::new(),
+            checks: BTreeMap::new(),
+        }
+    }
+
     /// Read all dependencies before selecting the subscription, so filtering the
     /// portfolio cannot hide another application that uses the same group.
     pub fn read(
@@ -151,9 +192,8 @@ impl Grants {
                 .or_insert(route);
         }
         Ok(Self {
-            date,
             assignments,
-            directory_ids: BTreeMap::new(),
+            ..Self::empty(application, workspace, date)
         })
     }
 
@@ -189,8 +229,11 @@ impl Grants {
                     Owner::Okta | Owner::Entra | Owner::PingOne | Owner::Idp
                 )
                 || owners
-                    .insert(a.authority_id.to_ascii_lowercase(), a.owner)
-                    .is_some_and(|owner| owner != a.owner)
+                    .insert(
+                        a.authority_id.to_ascii_lowercase(),
+                        (a.authority_id.clone(), a.owner),
+                    )
+                    .is_some_and(|(id, owner)| id != a.authority_id || owner != a.owner)
             {
                 return Err("check directory assignment date, owner, scope, kind and stable IDs");
             }
@@ -206,11 +249,7 @@ impl Grants {
             }
             routes.push(a);
         }
-        let mut result = Self {
-            date,
-            assignments: BTreeMap::new(),
-            directory_ids: BTreeMap::new(),
-        };
+        let mut result = Self::empty(application, workspace, date);
         let mut seen = BTreeSet::new();
         let mut users = BTreeMap::new();
         let mut principals = BTreeMap::new();
@@ -257,6 +296,61 @@ impl Grants {
             return Err("incomplete directory membership coverage");
         }
         Ok(result)
+    }
+
+    /// Attach same-day, application-specific impact attestations for manual access-loss
+    /// review. This never grants permission to perform the action.
+    pub fn with_access_checks(mut self, reader: impl Read) -> Result<Self, &'static str> {
+        if !self.checks.is_empty() || self.application == "figma" {
+            return Err("expected one impact assessment for a mapped subscription");
+        }
+        let stamp = self.date.to_string();
+        let mut ids = BTreeSet::new();
+        for row in csv::Reader::from_reader(reader).deserialize::<AccessCheck>() {
+            let check = row.map_err(|_| "invalid access impact evidence")?;
+            let email = UserEmail::parse(&check.email).map_err(|_| "invalid access principal")?;
+            if check.as_of != stamp
+                || check.application != self.application
+                || check.workspace != self.workspace
+                || !valid_key(&check.license)
+                || !check.action.access_risk()
+                || !valid_user_id(&check.user_id)
+                || !ids.insert(check.user_id.clone())
+                || self
+                    .checks
+                    .insert((email, check.license.clone()), check)
+                    .is_some()
+            {
+                return Err("check access evidence scope, date, action and unique identities");
+            }
+        }
+        if ids.is_empty() {
+            return Err("empty access impact evidence");
+        }
+        Ok(self)
+    }
+
+    pub(super) fn permits_review(
+        &self,
+        row: &Finding,
+        action: Action,
+        account: Option<&str>,
+    ) -> bool {
+        self.checks
+            .get(&(row.email.clone(), row.license.clone()))
+            .is_some_and(|check| {
+                row.grant.is_some()
+                    && row.owner == Some(check.owner)
+                    && row.user_id.as_ref() == Some(&check.user_id)
+                    && check.account == account.unwrap_or_default()
+                    && check.action == action
+                    && check.releases_license
+                    && check.data_preserved
+                    && check.ownership_resolved
+                    && check.restorable
+                    && check.reactivation_prevented
+                    && check.isolated
+            })
     }
 
     pub(super) fn matches_identity(

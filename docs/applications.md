@@ -86,6 +86,19 @@ For several mapped profiles, run `seatwise audit --all --report-details records 
 
 Inspect the report and choose only actual proposal record numbers. Use a saved CSV/date or inbox, or repeat the audit input with `--csv file.csv --as-of YYYY-MM-DD` on `review`. The handoff re-evaluates fresh inputs (today or yesterday UTC), compares the profile, date, inventory and detailed records, and recalculates costs for just the selection against the full roster. `max_changes` defaults to 25 per handoff (1–500). `--emails` explicitly includes addresses. Keep both files private. `--include-access-loss` is required to queue removal of app access, suspension or deactivation for additional review. A worklist is **not approval** and is never executable. Obtain separate approval, recheck the live grant, snapshot and verify manually. Never disable a directory identity. Use the existing [Figma approval flow](approvals.md) for Figma.
 
+### Review potential access loss
+
+`remove_access`, `suspend` and `deactivate` are never fallback actions. A rule for one of these actions requires explicit `coverage_days` covering the policy, one assignment per person, a unique stable application `user_id`, and an independent, unshared grant matching the owner. Provide a separate same-day impact assessment via `--access-checks impact.csv` or top-level `access_checks = "impact.csv"` alongside the grant source. Without this evidence, even `--include-access-loss` cannot turn a review into a proposal.
+
+```csv
+as_of,application,workspace,account,user_id,email,license,owner,action,releases_license,data_preserved,ownership_resolved,restorable,reactivation_prevented,isolated
+2026-12-20,custom,sample,,u1,lee@example.com,pro,okta,deactivate,true,true,true,true,true,true
+```
+
+Attest each field only after checking that the specific action releases the license, preserves data, resolves all required ownership transfers, allows recovery, won't be reversed by provisioning and affects only this application. Use `false` for unknown or unmet conditions, or omit the row. The action, owner and identity must match. Supply the configured vendor `account` in both files, or leave the assessment account blank when none is configured. Invalid dates, duplicate checks or malformed input stop the audit. Retain the assessment unchanged through review and comparison.
+
+These are operator attestations, not certification. A separate contract setting still governs projected capacity. Access loss always needs independent human verification. Never delete an account or disable a directory identity. Figma and Copilot do not accept access-loss rules.
+
 ### Compare the outcome of manual work
 
 Choose **Verify a manual worklist** in the terminal or run `seatwise verify` as below. Keep a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the profile and any grant and usage evidence unchanged. After separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log. Prepare one CSV per profile, with a row for each original and destination entitlement for each selected person. Example for a `pro` to `basic` move:

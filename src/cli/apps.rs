@@ -109,54 +109,61 @@ pub enum AppCommand {
         out: PathBuf,
     },
     /// Create a local profile. Use --config to reference an existing Figma policy.
-    Add {
-        /// Application catalog key.
-        application: String,
-        /// Unique lowercase profile key. Defaults to the application key.
-        #[arg(long)]
-        name: Option<String>,
-        /// Non-secret workspace key. Defaults to the profile key.
-        #[arg(long)]
-        workspace: Option<String>,
-        /// Optional vendor tenant ID for explicitly requested activity reads.
-        #[arg(long)]
-        account: Option<String>,
-        /// Default export. Provide a new file and date together to override it at audit time.
-        #[arg(long, requires = "as_of", conflicts_with = "inbox")]
-        csv: Option<PathBuf>,
-        /// UTC date of the saved export.
-        #[arg(long, requires = "csv", value_parser = parse_date)]
-        as_of: Option<Date>,
-        /// Trusted directory of dated exports.
-        #[arg(long)]
-        inbox: Option<PathBuf>,
-        /// Subscription key for a mapped application.
-        #[arg(long)]
-        plan: Option<String>,
-        /// Declared administrator or identity route. Never enables writes.
-        #[arg(long)]
-        owner: Option<String>,
-        /// Dated organization-wide assignment dependencies for a mapped profile.
-        #[arg(long, conflicts_with = "assignments")]
-        grants: Option<PathBuf>,
-        /// Complete directory grant-to-application mappings, paired with --memberships.
-        #[arg(long, requires = "memberships")]
-        assignments: Option<PathBuf>,
-        /// Complete effective directory memberships, paired with --assignments.
-        #[arg(long, requires = "assignments")]
-        memberships: Option<PathBuf>,
-        /// Last-use date column, repeat for each qualifying signal.
-        #[arg(long)]
-        signal: Vec<String>,
-        /// Use the catalog's suggested manual rules and exact normalized headers.
-        #[arg(long, conflicts_with = "signal", requires = "coverage_days")]
-        recommended: bool,
-        /// Shortest verified coverage of all configured activity signals, in days.
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-        coverage_days: Option<u32>,
-    },
+    Add(Box<AddProfile>),
     /// List configured profiles in seatwise.d.
     List,
+}
+
+/// Inputs for a new local subscription.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct AddProfile {
+    /// Application catalog key.
+    application: String,
+    /// Unique lowercase profile key. Defaults to the application key.
+    #[arg(long)]
+    name: Option<String>,
+    /// Non-secret workspace key. Defaults to the profile key.
+    #[arg(long)]
+    workspace: Option<String>,
+    /// Optional vendor tenant ID for explicitly requested activity reads.
+    #[arg(long)]
+    account: Option<String>,
+    /// Default export. Provide a new file and date together to override it at audit time.
+    #[arg(long, requires = "as_of", conflicts_with = "inbox")]
+    csv: Option<PathBuf>,
+    /// UTC date of the saved export.
+    #[arg(long, requires = "csv", value_parser = parse_date)]
+    as_of: Option<Date>,
+    /// Trusted directory of dated exports.
+    #[arg(long)]
+    inbox: Option<PathBuf>,
+    /// Subscription key for a mapped application.
+    #[arg(long)]
+    plan: Option<String>,
+    /// Declared administrator or identity route. Never enables writes.
+    #[arg(long)]
+    owner: Option<String>,
+    /// Dated organization-wide assignment dependencies for a mapped profile.
+    #[arg(long, conflicts_with = "assignments")]
+    grants: Option<PathBuf>,
+    /// Complete directory grant-to-application mappings, paired with --memberships.
+    #[arg(long, requires = "memberships")]
+    assignments: Option<PathBuf>,
+    /// Complete effective directory memberships, paired with --assignments.
+    #[arg(long, requires = "assignments")]
+    memberships: Option<PathBuf>,
+    /// Dated, per-user impact checks for manual access-loss proposals. Requires grants.
+    #[arg(long)]
+    access_checks: Option<PathBuf>,
+    /// Last-use date column, repeat for each qualifying signal.
+    #[arg(long)]
+    signal: Vec<String>,
+    /// Use the catalog's suggested manual rules and exact normalized headers.
+    #[arg(long, conflicts_with = "signal", requires = "coverage_days")]
+    recommended: bool,
+    /// Shortest verified coverage of all configured activity signals, in days.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    coverage_days: Option<u32>,
 }
 
 fn path(key: &str) -> Result<PathBuf> {
@@ -511,23 +518,25 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             *json,
         ),
         Some(AppCommand::List) => list(ui, &profiles()?),
-        Some(AppCommand::Add {
-            application,
-            name,
-            workspace,
-            account,
-            csv,
-            as_of,
-            inbox,
-            plan,
-            owner,
-            grants,
-            assignments,
-            memberships,
-            signal,
-            recommended,
-            coverage_days,
-        }) => {
+        Some(AppCommand::Add(options)) => {
+            let AddProfile {
+                application,
+                name,
+                workspace,
+                account,
+                csv,
+                as_of,
+                inbox,
+                plan,
+                owner,
+                grants,
+                assignments,
+                memberships,
+                access_checks,
+                signal,
+                recommended,
+                coverage_days,
+            } = options.as_ref();
             let key = name.as_deref().unwrap_or(application);
             let figma = application == "figma";
             if figma
@@ -536,6 +545,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     || !signal.is_empty()
                     || grants.is_some()
                     || assignments.is_some()
+                    || access_checks.is_some()
                     || *recommended
                     || coverage_days.is_some())
             {
@@ -592,6 +602,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                         _ => grants.clone().map(GrantSource::Flat),
                     },
                     usage: None,
+                    access_checks: access_checks.clone(),
                 },
             )
         }
@@ -762,6 +773,7 @@ fn connect(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         as_of: None,
         inbox: None,
         grants: None,
+        access_checks: None,
         usage: None,
     };
     if !figma {
@@ -1059,6 +1071,17 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<Evaluat
             &profile.workspace,
             date,
         )?),
+    };
+    let grants = if let Some(path) = &profile.access_checks {
+        let checks = fs::read(path).map_err(|_| "cannot read access impact evidence")?;
+        digest.update(Sha256::digest(&checks));
+        Some(
+            grants
+                .ok_or("missing grant evidence")?
+                .with_access_checks(checks.as_slice())?,
+        )
+    } else {
+        grants
     };
     let rows = evidence::evaluate_for(bytes, policy, date, Some(profile), grants.as_ref())?;
     let usage = profile

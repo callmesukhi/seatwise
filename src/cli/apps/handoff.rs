@@ -544,15 +544,11 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::evidence::{Policy, evaluate};
+    use crate::apps::evidence::access_review_fixture;
 
     #[test]
     fn guided_selection_rejects_duplicates_and_defaults_to_no_access_loss() {
-        let policy: Policy = toml::from_str("licenses.pro.inactive = 'deactivate'").unwrap();
-        let roster = b"email,license,protected,assigned_on,last_active\n\
-            sample@example.com,pro,false,2022-01-01,2022-04-01\n\
-            protected@example.com,pro,true,2022-01-01,2022-04-01\n";
-        let rows = evaluate(&roster[..], &policy, jiff::civil::date(2026, 1, 1)).unwrap();
+        let rows = access_review_fixture();
         let mut input = &b"3\n2,2\n2\n\n2\ny\n"[..];
         let mut out = Vec::new();
         let mut ui = Terminal {
@@ -564,6 +560,6 @@ mod tests {
         assert_eq!(select(&mut ui, &rows, 1).unwrap(), Some((vec![2], true)));
         let screen = String::from_utf8(out).unwrap();
         assert_eq!(screen.matches("Choose distinct").count(), 2);
-        assert!(!screen.contains('@') && !screen.contains("2022-"));
+        assert!(!screen.contains('@') && !screen.contains("2024-"));
     }
 }
