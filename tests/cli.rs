@@ -991,6 +991,71 @@ fn gong_reader_needs_corroboration_and_a_completed_day_before_reading_credential
 }
 
 #[test]
+fn miro_only_offers_restricted_downgrades_with_confirmed_flexible_licensing() {
+    let dir = Workspace::new("miro");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |plan| {
+        run(&[
+            "app",
+            "add",
+            "miro",
+            "--plan",
+            plan,
+            "--recommended",
+            "--coverage-days",
+            "90",
+        ])
+    };
+    for plan in ["enterprise", "unknown", "business"] {
+        assert!(!add(plan).status.success());
+    }
+    assert!(add("enterprise-flp").status.success());
+    fs::write(
+        dir.0.join("boards.csv"),
+        "email,license,protected,assigned_on,last_miro_activity,last_active\n\
+         lee@example.com,collaborate,false,2025-01-01,2026-01-01,2026-03-01\n\
+         ada@example.com,full,false,2025-01-01,,2026-01-01\n\
+         kim@example.com,full,false,2025-01-01,2026-03-01,2026-12-19\n\
+         sam@example.com,free-restricted,false,2025-01-01,,\n",
+    )
+    .unwrap();
+    let audit = run(&[
+        "audit",
+        "--app",
+        "miro",
+        "boards.csv",
+        "--as-of",
+        "2026-12-20",
+        "--export",
+        "result.json",
+        "--report-details",
+        "records",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    assert!(text(&audit.stdout).contains("proposals: 1 | reviews: 1 | keeps: 2"));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("result.json")).unwrap()).unwrap();
+    assert_eq!(saved["records"][0]["target"], "free-restricted");
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "miro",
+            "--name",
+            "existing",
+            "--account",
+            "example",
+            "--signal",
+            "last_active"
+        ])
+        .status
+        .success()
+    );
+    let old = run(&["app", "check", "existing"]);
+    assert!(old.status.success() && text(&old.stdout).contains("No live reader configured"));
+}
+
+#[test]
 fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
     let dir = Workspace::new("templates");
     let result = run_in(

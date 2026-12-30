@@ -655,7 +655,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             }
             let app = apps::find(application).ok_or("unknown application")?;
             let mut policy = if *recommended {
-                app.recommended_policy()?
+                app.recommended_policy_for(plan.as_deref().unwrap_or("unknown"))?
             } else {
                 Policy {
                     signals: app.signals.iter().map(|s| s.to_string()).collect(),

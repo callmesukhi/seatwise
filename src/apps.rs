@@ -38,10 +38,12 @@ pub enum Collection {
     GitlabMembers,
     /// Company-wide Gong call activity aggregated by day.
     GongDaily,
+    /// Miro Enterprise active organization membership and last activity.
+    MiroMembers,
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 10;
+pub const CATALOG_VERSION: u32 = 11;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -157,6 +159,14 @@ impl Application {
                 Conditional,
                 "Okta SCIM documented; confirm tenant entitlement and seat assignment rules.",
                 "https://help.gong.io/docs/okta-provisioning-setup",
+            ),
+            "miro" => (
+                match plan {
+                    "enterprise" | "enterprise-flp" => Documented,
+                    _ => Unknown,
+                },
+                "Enterprise SCIM provisions default licenses. Check IdP ownership and shared groups separately from flexible licensing.",
+                "https://help.miro.com/hc/en-us/articles/37593868431378-SCIM",
             ),
             "outreach" => (
                 Conditional,
@@ -399,13 +409,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://support.atlassian.com/security-and-access-policies/docs/export-users-from-a-site/",
         signals: &["last_confluence", "last_active"],
     },
-    template(
-        DESIGN,
-        "miro",
-        "Miro",
-        "https://miro.com/",
-        "Check board ownership and collaborators.",
-    ),
+    Application {
+        id: "miro",
+        category: DESIGN,
+        name: "Miro",
+        collection: Collection::MiroMembers,
+        activity: "Enterprise: mapped CSV or optional organization member activity. Corroborate with independent use. Opening a board is not proof of editing.",
+        actions: "Manual only. Declare enterprise-flp only for confirmed Flexible Licensing. Review board ownership and editing needs before moving Collaborate or legacy Full to Free Restricted, never Free.",
+        source: "https://developers.miro.com/reference/enterprise-get-organization-members",
+        signals: &["last_miro_activity", "last_active"],
+    },
     template(
         DESIGN,
         "mural",

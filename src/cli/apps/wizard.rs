@@ -45,11 +45,13 @@ pub(super) fn configure(
             false,
         )?;
     let mut p = if recommended {
-        app.recommended_policy()?
+        app.recommended_policy_for(&plan)?
     } else {
-        Policy::default()
+        Policy {
+            plan,
+            ..Policy::default()
+        }
     };
-    p.plan = plan;
     p.owner = choose_owner(ui, p.owner)?;
     if recommended {
         writeln!(ui.out, "Required activity dates: {}", p.signals.join(", "))?;
@@ -1150,6 +1152,21 @@ mod tests {
         );
         assert!(
             configure("claude", "unknown", "premium\nremove_access\n\n")
+                .0
+                .is_err()
+        );
+        let (status, p, _) = configure(
+            "miro",
+            "enterprise-flp",
+            "full\ndowngrade\n\n\nfree-restricted\n\n\n",
+        );
+        status.unwrap();
+        assert_eq!(
+            p.licenses["full"].target.as_deref(),
+            Some("free-restricted")
+        );
+        assert!(
+            configure("miro", "enterprise", "full\ndowngrade\n\n")
                 .0
                 .is_err()
         );

@@ -14,6 +14,7 @@ use crate::config::ObjectId;
 use crate::{UserEmail, http};
 
 mod gong;
+mod miro;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "incomplete or inconsistent application response";
@@ -26,6 +27,7 @@ pub(crate) enum Adapter<'a> {
     MicrosoftCopilot(&'a str),
     Gitlab(&'a str),
     Gong(&'a str),
+    Miro(&'a str),
 }
 
 #[derive(Default)]
@@ -456,6 +458,7 @@ impl<'a> Adapter<'a> {
             Collection::Directory if account.starts_with('C') => Self::Google(account),
             Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
+            Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
             Collection::GongDaily => {
                 if !gong::valid_account(account)
                     || p.window_for("last_gong_activity") > gong::MAX_DAYS
@@ -508,6 +511,7 @@ impl<'a> Adapter<'a> {
             Self::Slack(_) => "last_access",
             Self::Gitlab(_) => "last_gitlab_activity",
             Self::Gong(_) => "last_gong_activity",
+            Self::Miro(_) => "last_miro_activity",
             Self::Copilot(_) | Self::MicrosoftCopilot(_) => "last_copilot_activity",
         }
     }
@@ -518,6 +522,7 @@ impl<'a> Adapter<'a> {
             Self::Slack(_) => "slack",
             Self::Gitlab(_) => "gitlab",
             Self::Gong(_) => "gong",
+            Self::Miro(_) => "miro",
             Self::Copilot(_) => "github-copilot",
             Self::MicrosoftCopilot(_) => "microsoft-365-copilot",
         }
@@ -534,7 +539,7 @@ impl<'a> Adapter<'a> {
         let ids = super::collector::identities(rows)?;
         if matches!(
             self,
-            Self::Gitlab(_) | Self::MicrosoftCopilot(_) | Self::Copilot(_)
+            Self::Gitlab(_) | Self::MicrosoftCopilot(_) | Self::Copilot(_) | Self::Miro(_)
         ) && ids.len() != rows.len()
         {
             return Err("expected one billed assignment per user");
@@ -542,13 +547,16 @@ impl<'a> Adapter<'a> {
         for &id in ids.keys() {
             let valid = match self {
                 Self::MicrosoftCopilot(_) => ObjectId::try_from(id.to_owned())?.as_str() == id,
-                Self::Gitlab(_) | Self::Copilot(_) => numeric_id(id),
+                Self::Gitlab(_) | Self::Copilot(_) | Self::Miro(_) => numeric_id(id),
                 Self::Gong(_) => gong::valid_id(id),
                 Self::Slack(_) | Self::Google(_) => id.bytes().all(|b| b.is_ascii_alphanumeric()),
             };
             if !valid {
                 return Err("invalid vendor user ID");
             }
+        }
+        if matches!(self, Self::Miro(_)) && rows.iter().any(|r| !miro::valid_license(&r.license)) {
+            return Err("use exact Miro API license keys with hyphens, or use a mapped CSV");
         }
         Ok(ids)
     }
@@ -598,6 +606,7 @@ impl<'a> Adapter<'a> {
         let protected = index(&p.protected)?;
         let account = match self {
             Self::Google(a)
+            | Self::Miro(a)
             | Self::Gong(a)
             | Self::Slack(a)
             | Self::Copilot(a)
@@ -626,6 +635,15 @@ impl<'a> Adapter<'a> {
         let users = match self {
             Self::Google(a) => google(agent, &auth, a, as_of)?,
             Self::Slack(a) => slack(agent, &auth, a, as_of)?,
+            Self::Miro(a) => {
+                let license = index(&p.license)?;
+                let assigned = index(&p.assigned)?;
+                let roster = records
+                    .iter()
+                    .map(|row| (&row[id], (&row[license], &row[assigned])))
+                    .collect();
+                miro::fetch(agent, &auth, a, as_of, roster)?
+            }
             Self::Gong(a) => {
                 let emails = ids.iter().map(|(&id, &email)| (email, id)).collect();
                 gong::fetch(agent, &auth, a, as_of, &emails)?

@@ -110,6 +110,20 @@ impl Application {
             ("figma", _) => return None,
             ("github-copilot" | "microsoft-365-copilot", _) => &[KEEP, ADDON],
             ("gitlab", _) => &[KEEP, DOWNGRADE, UNASSIGN, ADDON, ACCESS],
+            ("miro", "enterprise-flp") => &[
+                KEEP,
+                ManualOption {
+                    license: Some("full"),
+                    target: Some("free-restricted"),
+                    ..DOWNGRADE
+                },
+                ManualOption {
+                    license: Some("collaborate"),
+                    target: Some("free-restricted"),
+                    ..DOWNGRADE
+                },
+            ],
+            ("miro", _) => &[KEEP],
             ("jira" | "confluence", "standard" | "premium" | "enterprise") => &[
                 KEEP,
                 ManualOption {
@@ -163,9 +177,12 @@ impl Application {
     }
 
     pub(crate) fn reader_configured(&self, policy: &Policy) -> bool {
-        // Earlier Gong profiles could bind a CSV to an account without a reader.
-        self.has_reader()
-            && !(self.collection == Collection::GongDaily && policy.signals.len() == 1)
+        // Earlier mapped profiles could bind a CSV to an account without a reader.
+        match self.collection {
+            Collection::GongDaily => policy.signals.len() > 1,
+            Collection::MiroMembers => policy.signals.iter().any(|s| s == "last_miro_activity"),
+            _ => self.has_reader(),
+        }
     }
 
     /// Return the local capabilities for a declared plan key.
@@ -176,6 +193,7 @@ impl Application {
             "slack" => &["free", "pro", "business-plus", "enterprise"],
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
+            "miro" => &["enterprise", "enterprise-flp"],
             "chatgpt-enterprise" => &["enterprise", "edu"],
             "notion" => &["free", "plus", "business", "enterprise"],
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
@@ -200,6 +218,16 @@ impl Application {
                 Some("Enterprise Activity Logs, supplemental only; internal OAuth app"),
             ),
             Collection::Directory => (Conditional, Some("admin.directory.user.readonly")),
+            Collection::MiroMembers => (
+                match plan {
+                    "enterprise" | "enterprise-flp" => Conditional,
+                    "free" | "starter" | "business" => Unsupported,
+                    _ => Unknown,
+                },
+                Some(
+                    "Miro REST v2: Enterprise Company Admin with organizations:read; numeric organization ID",
+                ),
+            ),
             Collection::GongDaily => (
                 Conditional,
                 Some(
@@ -292,6 +320,9 @@ impl Application {
             plan_keys,
             audit: Supported,
             preset: match self.id {
+                "miro" if plan == "enterprise-flp" => Some(
+                    "full or collaborate -> free-restricted: require last_miro_activity and last_active",
+                ),
                 "github-copilot" | "microsoft-365-copilot" => {
                     Some("copilot: review removal of the add-on only")
                 }
@@ -308,13 +339,42 @@ impl Application {
         }
     }
 
-    /// Opt into a normalized product policy; never infer a tenant's license keys.
+    /// Opt into a policy that doesn't require a specific edition.
     pub fn recommended_policy(&self) -> Result<Policy, &'static str> {
+        self.recommended_policy_for("unknown")
+    }
+
+    /// Construct the advertised preset for a declared plan. Confirm the normalized
+    /// license keys and set verified coverage before using it with a real roster.
+    pub fn recommended_policy_for(&self, plan: &str) -> Result<Policy, &'static str> {
+        let capabilities = self.capabilities(plan);
+        if capabilities.preset.is_none() {
+            return Err("no recommended policy for this application and plan");
+        }
         let mut policy = Policy {
+            plan: plan.into(),
             signals: self.signals.iter().map(|s| s.to_string()).collect(),
             ..Policy::default()
         };
         match self.id {
+            "miro" => {
+                let manual = capabilities.manual_policy.ok_or("missing Miro policy")?;
+                for option in manual.options {
+                    let (Some(license), Some(target)) = (option.license, option.target) else {
+                        continue;
+                    };
+                    policy
+                        .licenses
+                        .insert(target.into(), Rule::new(Action::Keep));
+                    policy.licenses.insert(
+                        license.into(),
+                        Rule {
+                            target: Some(target.into()),
+                            ..Rule::new(Action::Downgrade)
+                        },
+                    );
+                }
+            }
             "github-copilot" | "microsoft-365-copilot" => {
                 policy
                     .licenses
