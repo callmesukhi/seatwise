@@ -69,6 +69,12 @@ pub(super) fn configure(
     p.days = number(ui, "Inactivity days", Some(90), 30..=730)?;
     p.grace_days = number(ui, "Assignment grace days", Some(30), 0..=365)?;
     if ui.confirm(
+        "Map different email, license, protection or assignment headers?",
+        false,
+    )? {
+        map_roster(ui, &mut p)?;
+    }
+    if ui.confirm(
         "Configure evidence coverage, grant checks or a handoff limit?",
         false,
     )? {
@@ -152,6 +158,22 @@ pub(super) fn configure(
     Ok(())
 }
 
+fn map_roster(ui: &mut Terminal<'_>, policy: &mut Policy) -> Result<()> {
+    ui.step("Enter CSV header names, not personal data. Enter keeps the current header.")?;
+    for (label, column) in [
+        ("Email", &mut policy.email),
+        ("License key", &mut policy.license),
+        ("Protection flag (true/false)", &mut policy.protected),
+        ("Assignment date (YYYY-MM-DD)", &mut policy.assigned),
+    ] {
+        let name = ui.prompt(&format!("{label} column [{column}]:"))?;
+        if !name.is_empty() {
+            *column = name;
+        }
+    }
+    Ok(())
+}
+
 fn contract_terms(ui: &mut Terminal<'_>, policy: &Policy) -> Result<(Contract, Option<PathBuf>)> {
     let mut contract = pricing(ui, policy)?;
     let usage = if ui.confirm("Include monthly active-user or consumption charges?", false)? {
@@ -192,6 +214,12 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     let original = fs::read_to_string(path)?;
     let mut profile = super::parse_profile(key, &original)?;
     let before = toml::to_string_pretty(&profile)?;
+    let original_signals: BTreeSet<_> = profile
+        .policy
+        .iter()
+        .flat_map(Policy::columns)
+        .cloned()
+        .collect();
     ui.step(&format!(
         "{key} / {} / {}",
         profile.application, profile.workspace
@@ -227,7 +255,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         writeln!(
             ui.out,
-            "  8  Adjust individual activity windows and coverage"
+            "  8  Adjust individual activity windows and coverage\n  9  Map roster and activity columns\n 10  Add or revise license rules"
         )?;
     } else {
         writeln!(
@@ -419,11 +447,56 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 }
             }
         }
+        "9" if profile.policy.is_some() => {
+            let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
+            map_roster(ui, p)?;
+            let names = ui.prompt(&format!(
+                "Ordinary activity columns, comma separated [{}]:",
+                p.signals.join(", ")
+            ))?;
+            if !names.is_empty() {
+                p.signals = names.split(',').map(|s| s.trim().to_owned()).collect();
+                writeln!(
+                    ui.out,
+                    "Recreate enriched files. Native reports require the original catalog signals."
+                )?;
+            }
+        }
+        "10" if profile.policy.is_some() => {
+            let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
+            rules(ui, p, &profile.application)?;
+            if p.licenses.values().any(|rule| rule.inactive.access_risk()) {
+                writeln!(
+                    ui.out,
+                    "Access loss requires verified coverage, grants and same-day impact checks. No changes authorized."
+                )?;
+            }
+            if profile
+                .contract
+                .as_ref()
+                .is_some_and(|c| p.licenses.keys().any(|key| !c.tiers.contains_key(key)))
+            {
+                writeln!(
+                    ui.out,
+                    "Some tiers are unpriced. Complete contract pricing before relying on estimates."
+                )?;
+            }
+        }
         _ => return Err("choose an available subscription setting".into()),
     }
     let app = profile.validate()?;
+    if let Some(p) = &mut profile.policy {
+        if p.coverage_days.is_some() && p.columns().any(|name| !original_signals.contains(name)) {
+            p.coverage_days = Some(number(
+                ui,
+                "Reconfirm verified coverage in days for all signals including new columns",
+                None,
+                1..=u32::MAX,
+            )?);
+        }
+    }
     if let (Some(p), Some(account)) = (&profile.policy, profile.account.as_deref()) {
-        if matches!(setting.as_str(), "3" | "8") && app.reader_configured(p) {
+        if matches!(setting.as_str(), "3" | "8" | "9") && app.reader_configured(p) {
             Adapter::for_policy(app.id, account, p)?;
         }
     }
@@ -473,13 +546,28 @@ pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()>
 }
 
 fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &str) -> Result<()> {
+    let mut changed = BTreeSet::new();
+    for (name, rule) in &p.licenses {
+        writeln!(
+            ui.out,
+            "  {name}: {:?} | target: {} | premium: {}",
+            rule.inactive,
+            rule.target.as_deref().unwrap_or("-"),
+            rule.premium_activity.as_deref().unwrap_or("-")
+        )?;
+    }
     loop {
         let key = ui.prompt("License key to configure (Enter to finish):")?;
         if key.is_empty() {
             break;
         }
-        if !valid_key(&key) || p.licenses.contains_key(&key) {
+        if !valid_key(&key) || changed.contains(&key) {
             return Err("use distinct lowercase license keys".into());
+        }
+        if p.licenses.contains_key(&key)
+            && !ui.confirm("Replace the proposal, destination and premium column? Keep bundle and base requirements.", false)?
+        {
+            continue;
         }
         let value = ui.prompt(match app {
             "github-copilot" | "microsoft-365-copilot" => "Inactive add-on proposal (keep or remove_addon) [keep]:",
@@ -506,6 +594,11 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &str) -> Result<()> {
                 rule.premium_activity = Some(premium);
             }
         }
+        if let Some(original) = p.licenses.remove(&key) {
+            rule.bundled_activity = original.bundled_activity;
+            rule.requires = original.requires;
+        }
+        changed.insert(key.clone());
         p.licenses.insert(key, rule);
     }
     Ok(())
@@ -721,6 +814,27 @@ mod tests {
         let p = profile.policy.unwrap();
         assert_eq!(p.required_days(), 90);
         assert_eq!(p.coverage_days, None);
+        let before = fs::read_to_string(&path).unwrap();
+        assert!(edit("9\nuser_id\n\n\n\n\n").is_err());
+        assert!(edit("10\npro\ny\ndowngrade\nmissing\n\n\n").is_err());
+        edit("10\npro\nn\n\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        edit("9\nPrincipal\nTier\nExempt\nStart\nUsed, Signed in\ny\n").unwrap();
+        edit("10\npro\ny\nunassign\nextra\nremove_addon\n\ny\n").unwrap();
+        let profile =
+            super::super::parse_profile("training", &fs::read_to_string(&path).unwrap()).unwrap();
+        let policy = profile.policy.as_ref().unwrap();
+        assert_eq!(policy.licenses["pro"].bundled_activity, ["mail", "drive"]);
+        let data = b"Principal,Tier,Exempt,Start,Used,Signed in,mail,drive\n\
+            lee@example.com,pro,false,2024-01-01,2024-02-01,2024-02-01,2024-02-01,2024-02-01\n\
+            jo@example.com,extra,true,2024-01-01,2024-02-01,2024-02-01,,\n";
+        let findings = profile
+            .scope()
+            .evaluate(&data[..], policy, jiff::civil::date(2026, 1, 1), None)
+            .unwrap();
+        use crate::apps::evidence::Outcome;
+        assert_eq!(findings[0].outcome, Outcome::Propose(Action::Unassign));
+        assert_eq!(findings[1].outcome, Outcome::Keep);
         for file in files() {
             fs::remove_file(file).unwrap();
         }

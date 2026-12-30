@@ -215,9 +215,12 @@ impl Policy {
             .into_iter()
             .chain(&self.signals)
         {
-            if h.trim().is_empty() || h.chars().any(char::is_control) || !headers.insert(h.as_str())
+            if h.is_empty()
+                || h.trim() != h
+                || h.chars().any(char::is_control)
+                || !headers.insert(h.as_str())
             {
-                return Err("mapped column names must be distinct and nonempty");
+                return Err("mapped column names must be trimmed, distinct and nonempty");
             }
         }
         for (name, rule) in &self.licenses {
@@ -265,7 +268,7 @@ impl Policy {
                 .any(|(name, days)| !columns.contains(name) || !(30..=730).contains(days))
             {
                 return Err(
-                    "signal_days must name configured activity columns with windows of 30-730 days",
+                    "signal_days must name configured activity columns with windows of 30-730 days; clear unused overrides before remapping",
                 );
             }
         }

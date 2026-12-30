@@ -179,6 +179,18 @@ pub struct AddProfile {
     /// Dated, per-user impact checks for manual access-loss proposals. Requires grants.
     #[arg(long)]
     access_checks: Option<PathBuf>,
+    /// Map the roster email column (default: email).
+    #[arg(long)]
+    email_column: Option<String>,
+    /// Map the roster entitlement key (default: license).
+    #[arg(long)]
+    license_column: Option<String>,
+    /// Map the true/false protection flag (default: protected).
+    #[arg(long)]
+    protected_column: Option<String>,
+    /// Map the assignment date (default: assigned_on).
+    #[arg(long)]
+    assigned_column: Option<String>,
     /// Last-use date column, repeat for each qualifying signal.
     #[arg(long)]
     signal: Vec<String>,
@@ -590,6 +602,10 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 assignments,
                 memberships,
                 access_checks,
+                email_column,
+                license_column,
+                protected_column,
+                assigned_column,
                 signal,
                 days,
                 signal_days,
@@ -604,6 +620,10 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     || !signal.is_empty()
                     || days.is_some()
                     || !signal_days.is_empty()
+                    || email_column.is_some()
+                    || license_column.is_some()
+                    || protected_column.is_some()
+                    || assigned_column.is_some()
                     || grants.is_some()
                     || assignments.is_some()
                     || access_checks.is_some()
@@ -625,6 +645,16 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 }
             };
             policy.coverage_days = *coverage_days;
+            for (name, column) in [
+                (email_column, &mut policy.email),
+                (license_column, &mut policy.license),
+                (protected_column, &mut policy.protected),
+                (assigned_column, &mut policy.assigned),
+            ] {
+                if let Some(name) = name {
+                    column.clone_from(name);
+                }
+            }
             if let Some(days) = days {
                 policy.days = *days;
             }

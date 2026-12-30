@@ -22,6 +22,8 @@ Pass a new CSV and `--as-of YYYY-MM-DD` together or configure `inbox` for truste
 
 Choose **Edit subscription settings** or run `seatwise app edit training` in an interactive terminal. Update one setting at a time: the inventory and its UTC export date, renewal terms, mapped inactivity and handoff limits, pricing or prepaid peak terms. Updating one tier keeps other rates and terms. Replacing pricing rebuilds the entire contract from the policy's license keys, including any meters, and resets peak terms and access-loss release assumptions. Figma pricing and policy remain in the separate Figma configuration.
 
+For a mapped profile, choose **9** to change header names or ordinary activity columns. Choose **10** to add rules, or explicitly replace an existing proposal, its destination and premium column. This preserves included services, base requirements and contract terms. Configure a downgrade's destination as `keep` in the same edit. Check pricing for any new tiers. Clear overrides for retired columns in **8** first. If you add a signal to an inventory with declared coverage, reconfirm how many days all sources cover. Regenerate any joined CSVs after remapping.
+
 Saving defaults to **no**. Confirming creates a private `.bak` copy of the original alongside the profile and replaces the TOML with validated settings. Only the backup retains comments and formatting. Avoid simultaneous edits. Keep backups private, and restore the original profile plus its matching evidence in an isolated working directory to compare older worklists. Re-audit after changing settings.
 
 ### Evidence contract
@@ -35,6 +37,16 @@ Supply a complete inventory, one assignment per normalized email and license key
 | `protected` | `protected` | Explicit `true` for administrators, shared accounts, guests or other exclusions, `false` only after review |
 | `assigned` | `assigned_on` | Date this entitlement was assigned |
 | `signals` | `["last_active"]` | Last meaningful activity date columns. Choose signals and coverage appropriate to the subscription. |
+
+Select custom headers during guided setup or map them from the command line. For example, this inventory still needs normalized license keys, boolean flags and UTC dates; mapping changes header names, not values:
+
+```sh
+seatwise app add custom --name sales --email-column Principal --license-column Plan \
+  --protected-column Excluded --assigned-column "Licensed Since" --signal "Last sale"
+seatwise app edit sales
+```
+
+Use distinct, trimmed header names. Reserved identity and scope fields such as `user_id`, `account` and `owner` cannot be remapped. These options do not apply to Figma's People export.
 
 The export day is day zero. A date exactly `days` old is outside the window (default 90; range 30–730). Respect `grace_days` (default 30; range 0–365). Missing, invalid or future evidence never establishes inactivity. One recent signal rules out inactivity. For a `downgrade`, a separately mapped `premium_activity` date can show that someone uses the app but not the paid feature. A recent premium signal protects the license. Leave the rule unset if retention or coverage cannot support that inference.
 

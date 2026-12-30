@@ -1070,6 +1070,60 @@ fn recommended_policy_requires_corroboration_and_exact_license_keys() {
 }
 
 #[test]
+fn mapped_profile_flags_bind_roster_columns_and_preserve_protections() {
+    let dir = Workspace::new("headers");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    for args in [
+        ["figma", "--email-column", "Email"],
+        ["zoom", "--email-column", "user_id"],
+        ["zoom", "--assigned-column", "protected"],
+        ["zoom", "--license-column", "last_hosted"],
+        ["zoom", "--protected-column", " Exempt "],
+    ] {
+        assert!(
+            !run(&["app", "add", args[0], args[1], args[2]])
+                .status
+                .success()
+        );
+    }
+    let added = run(&[
+        "app",
+        "add",
+        "zoom",
+        "--recommended",
+        "--coverage-days",
+        "120",
+        "--email-column",
+        "Principal",
+        "--license-column",
+        "Plan",
+        "--assigned-column",
+        "Licensed Since",
+        "--protected-column",
+        "Excluded",
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    fs::write(
+        dir.0.join("meetings.csv"),
+        "Principal,Plan,Excluded,Licensed Since,last_active,last_hosted,last_paid_feature\n\
+        lee@example.com,licensed,false,2025-01-01,2026-12-01,2026-08-01,2026-08-01\n\
+        jo@example.com,licensed,true,2025-01-01,2026-12-01,2026-08-01,2026-08-01\n",
+    )
+    .unwrap();
+    let output = run(&[
+        "audit",
+        "--app",
+        "zoom",
+        "meetings.csv",
+        "--as-of",
+        "2026-12-20",
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("proposals: 1 | reviews: 0 | keeps: 1"));
+    assert!(!text(&output.stdout).contains('@'));
+}
+
+#[test]
 fn custom_signal_windows_affect_proposals_without_breaking_reader_limits() {
     let dir = Workspace::new("windows");
     let run = |args: &[&str]| run_in(&dir.0, args);
