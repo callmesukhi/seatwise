@@ -18,32 +18,32 @@ use crate::people::{fresh_export, today};
 /// Review selected proposals without connecting to an application.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct Handoff {
-    /// Mapped application profile.
+    /// Profile to audit, or a mapped profile for a manual worklist.
     #[arg(long, required_unless_present = "all", conflicts_with = "all")]
     app: Option<String>,
     /// Review explicit selections from a detailed portfolio, never all records by default.
     #[arg(long, requires = "select", conflicts_with_all = ["record", "csv", "as_of"])]
     all: bool,
     /// Select profile:record from a portfolio (repeat or comma separate).
-    #[arg(long, requires = "all", value_delimiter = ',')]
+    #[arg(long, requires_all = ["all", "from"], value_delimiter = ',')]
     select: Vec<String>,
     /// Private JSON audit with --report-details records or emails.
-    #[arg(long)]
-    from: PathBuf,
+    #[arg(long, requires = "export")]
+    from: Option<PathBuf>,
     /// Select a proposal by CSV record number (repeat or separate with commas).
-    #[arg(long, required_unless_present = "all", value_delimiter = ',')]
+    #[arg(long, requires = "from", value_delimiter = ',')]
     record: Vec<usize>,
     /// New private .json handoff file.
-    #[arg(long)]
-    export: PathBuf,
+    #[arg(long, requires = "from")]
+    export: Option<PathBuf>,
     /// Include emails in the new handoff. By default only record numbers identify people.
-    #[arg(long)]
+    #[arg(long, requires = "from")]
     emails: bool,
     /// Include application access loss for additional human review, not execution.
-    #[arg(long)]
+    #[arg(long, requires = "from")]
     include_access_loss: bool,
     /// Override the profile with the same trusted CSV used in the audit.
-    #[arg(long, requires = "as_of")]
+    #[arg(long, requires_all = ["as_of", "from"])]
     csv: Option<PathBuf>,
     /// UTC export date of the override.
     #[arg(long, requires = "csv", value_parser = parse_date)]
@@ -69,8 +69,19 @@ fn instructions(owner: Owner) -> Result<&'static str> {
 }
 
 pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()> {
+    if let (Some(key), None, None) = (&options.app, &options.from, &options.export) {
+        return super::audit_profile(ui, key.clone(), None);
+    }
+    let path = options
+        .from
+        .as_deref()
+        .ok_or("select a detailed audit with --from")?;
+    let export = options
+        .export
+        .as_deref()
+        .ok_or("choose a worklist path with --export")?;
     let saved: Value = serde_json::from_slice(&crate::cli::managed::read_artifact(
-        &options.from,
+        path,
         "reviewed report",
         64,
     )?)
@@ -78,6 +89,9 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
     let portfolio = saved["kind"] == "portfolio" && saved["version"] == 1;
     let mut coverage = Coverage::default();
     let (work, count) = if let Some(key) = options.app.as_deref() {
+        if options.record.is_empty() {
+            return Err("select at least one proposal with --record".into());
+        }
         let previous = if portfolio {
             &saved["reports"][key]
         } else {
@@ -110,7 +124,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
             options.select.len(),
         )
     };
-    export_json(&options.export, &work)?;
+    export_json(export, &work)?;
     writeln!(
         ui.out,
         "{count} manual review items exported. No changes authorized or applied."

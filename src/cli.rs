@@ -72,7 +72,7 @@ pub struct Cli {
 pub enum Command {
     /// Choose an application, browse capabilities or configure a local workspace.
     App(AppMenu),
-    /// Export selected manual instructions from a reviewed mapped audit. Never applies changes.
+    /// Review a profile or export selected manual instructions. Never applies changes.
     Review(Handoff),
     /// List configured pricing or reconcile administrator-supplied invoice amounts.
     Contracts {
@@ -86,11 +86,23 @@ pub enum Command {
         #[arg(long)]
         within: Option<u16>,
     },
+    /// Summarize the portfolio offline without saving any personal records.
+    Report {
+        /// Use the configured portfolio, not a standalone People export.
+        #[arg(long, required = true)]
+        all: bool,
+        /// Restrict the report to these profile keys.
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Save a new aggregate-only .html dashboard, .csv table or .json summary.
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
     /// Audit a named application, or a standalone Figma People CSV, without changing seats.
     #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app","all"]).multiple(true)),
               group(clap::ArgGroup::new("dated").args(["as_of","inbox","app","all"]).multiple(true)))]
     Audit {
-        /// Audit saved profiles together, offline. Portfolio exports use JSON.
+        /// Audit saved profiles together, offline. Detailed or scheduled portfolios use JSON.
         #[arg(long, conflicts_with_all=["app","csv","inbox","as_of","departments","directory","activity"])]
         all: bool,
         /// Restrict --all to these profile keys (repeat or comma separate).
@@ -110,7 +122,7 @@ pub enum Command {
         /// Skip the review menu. Only summary omits emails and activity details.
         #[arg(long, value_enum)]
         show: Option<Show>,
-        /// Save a new .json report. Single Figma audits also support .html, .csv, .md and .xlsx.
+        /// Save a new .json report. Portfolios support .html and .csv summaries; single Figma audits also support .md and .xlsx.
         #[arg(long, value_name = "PATH")]
         export: Option<PathBuf>,
         /// File contents, independent of --show. Defaults to summary (no personal details).
@@ -262,6 +274,7 @@ impl Command {
             Command::Review(_) => "review",
             Command::Contracts { .. } => "contracts",
             Command::Renewals { .. } => "renewals",
+            Command::Report { .. } => "report",
             Command::Audit { .. } => "audit",
             Command::Monthly(_) => "monthly",
             Command::Activity(_) => "activity",
@@ -416,6 +429,19 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     let config = || config_at(&cli.config);
     match &cli.command {
         Command::App(menu) => apps::run(ui, &cli.config, menu),
+        Command::Report { all, only, export } => {
+            if !all || cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("report --all uses each profile's own configuration".into());
+            }
+            return apps::portfolio::run(
+                ui,
+                only,
+                false,
+                None,
+                export.as_deref(),
+                ReportDetails::Summary,
+            );
+        }
         Command::Review(options) => {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {
                 return Err("review uses the named profile, not --config".into());

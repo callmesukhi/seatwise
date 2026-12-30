@@ -1,5 +1,7 @@
 //! Consolidate local subscriptions without merging identities or converting currencies.
 
+mod executive;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -357,9 +359,7 @@ pub(in crate::cli) fn run(
             s.audited,
             decision_counts(s.changes, s.reviews, s.keeps)
         )?;
-        if let Some(message) = &s.limitation {
-            writeln!(screen.out, "No estimate: {message}")?;
-        }
+        super::display_estimate(&mut screen, s)?;
         if s.activity_gaps {
             writeln!(screen.out, "Incomplete activity coverage.")?;
         }
@@ -382,7 +382,16 @@ pub(in crate::cli) fn run(
         reports,
     };
     if let Some(path) = export {
-        export_json(path, &portfolio)?;
+        if level == ReportDetails::Summary && !scheduled {
+            match path.extension().and_then(|s| s.to_str()) {
+                Some("html") => executive::dashboard(path, [&portfolio])?,
+                Some("csv") => executive::table(path, &portfolio)?,
+                Some("json") => export_json(path, &portfolio)?,
+                _ => return Err("use .json, .html or .csv for aggregate portfolio reports".into()),
+            }
+        } else {
+            export_json(path, &portfolio)?;
+        }
     }
     display(ui, &portfolio)?;
     ui.out.write_all(&output)?;
@@ -394,7 +403,11 @@ pub(in crate::cli) fn run(
     })
 }
 
-pub(super) fn history(ui: &mut Terminal<'_>, files: &[PathBuf]) -> Result<()> {
+pub(super) fn history(
+    ui: &mut Terminal<'_>,
+    files: &[PathBuf],
+    dashboard: Option<&Path>,
+) -> Result<()> {
     let mut series = BTreeMap::new();
     let mut scope = None;
     for path in files {
@@ -421,6 +434,9 @@ pub(super) fn history(ui: &mut Terminal<'_>, files: &[PathBuf]) -> Result<()> {
                 || !valid_key(&s.workspace)
                 || find(&s.application).is_none()
                 || parse_date(&s.as_of)? > date
+                || e.notice_deadline
+                    .as_deref()
+                    .is_some_and(|d| parse_date(d).is_err())
                 || !subscriptions.insert((s.application.clone(), s.workspace.clone()))
             {
                 return Err(INVALID.into());
@@ -433,6 +449,9 @@ pub(super) fn history(ui: &mut Terminal<'_>, files: &[PathBuf]) -> Result<()> {
         {
             return Err("compare the same portfolio with one report per run date".into());
         }
+    }
+    if let Some(path) = dashboard {
+        executive::dashboard(path, series.values().rev())?;
     }
     for p in series.values() {
         display(ui, p)?;

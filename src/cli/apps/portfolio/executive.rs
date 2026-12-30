@@ -1,0 +1,224 @@
+//! Aggregate-only exports. Do not render free text from saved summaries.
+
+use std::io::Write;
+use std::path::Path;
+
+use super::{Portfolio, Result, decimal};
+use crate::cli::write_private_file;
+
+pub(super) fn dashboard<'a>(
+    path: &Path,
+    series: impl IntoIterator<Item = &'a Portfolio>,
+) -> Result<()> {
+    if !path.extension().is_some_and(|s| s == "html") {
+        return Err("choose a new .html dashboard path".into());
+    }
+    write_private_file(path, "dashboard", |mut out| {
+        write!(out, "{}", include_str!("../../history/dashboard.html"))?;
+        write!(
+            out,
+            "<div class=\"identity\"><b>Seatwise</b><span>Private portfolio report</span></div>\
+            <h1>License overview</h1><p>Estimates assume all proposed changes. Negative savings are cost increases. \
+            Renewal opportunities include existing unused capacity. Do not add these estimates or treat them as realized savings.</p>"
+        )?;
+        for p in series {
+            let t = &p.totals;
+            write!(out, "<section><h2>Audit on {} UTC</h2><dl>", p.run_date)?;
+            for (label, n) in [
+                ("Subscriptions", p.reports.len()),
+                ("Assignments audited", t.audited),
+                ("Proposed changes", t.changes),
+                ("Manual reviews", t.reviews),
+            ] {
+                write!(out, "<div><dt>{label}</dt><dd>{n}</dd></div>")?;
+            }
+            write!(
+                out,
+                "</dl><p>{} excluded from audit, {} quarantined. Subscriptions without estimates: {}.</p>",
+                t.excluded, t.quarantined, t.without_estimate
+            )?;
+            for (code, c) in &t.currencies {
+                write!(out, "<h3>{code} / {} priced</h3><dl>", c.subscriptions)?;
+                for (label, value) in [
+                    ("Monthly spend", c.current_monthly_cents),
+                    ("Next-month savings", c.next_month_savings_cents),
+                    ("Annual renewal opportunity", c.renewal_annual_savings_cents),
+                ] {
+                    write!(
+                        out,
+                        "<div><dt>{label}</dt><dd>{}</dd></div>",
+                        decimal(value)
+                    )?;
+                }
+                write!(out, "</dl>")?;
+            }
+            write!(
+                out,
+                "<div class=\"scroll\" role=\"region\" aria-label=\"Subscriptions\" tabindex=\"0\">\
+                <table><caption>Subscription estimates by inventory date</caption><thead><tr>"
+            )?;
+            for label in [
+                "Profile / product",
+                "Inventory",
+                "Audited",
+                "Proposals",
+                "Review",
+                "Monthly cost",
+                "Next-month savings",
+                "Annual renewal savings",
+                "Notice due",
+            ] {
+                write!(out, "<th scope=\"col\">{label}</th>")?;
+            }
+            write!(out, "</tr></thead><tbody>")?;
+            for (key, e) in &p.reports {
+                let s = &e.summary;
+                write!(out, "<tr><th scope=\"row\">{key} / {}", s.application)?;
+                if s.activity_gaps || s.quarantined > 0 || s.limitation.is_some() {
+                    write!(
+                        out,
+                        "<div class=\"warning\">Check evidence or capacity</div>"
+                    )?;
+                }
+                write!(
+                    out,
+                    "</th><td>{}</td><td>{}</td><td>{}</td><td>{}</td>",
+                    s.as_of, s.audited, s.changes, s.reviews
+                )?;
+                if let Some(b) = &s.billing {
+                    for amount in [
+                        b.current_monthly_cents,
+                        b.next_month_savings_cents,
+                        b.renewal_annual_savings_cents,
+                    ] {
+                        write!(out, "<td>{} {}</td>", b.currency, decimal(amount.into()))?;
+                    }
+                } else {
+                    write!(out, "<td colspan=\"3\">No estimate</td>")?;
+                }
+                write!(
+                    out,
+                    "<td>{}</td></tr>",
+                    e.notice_deadline.as_deref().unwrap_or("Not set")
+                )?;
+            }
+            write!(out, "</tbody></table></div>")?;
+            for (key, e) in &p.reports {
+                let Some(b) = &e.summary.billing else {
+                    continue;
+                };
+                write!(
+                    out,
+                    "<details><summary>Capacity / {key}</summary><div class=\"panel scroll\">\
+                    <table><caption>Seats before and after proposals</caption><thead><tr>"
+                )?;
+                for label in [
+                    "Tier",
+                    "Assigned",
+                    "Projected",
+                    "Unused now",
+                    "Reusable after",
+                    "Extra needed",
+                ] {
+                    write!(out, "<th scope=\"col\">{label}</th>")?;
+                }
+                write!(out, "</tr></thead><tbody>")?;
+                for (name, stock) in &b.inventory {
+                    if !crate::apps::valid_key(&name.to_ascii_lowercase()) {
+                        return Err("invalid inventory tier in dashboard".into());
+                    }
+                    let count =
+                        |n: Option<usize>| n.map_or_else(|| "N/A".into(), |n| n.to_string());
+                    write!(
+                        out,
+                        "<tr><th scope=\"row\">{name}</th><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                        stock.assigned,
+                        stock.projected,
+                        count(stock.unused_now),
+                        count(stock.reusable_after),
+                        count(stock.purchased.map(|_| stock.additional_needed))
+                    )?;
+                }
+                write!(out, "</tbody></table>")?;
+                for (label, value) in [
+                    (
+                        "Monthly cost avoidance on planned additions",
+                        b.cost_avoidance_monthly_cents,
+                    ),
+                    ("Current-cycle top-up cost", b.prorated_top_up_cents),
+                ] {
+                    if let Some(value) = value {
+                        write!(
+                            out,
+                            "<p>{label}: {} {}</p>",
+                            b.currency,
+                            decimal(value.into())
+                        )?;
+                    }
+                }
+                write!(out, "</div></details>")?;
+            }
+            write!(out, "</section>")?;
+        }
+        write!(
+            out,
+            "<footer>Local summary only. Counts are assignments, not unique people. No licenses changed.</footer></main></body></html>"
+        )?;
+        out.sync_all()?;
+        Ok(())
+    })
+}
+
+pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
+    write_private_file(path, "portfolio CSV", |file| {
+        let mut out = csv::Writer::from_writer(file);
+        out.write_record([
+            "profile",
+            "application",
+            "workspace",
+            "as_of",
+            "audited",
+            "proposals",
+            "reviews",
+            "keeps",
+            "excluded",
+            "quarantined",
+            "activity_gaps",
+            "notice_deadline",
+            "currency",
+            "current_monthly",
+            "next_month_savings",
+            "potential_annual_renewal_savings",
+            "monthly_cost_avoidance",
+            "prorated_top_up",
+        ])?;
+        for (key, e) in &p.reports {
+            let s = &e.summary;
+            let b = s.billing.as_ref();
+            let amount = |v: Option<i64>| v.map(|n| decimal(n.into())).unwrap_or_default();
+            out.write_record([
+                key.as_str(),
+                &s.application,
+                &s.workspace,
+                &s.as_of,
+                &s.audited.to_string(),
+                &s.changes.to_string(),
+                &s.reviews.to_string(),
+                &s.keeps.to_string(),
+                &s.excluded.to_string(),
+                &s.quarantined.to_string(),
+                &s.activity_gaps.to_string(),
+                e.notice_deadline.as_deref().unwrap_or(""),
+                b.map_or("", |b| b.currency.as_str()),
+                &amount(b.map(|b| b.current_monthly_cents)),
+                &amount(b.map(|b| b.next_month_savings_cents)),
+                &amount(b.map(|b| b.renewal_annual_savings_cents)),
+                &amount(b.and_then(|b| b.cost_avoidance_monthly_cents)),
+                &amount(b.and_then(|b| b.prorated_top_up_cents)),
+            ])?;
+        }
+        out.flush()?;
+        out.get_ref().sync_all()?;
+        Ok(())
+    })
+}

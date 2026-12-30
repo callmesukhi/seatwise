@@ -38,6 +38,9 @@ pub enum AppCommand {
         /// Summary files produced by audit --all.
         #[arg(required = true)]
         files: Vec<PathBuf>,
+        /// New private HTML dashboard with one section per run date.
+        #[arg(long)]
+        dashboard: Option<PathBuf>,
     },
     /// Browse supported applications, optionally filtering by product name.
     Catalog {
@@ -228,16 +231,15 @@ fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
     Ok(())
 }
 
+fn matches_query(app: &apps::Application, q: &str) -> bool {
+    app.id.contains(q)
+        || app.name.to_ascii_lowercase().contains(q)
+        || app.category.to_ascii_lowercase().contains(q)
+}
+
 fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result<()> {
     let q = query.to_ascii_lowercase();
-    let matches: Vec<_> = CATALOG
-        .iter()
-        .filter(|a| {
-            a.id.contains(&q)
-                || a.name.to_ascii_lowercase().contains(&q)
-                || a.category.to_ascii_lowercase().contains(&q)
-        })
-        .collect();
+    let matches: Vec<_> = CATALOG.iter().filter(|a| matches_query(a, &q)).collect();
     if matches.is_empty() {
         return Err("no matching application".into());
     }
@@ -352,8 +354,7 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
     Ok(())
 }
 
-fn list(ui: &mut Terminal<'_>) -> Result<()> {
-    let entries = profiles()?;
+fn list(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<()> {
     if entries.is_empty() {
         writeln!(
             ui.out,
@@ -361,8 +362,8 @@ fn list(ui: &mut Terminal<'_>) -> Result<()> {
         )?;
     }
     for (key, profile) in entries {
-        if let Some(config) = profile.config {
-            let config = load_config(&config)?;
+        if let Some(config) = &profile.config {
+            let config = load_config(config)?;
             writeln!(
                 ui.out,
                 "{key} | {} | {} | {} | {}",
@@ -371,10 +372,10 @@ fn list(ui: &mut Terminal<'_>) -> Result<()> {
                 config.figma_plan().map_or("unknown", |p| p.as_str()),
                 config.mode()
             )?;
-        } else if let Some(p) = profile.policy {
+        } else if let Some(p) = &profile.policy {
             writeln!(
                 ui.out,
-                "{key} | {} | {} | {} | {:?} (manual)",
+                "{key} | {} | {} | {} | owner: {:?}",
                 profile.application, profile.workspace, p.plan, p.owner
             )?;
         }
@@ -384,7 +385,9 @@ fn list(ui: &mut Terminal<'_>) -> Result<()> {
 
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Result<()> {
     match &menu.command {
-        Some(AppCommand::History { files }) => portfolio::history(ui, files),
+        Some(AppCommand::History { files, dashboard }) => {
+            portfolio::history(ui, files, dashboard.as_deref())
+        }
         Some(AppCommand::Check { profile }) => check(ui, profile),
         Some(AppCommand::Import {
             profile,
@@ -474,7 +477,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             plan.as_deref().unwrap_or("unknown"),
             *json,
         ),
-        Some(AppCommand::List) => list(ui),
+        Some(AppCommand::List) => list(ui, &profiles()?),
         Some(AppCommand::Add {
             application,
             name,
@@ -544,80 +547,197 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             )
         }
         None if ui.input.is_none() => catalog(ui, "", "unknown", false),
-        None => {
-            ui.step("Seatwise / Applications")?;
-            list(ui)?;
-            let choice =
-                ui.prompt("Profile key to audit, + to add an application, Enter to quit:")?;
-            match choice.as_str() {
-                "" => Ok(()),
-                "+" => {
-                    let query = ui.prompt("Search applications (Enter for all):")?;
-                    catalog(ui, &query, "unknown", false)?;
-                    let id = ui.prompt("Application key:")?;
-                    let app = apps::find(&id).ok_or("unknown application")?;
-                    let key = ui.prompt("Profile key (Enter for application key):")?;
-                    let key = if key.is_empty() { &id } else { &key };
-                    if path(key)?.try_exists()? {
-                        return Err("profile already exists".into());
-                    }
-                    let figma = id == "figma";
-                    if figma && !config.try_exists()? {
-                        setup::init(ui, config, false)?;
-                        if !config.try_exists()? {
-                            return Ok(());
-                        }
-                    }
-                    let mut profile = Profile {
-                        version: 1,
-                        application: id.clone(),
-                        workspace: key.to_owned(),
-                        account: None,
-                        config: figma.then(|| config.to_owned()),
-                        policy: None,
-                        renewal: None,
-                        contract: None,
-                        csv: None,
-                        as_of: None,
-                        inbox: None,
-                        grants: None,
-                    };
-                    if !figma {
-                        wizard::configure(ui, app, &mut profile)?;
-                    }
-                    save(ui, key, &profile)
-                }
+        None => home(ui, config),
+    }
+}
 
-                _ => {
-                    let code = super::execute(
-                        &Cli {
-                            config: config.to_owned(),
-                            directory: None,
-                            activity: None,
-                            command: Command::Audit {
-                                all: false,
-                                only: vec![],
-                                app: Some(choice),
-                                csv: None,
-                                as_of: None,
-                                inbox: None,
-                                show: None,
-                                export: None,
-                                report_details: None,
-                                departments: false,
-                                scheduled: false,
-                            },
-                        },
-                        ui,
-                    )?;
-                    if code != ExitCode::SUCCESS {
-                        return Err("audit did not complete".into());
-                    }
-                    Ok(())
+fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
+    ui.step("Seatwise / Applications")?;
+    let entries = profiles()?;
+    if entries.is_empty() {
+        writeln!(
+            ui.out,
+            "No profiles yet. Choose 1 to connect an application."
+        )?;
+    } else {
+        list(ui, &entries)?;
+        if entries
+            .iter()
+            .all(|(_, p)| p.csv.is_some() || p.inbox.is_some())
+        {
+            ui.step("\nLicense and financial overview")?;
+            if let Err(err) = portfolio::run(ui, &[], false, None, None, ReportDetails::Summary) {
+                writeln!(ui.out, "Overview unavailable: {err}")?;
+            }
+        } else {
+            writeln!(
+                ui.out,
+                "Save a dated source for each profile to unlock the overview."
+            )?;
+        }
+    }
+    loop {
+        ui.step("\nWhat would you like to do?")?;
+        writeln!(
+            ui.out,
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n  0  Browse the catalog"
+        )?;
+        let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
+        match choice.as_str() {
+            "" => return Ok(()),
+            "+" | "1" => {
+                connect(ui, config)?;
+                list(ui, &profiles()?)?;
+            }
+            "0" => {
+                let query = ui.prompt("Search by name or category (Enter for all):")?;
+                catalog(ui, &query, "unknown", false)?;
+            }
+            "3" | "7" => {
+                let dest = if choice == "7" {
+                    Some(PathBuf::from(
+                        ui.prompt("New report path (.html, .csv or .json):")?,
+                    ))
+                } else {
+                    None
+                };
+                let code = portfolio::run(
+                    ui,
+                    &[],
+                    false,
+                    None,
+                    dest.as_deref(),
+                    ReportDetails::Summary,
+                )?;
+                if code != ExitCode::SUCCESS {
+                    return Err("portfolio audit did not complete".into());
                 }
+                if dest.is_some() {
+                    writeln!(ui.out, "Private portfolio report saved.")?;
+                }
+            }
+            "5" => contracts(ui)?,
+            "6" => renewals(ui, None)?,
+            "8" => {
+                let mut files = vec![PathBuf::from(ui.prompt("Portfolio summary JSON path:")?)];
+                loop {
+                    let path = ui.prompt("Another summary path (Enter to finish):")?;
+                    if path.is_empty() {
+                        break;
+                    }
+                    files.push(path.into());
+                }
+                portfolio::history(ui, &files, None)?;
+            }
+            "9" => {
+                let key = ui.prompt("Profile key:")?;
+                check(ui, &key)?;
+            }
+            _ => {
+                let key = if matches!(choice.as_str(), "2" | "4") {
+                    ui.prompt("Profile key:")?
+                } else {
+                    choice.clone()
+                };
+                let export = if choice == "4" {
+                    let path = ui.prompt(
+                        "Save private audit records without emails (.json, Enter for screen only):",
+                    )?;
+                    (!path.is_empty()).then(|| PathBuf::from(path))
+                } else {
+                    None
+                };
+                audit_profile(ui, key, export)?;
             }
         }
     }
+}
+
+fn connect(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
+    let query = ui
+        .prompt("Search applications (Enter for all):")?
+        .to_ascii_lowercase();
+    let mut found = false;
+    for app in CATALOG.iter().filter(|app| matches_query(app, &query)) {
+        writeln!(
+            ui.out,
+            "  {:25} {} / {:?}",
+            app.id, app.name, app.collection
+        )?;
+        found = true;
+    }
+    if !found {
+        writeln!(
+            ui.out,
+            "No matches. Choose custom to map your own inventory."
+        )?;
+    }
+    let id = ui.prompt("Application key:")?;
+    let app = apps::find(&id).ok_or("unknown application")?;
+    let key = ui.prompt("Profile key (Enter for application key):")?;
+    let key = if key.is_empty() { &id } else { &key };
+    if path(key)?.try_exists()? {
+        return Err("profile already exists".into());
+    }
+    let figma = id == "figma";
+    if figma && !config.try_exists()? {
+        setup::init(ui, config, false)?;
+        if !config.try_exists()? {
+            return Ok(());
+        }
+    }
+    let mut profile = Profile {
+        version: 1,
+        application: id.clone(),
+        workspace: key.to_owned(),
+        account: None,
+        config: figma.then(|| config.to_owned()),
+        policy: None,
+        renewal: None,
+        contract: None,
+        csv: None,
+        as_of: None,
+        inbox: None,
+        grants: None,
+    };
+    if !figma {
+        wizard::configure(ui, app, &mut profile)?;
+    } else {
+        wizard::source(ui, &mut profile)?;
+    }
+    save(ui, key, &profile)
+}
+
+pub(super) fn audit_profile(
+    ui: &mut Terminal<'_>,
+    key: String,
+    export: Option<PathBuf>,
+) -> Result<()> {
+    let code = super::execute(
+        &Cli {
+            config: crate::config::DEFAULT_FILE_NAME.into(),
+            directory: None,
+            activity: None,
+            command: Command::Audit {
+                all: false,
+                only: vec![],
+                app: Some(key),
+                csv: None,
+                as_of: None,
+                inbox: None,
+                show: None,
+                report_details: export.as_ref().map(|_| ReportDetails::Records),
+                export,
+                departments: false,
+                scheduled: false,
+            },
+        },
+        ui,
+    )?;
+    if code != ExitCode::SUCCESS {
+        return Err("audit did not complete".into());
+    }
+    Ok(())
 }
 
 pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
@@ -889,6 +1009,35 @@ pub(super) fn audit(
             o.overlicensed.map_or("unpriced".into(), |n| n.to_string())
         )?;
     }
+    display_estimate(ui, &summary)?;
+    if let Some(file) = export {
+        let mut report = json!({"version":1,"summary":summary, "detail_level":level});
+        if level != ReportDetails::Summary {
+            report["review_id"] = json!(review_id);
+            report["records"] = rows
+                .iter()
+                .map(|r| detail(r, level == ReportDetails::Emails))
+                .collect();
+        }
+        export_json(file, &report)?;
+    }
+    let group = if ui.input.is_some()
+        && show.is_none()
+        && export.is_none()
+        && ui.confirm("Show individual emails and activity?", false)?
+    {
+        Show::All
+    } else {
+        show.unwrap_or(Show::Summary)
+    };
+    display_rows(ui, &rows, group)?;
+    writeln!(ui.out, "No licenses changed.")?;
+    Ok(summary.changes + summary.reviews > 0
+        || summary.limitation.is_some()
+        || summary.activity_gaps)
+}
+
+fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
     if let Some(b) = &summary.billing {
         writeln!(
             ui.out,
@@ -918,31 +1067,7 @@ pub(super) fn audit(
     if let Some(reason) = &summary.limitation {
         writeln!(ui.out, "No cost estimate: {reason}.")?;
     }
-    if let Some(file) = export {
-        let mut report = json!({"version":1,"summary":summary, "detail_level":level});
-        if level != ReportDetails::Summary {
-            report["review_id"] = json!(review_id);
-            report["records"] = rows
-                .iter()
-                .map(|r| detail(r, level == ReportDetails::Emails))
-                .collect();
-        }
-        export_json(file, &report)?;
-    }
-    let group = if ui.input.is_some()
-        && show.is_none()
-        && export.is_none()
-        && ui.confirm("Show individual emails and activity?", false)?
-    {
-        Show::All
-    } else {
-        show.unwrap_or(Show::Summary)
-    };
-    display_rows(ui, &rows, group)?;
-    writeln!(ui.out, "No licenses changed.")?;
-    Ok(summary.changes + summary.reviews > 0
-        || summary.limitation.is_some()
-        || summary.activity_gaps)
+    Ok(())
 }
 
 fn display_rows(ui: &mut Terminal<'_>, rows: &[Finding], group: Show) -> Result<()> {

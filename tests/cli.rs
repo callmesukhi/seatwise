@@ -63,6 +63,7 @@ fn help_lists_every_subcommand() {
         "app",
         "review",
         "contracts",
+        "report",
         "renewals",
     ] {
         assert!(
@@ -1446,6 +1447,68 @@ fn shared_group_blocks_even_a_scoped_audit_and_changed_grants_invalidate_portfol
     );
 }
 
+#[test]
+fn executive_exports_and_history_remain_local_and_aggregate_only() {
+    let dir = mapped_workspace("executive");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let current = run(&["review", "--app", "training"]);
+    assert!(text(&current.stdout).contains("proposals: 2") && !text(&current.stdout).contains('@'));
+    for output in ["summary.html", "summary.csv", "summary.json"] {
+        let args = ["report", "--all", "--export", output];
+        let result = run(&args);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        assert!(!run(&args).status.success());
+        let file = fs::read_to_string(dir.0.join(output)).unwrap();
+        assert!(!file.contains("example.com") && !file.contains("last_premium"));
+    }
+    let table = fs::read_to_string(dir.0.join("summary.csv")).unwrap();
+    assert!(table.contains("USD,109.00,-4.50,378.00"));
+    let html = fs::read_to_string(dir.0.join("summary.html")).unwrap();
+    assert!(
+        html.contains("default-src 'none'")
+            && !html.contains("<script")
+            && html.contains("USD -4.50")
+            && html.contains("Capacity / training")
+    );
+    assert!(
+        run(&[
+            "app",
+            "history",
+            "summary.json",
+            "--dashboard",
+            "from-history.html"
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(
+        html,
+        fs::read_to_string(dir.0.join("from-history.html")).unwrap()
+    );
+    let mut tampered: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("summary.json")).unwrap()).unwrap();
+    tampered["reports"]["training"]["notice_deadline"] = serde_json::json!("not a date");
+    fs::write(dir.0.join("bad.json"), tampered.to_string()).unwrap();
+    assert!(
+        !run(&["app", "history", "bad.json", "--dashboard", "bad.html"])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&[
+            "audit",
+            "--all",
+            "--report-details",
+            "emails",
+            "--export",
+            "bad.html"
+        ])
+        .status
+        .success()
+    );
+    assert!(!dir.0.join("bad.html").exists());
+}
+
 const PREPAID: &str = r#"
     [billing]
     model = "prepaid"
@@ -1539,6 +1602,31 @@ fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() 
         split["totals"]["currencies"]["USD"]["current_monthly_cents"],
         22600
     );
+    assert!(
+        run(&["report", "--all", "--export", "split.html"])
+            .status
+            .success()
+    );
+    let page = fs::read_to_string(dir.0.join("split.html")).unwrap();
+    assert!(
+        page.contains("CAD 109.00")
+            && page.contains("USD 226.00")
+            && page.contains("Capacity / figma")
+    );
+    assert!(
+        run(&[
+            "report",
+            "--all",
+            "--only",
+            "training",
+            "--export",
+            "only.html"
+        ])
+        .status
+        .success()
+    );
+    let page = fs::read_to_string(dir.0.join("only.html")).unwrap();
+    assert!(page.contains("CAD 109.00") && !page.contains("USD"));
     assert!(!split.to_string().contains('@') && split["reports"]["training"]["records"].is_array());
     assert!(!run(&["app", "history", "split.json"]).status.success());
     let review = run(&[

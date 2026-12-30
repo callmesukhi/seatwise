@@ -118,12 +118,18 @@ No matching activity leaves the field blank, never proof of inactivity. Readers 
 
 ## Portfolio audits
 
+When all profiles have saved sources, the interactive home screen computes an offline overview on entry. Enter a profile key to audit it, or use the numbered menu to add a subscription, review recommendations, inspect settings, compare history, list terms and deadlines or export an executive report. `seatwise review --app sales` opens a fresh profile review without generating a worklist. Redirected output defaults to totals only.
+
 ```sh
 seatwise audit --all --export portfolio.json
 seatwise audit --all --only design,training --export selected.json --report-details records
 seatwise audit --all --scheduled --export fresh.json
-seatwise app history earlier.json portfolio.json
+seatwise report --all --export overview.html
+seatwise report --all --only design,training --export subscriptions.csv
+seatwise app history earlier.json portfolio.json --dashboard history.html
 ```
+
+`report --all` uses the same offline audit and accepts `.html`, `.csv` or `.json`. The HTML dashboard groups estimates by currency and expands each priced profile's seat counts. The CSV contains one row per subscription; blank costs are not zero. Neither format contains per-person details. `audit --all` can export the same formats for an ordinary summary; scheduling and detailed output require JSON. History takes only aggregate JSON, not a CSV, dashboard or worklist. Reports expose internal profile keys and commercial terms, so keep them private.
 
 Every profile needs its own saved dated CSV or trusted inbox. `--only` selects specific profile keys. Use a unique workspace per subscription. Duplicate workspaces, vendor accounts or byte-identical inventories within one application stop consolidation. Independently check for overlapping bundles and differently formatted copies: Seatwise cannot discover them. Use single-profile audits for overlapping subscriptions. Never price a bundled add-on twice.
 

@@ -6,6 +6,10 @@ use super::{Month, batches::Batch};
 
 pub(super) fn render(out: &mut impl Write, months: &[Month], batches: &[Batch]) -> io::Result<()> {
     write!(out, "{}", include_str!("dashboard.html"))?;
+    write!(
+        out,
+        "<div class=\"identity\"><b>Seatwise</b><span>Figma license history</span></div>"
+    )?;
     if let Some(latest) = months.last() {
         let t = &latest.totals;
         write!(

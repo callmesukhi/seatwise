@@ -4,9 +4,11 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
-- Choose applications interactively or use `app catalog`, `app add` and `app check`. [Verified archives](docs/install.md#install-the-verified-cli-for-your-user) include a per-user installer. No automatic download, update, signing or notarization.
-- [Mapped inventories](docs/applications.md) support multiple activity signals, optional premium-feature evidence, manual recommendations and explicit ownership. Optional Google Workspace, Slack and GitHub Copilot readers enrich an independently trusted inventory. Other catalog entries do not imply live connectors.
-- Configure per-tier terms and notice deadlines, compare currency-separated projections with `audit --all`, and review local portfolio history. `review` exports selected manual instructions, never provider commands. New reports and worklists are JSON.
+- The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 45 are unverified CSV templates, not integrations.
+- [Mapped inventories](docs/applications.md) distinguish inactivity from underused premium features. Import Microsoft 365 and Teams usage CSVs offline. Optional Google Workspace, Slack and GitHub Copilot readers enrich an independently trusted inventory.
+- Configure graduated prices, commitments, proration, planned growth and notice deadlines. `contracts reconcile` keeps operator-confirmed invoice differences separate from forecasts.
+- `report --all` exports aggregate JSON, HTML or CSV. Compare saved summaries with `app history --dashboard`. Check shared assignment dependencies using a trusted export. `review` exports selected manual instructions across profiles, never provider commands.
+- [Verified archives](docs/install.md#install-the-verified-cli-for-your-user) include a per-user installer. No automatic download, update, signing or notarization.
 
 **Upgrading from 0.2.0:** Keep existing Figma policies, snapshots and receipts. No profile migration is required. `seatwise` without arguments in a terminal now opens application selection; use `--help` for help. Existing explicit Figma commands and noninteractive audits retain their behavior. To add a Figma profile, run `seatwise app add figma --name design --config seatwise.toml` in your private directory. Recreate review artifacts with the current build. Do not enable live use without the [separate pilot checks](docs/readiness.md).
 

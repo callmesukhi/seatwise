@@ -26,10 +26,11 @@ seatwise app catalog slack --plan business-plus
 seatwise app check sales
 seatwise audit --app sales --export reviewed.json --report-details records
 seatwise audit --all --export portfolio.json
+seatwise report --all --export overview.html
 seatwise renewals --within 90
 ```
 
-The last four commands assume a configured `sales` profile and saved inputs. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
+After the catalog search these commands assume a configured `sales` profile and saved inputs. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
 
 ## Quick start
 

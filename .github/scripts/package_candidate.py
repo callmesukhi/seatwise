@@ -131,7 +131,13 @@ def smoke_test(directory, binary, version):
     totals = json.loads(data)["totals"]
     if totals["audited"] != 17 or totals["changes"] != 5 or "@" in data or "@" in portfolio:
         raise SystemExit("Unexpected portfolio totals or detail level")
-    run("app", "history", "portfolio.json")
+    run("app", "history", "portfolio.json", "--dashboard", "history.html")
+    run("report", "--all", "--export", "overview.html")
+    html = (directory / "overview.html").read_text(encoding="utf-8")
+    if "example.com" in html or "USD -4.50" not in html or "default-src 'none'" not in html:
+        raise SystemExit("Unexpected dashboard privacy or financial output")
+    if html != (directory / "history.html").read_text(encoding="utf-8"):
+        raise SystemExit("Dashboard and portfolio summary disagree")
     print(doctor, end="")
     print(output)
 

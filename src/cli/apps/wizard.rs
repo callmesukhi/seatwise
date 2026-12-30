@@ -85,12 +85,17 @@ pub(super) fn configure(
             notice_days: number(ui, "Notice days", None, 0..=730)? as u16,
         });
     }
+    source(ui, profile)?;
+    profile.policy = Some(p);
+    Ok(())
+}
+
+pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     let csv = ui.prompt("Default inventory CSV path (Enter to choose at audit time):")?;
     if !csv.is_empty() {
         profile.csv = Some(csv.into());
         profile.as_of = Some(ui.prompt("UTC export date YYYY-MM-DD:")?);
     }
-    profile.policy = Some(p);
     Ok(())
 }
 
