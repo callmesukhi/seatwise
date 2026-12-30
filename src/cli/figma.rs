@@ -69,14 +69,18 @@ pub enum FigmaCommand {
     },
 }
 
-pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &FigmaCommand) -> Result<()> {
-    let direct = Direct::new(config)?;
-    let credential = Credential {
+pub(super) fn credential(direct: Direct<'_>) -> Credential {
+    Credential {
         service: "seatwise.figma-scim",
         account: direct.settings.tenant_id().to_owned(),
         label: "Figma Direct SCIM",
         login: "figma login",
-    };
+    }
+}
+
+pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &FigmaCommand) -> Result<()> {
+    let direct = Direct::new(config)?;
+    let credential = credential(direct);
     let connect = || -> Result<Client<'_>> { Ok(Client::new(direct, &credential.read()?)?) };
     match command {
         FigmaCommand::Login => {

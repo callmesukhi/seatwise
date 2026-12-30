@@ -47,6 +47,13 @@ impl Credential {
     }
 
     pub(super) fn save(&self, ui: &mut Terminal<'_>, check: &str) -> Result<()> {
+        if self.prompt_save(ui)? {
+            writeln!(ui.out, "{check}")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn prompt_save(&self, ui: &mut Terminal<'_>) -> Result<bool> {
         if ui.input.is_none() {
             return Err("use a terminal to enter the token privately".into());
         }
@@ -63,7 +70,7 @@ impl Credential {
         );
         if token.is_empty() {
             writeln!(ui.out, "Cancelled. No credential saved.")?;
-            return Ok(());
+            return Ok(false);
         }
         if !valid_token(&token) {
             return Err(format!("invalid {} token", self.label).into());
@@ -71,8 +78,8 @@ impl Credential {
         self.entry()?
             .set_password(&token)
             .map_err(|_| "could not save the token in the OS credential manager")?;
-        writeln!(ui.out, "Token saved locally. {check}")?;
-        Ok(())
+        writeln!(ui.out, "Token saved locally.")?;
+        Ok(true)
     }
 
     pub(super) fn forget(&self, ui: &mut Terminal<'_>) -> Result<()> {

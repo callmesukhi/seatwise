@@ -51,7 +51,17 @@ seatwise doctor people.csv
 seatwise audit
 ```
 
-`init` previews your choices before creating `seatwise.toml`. It never overwrites a file. If you already have a policy, skip `init`. Use `--config PATH` on any command to select a different policy. `doctor` with no CSV checks just the policy; it doesn't check export freshness, credentials or live access.
+`init` creates a new private `seatwise.toml`. If you already have a policy, skip `init`; it never overwrites a file. Use `--config PATH` on any command to select a different policy. `doctor` with no CSV checks the policy, not export freshness, credentials or live access.
+
+### Guided setup
+
+1. Press Enter for **audit only**, or choose Figma Direct, an identity provider or [hybrid ownership](approvals.md#hybrid-ownership). Live setup requires commercial Enterprise and the Figma SAML tenant ID. For hybrid, enter distinct owner keys, for example `figma,okta`.
+2. Map existing assignments by ID. Enter the four group IDs for Okta or Entra, or leave them for discovery. [Comparison-only directories](providers.md) need four group or role IDs up front. List direct owners and each hybrid population by **native Figma user ID**. Empty lists allow no changes; don't rename groups or guess who owns an assignment.
+3. Choose common or per-product activity windows, grace periods, guest handling, the change limit and optional [organizational protections](#trusted-directory-evidence).
+4. Skip estimates or enter [contract prices and capacity](reports.md#estimate-billing-impact). Rates are monthly, in hundredths of the currency.
+5. Review the local settings. Each connection defaults to **stay offline**. Only an explicit check reads saved credentials or prompts privately to save or replace them. Checks read live group mappings where applicable and Figma inventory. Figma GET Users can bind accounts to SCIM. Confirm discovered group IDs only after reviewing the assignments. Saved tokens remain in the OS store even if you cancel the file. Read access doesn't prove safe changes.
+
+Confirm file creation. Every new policy starts with dry run and administrator protection on, upgrades and downgrades off. If you deferred mapping, use `seatwise okta groups` or `seatwise entra groups` after login and review the returned IDs before adding them to the policy.
 
 At the audit prompts enter `people.csv` and the actual export date, not today's date or the last activity date. You can audit historical data. [Scheduled audits](reports.md#schedule-an-offline-audit), saving live review plans and applying changes require an export from today or yesterday UTC.
 

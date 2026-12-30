@@ -118,9 +118,9 @@ pub enum Command {
         #[arg(long, requires = "report")]
         financials: bool,
     },
-    /// Create a new audit-only policy file. Never overwrites an existing file.
+    /// Set up seat owners, policies and optional billing. Never overwrites a file.
     Init {
-        /// Write safe defaults without prompting.
+        /// Write offline, audit-only defaults without prompting.
         #[arg(long)]
         defaults: bool,
     },
@@ -147,6 +147,45 @@ pub enum Command {
         #[command(subcommand)]
         command: ProviderCommand,
     },
+}
+
+/// A single seat owner to inspect. Directory readers cannot apply changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Owner {
+    /// Figma Direct.
+    Figma,
+    /// Okta assignment groups.
+    Okta,
+    /// Microsoft Entra ID security groups.
+    Entra,
+    /// A read-only directory comparison.
+    Directory(crate::config::ProviderKind),
+}
+
+impl std::str::FromStr for Owner {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "figma" => Ok(Self::Figma),
+            "okta" => Ok(Self::Okta),
+            "entra" => Ok(Self::Entra),
+            other => crate::config::ProviderKind::from_str(other, false)
+                .map(Self::Directory)
+                .map_err(|_| "choose figma, okta, entra, google, onelogin, jumpcloud, pingone, keycloak or custom"),
+        }
+    }
+}
+
+impl Owner {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Figma => "figma_direct",
+            Self::Okta => "okta",
+            Self::Entra => "entra",
+            Self::Directory(kind) => kind.as_str(),
+        }
+    }
 }
 
 /// What to display after an audit.
@@ -257,6 +296,18 @@ impl Terminal<'_> {
 
     fn prompt(&mut self, label: &str) -> Result<String> {
         Ok(self.read_line(label)?.trim().to_owned())
+    }
+
+    fn confirm(&mut self, label: &str, default: bool) -> Result<bool> {
+        let prompt = format!("{label} {}", if default { "[Y/n]" } else { "[y/N]" });
+        loop {
+            match self.prompt(&prompt)?.to_ascii_lowercase().as_str() {
+                "" => return Ok(default),
+                "y" | "yes" => return Ok(true),
+                "n" | "no" => return Ok(false),
+                _ => writeln!(self.out, "  Enter y or n.")?,
+            }
+        }
     }
 
     fn read_line(&mut self, label: &str) -> Result<String> {
@@ -402,8 +453,12 @@ fn load_config(path: &Path) -> Result<Config> {
             file.escape_debug()
         )
     })?;
+    parse_config(&text, &file)
+}
+
+fn parse_config(text: &str, file: &str) -> Result<Config> {
     // TOML's default diagnostic can echo an entire line, including a pasted secret.
-    Config::from_toml_str(&text).map_err(|error| {
+    Config::from_toml_str(text).map_err(|error| {
         let detail = match error {
             ConfigError::Parse(error) => {
                 let offset = error.span().map_or(0, |span| span.start);

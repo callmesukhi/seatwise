@@ -33,7 +33,7 @@ seatwise doctor people.csv
 seatwise audit
 ```
 
-`init` creates an audit-only `seatwise.toml` without overwriting an existing policy. `doctor` checks the import. `audit` asks for the CSV path and its UTC export date. It shows totals first. Individual views include emails and activity.
+The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group mappings, policies and optional billing. `init` defaults to offline audit only; use `init --defaults` to skip the prompts. Neither overwrites an existing policy. `doctor` checks the import. `audit` asks for the CSV path and its UTC export date. It shows totals first. Individual views include emails and activity.
 
 | I want to... | Guide |
 |---|---|

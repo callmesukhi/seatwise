@@ -72,7 +72,11 @@ fn settings(config: &Config, kind: ProviderKind) -> Result<&Connection> {
     })
 }
 
-fn credential(kind: ProviderKind, settings: &Connection, figma: bool) -> Result<Credential> {
+pub(super) fn credential(
+    kind: ProviderKind,
+    settings: &Connection,
+    figma: bool,
+) -> Result<Credential> {
     let scope = settings.endpoint(kind).unwrap_or_else(|| "local".into());
     let account = format!(
         "{} / {} / {} / Figma {}",

@@ -1,14 +1,22 @@
-use std::fs::File;
+//! Build a new dry-run policy. Only the optional connection check uses credentials.
+
+mod connections;
+#[cfg(test)]
+mod tests;
+
 use std::io::Write;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use super::{AnsiColor, Result, Terminal};
+use serde_json::{Value, json};
+
+use super::{AnsiColor, Result, Terminal, parse_config, write_private_file};
 use crate::config::{
     CURRENT_VERSION, DEFAULT_FILE_NAME, DEFAULT_GRACE_DAYS, DEFAULT_INACTIVITY_DAYS,
     DEFAULT_MAX_CHANGES_PER_RUN, GRACE_DAYS_MAX, INACTIVITY_DAYS_MAX, INACTIVITY_DAYS_MIN,
+    MAX_CHANGES_PER_RUN_LIMIT,
 };
-use crate::{Config, Product};
+use crate::{Config, Product, Seat};
 
 pub(super) fn init(ui: &mut Terminal<'_>, path: &Path, defaults: bool) -> Result<()> {
     let name = path.to_string_lossy().escape_debug().to_string();
@@ -17,123 +25,121 @@ pub(super) fn init(ui: &mut Terminal<'_>, path: &Path, defaults: bool) -> Result
             format!("{name} already exists. Edit it or use --config with a new path.").into(),
         );
     }
-    let text = if defaults {
-        policy(
-            DEFAULT_INACTIVITY_DAYS,
-            DEFAULT_GRACE_DAYS,
-            DEFAULT_GRACE_DAYS,
-            "report_only",
-        )
-    } else {
+    let mut policy = defaults_policy();
+    if !defaults {
         if ui.input.is_none() {
             return Err(
                 "run in a terminal for guided setup, or use `seatwise init --defaults`".into(),
             );
         }
-        guided_policy(ui)?
-    };
-    Config::from_toml_str(&text)?;
-    if !defaults {
-        loop {
-            let answer = ui.prompt(&format!("Create {name}? [Y/n]"))?;
-            match answer.to_ascii_lowercase().as_str() {
-                "" | "y" | "yes" => break,
-                "n" | "no" => {
-                    writeln!(ui.out, "Cancelled. No file written.")?;
-                    return Ok(());
-                }
-                _ => writeln!(ui.out, "  Enter y or n.")?,
-            }
+        ui.step("Seatwise / First-time setup")?;
+        writeln!(
+            ui.out,
+            "  Press Enter for defaults. Never paste tokens into configuration prompts."
+        )?;
+        let owners = connections::configure(ui, &mut policy)?;
+        rules(ui, &mut policy)?;
+        billing(ui, &mut policy)?;
+        ui.step("\n[5/5] Validate configuration")?;
+        let (_, config) = encode(&policy)?;
+        writeln!(
+            ui.out,
+            "  Valid local settings  |  {}  |  dry run, admins protected, both directions off",
+            config.mode()
+        )?;
+        for owner in owners {
+            connections::check(ui, owner, &config, &mut policy)?;
         }
     }
-
-    // The preflight check saves a round of prompts; create_new enforces no overwrite.
-    File::create_new(path)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .map_err(|error| format!("cannot write {name}: {error}"))?;
+    let (text, config) = encode(&policy)?;
+    if !defaults && !ui.confirm(&format!("Create {name}?"), true)? {
+        writeln!(ui.out, "Cancelled. No file written.")?;
+        return Ok(());
+    }
+    write_private_file(path, "policy", |mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })?;
     let ok = ui.style(AnsiColor::Green);
     writeln!(
         ui.out,
-        "{ok}Created {name}{ok:#}  |  audit only, dry run, admins protected"
+        "{ok}Created {name}{ok:#}  |  {}  |  dry run, admins protected",
+        config.mode()
     )?;
-    if path == Path::new(DEFAULT_FILE_NAME) {
-        writeln!(
-            ui.out,
-            "Next: run `seatwise audit` with your Figma People CSV."
-        )?;
+    let flag = if path == Path::new(DEFAULT_FILE_NAME) {
+        ""
     } else {
-        writeln!(
-            ui.out,
-            "Next: run `seatwise audit --config <PATH>` with this policy file."
-        )?;
-    }
-    Ok(())
-}
-
-fn guided_policy(ui: &mut Terminal<'_>) -> Result<String> {
-    ui.step("Seatwise / First-time setup")?;
-    writeln!(
-        ui.out,
-        "  Local audits only. Press Enter to accept a default."
-    )?;
-    ui.step("\n[1/3] Activity window")?;
-    writeln!(
-        ui.out,
-        "  Start with one window for all products. You can edit each later."
-    )?;
-    let window = days(
-        ui,
-        "Inactivity",
-        DEFAULT_INACTIVITY_DAYS,
-        INACTIVITY_DAYS_MIN..=INACTIVITY_DAYS_MAX,
-    )?;
-
-    ui.step("\n[2/3] Grace periods")?;
-    writeln!(
-        ui.out,
-        "  Keep seats during each grace period. Set 0 to disable it."
-    )?;
-    let hire = days(ui, "New hires", DEFAULT_GRACE_DAYS, 0..=GRACE_DAYS_MAX)?;
-    let paid = days(ui, "New paid seats", DEFAULT_GRACE_DAYS, 0..=GRACE_DAYS_MAX)?;
-
-    ui.step("\n[3/3] Guests")?;
-    writeln!(
-        ui.out,
-        "  1  Report only (keep their seats)\n  2  Exclude from audits\n  3  Evaluate like members"
-    )?;
-    let guests = loop {
-        match ui.prompt("Guest policy [1]:")?.as_str() {
-            "" | "1" => break "report_only",
-            "2" => break "exclude",
-            "3" => break "include",
-            _ => writeln!(ui.out, "  Choose 1, 2 or 3.")?,
-        }
+        " --config <PATH>"
     };
     writeln!(
         ui.out,
-        "\n  Inactivity: {window} days  |  Grace: hires {hire}, seats {paid} days  |  Guests: {guests}"
+        "Next: run `seatwise audit{flag}` with your Figma People CSV."
     )?;
-    Ok(policy(window, hire, paid, guests))
+    Ok(())
 }
 
-fn days(
+fn defaults_policy() -> Value {
+    let mut policy = json!({
+        "version": CURRENT_VERSION,
+        "mode": "audit_only",
+        "safety": {"dry_run": true, "max_changes_per_run": DEFAULT_MAX_CHANGES_PER_RUN},
+        "policies": {
+            "new_hire_grace_days": DEFAULT_GRACE_DAYS,
+            "new_paid_seat_grace_days": DEFAULT_GRACE_DAYS,
+            "guest_handling": "report_only",
+            "protect_admins": true,
+            "protected_users": [],
+            "protected_groups": [],
+            "minimum_seat_by_department": {},
+            "apply_upgrades": false,
+            "apply_downgrades": false,
+        }
+    });
+    for product in Product::ALL {
+        policy["inactivity_days"][product.config_key()] = DEFAULT_INACTIVITY_DAYS.into();
+    }
+    policy
+}
+
+fn encode(policy: &Value) -> Result<(String, Config)> {
+    // Serialize keys as well as values: department names aren't TOML syntax.
+    let body = toml::to_string_pretty(policy)?;
+    let text = format!("# Seatwise policy. Never store credentials here.\n{body}");
+    let config = parse_config(&text, "guided policy")?;
+    Ok((text, config))
+}
+
+fn required(ui: &mut Terminal<'_>, prompt: &str) -> Result<String> {
+    loop {
+        let answer = ui.prompt(prompt)?;
+        if !answer.is_empty() && !answer.chars().any(char::is_control) {
+            return Ok(answer);
+        }
+        writeln!(
+            ui.out,
+            "  Enter a nonempty value without control characters."
+        )?;
+    }
+}
+
+fn number(
     ui: &mut Terminal<'_>,
     label: &str,
-    default: u32,
+    default: Option<u32>,
     range: RangeInclusive<u32>,
 ) -> Result<u32> {
-    let prompt = format!(
-        "{label} in days ({}-{}) [{default}]:",
-        range.start(),
-        range.end()
-    );
+    let suffix = default.map_or(String::new(), |n| format!(" [{n}]"));
+    let prompt = format!("{label}{suffix}:");
     loop {
         let answer = ui.prompt(&prompt)?;
-        if answer.is_empty() {
-            return Ok(default);
-        }
-        if let Some(value) = answer.parse().ok().filter(|value| range.contains(value)) {
-            return Ok(value);
+        let value = if answer.is_empty() {
+            default
+        } else {
+            answer.parse().ok()
+        };
+        if let Some(n) = value.filter(|n| range.contains(n)) {
+            return Ok(n);
         }
         writeln!(
             ui.out,
@@ -144,59 +150,137 @@ fn days(
     }
 }
 
-fn policy(window: u32, hire: u32, paid: u32, guests: &str) -> String {
-    let windows = Product::ALL.map(|product| format!("{} = {window}", product.config_key()));
-    format!(
-        r#"# Seatwise local audit policy. Never store credentials here.
-version = {CURRENT_VERSION}
-mode = "audit_only"
-# For live management, see [figma_direct], [okta] or [entra] in examples/seatwise.toml.
-
-[safety]
-dry_run = true
-max_changes_per_run = {DEFAULT_MAX_CHANGES_PER_RUN}
-
-# Adjust each product independently ({INACTIVITY_DAYS_MIN}-{INACTIVITY_DAYS_MAX} days).
-[inactivity_days]
-{}
-
-[policies]
-new_hire_grace_days = {hire}
-new_paid_seat_grace_days = {paid}
-guest_handling = "{guests}"
-protect_admins = true
-protected_users = []
-apply_upgrades = false
-apply_downgrades = false
-
-# For optional billing estimates, see [billing] in examples/seatwise.toml.
-"#,
-        windows.join("\n")
-    )
+fn list(ui: &mut Terminal<'_>, label: &str) -> Result<Vec<String>> {
+    let answer = ui.prompt(&format!("{label} (comma-separated, Enter for none):"))?;
+    if answer.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(answer.split(',').map(|v| v.trim().to_owned()).collect())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::GuestHandling;
-
-    #[test]
-    fn guided_setup_reprompts_out_of_range_values_and_keeps_safety_defaults() {
-        let mut answers = &b"1\n120\n\n366\n0\n9\n2\n"[..];
-        let mut ui = Terminal {
-            input: Some(&mut answers),
-            out: &mut Vec::new(),
-            color: false,
+fn rules(ui: &mut Terminal<'_>, policy: &mut Value) -> Result<()> {
+    ui.step("\n[3/5] Audit policies and protections")?;
+    let window = number(
+        ui,
+        "Inactivity in days (30-730)",
+        Some(DEFAULT_INACTIVITY_DAYS),
+        INACTIVITY_DAYS_MIN..=INACTIVITY_DAYS_MAX,
+    )?;
+    let customize = ui.confirm("Set different windows by product?", false)?;
+    for product in Product::ALL {
+        let days = if customize {
+            number(
+                ui,
+                product.name(),
+                Some(window),
+                INACTIVITY_DAYS_MIN..=INACTIVITY_DAYS_MAX,
+            )?
+        } else {
+            window
         };
-        let config = Config::from_toml_str(&guided_policy(&mut ui).unwrap()).unwrap();
-        assert_eq!(config.mode(), crate::ManagementMode::AuditOnly);
-        assert!(config.safety().dry_run());
-        for product in Product::ALL {
-            assert_eq!(config.inactivity_days().for_product(product), 120);
-        }
-        assert_eq!(config.policies().new_hire_grace_days(), 30);
-        assert_eq!(config.policies().new_paid_seat_grace_days(), 0);
-        assert_eq!(config.policies().guest_handling(), GuestHandling::Exclude);
-        assert!(config.policies().protect_admins());
+        policy["inactivity_days"][product.config_key()] = days.into();
     }
+    let hire = number(
+        ui,
+        "New hire grace days (0 disables)",
+        Some(DEFAULT_GRACE_DAYS),
+        0..=GRACE_DAYS_MAX,
+    )?;
+    let paid = number(
+        ui,
+        "New paid seat grace days (0 disables)",
+        Some(DEFAULT_GRACE_DAYS),
+        0..=GRACE_DAYS_MAX,
+    )?;
+    let guests = match number(
+        ui,
+        "Guests: 1 report only, 2 exclude, 3 evaluate like members",
+        Some(1),
+        1..=3,
+    )? {
+        1 => "report_only",
+        2 => "exclude",
+        _ => "include",
+    };
+    let limit = number(
+        ui,
+        "Maximum changes per approved run",
+        Some(DEFAULT_MAX_CHANGES_PER_RUN),
+        1..=MAX_CHANGES_PER_RUN_LIMIT,
+    )?;
+    policy["safety"]["max_changes_per_run"] = limit.into();
+    let p = &mut policy["policies"];
+    p["new_hire_grace_days"] = hire.into();
+    p["new_paid_seat_grace_days"] = paid.into();
+    p["guest_handling"] = guests.into();
+    if ui.confirm("Add protected users, groups or department minimums?", false)? {
+        p["protected_users"] = json!(list(ui, "Protected emails")?);
+        p["protected_groups"] = json!(list(ui, "Protected directory groups")?);
+        loop {
+            let department = ui.prompt("Department needing a minimum seat (Enter to finish):")?;
+            if department.is_empty() {
+                break;
+            }
+            if !p["minimum_seat_by_department"][&department].is_null() {
+                return Err("duplicate department minimum".into());
+            }
+            let seat = loop {
+                if let Ok(seat) = ui
+                    .prompt("Minimum seat (Full, Dev, Collab or View):")?
+                    .parse::<Seat>()
+                {
+                    break seat;
+                }
+                writeln!(ui.out, "  Choose Full, Dev, Collab or View.")?;
+            };
+            p["minimum_seat_by_department"][department] = json!(seat);
+        }
+        writeln!(
+            ui.out,
+            "  Group and department rules need a trusted --directory CSV for the export date."
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "  Grace: hires {hire}, seats {paid} days  |  Guests: {guests}  |  Limit: {limit}"
+    )?;
+    Ok(())
+}
+
+fn billing(ui: &mut Terminal<'_>, policy: &mut Value) -> Result<()> {
+    ui.step("\n[4/5] Pricing and capacity")?;
+    let model = match number(
+        ui,
+        "Billing: 1 no estimates, 2 prepaid, 3 per assignment",
+        Some(1),
+        1..=3,
+    )? {
+        1 => return Ok(()),
+        2 => "prepaid",
+        _ => "per_assignment",
+    };
+    let currency = required(ui, "Three-letter currency (e.g. USD):")?.to_ascii_uppercase();
+    let mut billing = json!({"model": model, "currency": currency});
+    for (key, label) in [
+        (
+            "monthly_price_cents",
+            "monthly price in hundredths of the currency",
+        ),
+        ("purchased", "purchased quantity"),
+    ] {
+        if key == "purchased" && model != "prepaid" {
+            break;
+        }
+        for seat in Seat::ALL.into_iter().rev().filter(|s| s.is_paid()) {
+            let value = number(ui, &format!("{seat} {label}"), None, 0..=u32::MAX)?;
+            billing[key][seat.as_str().to_ascii_lowercase()] = value.into();
+        }
+    }
+    writeln!(
+        ui.out,
+        "  {} {model}  |  View is free. Reusable seats are not mid-term refunds.",
+        currency.escape_debug()
+    )?;
+    policy["billing"] = billing;
+    Ok(())
 }
