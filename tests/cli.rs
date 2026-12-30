@@ -848,6 +848,86 @@ fn departments_are_dated_opt_in_aggregates_not_terminal_or_scheduled_output() {
 }
 
 #[test]
+fn local_history_rejects_duplicate_months_and_never_publishes_private_report_fields() {
+    let dir = report_workspace("history");
+    assert!(export(&dir, "first.json", &[]).status.success());
+    assert!(
+        export(&dir, "details.json", &["--report-details", "emails"])
+            .status
+            .success()
+    );
+    let mut prior: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("first.json")).unwrap()).unwrap();
+    prior["as_of"] = serde_json::json!("2026-11-01");
+    prior["mapping_version"] = serde_json::json!("<script>private@example.com</script>");
+    prior.as_object_mut().unwrap().remove("usage");
+    fs::write(dir.0.join("older.json"), prior.to_string()).unwrap();
+    let run = |other| {
+        run_in(
+            &dir.0,
+            &[
+                "history",
+                "--report",
+                "first.json",
+                "--report",
+                other,
+                "--dashboard",
+                "index.html",
+            ],
+        )
+    };
+    assert!(!run("first.json").status.success());
+    assert!(!run("details.json").status.success());
+    let output = run("older.json");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let html = fs::read_to_string(dir.0.join("index.html")).unwrap();
+    assert!(
+        html.contains("2026-12-20")
+            && html.contains("Activity count unavailable")
+            && html.contains("Assigned")
+    );
+    assert!(
+        !html.contains("<script")
+            && !html.contains("@example.")
+            && !html.contains("USD")
+            && !html.contains("http://")
+    );
+    assert!(!run("older.json").status.success());
+    let costs = |file| {
+        run_in(
+            &dir.0,
+            &[
+                "history",
+                "--report",
+                "first.json",
+                "--report",
+                "older.json",
+                "--financials",
+                "--dashboard",
+                file,
+            ],
+        )
+    };
+    assert!(costs("prices.html").status.success());
+    let prices = fs::read_to_string(dir.0.join("prices.html")).unwrap();
+    assert!(
+        prices.contains("USD 822.00")
+            && prices.contains("Guests occupy")
+            && !prices.contains("@example.")
+    );
+    prior["billing"]["currency"] = serde_json::json!("EUR");
+    fs::write(dir.0.join("older.json"), prior.to_string()).unwrap();
+    assert!(!costs("mixed.html").status.success());
+    prior["seats"][0]["projected"] = serde_json::json!(999);
+    fs::write(dir.0.join("older.json"), prior.to_string()).unwrap();
+    assert!(
+        !run_in(&dir.0, &["history", "--report", "older.json"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn every_format_separates_terminal_and_file_consent() {
     let dir = report_workspace("privacy");
     for ext in ["json", "csv", "html", "md", "xlsx"] {

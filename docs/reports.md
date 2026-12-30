@@ -57,6 +57,21 @@ For the [sample](first-audit.md#try-the-sample), Full assignments fall from 7 to
 
 The estimates assume unchanged prices and exclude taxes and proration. Prices never change a recommendation.
 
+## Private history and dashboard
+
+```sh
+seatwise history --report reports/nov.json --report reports/dec.json \
+  --snapshot snapshots/batch.json --dashboard reports/index.html
+```
+
+Choose one summary JSON per UTC month for the same population and comparable product windows. Seatwise sorts the exports, checks seat and transition totals and rejects duplicate months or detailed reports. Older summaries may not have activity counts. Monthly points are snapshots, not unique users across months. A partial inventory is flagged. No employee database or background collection is involved.
+
+Use `--snapshot` repeatedly to include change batches, with or without reports. Keep the corresponding `.receipt.jsonl` beside each original pre-change JSON. Seatwise checks the snapshot digest, approval, attempt order and results. A missing terminal event means interruption, not success. The digest ties the files together but is not a signature. Use `--show-records` for record numbers and transitions **in the terminal only**. Use provider `verify` for live status.
+
+`--dashboard` creates a new, standalone, read-only HTML file without scripts, external requests, department names or individual records. Expand a month for assignments, guest consumption and projections. Add `--financials` to include monthly cost and savings comparisons in both the terminal and dashboard (one currency, no conversion, negative savings are increases). Costs are omitted by default.
+
+Open the dashboard locally or put **only that file** behind authenticated HTTPS on a private static host. Do not serve the reports directory. No access control is built into the file.
+
 ## Schedule an offline audit
 
 Use cron, launchd or Task Scheduler to run `audit --scheduled` **once per completed export**. Seatwise doesn't install a job, fetch data, read credentials or contact providers, even in a live management mode. It requires the CSV, the actual UTC export date (**today or yesterday**) and a new report path. It never prompts and rejects both `--show` and `--report-details`.

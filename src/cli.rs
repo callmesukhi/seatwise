@@ -5,6 +5,7 @@ mod credential;
 mod entra;
 mod export;
 mod figma;
+mod history;
 mod managed;
 mod okta;
 mod review;
@@ -92,6 +93,24 @@ pub enum Command {
     /// Collect supplemental file activity using your Enterprise internal OAuth app.
     #[command(subcommand)]
     Activity(ActivityCommand),
+    /// Compare selected local audit summaries and change receipts. Never connects to providers.
+    History {
+        /// Summary JSON (repeat for each month).
+        #[arg(long, value_name = "JSON", required_unless_present = "snapshot")]
+        report: Vec<PathBuf>,
+        /// Pre-change JSON and its sibling receipt (repeat for each batch).
+        #[arg(long, value_name = "JSON", required_unless_present = "report")]
+        snapshot: Vec<PathBuf>,
+        /// Save an aggregate-only, self-contained HTML dashboard.
+        #[arg(long, value_name = "HTML")]
+        dashboard: Option<PathBuf>,
+        /// Also show individual record numbers and transitions in the terminal only.
+        #[arg(long, requires = "snapshot")]
+        show_records: bool,
+        /// Include monthly contract projections in the terminal and dashboard.
+        #[arg(long, requires = "report")]
+        financials: bool,
+    },
     /// Create a new audit-only policy file. Never overwrites an existing file.
     Init {
         /// Write safe defaults without prompting.
@@ -149,6 +168,7 @@ impl Command {
         match self {
             Command::Audit { .. } => "audit",
             Command::Activity(_) => "activity",
+            Command::History { .. } => "history",
             Command::Init { .. } => "init",
             Command::Doctor { .. } => "doctor",
             Command::Figma(_) => "figma",
@@ -251,6 +271,20 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv } => doctor(ui, &config()?, csv.as_deref()),
         Command::Activity(command) => activity::run(ui, &config()?, command),
+        Command::History {
+            report,
+            snapshot,
+            dashboard,
+            show_records,
+            financials,
+        } => history::run(
+            ui,
+            report,
+            snapshot,
+            dashboard.as_deref(),
+            *show_records,
+            *financials,
+        ),
         Command::Figma(command) => figma::run(ui, &config()?, command),
         Command::Okta(command) => okta::run(ui, &config()?, command),
         Command::Entra(command) => entra::run(ui, &config()?, command),

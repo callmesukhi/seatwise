@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Seatwise | Usage and change history</title>
+<style>
+:root {color-scheme: light dark; --paper:#f7faf9; --ink:#153439; --muted:#405f64; --rule:#bfd1cb; --green:#006859; --mark:#dbece6; --warn:#8b4600}
+@media (prefers-color-scheme:dark) {
+  :root {--paper:#102325; --ink:#eef6f3; --muted:#b5ccca; --rule:#416360; --green:#79dec0; --mark:#294946; --warn:#ffd79c}
+}
+* {box-sizing:border-box}
+body {margin:0; background:var(--paper); color:var(--ink); font:1rem/1.55 system-ui,sans-serif; font-variant-numeric:tabular-nums}
+main {width:min(65rem,100%); margin:auto; padding:clamp(1rem,4vw,3rem)}
+.identity,dl,summary,li {display:flex; align-items:center; flex-wrap:wrap; gap:.55rem 1.5rem}
+.identity {border-top:4px solid; padding:1rem 0; color:var(--green); justify-content:space-between}
+.identity b {font-size:1.2rem; letter-spacing:-.03em}
+h1 {font-size:clamp(2rem,5vw,3rem); letter-spacing:-.04em; margin:.25rem 0; line-height:1.15}
+h2 {margin:2.25rem 0 .5rem; font-size:1.35rem}
+p,footer,dt,caption {color:var(--muted)}
+p {margin:.65rem 0 1rem; max-width:74ch}
+dl {margin:1.5rem 0; padding:1.25rem 0; border-block:1px solid var(--rule); align-items:start}
+dl div {flex:1; min-width:8rem}
+dd {margin:0; font-weight:650; font-size:2rem; color:var(--green)}
+details,li {border-bottom:1px solid var(--rule)}
+summary,li {padding:1.1rem .5rem}
+summary {cursor:pointer}
+summary::before {content:"+"; color:var(--green); font-weight:700; width:1ch}
+details[open] summary::before {content:"-"}
+summary:hover,details[open] summary {background:var(--mark)}
+summary:focus-visible {outline:3px solid var(--green); outline-offset:2px}
+summary time {font-weight:600}
+.warning {color:var(--warn)}
+.bar {flex:1; min-width:6rem; height:.5rem; background:var(--rule)}
+.bar span {display:block; height:100%; background:var(--green)}
+.panel {padding:.5rem 1rem 1.5rem}
+table {border-collapse:collapse; width:100%; text-align:right}
+caption,th:first-child {text-align:left}
+th,td,caption {padding:.35rem 0}
+thead {border-bottom:1px solid var(--rule)}
+ol {padding:0; list-style:none}
+li,dd,summary,.panel {overflow-wrap:anywhere}
+footer {margin-top:3rem; font-size:.9rem}
+@media(max-width:42rem) {
+  dl {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem}
+  dl div {min-width:0}
+  summary {gap:.5rem}
+  summary strong,.warning {flex-basis:100%; padding-left:1.15rem}
+  .panel {padding:.4rem 0 1rem}
+}
+@media print {
+  :root {--paper:white; --ink:black; --muted:black; --green:black}
+  details,li {break-inside:avoid}
+}
+</style>
+</head>
+<body><main>
+<div class="identity"><b>Seatwise</b><span>Figma license history</span></div>

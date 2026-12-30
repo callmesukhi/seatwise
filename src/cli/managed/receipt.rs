@@ -13,7 +13,7 @@ use super::{Result, hex_digest, write_private_file};
 use crate::http::WriteFailure;
 use crate::people::fresh_export;
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", content = "outcome", rename_all = "snake_case")]
 pub(in crate::cli) enum Status {
     Verified,
@@ -27,7 +27,7 @@ pub(in crate::cli) enum Status {
     Pending,
 }
 
-pub(super) fn path(snapshot: &Path) -> PathBuf {
+pub(in crate::cli) fn path(snapshot: &Path) -> PathBuf {
     snapshot.with_extension("receipt.jsonl")
 }
 
@@ -115,6 +115,15 @@ impl Receipt {
 #[cfg(test)]
 pub(in crate::cli) fn take_receipt(snapshot: &Path) -> Vec<Value> {
     use std::fs;
+    let mut screen = Vec::new();
+    let mut ui = crate::cli::Terminal {
+        input: None,
+        out: &mut screen,
+        color: false,
+    };
+    crate::cli::history::run(&mut ui, &[], &[snapshot.to_owned()], None, false, false).unwrap();
+    let summary = String::from_utf8(screen).unwrap();
+    assert!(!summary.contains('@') && !summary.contains("Record "));
     let path = path(snapshot);
     let text = fs::read_to_string(&path).unwrap();
     #[cfg(unix)]
@@ -155,7 +164,10 @@ mod tests {
         let mut receipt = Receipt::begin(
             &snapshot,
             crate::people::today(),
-            json!({"provider":"okta"}),
+            json!({"provider":"figma_direct", "tenant_id":"123","changes":[
+                {"record":2,"user_id":"42","previous_seat":"Dev","target_seat":"View"},
+                {"record":4,"user_id":"43","previous_seat":"Full","target_seat":"Dev"}
+            ]}),
             &[2, 4],
         )
         .unwrap();

@@ -384,7 +384,7 @@ fn escape(text: &str) -> String {
     output
 }
 
-fn decimal(cents: i128) -> String {
+pub(super) fn decimal(cents: i128) -> String {
     let sign = if cents < 0 { "-" } else { "" };
     let amount = cents.unsigned_abs();
     format!("{sign}{}.{:02}", amount / 100, amount % 100)

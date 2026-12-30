@@ -2,7 +2,7 @@
 //! evidence stays attached to each candidate through review and execution.
 
 mod plan;
-mod receipt;
+pub(super) mod receipt;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

@@ -43,7 +43,7 @@ pub(crate) struct Usage {
     pub seats: BTreeMap<&'static str, Counts>,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, serde::Deserialize, Default)]
 pub(crate) struct Counts {
     pub assigned: usize,
     pub projected: usize,
