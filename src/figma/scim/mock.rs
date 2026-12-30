@@ -31,6 +31,10 @@ pub(crate) fn inactive(emails: &[&str]) -> People {
 }
 
 pub(crate) fn people(emails: &[&str], seat: &str, dev_mode: &str) -> People {
+    read_people(people_csv(emails, seat, dev_mode).as_slice()).unwrap()
+}
+
+pub(crate) fn people_csv(emails: &[&str], seat: &str, dev_mode: &str) -> Vec<u8> {
     let mut csv = csv::Writer::from_writer(Vec::new());
     csv.write_record(REQUIRED_COLUMNS.into_iter().chain(activity_columns()))
         .unwrap();
@@ -53,7 +57,7 @@ pub(crate) fn people(emails: &[&str], seat: &str, dev_mode: &str) -> People {
         });
         csv.write_record(person.into_iter().chain(dates)).unwrap();
     }
-    read_people(csv.into_inner().unwrap().as_slice()).unwrap()
+    csv.into_inner().unwrap()
 }
 
 pub(crate) fn user(id: &str, email: &str, seat: &str) -> Value {

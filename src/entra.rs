@@ -23,7 +23,8 @@ pub(crate) use api::Graph;
 pub(crate) use assignments::Assignment;
 use assignments::Position;
 use mapping::Mapping;
-pub(crate) use snapshot::{Record, Verification, parse_snapshot};
+pub(crate) use snapshot::parse_snapshot;
+pub(crate) use transition::ApplyError;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Policy<'a> {

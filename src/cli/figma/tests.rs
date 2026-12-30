@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use jiff::Timestamp;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::*;
 use crate::cli::managed::{confirm_and_apply, show_proposals, summary};
@@ -119,6 +119,7 @@ fn no_snapshot_or_writes_for_cancel_eof_wrong_count_over_limit_or_expired_approv
             .contains("today or yesterday")
     );
     assert!(!path.exists());
+    assert!(!path.with_extension("receipt.jsonl").exists());
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
@@ -131,7 +132,23 @@ fn a_snapshot_collision_after_selection_prevents_every_patch() {
     let (result, _) = review(&client, &preview(&client), &[1], "APPLY 1\n", &path);
     assert!(result.unwrap_err().to_string().contains("already exists"));
     assert_eq!(fs::metadata(&path).unwrap().len(), 0);
-    fs::remove_file(path).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(!path.with_extension("receipt.jsonl").exists());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_receipt_collision_after_selection_preserves_the_old_file_and_prevents_submission() {
+    let config = Config::from_toml_str(POLICY).unwrap();
+    let (client, requests) = client(&config, [inventory_reply()]);
+    let path = snapshot_path("receipt-collision");
+    let receipt = path.with_extension("receipt.jsonl");
+    fs::File::create_new(&receipt).unwrap();
+    let (result, _) = review(&client, &preview(&client), &[1], "APPLY 1\n", &path);
+    assert!(result.unwrap_err().to_string().contains("already exists"));
+    assert_eq!(fs::metadata(&receipt).unwrap().len(), 0);
+    fs::remove_file(receipt).unwrap();
+    assert!(!path.exists());
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
@@ -151,6 +168,13 @@ fn only_the_selected_identity_is_reviewed_snapshotted_and_changed() {
     let plan = preview(&client);
     let (result, output) = review(&client, &plan, &[1], "APPLY 1\r\n", &path);
     result.unwrap();
+    let events = managed::take_receipt(&path);
+    assert_eq!(events[0]["records"], json!([3]));
+    assert_eq!(events[1]["event"], "started");
+    assert_eq!(events[1]["record"], 3);
+    assert_eq!(events[2]["status"], "verified");
+    assert_eq!(events[3]["event"], "completed");
+    assert_eq!(events[3]["verified"], 1);
     let data = fs::read_to_string(&path).unwrap();
     #[cfg(unix)]
     {
@@ -209,8 +233,42 @@ fn an_uncertain_second_write_stops_the_remaining_batch_and_preserves_the_snapsho
     assert!(error.contains("record 3: PATCH outcome unknown"));
     assert!(error.contains("1 verified, 0 already at target, 1 not attempted"));
     assert!(!error.contains("example-only"));
+    let events = managed::take_receipt(&path);
+    assert_eq!(events[0]["records"], json!([2, 3, 4]));
+    assert_eq!(events[2]["status"], "verified");
+    assert_eq!(events[4]["event"], "stopped");
+    assert_eq!(events[4]["record"], 3);
+    assert_eq!(events[4]["status"], "patch_failed");
+    assert_eq!(events[4]["outcome"], "unknown");
+    assert_eq!(events[4]["not_attempted"], json!([4]));
+    assert_eq!(events.len(), 5);
     let snapshot: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     fs::remove_file(path).unwrap();
     assert_eq!(snapshot["changes"].as_array().unwrap().len(), 3);
     assert_eq!(requests.lock().unwrap().len(), 6);
+}
+
+#[test]
+fn receipt_separates_an_idempotent_skip_from_a_failed_preflight() {
+    let config = Config::from_toml_str(POLICY).unwrap();
+    let (client, requests) = client(
+        &config,
+        [
+            inventory_reply(),
+            users(&[user("42", EMAILS[0], "View")]),
+            users(&[user("43", EMAILS[1], "Dev")]),
+        ],
+    );
+    let path = snapshot_path("preflight");
+    assert!(
+        review(&client, &preview(&client), &[0, 1], "APPLY 2\n", &path)
+            .0
+            .is_err()
+    );
+    let events = managed::take_receipt(&path);
+    fs::remove_file(path).unwrap();
+    assert_eq!(events[2]["status"], "already_at_target");
+    assert_eq!(events[4]["status"], "not_sent");
+    assert_eq!(events[4]["not_attempted"], json!([]));
+    assert!(requests.lock().unwrap().iter().all(|r| r.method() == "GET"));
 }

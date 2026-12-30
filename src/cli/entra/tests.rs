@@ -1,3 +1,6 @@
+use std::fs;
+use std::path::Path;
+
 use serde_json::json;
 
 use super::*;
@@ -64,9 +67,13 @@ fn preview_keeps_emails_assignments_and_activity_out_of_aggregate_output() {
         let (result, output) = capture(|ui| {
             managed::run(
                 ui,
+                &config,
                 Path::new("examples/people.sample.csv"),
                 jiff::civil::date(2026, 12, 20),
-                Action::Preview { show_changes },
+                Action::Preview {
+                    show_changes,
+                    save_plan: None,
+                },
                 || Ok(client),
             )
         });
@@ -131,8 +138,16 @@ fn pending_sync_stops_the_batch_and_preserves_only_the_approved_selection_for_re
         );
     }
     let dry_run = Config::from_toml_str(&POLICY.replace("dry_run = false", "")).unwrap();
-    let records = read_snapshot(&path, Policy::new(&dry_run).unwrap());
+    let records = parse_snapshot(
+        &managed::read_snapshot(&path).unwrap(),
+        Policy::new(&dry_run).unwrap(),
+    );
+    let events = managed::take_receipt(&path);
     fs::remove_file(path).unwrap();
+    assert_eq!(events[0]["provider"], "entra");
+    assert_eq!(events[0]["records"], json!([2, 4]));
+    assert_eq!(events[2]["status"], "pending");
+    assert_eq!(events[2]["not_attempted"], json!([4]));
     let records = records.unwrap();
     let review = String::from_utf8(out).unwrap();
     for item in [
@@ -186,8 +201,9 @@ fn pending_sync_stops_the_batch_and_preserves_only_the_approved_selection_for_re
         graph.extend(state(ADA, &[View], &[View]));
         graph.extend(state(BEA, &[second], &[second]));
         let (verifier, requests) = client(&dry_run, graph, [scim(ADA, View), scim(BEA, second)]);
+        let results = verifier.verify(&records).unwrap();
         let (result, output) =
-            capture(|ui| show_verification(ui, &verifier, &records, show_records));
+            capture(|ui| managed::show_verification(ui, Some("Entra"), &results, show_records));
         assert_eq!(result.is_ok(), second == View);
         if second == Full {
             assert!(

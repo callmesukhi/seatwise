@@ -328,6 +328,7 @@ pub(super) enum Membership {
 }
 
 pub(super) struct State {
+    pub(super) email: UserEmail,
     pub(super) membership: Membership,
     pub(super) seat: Seat,
     pub(super) synced: bool,
@@ -393,17 +394,31 @@ impl Api<'_> {
     // Inventory pages can be stale. Read the individual assignment and the
     // user's actual groups again at each stage of a transition.
     pub(super) fn current(&self, groups: &OktaGroups, candidate: &Change) -> Result<State> {
-        let id = &candidate.assignment.user_id;
+        self.observe(
+            groups,
+            &candidate.assignment,
+            candidate.user_id(),
+            Some(candidate.change.user()),
+        )
+    }
+
+    pub(super) fn observe(
+        &self,
+        groups: &OktaGroups,
+        assignment: &Assignment,
+        figma_id: &str,
+        expected_email: Option<&UserEmail>,
+    ) -> Result<State> {
+        let id = &assignment.user_id;
         let user: AppUser = self.get(&format!(
             "apps/{}/users/{id}?expand=user",
             self.settings.app_id()
         ))?;
-        if user.id != *id {
+        let email = user.username().ok_or(Error::Changed)?;
+        if user.id != *id || expected_email.is_some_and(|expected| expected != &email) {
             return Err(Error::Changed);
         }
-        let effective = user
-            .checked(candidate.user_id(), candidate.change.user())
-            .map_err(|_| Error::Changed)?;
+        let effective = user.checked(figma_id, &email).map_err(|_| Error::Changed)?;
         let mut assigned = BTreeSet::new();
         for group in self.list::<Group>(&format!("users/{id}/groups?limit=200"))? {
             if Seat::ALL.iter().any(|seat| groups.id(*seat) == group.id)
@@ -412,8 +427,8 @@ impl Api<'_> {
                 return Err(Error::Changed);
             }
         }
-        let source = assigned.contains(&candidate.assignment.source);
-        let destination = assigned.contains(&candidate.assignment.destination);
+        let source = assigned.contains(&assignment.source);
+        let destination = assigned.contains(&assignment.destination);
         let membership = match (source, destination, assigned.len()) {
             (true, false, 1) => Membership::Source,
             (true, true, 2) => Membership::Both,
@@ -421,6 +436,7 @@ impl Api<'_> {
             _ => return Err(Error::Changed),
         };
         Ok(State {
+            email,
             membership,
             seat: effective.seat,
             synced: effective.synced,

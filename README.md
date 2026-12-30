@@ -15,9 +15,11 @@ Seatwise is a working name. It is an independent project and is not affiliated w
 
 1. **Audit.** Import the People CSV and evaluate each person's recent activity against your policies.
 2. **Recommend.** Propose the lowest seat tier that covers what each person actually uses, with the reason and evidence behind it.
-3. **Apply and verify.** Select changes, review the evidence and approve the batch. Seatwise saves a snapshot, applies changes through the seat owner and checks the effective seats in Figma.
+3. **Apply and verify.** Select changes, review the evidence and approve the batch in a terminal. Seatwise saves a snapshot, records each attempt in a receipt and checks the effective seats in Figma.
 
 The audit engine does not know or care which identity provider you use. It only decides which seat a person needs. Separate integrations decide how to apply a change.
+
+You can [schedule offline audits](#schedule-an-offline-audit) and [save live previews for review](#review-plans-and-recovery). Neither authorizes a change.
 
 ### Management modes
 
@@ -67,7 +69,7 @@ The audit engine and integrations follow these rules:
 - **Downgrading never deprovisions.** A seat change can only move someone between Full, Dev, Collab and View. Seatwise cannot express deactivating someone (in Figma's SCIM API, `active=false` removes the person from the organization), removing them, or changing an admin role.
 - **Dry run by default, approval always.** Nothing changes without explicit approval, and approval cannot be switched off.
 - **Change limits.** A run that would make more changes than `max_changes_per_run` stops for additional review.
-- **Snapshot before changes.** Record selected members' IDs, previous seats and targets, including assignment group IDs for Okta and Entra and app role IDs for Entra.
+- **Snapshot before changes.** Record selected members' IDs, previous seats and targets, including assignment group IDs for Okta and Entra and app role IDs for Entra. Stop if the snapshot or receipt can't be saved.
 - **Idempotent changes.** Skip an already effective target. Stop for review rather than replaying an incomplete group change.
 - **Verify the effective seat.** An accepted API request is not the same as a changed seat; Seatwise checks what Figma actually shows.
 - **Missing evidence goes to a human.** Ambiguous or missing data is flagged for review, never guessed.
@@ -162,6 +164,33 @@ Record numbers count the header as 1. They can be matched back to the original C
 
 JSON exposes `seats`, `transitions`, `billing` and, only when requested, `recommendations`. CSV has one header; filter `section` for `audit`, `transition`, `seat`, `billing` or `recommendation`. Both use integer hundredths for `_cents` fields. Negative savings mean a cost increase. CSV prefixes formula-like email addresses with an apostrophe; Excel stores them as text. Excel includes recalculating formulas and refuses values beyond its precision or size limits. Use CSV or JSON for larger reports.
 
+### Schedule an offline audit
+
+Have cron, launchd or Task Scheduler run `audit --scheduled` once per new export. Seatwise doesn't install a job, fetch activity, read credentials or contact a provider, even with a live integration configured. It requires the CSV, its actual UTC export date (**today or yesterday**) and a new report path. It never prompts, shows individual records or accepts `--show` or `--report-details`.
+
+For example, put `seatwise.toml`, a complete `people.csv`, its export date in `people.export-date` (one line, `YYYY-MM-DD`) and a `reports` directory in a private working directory. Point your scheduler at a script like this, using absolute paths:
+
+```sh
+#!/bin/sh
+set -eu
+umask 077
+cd /path/to/private-directory
+exported=$(cat people.export-date)
+exec /path/to/seatwise audit --scheduled people.csv \
+  --as-of "$exported" --export "reports/audit-$exported.json"
+```
+
+Supply the CSV and date together before the job starts. Don't substitute the scheduler's date or the file's modification time. This example saves one report per export date; choose a different filename for a second run. Protect scheduler logs too: totals may include billing terms.
+
+| Exit | Meaning for `audit --scheduled` |
+|---|---|
+| `0` | Summary saved. No findings need attention. |
+| `3` | Summary saved. Check proposed changes, manual reviews, quarantined records, activity column gaps or withheld financial estimates. |
+| `1` | Audit or export failed, for example a stale date, unusable CSV, invalid policy or existing output file. |
+| `2` | Invalid command-line arguments. |
+
+Treat `3` as a prompt to review the report, not a failed job to retry. Ordinary `audit` still succeeds when it finds changes or reviews.
+
 ### Estimate billing impact
 
 Without `[billing]`, audits need no contract information and report no prices. To enable estimates, add your own terms to `seatwise.toml`. These **fictional** amounts illustrate the bundled sample, not Figma pricing:
@@ -203,6 +232,63 @@ Application settings and batch limits do not filter audit findings.
 
 For everyone else, missing activity columns, invalid or future dates, missing dates needed for grace periods and completely blank activity require review. Recent viewing with a blank corresponding edit date blocks a downgrade. Dev Mode has no edit column, so its use date counts directly. Before July 2026, Figma included Make activity in Design dates; those dates require review if they still fall within either product's window.
 
+## Review plans and recovery
+
+First configure the **one** provider that owns the seats: [Figma Direct](#figma-direct), [Okta](#okta) or [Microsoft Entra ID](#microsoft-entra-id). The same flags work for all three. Unlike an offline audit, these commands read live assignments. Figma [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind accounts to its SCIM table.
+
+Use a private directory. Seatwise creates new files only, with mode `0600` on Unix. On Windows restrict the directory's inherited permissions. Plans, snapshots and receipts omit names, emails and tokens, but IDs, record numbers and activity dates can identify people. Keep the files out of version control and shared logs, and delete them according to your retention policy.
+
+### Save a live review plan
+
+Enable the intended change directions and keep `dry_run = true`. Replace `figma` with `okta` or `entra` as appropriate. Use an export from **today or yesterday UTC** and its real export date.
+
+```sh
+umask 077
+mkdir -p plans snapshots
+./target/release/seatwise figma preview people.csv --as-of YYYY-MM-DD \
+  --save-plan plans/review.plan.json
+```
+
+The plan contains **all eligible proposals**, including record numbers, provider and tenant identifiers, user IDs, seats, any group or role assignments, reasons and confidence. `--show-changes` is optional and controls only the screen. The JSON plan (up to 16 MiB) also records the export date, mapping version and SHA-256 fingerprints of the CSV bytes and effective policy. These are comparisons, not signatures.
+
+When ready, set `dry_run = false` and supply the original CSV, date and plan:
+
+```sh
+./target/release/seatwise figma apply people.csv --as-of YYYY-MM-DD \
+  --plan plans/review.plan.json --snapshot snapshots/before.json
+```
+
+Seatwise rebuilds the proposals from the CSV and **current live assignments**. An expired export, different CSV bytes, policy or mapping changes, or a different set of eligible proposals stops approval. Even reformatting the plan breaks the byte-for-byte comparison. Preview again rather than editing the file. Changing `dry_run` or report-only billing settings doesn't invalidate the plan.
+
+**A plan is not approval.** With or without `--plan`, you must select the people to change, stay within `max_changes_per_run` and type the exact `APPLY N` confirmation in a terminal. Seatwise rechecks each assignment before changing it.
+
+### Read an execution receipt
+
+An approved `--snapshot snapshots/before.json` creates two files before the first change. If either path already exists or either file can't be saved, no changes are sent.
+
+| File | What it records |
+|---|---|
+| `before.json` | The original selection, including previous and target seats, **even for people never reached**. |
+| `before.receipt.jsonl` | Timestamped events, one JSON object per line. `approved` links the provider and ordered CSV record numbers to the SHA-256 of the snapshot bytes. |
+
+Seatwise saves `started` before processing each person, then `result` (`verified` or `already_at_target`) or `stopped` with the remaining `not_attempted` records. A finished batch ends with `completed` and counts. A receipt write failure stops further processing.
+
+`not_sent` means the preflight stopped a move. `source_removal_not_sent` means the destination add was accepted but Seatwise didn't send a removal. A failed PATCH, destination add or source removal distinguishes `rejected` from `unknown`. `pending` and `unverified` aren't confirmations. **A `started` event without an outcome means the result is unknown.** Don't replay a move based on incomplete history.
+
+### Recheck a snapshot
+
+Return to dry run. Use the matching command with the original pre-change snapshot, not the plan or receipt:
+
+```sh
+./target/release/seatwise figma verify --snapshot snapshots/before.json
+./target/release/seatwise okta verify --snapshot snapshots/okta-before.json
+./target/release/seatwise entra verify --snapshot snapshots/entra-before.json
+```
+
+`verify` uses **GET requests only** and checks everyone selected, including unattempted records. It works after the export expires and with earlier version 1 snapshots without receipts (up to 1 MiB and 500 people). It needs the matching provider configuration and read credentials, not the CSV or write permissions. It never changes the receipt, retries a write, resumes a partial move or rolls back.
+
+The totals describe **current state**, not which actions Seatwise performed. Add `--show-records` to see CSV record numbers. A target must be effective in Figma and, for an identity provider, confirmed by the destination-only assignment. Unchanged sources, synchronization still pending, overlapping memberships and uncertain identities or ownership need attention. Anything short of all targets verified exits nonzero. Inspect both systems and provisioning logs before considering a new preview.
+
 ## Figma Direct
 
 Use this only for a **commercial Enterprise** tenant you administer. If an identity provider (IdP) assigns someone's seat, leave them out of Figma Direct. SCIM tells Seatwise who is provisioned, not who controls their seat. The People CSV is still the source of activity evidence.
@@ -225,7 +311,7 @@ allowed_user_ids = []
 `login` takes a hidden terminal prompt, not a flag, file or environment variable. It stores the token locally by tenant and does **not** check remote access. Seatwise uses macOS Keychain, Windows Credential Manager or the Linux kernel keyring. Linux entries can expire and don't survive reboot; log in again if needed. There's no plaintext fallback. `seatwise figma logout` removes the local token after confirmation; revoke it separately at Figma.
 
 > [!NOTE]
-> `inventory`, `preview` and `apply` read `https://www.figma.com/scim/v2/{tenantId}/Users` over HTTPS. Figma says [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind accounts to its SCIM table. Preview never sends a seat update, but use `audit` instead if you want no remote interaction at all.
+> `inventory`, `preview`, `apply` and `verify` read `https://www.figma.com/scim/v2/{tenantId}/Users` over HTTPS. Figma says [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind accounts to its SCIM table. Preview never sends a seat update, but use `audit` instead if you want no remote interaction at all.
 
 ```sh
 ./target/release/seatwise figma login
@@ -251,9 +337,7 @@ mkdir -p snapshots
 2. **Select and confirm.** Nothing starts selected. Use the arrows and Space, then Enter to review the selected IDs, emails, seats and evidence. Type the displayed confirmation, for example `APPLY 2`. Press `q` in the selector or Enter at confirmation to cancel. An oversized selection stops the run instead of being truncated. Both input and output must be terminals; there is no unattended approval flag.
 3. **Snapshot, update and verify.** Seatwise saves a new private JSON file before any write. For each selected person it queries Figma by email, rechecks identity and seat, and skips an already effective change. The only write is a [seat-only PATCH](https://developers.figma.com/docs/rest-api/scim-endpoints/#patch-users-endpoint) replacing `roles` with the target `seatType`. Seatwise then queries Figma again to verify the effective seat. It never sends `active` or `figmaAdmin`.
 
-**If interrupted or stopped:** the snapshot lists the tenant, timestamps, source record numbers, IDs, previous seats and targets, not emails or credentials. It's a recovery reference, **not** a receipt. Use a private directory (`0600` files on Unix; restrict the directory's permissions on Windows) and keep snapshots out of version control. A failed snapshot prevents all updates.
-
-Figma doesn't advertise ETags or atomic batches. Avoid concurrent changes. If a recheck fails, a request is rejected or a write can't be verified, Seatwise stops with a nonzero exit and reports progress. It doesn't automatically retry or roll back. Check actual seats against the snapshot in Figma before retrying or restoring anything. Use a new snapshot path on the next run and return to dry run when finished.
+Figma doesn't advertise ETags or atomic batches. Avoid concurrent changes. If a check or update fails, Seatwise stops with a nonzero exit. Return to dry run, [read the receipt](#read-an-execution-receipt) and [recheck the snapshot](#recheck-a-snapshot). `figma verify` matches live inventory by native ID. Missing, ineligible or no longer allowlisted accounts require review. Use a new snapshot path for any later batch.
 
 ## Okta
 
@@ -284,7 +368,7 @@ figma_tenant_id = "123"
 auth = "oauth"
 ```
 
-Prefer an [OAuth access token from Okta's org authorization server](https://developer.okta.com/docs/guides/implement-oauth-for-okta/main/). For discovery and preview, grant `okta.apps.read`, `okta.groups.read`, `okta.roles.read` and `okta.users.read`. Applying changes also requires `okta.groups.manage`. Use the least privileged roles that can see all relevant assignments, rules and roles, and restrict membership writes to the four groups. Seatwise takes an existing token; it doesn't issue or refresh one. Set `auth = "ssws"` explicitly to use an Okta API token instead. There is no automatic fallback.
+Prefer an [OAuth access token from Okta's org authorization server](https://developer.okta.com/docs/guides/implement-oauth-for-okta/main/). For discovery, preview and verification, grant `okta.apps.read`, `okta.groups.read`, `okta.roles.read` and `okta.users.read`. Applying changes also requires `okta.groups.manage`. Use the least privileged roles that can see all relevant assignments, rules and roles, and restrict membership writes to the four groups. Seatwise takes an existing token; it doesn't issue or refresh one. Set `auth = "ssws"` explicitly to use an Okta API token instead. There is no automatic fallback.
 
 ```sh
 ./target/release/seatwise okta login
@@ -329,7 +413,7 @@ mkdir -p snapshots
 3. **Add before removing.** Seatwise adds the destination group and verifies both memberships, their ownership and the winning seat in Okta and Figma before removing the source. For Full to View, Full must still win during overlap. For View to Dev, Dev must already be effective. **Never remove the last assignment to grant View.**
 4. **Verify the result.** Success requires only the destination membership among the four, a synchronized Okta assignment and the target seat in Figma. Seatwise checks up to four times per stage, pausing two seconds between reads. A pending sync, failed check or uncertain write stops the batch with a nonzero exit and progress counts.
 
-**If interrupted or stopped:** keep the private snapshot. It's a recovery reference, not a receipt. Check the actual memberships, assignment and provisioning status in Okta and the effective seat in Figma. Both groups may still be present. Reconcile any partial move before previewing again; Seatwise never automatically retries a write, resumes an overlap or rolls back. Return to dry run when finished.
+**If interrupted or stopped:** return to dry run, [read the receipt](#read-an-execution-receipt) and [recheck the snapshot](#recheck-a-snapshot). `okta verify` checks the linked identities, current memberships, assignment ownership, sync state and effective Figma seat. Both groups may still be present. Reconcile any partial move before previewing again.
 
 ## Microsoft Entra ID
 
@@ -407,7 +491,7 @@ mkdir -p snapshots
 
 ### Recheck after synchronization
 
-Return to dry run. [Provisioning cycles](https://learn.microsoft.com/entra/identity/app-provisioning/how-provisioning-works) can outlast the CLI wait. Use the original snapshot to check current state later, even after the export expires. This command sends **GET requests only**. It never finishes a partial move or approves another change.
+Return to dry run. [Provisioning cycles](https://learn.microsoft.com/entra/identity/app-provisioning/how-provisioning-works) can outlast the CLI wait. [Read the receipt](#read-an-execution-receipt) and use the original snapshot to check current state later, even after the export expires. This command sends **GET requests only**. It never finishes a partial move or approves another change.
 
 ```sh
 ./target/release/seatwise entra verify --snapshot snapshots/entra-before.json
@@ -430,7 +514,7 @@ The snapshot includes everyone selected, **not** just users reached before a sto
 | 1. Audit engine | CSV audits, configurable policies, interactive CLI, local reports and billing estimates available. |
 | 2. Figma Direct | Experimental Enterprise SCIM inventory, interactive approval, seat-only updates and verification available. |
 | 3. Identity providers | Experimental Okta and Microsoft Entra ID group moves with independent Figma verification available. |
-| 4. Automation | Scheduled audits, notifications, approval workflows and recovery. |
+| 4. Automation | One-shot scheduled audits, review plans, execution receipts and read-only recovery available. Notifications planned. |
 | 5. Community | Provider SDK, additional identity providers and an optional self-hosted dashboard. |
 
 SCIM provides identity and seat information, but not the product-level activity history in the People CSV, so the CSV remains the activity source.

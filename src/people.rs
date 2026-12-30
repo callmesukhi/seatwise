@@ -17,10 +17,19 @@ pub use import::{ImportError, People, Person, QuarantinedRow, Role, RowError, Us
 
 use std::collections::BTreeSet;
 
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use thiserror::Error;
 
 use crate::product::Product;
 use crate::recommendation::EvidenceGap;
+
+pub(crate) fn today() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
+}
+
+pub(crate) fn fresh_export(exported: Date, today: Date) -> bool {
+    (0..=1).contains(&(today - exported).get_days())
+}
 
 /// Person's name.
 pub const NAME: &str = "name";

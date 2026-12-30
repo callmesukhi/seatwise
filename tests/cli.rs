@@ -62,15 +62,18 @@ fn help_lists_every_subcommand() {
     ] {
         let help = seatwise(&[provider, "--help"]);
         assert!(help.status.success());
-        for command in ["login", "logout", discover, "preview", "apply"] {
+        for command in ["login", "logout", discover, "preview", "apply", "verify"] {
             assert!(text(&help.stdout).contains(command));
         }
+        let verify = seatwise(&[provider, "verify", "--help"]);
+        let help = text(&verify.stdout);
+        assert!(
+            verify.status.success()
+                && help.contains("--snapshot")
+                && help.contains("--show-records")
+        );
+        assert!(help.contains("GET only") && help.contains("bind SCIM accounts"));
     }
-    let verify = seatwise(&["entra", "verify", "--help"]);
-    let text = text(&verify.stdout);
-    assert!(
-        verify.status.success() && text.contains("--snapshot") && text.contains("--show-records")
-    );
 }
 
 const ENTRA: &str = r#"
@@ -222,7 +225,7 @@ fn okta_rejects_incomplete_or_wrong_provider_policies_locally_and_keeps_audits_o
 }
 
 #[test]
-fn entra_checks_configuration_and_snapshot_locally_without_reading_credentials() {
+fn entra_checks_configuration_before_credential_access_and_keeps_audits_offline() {
     let dir = Workspace::new("entra");
     let path = dir.0.join("seatwise.toml");
     for (config, hint) in [
@@ -257,21 +260,37 @@ fn entra_checks_configuration_and_snapshot_locally_without_reading_credentials()
     assert!(audit.status.success() && text(&audit.stdout).contains("3  Proposed changes"));
     assert!(!text(&audit.stdout).contains('@'));
     assert!(text(&run_in(&dir.0, &["okta", "groups"]).stderr).contains("configure [okta]"));
-    let args = ["entra", "verify", "--snapshot", "before.json"];
+}
+
+#[test]
+fn verification_rejects_bad_files_and_write_options_before_credential_access() {
+    let dir = Workspace::new("verification");
     let snapshot = dir.0.join("before.json");
     let data = r#"{"provider":"okta","changes":["do-not-print"]}"#;
-    fs::write(&snapshot, data).unwrap();
-    let output = run_in(&dir.0, &args);
-    assert!(!output.status.success() && text(&output.stderr).contains("invalid Entra snapshot"));
-    assert!(!text(&output.stderr).contains("do-not-print"));
-    assert_eq!(fs::read_to_string(&snapshot).unwrap(), data);
-    fs::write(&snapshot, vec![b' '; 1024 * 1024 + 1]).unwrap();
-    let output = run_in(&dir.0, &args);
-    assert!(!output.status.success() && text(&output.stderr).contains("1 MiB"));
-    for flag in ["--apply", "--resume", "--yes"] {
-        let mut invalid = args.to_vec();
-        invalid.push(flag);
-        assert_eq!(run_in(&dir.0, &invalid).status.code(), Some(2));
+    for (provider, policy, name) in [
+        ("figma", DIRECT, "Figma Direct"),
+        ("okta", OKTA, "Okta"),
+        ("entra", ENTRA, "Entra"),
+    ] {
+        fs::write(dir.0.join("seatwise.toml"), policy).unwrap();
+        let args = [provider, "verify", "--snapshot", "before.json"];
+        fs::write(&snapshot, data).unwrap();
+        let output = run_in(&dir.0, &args);
+        assert!(
+            !output.status.success()
+                && text(&output.stderr).contains(&format!("invalid {name} snapshot"))
+        );
+        assert!(!text(&output.stderr).contains("do-not-print"));
+        assert_eq!(fs::read_to_string(&snapshot).unwrap(), data);
+        fs::write(&snapshot, vec![b' '; 1024 * 1024 + 1]).unwrap();
+        let output = run_in(&dir.0, &args);
+        assert!(!output.status.success() && text(&output.stderr).contains("1 MiB"));
+        for flag in ["--apply", "--resume", "--rollback", "--yes"] {
+            let mut invalid = args.to_vec();
+            invalid.push(flag);
+            assert_eq!(run_in(&dir.0, &invalid).status.code(), Some(2));
+        }
+        assert!(!dir.0.join("before.receipt.jsonl").exists());
     }
 }
 
@@ -338,6 +357,26 @@ fn credentials_and_approval_cannot_be_supplied_on_the_command_line_or_piped() {
         ];
         let output = run_in(&dir.0, &args);
         assert!(!output.status.success() && text(&output.stderr).contains("interactive terminal"));
+        let mut planned = args.to_vec();
+        planned.extend(["--plan", "review.json"]);
+        let output = run_in(&dir.0, &planned);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(text(&output.stderr).contains("interactive terminal"));
+        let save = run_in(
+            &dir.0,
+            &[
+                provider,
+                "preview",
+                "people.csv",
+                "--as-of",
+                "2000-01-01",
+                "--save-plan",
+                "review.json",
+            ],
+        );
+        assert_eq!(save.status.code(), Some(1));
+        assert!(text(&save.stderr).contains("today or yesterday"));
+        assert!(!dir.0.join("review.json").exists());
         let mut bypass = args.to_vec();
         bypass.push("--yes");
         assert!(!run_in(&dir.0, &bypass).status.success());
@@ -522,6 +561,109 @@ fn report_workspace(label: &str) -> Workspace {
     fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
     fs::write(dir.0.join("seatwise.toml"), PREPAID).unwrap();
     dir
+}
+
+#[test]
+fn scheduled_audits_are_offline_private_and_distinguish_findings_from_errors() {
+    let dir = report_workspace("scheduled");
+    fs::write(dir.0.join("seatwise.toml"), ENTRA).unwrap();
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let audit = |date: &str, file: &str| {
+        run_in(
+            &dir.0,
+            &[
+                "audit",
+                "--scheduled",
+                "people.csv",
+                "--as-of",
+                date,
+                "--export",
+                file,
+            ],
+        )
+    };
+    let output = audit(&today, "findings.json");
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
+    assert!(output.stderr.is_empty());
+    assert!(!text(&output.stdout).contains(['@', '\x1b']));
+    let path = dir.0.join("findings.json");
+    let saved = fs::read_to_string(&path).unwrap();
+    let data: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(data["as_of"], today);
+    assert_eq!(data["detail_level"], "summary");
+    assert!(data.get("recommendations").is_none() && !saved.contains('@'));
+    assert_eq!(audit(&today, "findings.json").status.code(), Some(1));
+    assert_eq!(fs::read_to_string(path).unwrap(), saved);
+
+    let admin = include_str!("../examples/people.sample.csv")
+        .lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let csv = dir.0.join("people.csv");
+    fs::write(&csv, &admin).unwrap();
+    assert!(audit(&today, "clear.json").status.success());
+    let yesterday = today
+        .parse::<jiff::civil::Date>()
+        .unwrap()
+        .yesterday()
+        .unwrap();
+    assert!(
+        audit(&yesterday.to_string(), "yesterday.json")
+            .status
+            .success()
+    );
+    fs::write(&csv, format!("{admin}\nshort,row")).unwrap();
+    assert_eq!(audit(&today, "incomplete.json").status.code(), Some(3));
+    // Protected admins produce no change or review, but the report can still be incomplete.
+    fs::write(&csv, admin.replace("last_seen_weave", "unrelated")).unwrap();
+    assert_eq!(audit(&today, "gaps.json").status.code(), Some(3));
+    fs::write(&csv, &admin).unwrap();
+    fs::write(
+        dir.0.join("seatwise.toml"),
+        PREPAID.replace("full = 8", "full = 0"),
+    )
+    .unwrap();
+    assert_eq!(audit(&today, "stock.json").status.code(), Some(3));
+    for date in ["2000-01-01", "9999-01-01"] {
+        let output = audit(date, "invalid.json");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(text(&output.stderr).contains("today or yesterday"));
+        assert!(!dir.0.join("invalid.json").exists());
+    }
+    fs::remove_file(csv).unwrap();
+    let failed = audit(&today, "missing.json");
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(text(&failed.stderr).contains("cannot open People CSV"));
+    assert!(!dir.0.join("missing.json").exists());
+}
+
+#[test]
+fn scheduling_requires_explicit_inputs_and_cannot_expose_personal_details() {
+    let dir = report_workspace("scheduled-arguments");
+    let args = [
+        "audit",
+        "--scheduled",
+        "people.csv",
+        "--as-of",
+        "2026-12-20",
+        "--export",
+        "report.json",
+    ];
+    for omit in [2..3, 3..5, 5..7] {
+        let mut partial = args.to_vec();
+        partial.drain(omit);
+        assert_eq!(run_in(&dir.0, &partial).status.code(), Some(2));
+    }
+    for flag in [["--show", "all"], ["--report-details", "emails"]] {
+        let mut details = args.to_vec();
+        details.extend(flag);
+        assert_eq!(run_in(&dir.0, &details).status.code(), Some(2));
+    }
+    assert!(!dir.0.join("report.json").exists());
 }
 
 fn export(dir: &Workspace, path: &str, flags: &[&str]) -> Output {

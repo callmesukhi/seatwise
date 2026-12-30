@@ -4,6 +4,7 @@ mod api;
 mod assignments;
 #[cfg(test)]
 pub(crate) mod mock;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 
@@ -12,11 +13,12 @@ use thiserror::Error;
 
 use crate::config::{Okta, OktaGroups};
 use crate::figma::{self, Candidate, Outcome, Preview, Reader, today};
-use crate::http::{READ_ATTEMPTS, pause};
+use crate::http::{READ_ATTEMPTS, WriteFailure, pause};
 use crate::{ChangeDirection, Config, FigmaPlan, ManagementMode, People, Seat};
 
 pub(crate) use api::Api;
 use assignments::Membership;
+pub(crate) use snapshot::parse_snapshot;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Policy<'a> {
@@ -99,7 +101,7 @@ pub(crate) enum ApplyError {
         "destination add {outcome}: {error}. No source removal sent; check Okta before retrying"
     )]
     Add {
-        outcome: &'static str,
+        outcome: WriteFailure,
         error: api::Error,
     },
     #[error(
@@ -110,7 +112,7 @@ pub(crate) enum ApplyError {
         "destination added, source removal {outcome}: {error}. Check both groups before retrying"
     )]
     Remove {
-        outcome: &'static str,
+        outcome: WriteFailure,
         error: api::Error,
     },
     #[error(
@@ -118,7 +120,7 @@ pub(crate) enum ApplyError {
     )]
     Unverified(Error),
     #[error(
-        "destination-only membership confirmed; seat sync pending. Check Okta and Figma before retrying"
+        "destination-only membership confirmed; seat sync pending. Recheck with `seatwise okta verify --snapshot <PATH>`"
     )]
     Pending,
 }
@@ -233,7 +235,7 @@ impl<'a> Client<'a> {
         Err(Error::Overlap)
     }
 
-    fn verify(&self, candidate: &Change) -> Result<Outcome, ApplyError> {
+    fn verify_move(&self, candidate: &Change) -> Result<Outcome, ApplyError> {
         let change = &candidate.change;
         let expected = [change.current(), change.target()];
         for attempt in 0..READ_ATTEMPTS {
@@ -285,14 +287,14 @@ impl<'a> Client<'a> {
                 outcome: write_outcome(&error),
                 error,
             })?;
-        self.verify(candidate)
+        self.verify_move(candidate)
     }
 }
 
-fn write_outcome(error: &api::Error) -> &'static str {
+fn write_outcome(error: &api::Error) -> WriteFailure {
     if error.uncertain_write() {
-        "outcome unknown"
+        WriteFailure::Unknown
     } else {
-        "rejected"
+        WriteFailure::Rejected
     }
 }

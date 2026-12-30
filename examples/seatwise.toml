@@ -46,7 +46,7 @@ mode = "audit_only"
 #
 # Run `seatwise okta login`, then `seatwise okta groups`. Review and copy
 # the four dedicated assignment group IDs in priority order, not Group Push
-# mappings or display names. These IDs are required for preview and apply.
+# mappings or display names. These IDs are required for preview, apply and verify.
 # Use `seatwise okta login --figma` for the separate SCIM verification token.
 # [okta.groups]
 # full = "00gFull"
@@ -73,7 +73,8 @@ mode = "audit_only"
 
 [safety]
 # Show what would change without changing anything. Approval is always required
-# before any change is applied, whatever this is set to.
+# before any change is applied, even with a saved review plan. Scheduled
+# audits and snapshot verification never send changes.
 dry_run = true
 # Stop for additional review when a run would apply more changes than this (1-500).
 max_changes_per_run = 25
@@ -102,7 +103,8 @@ protect_admins = true
 protected_users = []
 # Whether approved upgrades and downgrades may be applied at all. Both are off,
 # so a new configuration can only report. All integrations require dry_run
-# to be false, a fresh export, a snapshot and explicit approval in a terminal.
+# to be false, a fresh export, a snapshot and explicit approval in a terminal
+# for writes. Seatwise saves a private receipt beside each snapshot.
 apply_upgrades = false
 apply_downgrades = false
 

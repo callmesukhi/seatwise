@@ -1,20 +1,40 @@
 //! Shared review and approval for live changes. Provider-specific identity
 //! evidence stays attached to each candidate through review and execution.
 
+mod plan;
+mod receipt;
+
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
 
 use dialoguer::{MultiSelect, console::Term};
-use jiff::{Timestamp, civil::Date};
-use serde_json::{Value, json};
+use jiff::civil::Date;
+use serde_json::Value;
+use sha2::Sha256;
 
-use super::{AnsiColor, Result, Terminal, load_audit_people, write_private_file};
-use crate::People;
+use super::{AnsiColor, Result, Terminal, write_private_file};
 use crate::figma::{Candidate, Outcome, Preview};
+use crate::snapshot::Verification;
+use crate::{Config, People};
+use receipt::Receipt;
+pub(super) use receipt::Status;
+#[cfg(test)]
+pub(super) use receipt::take_receipt;
+
+fn hex_digest(hash: sha2::digest::Output<Sha256>) -> String {
+    let mut hex = String::with_capacity(hash.len() * 2);
+    for byte in hash {
+        write!(hex, "{byte:02x}").expect("writing to String is infallible");
+    }
+    hex
+}
 
 pub(super) trait Provider {
     type Assignment;
+    type ApplyError: std::fmt::Display;
     const NAME: &'static str;
     const CONFIRM: &'static str;
 
@@ -27,45 +47,62 @@ pub(super) trait Provider {
         None
     }
     fn snapshot(&self, batch: &[&Candidate<Self::Assignment>]) -> Value;
-    fn submit(&self, candidate: &Candidate<Self::Assignment>, as_of: Date) -> Result<Outcome>;
+    fn submit(
+        &self,
+        candidate: &Candidate<Self::Assignment>,
+        as_of: Date,
+    ) -> std::result::Result<Outcome, Self::ApplyError>;
+    fn failure(error: &Self::ApplyError) -> Status;
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Action<'a> {
-    Preview { show_changes: bool },
-    Apply { snapshot: &'a Path },
+    Preview {
+        show_changes: bool,
+        save_plan: Option<&'a Path>,
+    },
+    Apply {
+        snapshot: &'a Path,
+        plan: Option<&'a Path>,
+    },
 }
 
 pub(super) fn run<P: Provider>(
     ui: &mut Terminal<'_>,
+    config: &Config,
     csv: &Path,
     as_of: Date,
     action: Action<'_>,
     connect: impl FnOnce() -> Result<P>,
 ) -> Result<()> {
-    if let Action::Apply { snapshot } = action {
+    if let Action::Apply { snapshot, .. } = action {
         if ui.input.is_none() {
             return Err("applying changes requires an interactive terminal".into());
         }
-        if snapshot
-            .extension()
-            .is_none_or(|ext| !ext.eq_ignore_ascii_case("json"))
-        {
-            return Err("choose a new .json file for --snapshot".into());
-        }
-        if snapshot.try_exists()? {
-            return Err("snapshot already exists. Choose a new snapshot path.".into());
+        check_new_json(snapshot, "snapshot")?;
+        if receipt::path(snapshot).try_exists()? {
+            return Err("receipt already exists. Choose a new snapshot path.".into());
         }
     }
-    let people = load_audit_people(csv)?;
+    let (people, plan) = plan::prepare(action, config, csv, as_of)?;
     let client = connect()?;
     ui.step(&format!(
         "{} / Read live assignments and reconcile the People export",
         P::NAME
     ))?;
     let (preview, live) = client.reconcile(&people, as_of)?;
+    if let Some(plan) = plan {
+        plan.check_or_save(&client, &preview)?;
+    }
     summary(ui, P::NAME, &people, &preview, live)?;
     match action {
-        Action::Preview { show_changes } => {
+        Action::Preview {
+            show_changes,
+            save_plan,
+        } => {
+            if save_plan.is_some() {
+                writeln!(ui.out, "Review plan saved. This is not approval.")?;
+            }
             if let Err(reason) = client.check_apply(as_of) {
                 writeln!(ui.out, "Apply disabled: {reason}.")?;
             }
@@ -75,7 +112,13 @@ pub(super) fn run<P: Provider>(
             writeln!(ui.out, "Preview only. No seats changed.")?;
             Ok(())
         }
-        Action::Apply { snapshot } => {
+        Action::Apply { snapshot, plan } => {
+            if plan.is_some() {
+                writeln!(
+                    ui.out,
+                    "Review plan matches the current inputs and live proposals."
+                )?;
+            }
             if preview.eligible.is_empty() {
                 writeln!(ui.out, "No eligible changes. No seats changed.")?;
                 return Ok(());
@@ -84,6 +127,86 @@ pub(super) fn run<P: Provider>(
             confirm_and_apply(ui, &client, &preview, &selected, snapshot)
         }
     }
+}
+
+fn check_new_json(path: &Path, flag: &str) -> Result<()> {
+    if path
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("json"))
+    {
+        return Err(format!("choose a new .json file for --{flag}").into());
+    }
+    if path.try_exists()? {
+        return Err(format!("file already exists. Choose a new --{flag} path.").into());
+    }
+    Ok(())
+}
+
+fn read_artifact(path: &Path, kind: &str, max_mib: u64) -> Result<Vec<u8>> {
+    let limit = max_mib * 1024 * 1024;
+    let info = fs::metadata(path).map_err(|_| format!("cannot open {kind}"))?;
+    if !info.is_file() || info.len() > limit {
+        return Err(format!("{kind} must be a regular file of at most {max_mib} MiB").into());
+    }
+    let mut data = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err(format!("{kind} exceeds {max_mib} MiB").into());
+    }
+    Ok(data)
+}
+
+pub(super) fn read_snapshot(path: &Path) -> Result<Vec<u8>> {
+    read_artifact(path, "snapshot", 1)
+}
+
+pub(super) fn show_verification(
+    ui: &mut Terminal<'_>,
+    idp: Option<&str>,
+    results: &[(usize, Verification)],
+    show_records: bool,
+) -> Result<()> {
+    match idp {
+        Some(name) => write!(ui.out, "{name} and Figma")?,
+        None => write!(ui.out, "Figma Direct")?,
+    }
+    writeln!(ui.out, "  |  Current status, read-only")?;
+    for (status, label) in [
+        (Verification::Verified, "Verified at target"),
+        (Verification::Pending, "Synchronization pending"),
+        (
+            Verification::AtSource,
+            "Still at source (possibly not attempted)",
+        ),
+        (
+            Verification::Overlap,
+            "Both memberships present; check both groups",
+        ),
+        (Verification::Review, "Needs manual review"),
+    ] {
+        if idp.is_none() && matches!(status, Verification::Pending | Verification::Overlap) {
+            continue;
+        }
+        let count = results.iter().filter(|&&(_, v)| v == status).count();
+        writeln!(ui.out, "{count:>5}  {label}")?;
+        if show_records {
+            for &(record, outcome) in results {
+                if outcome == status {
+                    writeln!(ui.out, "         Record {record}")?;
+                }
+            }
+        }
+    }
+    if results.is_empty()
+        || results
+            .iter()
+            .any(|&(_, outcome)| outcome != Verification::Verified)
+    {
+        return Err(
+            "not all targets verified. Review current assignments; no changes sent.".into(),
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn summary<T>(
@@ -228,6 +351,11 @@ pub(super) fn confirm_and_apply<P: Provider>(
         "Snapshot: {}",
         snapshot.to_string_lossy().escape_debug()
     )?;
+    writeln!(
+        ui.out,
+        "Receipt: {}",
+        receipt::path(snapshot).to_string_lossy().escape_debug()
+    )?;
     writeln!(ui.out, "{}", P::CONFIRM)?;
     let confirmation = format!("APPLY {count}");
     let answer = ui.read_line(&format!(
@@ -242,44 +370,48 @@ pub(super) fn confirm_and_apply<P: Provider>(
         return Ok(());
     }
     client.check_apply(as_of)?;
-    save_snapshot(snapshot, as_of, client.snapshot(&batch))?;
+    let records: Vec<_> = batch.iter().map(|c| c.record).collect();
+    let mut receipt = Receipt::begin(snapshot, as_of, client.snapshot(&batch), &records)?;
     writeln!(
         ui.out,
-        "Snapshot saved. Rechecking each seat before applying."
+        "Snapshot saved. Recording results and rechecking each seat before applying."
     )?;
     let mut verified = 0;
     let mut unchanged = 0;
     for (index, candidate) in batch.iter().enumerate() {
         let record = candidate.record;
+        receipt.start(record)?;
         match client.submit(candidate, as_of) {
             Ok(Outcome::AlreadyAtTarget) => {
+                receipt.result(record, Status::AlreadyAtTarget, None)?;
                 unchanged += 1;
                 writeln!(ui.out, "  Record {record}: already at target, skipped.")?;
             }
             Ok(Outcome::Verified) => {
+                receipt.result(record, Status::Verified, None)?;
                 verified += 1;
-                writeln!(ui.out, "  Record {record}: verified {}.", candidate.change.target())?;
+                writeln!(
+                    ui.out,
+                    "  Record {record}: verified {}.",
+                    candidate.change.target()
+                )?;
             }
-            Err(error) => return Err(format!(
-                "record {record}: {error}. Stopped: {verified} verified, {unchanged} already at target, {} not attempted.",
-                count - index - 1
-            ).into()),
+            Err(error) => {
+                let remaining = &records[index + 1..];
+                receipt
+                    .result(record, P::failure(&error), Some(remaining))
+                    .map_err(|e| format!("record {record}: {error}. {e}"))?;
+                return Err(format!(
+                    "record {record}: {error}. Stopped: {verified} verified, {unchanged} already at target, {} not attempted.",
+                    remaining.len()
+                ).into());
+            }
         }
     }
+    receipt.complete(verified, unchanged)?;
     writeln!(
         ui.out,
         "{verified} verified, {unchanged} already at target."
     )?;
     Ok(())
-}
-
-fn save_snapshot(path: &Path, as_of: Date, mut data: Value) -> Result<()> {
-    data["version"] = json!(1);
-    data["created_at"] = json!(Timestamp::now().to_string());
-    data["export_date"] = json!(as_of.to_string());
-    write_private_file(path, "snapshot", |mut file| {
-        file.write_all(&serde_json::to_vec_pretty(&data)?)?;
-        file.sync_all()?;
-        Ok(())
-    })
 }

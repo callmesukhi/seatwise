@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
 
+use serde_json::json;
+
 use crate::Seat::{Full, View};
 use crate::figma::mock::{Requests, agent};
 use crate::okta::mock::*;
@@ -77,9 +79,13 @@ fn previews_omit_individuals_and_group_ids_unless_requested() {
         };
         managed::run(
             &mut ui,
+            &config,
             Path::new("examples/people.sample.csv"),
             jiff::civil::date(2026, 12, 20),
-            Action::Preview { show_changes },
+            Action::Preview {
+                show_changes,
+                save_plan: None,
+            },
             || Ok(client),
         )
         .unwrap();
@@ -98,6 +104,43 @@ fn previews_omit_individuals_and_group_ids_unless_requested() {
             assert_eq!(output.contains(detail), show_changes, "{detail}: {output}");
         }
         assert!(requests.lock().unwrap().iter().all(|r| r.method() == "GET"));
+    }
+}
+
+#[test]
+fn receipts_distinguish_a_rejected_add_from_an_uncertain_source_removal() {
+    let config = Config::from_toml_str(POLICY).unwrap();
+    let plan = preview(&config, &[ADA], Full);
+    for (mut replies, code, stage, outcome) in [
+        (
+            before_add(ADA, Full),
+            403,
+            "destination_add_failed",
+            "rejected",
+        ),
+        (
+            before_removal(ADA, Full, View, Full),
+            503,
+            "source_removal_failed",
+            "unknown",
+        ),
+    ] {
+        replies.push(crate::figma::mock::response(code, json!(ADA.1)));
+        let (writer, _) = client(&config, replies, (0..3).map(|_| scim(ADA, Full)));
+        let path =
+            std::env::temp_dir().join(format!("seatwise-{}-okta-{stage}.json", std::process::id()));
+        let mut answers = &b"APPLY 1\n"[..];
+        let mut ui = Terminal {
+            input: Some(&mut answers),
+            out: &mut Vec::new(),
+            color: false,
+        };
+        assert!(managed::confirm_and_apply(&mut ui, &writer, &plan, &[0], &path).is_err());
+        let events = managed::take_receipt(&path);
+        fs::remove_file(path).unwrap();
+        assert_eq!(events[2]["event"], "stopped");
+        assert_eq!(events[2]["status"], stage);
+        assert_eq!(events[2]["outcome"], outcome);
     }
 }
 
@@ -132,7 +175,11 @@ fn pending_sync_preserves_the_selected_snapshot_and_stops_before_the_next_person
             0o600
         );
     }
+    let events = managed::take_receipt(&path);
     fs::remove_file(path).unwrap();
+    assert_eq!(events[0]["provider"], "okta");
+    assert_eq!(events[2]["status"], "pending");
+    assert_eq!(events[2]["not_attempted"], json!([3]));
     let review = String::from_utf8(out).unwrap();
     for field in [
         "0oaExample",

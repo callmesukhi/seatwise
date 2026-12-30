@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use super::mock::{FIGMA, POLICY, client, inactive, list, response, user, users};
 use super::scim::Error;
 use super::*;
+use crate::snapshot::Verification;
 use crate::{Seat, UserEmail, read_people};
 
 const ADA: &str = "ada@example.com";
@@ -11,6 +12,60 @@ const SAMPLE: &str = include_str!("../../examples/people.sample.csv");
 
 fn policy() -> Config {
     Config::from_toml_str(POLICY).unwrap()
+}
+
+#[test]
+fn direct_recovery_checks_native_ids_ownership_and_eligibility_without_writing() {
+    use Verification::{AtSource, Review, Verified};
+    let dry = Config::from_toml_str(&POLICY.replace("dry_run = false", "")).unwrap();
+    let records = [("42", 2), ("43", 4), ("44", 6), ("45", 8)].map(|(id, record)| {
+        json!({"record":record, "user_id":id, "previous_seat":"Full", "target_seat":"View"})
+    });
+    let snapshot = json!({
+        "version":1, "provider":"figma_direct", "tenant_id":"123",
+        "created_at":"2001-01-02T00:00:00Z", "export_date":"2001-01-01", "changes": records,
+    });
+    let direct = Direct::new(&dry).unwrap();
+    let parse = |data: &Value| parse_snapshot(data.to_string().as_bytes(), direct);
+    let records = parse(&snapshot).unwrap();
+    let mut admin = user("44", "cy@example.com", "View");
+    admin[FIGMA]["figmaAdmin"] = json!(true);
+    let (reader, requests) = client(
+        &dry,
+        [
+            users(&[
+                user("43", "bea@example.com", "Full"),
+                user("42", ADA, "View"),
+                user("45", "dee@example.com", "View"),
+                admin,
+            ]),
+            users(&[user("42", ADA, "Dev")]),
+            response(403, Value::Null),
+        ],
+    );
+    assert_eq!(
+        reader.verify(&records).unwrap(),
+        [(2, Verified), (4, AtSource), (6, Review), (8, Review)]
+    );
+    assert_eq!(
+        reader.verify(&records).unwrap(),
+        [(2, Review), (4, Review), (6, Review), (8, Review)]
+    );
+    assert!(matches!(reader.verify(&records), Err(Error::Access)));
+    assert!(requests.lock().unwrap().iter().all(|r| r.method() == "GET"));
+
+    for (pointer, value) in [
+        ("/tenant_id", json!("999")),
+        ("/provider", json!("entra")),
+        ("/changes/0/user_id", json!("042")),
+        ("/changes/0/target_seat", json!("Full")),
+        ("/changes/1/record", json!(2)),
+        ("/changes/1/user_id", json!("42")),
+    ] {
+        let mut altered = snapshot.clone();
+        *altered.pointer_mut(pointer).unwrap() = value;
+        assert!(parse(&altered).is_err(), "{pointer}");
+    }
 }
 
 #[test]
