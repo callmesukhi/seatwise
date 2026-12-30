@@ -11,25 +11,33 @@ use crate::apps::evidence::{Action, Owner, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
+fn choose_plan(ui: &mut Terminal<'_>, app: &Application, current: &str) -> Result<String> {
+    let keys = app.capabilities("unknown").plan_keys;
+    if !keys.is_empty() {
+        writeln!(ui.out, "Known plan keys: {}", keys.join(", "))?;
+    }
+    let plan = ui.prompt(&format!("Subscription key [{current}]:"))?;
+    let plan = if plan.is_empty() {
+        current.to_owned()
+    } else {
+        plan
+    };
+    if !valid_key(&plan) {
+        return Err("use a lowercase subscription key".into());
+    }
+    let provisioning = app.provisioning(&plan);
+    writeln!(ui.out, "{:?}: {}", provisioning.status, provisioning.note)?;
+    super::describe(ui, app, &plan)?;
+    Ok(plan)
+}
+
 pub(super) fn configure(
     ui: &mut Terminal<'_>,
     app: &Application,
     profile: &mut Profile,
 ) -> Result<()> {
     ui.step(&format!("{}\n{}\n{}", app.name, app.activity, app.actions))?;
-    let keys = app.capabilities("unknown").plan_keys;
-    if !keys.is_empty() {
-        writeln!(ui.out, "Known plan keys: {}", keys.join(", "))?;
-    }
-    let plan = ui.prompt("Subscription key [unknown]:")?;
-    let plan = if plan.is_empty() {
-        "unknown".to_owned()
-    } else {
-        plan
-    };
-    let provisioning = app.provisioning(&plan);
-    writeln!(ui.out, "{:?}: {}", provisioning.status, provisioning.note)?;
-    super::describe(ui, app, &plan)?;
+    let plan = choose_plan(ui, app, "unknown")?;
     let capabilities = app.capabilities(&plan);
     let recommended = capabilities.preset.is_some()
         && ui.confirm(
@@ -121,6 +129,14 @@ pub(super) fn configure(
         })?;
         if !account.is_empty() {
             profile.account = Some(account);
+            if app.id == "notion"
+                && p.signals == app.signals
+                && capabilities
+                    .native_format
+                    .is_some_and(|format| !format.available(profile.scope(), &p))
+            {
+                return Err("Notion reports require a lowercase workspace UUID and at most 365 days of page activity".into());
+            }
         }
     }
     ui.step("Manual recommendations only. Unmapped licenses require review.")?;
@@ -212,6 +228,106 @@ fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     Ok(())
 }
 
+fn edit_plan(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
+    let app = profile.validate()?;
+    let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
+    let plan = choose_plan(ui, app, &p.plan)?;
+    if plan == p.plan {
+        return Ok(());
+    }
+    p.plan = plan;
+    if let Some(account) = profile
+        .account
+        .as_deref()
+        .filter(|_| app.reader_configured(p))
+    {
+        Adapter::for_policy(app.id, account, p)
+            .map_err(|e| format!("{e}; use setting 13 to replace the account binding"))?;
+    }
+    profile.validate()?;
+    let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
+    if p.coverage_days.is_some() {
+        p.coverage_days = Some(number(
+            ui,
+            "Verified coverage in days under the new plan",
+            None,
+            1..=u32::MAX,
+        )?);
+    }
+    profile.csv = None;
+    profile.as_of = None;
+    profile.inbox = None;
+    profile.access_checks = None;
+    if (profile.contract.is_some() || profile.renewal.is_some())
+        && !ui.confirm(
+            "Still using the same pricing, usage source and renewal terms?",
+            false,
+        )?
+    {
+        profile.contract = None;
+        profile.usage = None;
+        profile.renewal = None;
+        writeln!(
+            ui.out,
+            "Pricing, metering and renewal settings will be cleared."
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Same workspace and account. Keep rules, ownership and grant settings. Detach inventory and impact checks; supply fresh evidence before review."
+    )?;
+    Ok(())
+}
+
+fn rebind(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    profile: &mut Profile,
+    existing: &[(String, Profile)],
+) -> Result<()> {
+    let app = profile.validate()?;
+    ui.step("Set up a replacement subscription from scratch. No evidence, policies or commercial terms will transfer.")?;
+    if app.has_reader() && profile.account.is_some() {
+        writeln!(
+            ui.out,
+            "Credentials will not be moved or removed. To forget the old token first, cancel and run `seatwise app logout {key}`."
+        )?;
+    }
+    let workspace =
+        ui.prompt("New, unused workspace key for separate history (Enter to cancel):")?;
+    if workspace.is_empty() {
+        return Ok(());
+    }
+    if !valid_key(&workspace) || workspace == profile.workspace {
+        return Err("choose a new lowercase workspace key, distinct from the original".into());
+    }
+    let mut replacement = super::new_profile(app, workspace, None);
+    configure(ui, app, &mut replacement)?;
+    replacement.validate()?;
+    let same_account = |p: &Profile| {
+        p.account
+            .as_deref()
+            .zip(replacement.account.as_deref())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    };
+    if same_account(profile)
+        || existing.iter().any(|(_, p)| {
+            p.application == replacement.application
+                && (p.workspace == replacement.workspace || same_account(p))
+        })
+    {
+        return Err("workspace or vendor account already in use for this application".into());
+    }
+    writeln!(
+        ui.out,
+        "Replace {key} with workspace {} / account {}. Previous files remain on disk.",
+        replacement.workspace,
+        replacement.account.as_deref().unwrap_or("unbound")
+    )?;
+    *profile = replacement;
+    Ok(())
+}
+
 fn map_roster(ui: &mut Terminal<'_>, policy: &mut Policy) -> Result<()> {
     ui.step("Enter CSV header names, not personal data. Enter keeps the current header.")?;
     for (label, column) in [
@@ -282,7 +398,13 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         ui.out,
         "  1  Change inventory CSV and date\n  2  Change renewal terms"
     )?;
-    if profile.policy.is_some() {
+    if let Some(policy) = &profile.policy {
+        writeln!(
+            ui.out,
+            "  Current plan: {} | vendor account: {}",
+            policy.plan,
+            profile.account.as_deref().unwrap_or("unbound")
+        )?;
         writeln!(
             ui.out,
             "  3  Update activity and review limits\n  4  Set up or replace pricing"
@@ -297,11 +419,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         {
             writeln!(ui.out, "  6  Set or replace peak-seat true-up terms")?;
         }
-        if profile
-            .policy
-            .as_ref()
-            .is_some_and(|p| !p.licenses.is_empty())
-        {
+        if !policy.licenses.is_empty() {
             writeln!(
                 ui.out,
                 "  7  Configure bundled services or add-on requirements"
@@ -309,7 +427,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         writeln!(
             ui.out,
-            "  8  Adjust individual activity windows and coverage\n  9  Map roster and activity columns\n 10  Add or revise license rules\n 11  Update ownership, grant exports and impact checks"
+            "  8  Adjust individual activity windows and coverage\n  9  Map roster and activity columns\n 10  Add or revise license rules\n 11  Update ownership, grant exports and impact checks\n 12  Change plan for this subscription\n 13  Replace vendor account and start a new workspace"
         )?;
     } else {
         writeln!(
@@ -537,11 +655,16 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             }
         }
         "11" if profile.policy.is_some() => edit_authority(ui, &mut profile)?,
+        "12" if profile.policy.is_some() => edit_plan(ui, &mut profile)?,
+        "13" if profile.policy.is_some() => rebind(ui, key, &mut profile, &super::profiles()?)?,
         _ => return Err("choose an available subscription setting".into()),
     }
     let app = profile.validate()?;
     if let Some(p) = &mut profile.policy {
-        if p.coverage_days.is_some() && p.columns().any(|name| !original_signals.contains(name)) {
+        if setting != "13"
+            && p.coverage_days.is_some()
+            && p.columns().any(|name| !original_signals.contains(name))
+        {
             p.coverage_days = Some(number(
                 ui,
                 "Reconfirm verified coverage in days for all signals including new columns",
@@ -834,6 +957,8 @@ mod tests {
             )
         };
         edit("5\npro\n2500\n\n\n\n").unwrap();
+        edit("12\nenterprise\n\n\n").unwrap();
+        assert!(edit("12\nnot a plan\n").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         edit("5\npro\n2500\n6\n1\ny\n").unwrap();
@@ -898,6 +1023,88 @@ mod tests {
             fs::remove_file(file).unwrap();
         }
         fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn plan_edits_recheck_rules_and_reader_eligibility_and_detach_old_evidence() {
+        let edit = |text: &str, answers: &str| -> Result<Profile> {
+            let mut profile = super::super::parse_profile("west", text)?;
+            edit_plan(
+                &mut Terminal {
+                    input: Some(&mut answers.as_bytes()),
+                    out: &mut Vec::new(),
+                    color: false,
+                },
+                &mut profile,
+            )?;
+            profile.validate()?;
+            Ok(profile)
+        };
+        let original = "version=1\napplication='jira'\nworkspace='west'\naccount='site'\n\
+            inbox='old'\ngrants='grants.csv'\naccess_checks='checks.csv'\n\
+            [policy]\nplan='standard'\ncoverage_days=120\nlicenses.user.inactive='remove_access'";
+        assert!(edit(original, "free\n").is_err());
+        assert!(edit(original, "unknown\n").is_err());
+        let updated = edit(original, "premium\n180\n").unwrap();
+        assert!(updated.inbox.is_none() && updated.access_checks.is_none());
+        assert!(updated.grants.is_some());
+        assert_eq!(updated.account.as_deref(), Some("site"));
+        let p = updated.policy.unwrap();
+        assert_eq!(p.coverage_days, Some(180));
+        assert_eq!(p.licenses["user"].inactive, Action::RemoveAccess);
+        let slack = "version=1\napplication='slack'\nworkspace='west'\naccount='T1'\n\
+            [policy]\nplan='pro'\nsignals=['last_access','last_active']";
+        assert!(edit(slack, "free\n").is_err());
+        assert!(edit(slack, "business-plus\n").is_ok());
+        let priced = include_str!("../../../examples/custom.toml");
+        let updated = edit(priced, "enterprise\n\n").unwrap();
+        assert!(updated.contract.is_none() && updated.renewal.is_none());
+        assert!(updated.as_of.is_none() && updated.csv.is_none());
+        assert!(edit(priced, "enterprise\ny\n").unwrap().contract.is_some());
+        assert!(edit(priced, "\n").unwrap().csv.is_some());
+    }
+
+    #[test]
+    fn replacement_uses_a_fresh_workspace_and_no_previous_assignments_or_rules() {
+        let original = format!(
+            "account='old'\ngrants='grants.csv'\naccess_checks='checks.csv'\n{}",
+            include_str!("../../../examples/custom.toml")
+        );
+        let mut profile = super::super::parse_profile("training", &original).unwrap();
+        let edit = |p: &mut Profile, answers: &str| {
+            rebind(
+                &mut Terminal {
+                    input: Some(&mut answers.as_bytes()),
+                    out: &mut Vec::new(),
+                    color: false,
+                },
+                "training",
+                p,
+                &[],
+            )
+        };
+        edit(&mut profile, "\n").unwrap();
+        assert!(edit(&mut profile, "sample\n").is_err());
+        let setup = "fresh\nteam\n\n\n\n\n\n\nOLD\n\n\n\n";
+        assert!(edit(&mut profile, setup).is_err());
+        assert!(edit(&mut profile, &setup.replace("OLD", "bad/account")).is_err());
+        assert!(profile.csv.is_some() && profile.contract.is_some());
+        edit(&mut profile, &setup.replace("OLD", "new")).unwrap();
+        assert_eq!(profile.workspace, "fresh");
+        assert_eq!(profile.account.as_deref(), Some("new"));
+        assert!(profile.csv.is_none() && profile.as_of.is_none() && profile.inbox.is_none());
+        assert!(profile.contract.is_none() && profile.usage.is_none() && profile.renewal.is_none());
+        assert!(profile.grants.is_none() && profile.access_checks.is_none());
+        let policy = profile.policy.as_ref().unwrap();
+        assert!(policy.licenses.is_empty() && policy.coverage_days.is_none());
+        assert_eq!(policy.signals, ["last_active"]);
+        let stale = b"account,email,license,protected,assigned_on,last_active\nold,lee@example.com,pro,false,2025-01-01,2026-07-01\n";
+        assert!(
+            profile
+                .scope()
+                .evaluate(&stale[..], policy, jiff::civil::date(2026, 12, 20), None)
+                .is_err()
+        );
     }
 
     #[test]

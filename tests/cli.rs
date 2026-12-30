@@ -2862,6 +2862,16 @@ fn directory_snapshots_bind_the_member_and_all_group_dependencies_to_review() {
     let assignments = fs::read_to_string(&roles).unwrap();
     let mut stale_review = review;
     *stale_review.last_mut().unwrap() = "stale.json";
+    let profile = dir.0.join("seatwise.d/zoom.toml");
+    let settings = fs::read_to_string(&profile).unwrap();
+    fs::write(
+        &profile,
+        settings.replace("plan = \"unknown\"", "plan = \"business\""),
+    )
+    .unwrap();
+    let stale = run(&stale_review);
+    assert!(!stale.status.success() && text(&stale.stderr).contains("review mismatch"));
+    fs::write(&profile, settings).unwrap();
     for owner in ["google", "onelogin", "jumpcloud", "keycloak"] {
         fs::write(&roles, assignments.replace("okta", owner)).unwrap();
         let output = run(&["audit", "--app", "zoom", "--show", "changes"]);

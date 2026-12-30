@@ -1014,12 +1014,22 @@ fn connect(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             return Ok(());
         }
     }
-    let mut profile = Profile {
+    let mut profile = new_profile(app, key.to_owned(), figma.then(|| config.to_owned()));
+    if !figma {
+        wizard::configure(ui, app, &mut profile)?;
+    } else {
+        wizard::source(ui, &mut profile)?;
+    }
+    save(ui, key, &profile)
+}
+
+fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBuf>) -> Profile {
+    Profile {
         version: 1,
-        application: id.clone(),
-        workspace: key.to_owned(),
+        application: app.id.to_owned(),
+        workspace,
         account: None,
-        config: figma.then(|| config.to_owned()),
+        config,
         policy: None,
         renewal: None,
         contract: None,
@@ -1029,13 +1039,7 @@ fn connect(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         grants: None,
         access_checks: None,
         usage: None,
-    };
-    if !figma {
-        wizard::configure(ui, app, &mut profile)?;
-    } else {
-        wizard::source(ui, &mut profile)?;
     }
-    save(ui, key, &profile)
 }
 
 pub(super) fn audit_profile(

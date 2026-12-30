@@ -24,6 +24,12 @@ Choose **Edit subscription settings** or run `seatwise app edit training` in an 
 
 For a mapped profile, choose **9** to change header names or ordinary activity columns. Choose **10** to add rules, or explicitly replace an existing proposal, its destination and premium column. This preserves included services, base requirements and contract terms. Configure a downgrade's destination as `keep` in the same edit. Check pricing for any new tiers. Clear overrides for retired columns in **8** first. If you add a signal to an inventory with declared coverage, reconfirm how many days all sources cover. Regenerate any joined CSVs after remapping.
 
+Choose **12** to correct the plan on the **same account**. Check the displayed capabilities and provisioning limits. The editor rejects incompatible rules and configured readers. Revise the rules first if needed. Reconfirm any declared coverage. Changing the plan retains mappings, rules, owner and grant settings, detaches the inventory and impact file, and drops commercial terms and the usage source unless you explicitly keep them. Check all grant and usage exports against the new plan.
+
+Choose **13** to bind, replace or clear an account and start over on the same profile key. This runs setup for a **new workspace** so older reports cannot be compared as the same subscription. Enter a fresh workspace key, not one used for another account, and provide only the new subscription's inputs. No settings are copied. Use **Connect an application** instead to keep both subscriptions active.
+
+Before replacing a reader account, cancel and run `seatwise app logout PROFILE` if you have a saved token. The editor never reads, copies or deletes credentials. If you already switched, restore the backup as `seatwise.d/PROFILE.toml` in a separate private directory to forget the original credential. Revoke access separately at the provider.
+
 Saving defaults to **no**. Confirming creates a private `.bak` copy of the original alongside the profile and replaces the TOML with validated settings. Only the backup retains comments and formatting. Avoid simultaneous edits. Keep backups private, and restore the original profile plus its matching evidence in an isolated working directory to compare older worklists. Re-audit after changing settings.
 
 ### Evidence contract
