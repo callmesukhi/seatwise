@@ -1,6 +1,6 @@
 # Reports, billing and scheduled audits
 
-Start with a [local audit](first-audit.md). Reports use the CSV and policy only. They don't query live assignments or tell you which changes a provider would accept.
+Start with a [local audit](first-audit.md). Reports use the People CSV, policy and any explicitly supplied local evidence. They don't query live assignments or tell you which changes a provider would accept.
 
 ## Choose what to save
 
@@ -25,8 +25,14 @@ Record 1 is the header. A multiline CSV record counts once; excluded and quarant
 |---|---|
 | `.html`, `.md` | Read a standalone HTML file offline or view a Markdown document. |
 | `.json` | Read the summary, `seats`, `transitions` and billing fields. `recommendations` appears only for detailed reports. |
-| `.csv` | Filter the `section` column for `audit`, `transition`, `seat`, `billing` or `recommendation`. Formula-like emails get a leading apostrophe. |
+| `.csv` | Filter the `section` column for `audit`, `usage`, `transition`, `seat`, `billing` or `recommendation`. Formula-like emails get a leading apostrophe. |
 | `.xlsx` | Open the workbook in a spreadsheet application that recalculates formulas. Emails are text. For data beyond Excel's precision or size limits, use CSV or JSON. |
+
+## License utilization
+
+Every report counts assignments and projections per tier for all accepted people and separately for guests, even those excluded by policy. **Active paid** is the number of paid assignees with at least one dated use or edit in that product's configured window. Views count as use, not proof that a paid license is required. Missing dates don't prove inactivity. `non_scim_changes` counts proposals without affirmative CSV provisioning, not the total blocked by a live provider.
+
+For named department totals, add `--directory directory.csv --departments` to an audit with `--export`. Only matching export-day department evidence is used; missing evidence has a separate row. Department names and small groups can be sensitive, so they are opt-in, never printed in the summary or included in scheduled reports. JSON uses `usage` (absent tiers have zero assignments); CSV uses section `usage` with the population in `target`.
 
 ## Estimate billing impact
 
@@ -50,6 +56,23 @@ For the [sample](first-audit.md#try-the-sample), Full assignments fall from 7 to
 - **Per assignment:** set `model = "per_assignment"` and remove `purchased`. Use this only if the next full month is billed on actual assignments. At the same rates, the projected monthly cost falls from USD 201.50 to USD 157.50.
 
 The estimates assume unchanged prices and exclude taxes and proration. Prices never change a recommendation.
+
+[Monthly review](first-audit.md#monthly-review) recalculates projections after temporary exclusions. With Figma Direct, Okta or Entra live checks and valid billing terms, the terminal compares **all remaining proposals** with **only those passing individual provider checks**, before the batch limit. The latter is a scenario, not approval or a guarantee that writes will succeed. Before confirmation you see the cost of just the selected subset. The exported report always uses all remaining proposals, not the live subset. Use snapshots and receipts to track actual outcomes.
+
+## Private history and dashboard
+
+```sh
+seatwise history --report reports/nov.json --report reports/dec.json \
+  --snapshot snapshots/batch.json --dashboard reports/index.html
+```
+
+Choose one summary JSON per UTC month for the same population and comparable product windows. Seatwise sorts the exports, checks seat and transition totals and rejects duplicate months or detailed reports. Older summaries may not have activity counts. Monthly points are snapshots, not unique users across months. A partial inventory is flagged. No employee database or background collection is involved.
+
+Use `--snapshot` repeatedly to include change batches, with or without reports. Keep the corresponding `.receipt.jsonl` beside each original pre-change JSON. Seatwise checks the snapshot digest, approval, attempt order and results. A missing terminal event means interruption, not success. The digest ties the files together but is not a signature. Use `--show-records` for record numbers and transitions **in the terminal only**. Use provider `verify` for live status.
+
+`--dashboard` creates a new, standalone, read-only HTML file without scripts, external requests, department names or individual records. Expand a month for assignments, guest consumption and projections. Add `--financials` to include monthly cost and savings comparisons in both the terminal and dashboard (one currency, no conversion, negative savings are increases). Costs are omitted by default.
+
+Open the dashboard locally or put **only that file** behind authenticated HTTPS on a private static host. Do not serve the reports directory. No access control is built into the file.
 
 ## Schedule an offline audit
 
@@ -77,3 +100,36 @@ Supply the CSV and date together before the job starts. Never substitute the sch
 | `2` | Invalid command-line arguments. |
 
 Treat `3` as a request to review the report, **not** a failed job to retry. Ordinary `audit` still succeeds with findings. Never schedule provider changes: [approval requires a terminal](approvals.md).
+
+### Delivered exports
+
+An administrator or trusted delivery job can finish writing a complete export outside a private inbox, then atomically rename it to `people-YYYY-MM-DD.csv` using the **actual UTC export date**. Run `seatwise audit --scheduled --inbox incoming --export reports/new.json` with a new output name each time. Seatwise chooses today's file over yesterday's, refuses future, malformed or non-regular deliveries, and never substitutes an older file for a broken new one. It cannot authenticate filenames; restrict write access. This does not scrape Figma or download a People CSV.
+
+### Optional aggregate notifications
+
+Set `webhook_url = "https://notify.example.com/hooks/seatwise"` at the top of the policy, replacing the example with a trusted receiver. Use a lowercase DNS name and a non-secret path of lowercase letters, digits, underscores, hyphens and slashes, with no query, fragment, embedded credentials or custom port. Use a **dedicated** bearer token for that exact URL, not a provider credential. Forget it before changing the URL.
+
+```sh
+seatwise notify send --report reports/dec.json --preview
+seatwise notify login
+seatwise notify send --report reports/dec.json
+seatwise notify send --snapshot snapshots/batch.json --preview
+seatwise notify logout
+```
+
+Only `notify send` without `--preview` makes a request. It POSTs one JSON object with `version: 1`, the UTC date and either `event: "seatwise.audit"` with totals (audited, excluded, quarantined, changes, reviews, keeps, activity gaps) and a `limited` flag, or `event: "seatwise.batch"` with recorded outcome counts and an `interrupted` flag. No raw reports, identifiers, organization labels, prices or reasons are sent. Counts can still be sensitive for small groups. A 2xx response indicates acceptance, not delivery to a person. No redirects or automatic retries.
+
+For automation, explicitly invoke `notify send --report` only after the scheduled audit returns 0 or 3, with that run's new JSON path and the same OS credential store. `--preview` prints only the payload and never reads credentials. Scheduled audits themselves stay offline.
+
+### Supplemental Activity Logs
+
+Only Enterprise organization admins using their own [internal OAuth application](https://developers.figma.com/docs/rest-api/activity-logs/) with `org:activity_log_read` should use this integration. At the **top** of the policy set `figma_plan = "enterprise"` and `activity_org_id = "123"` with the real organization ID, not the SAML tenant. Keep the extract restricted to authorized admins.
+
+```sh
+seatwise activity login
+seatwise activity fetch --from 2026-09-01 --through 2026-12-20 --out reports/dec.activity.json
+seatwise --directory directory.csv --activity reports/dec.activity.json audit people.csv --as-of 2026-12-20
+seatwise activity logout
+```
+
+`fetch` alone makes [paginated GETs](https://developers.figma.com/docs/rest-api/activity-logs-endpoints/) for `fig_file_create` and `fig_file_duplicate`. It keeps just the latest UTC day per identified, non-support actor, not names, emails, IP addresses or file data. A current-day extract stops at collection time. The through date must match the CSV. Use the same flags on preview and apply; review plans bind the evidence. Recent [creation or duplication](https://developers.figma.com/docs/rest-api/activity-logs-action-types/) within either the Design or FigJam window, or missing verified directory IDs, prompts review for unprotected users. These events don't distinguish products, cover edits or prove paid usage. No event is never evidence of inactivity. The People CSV remains required.

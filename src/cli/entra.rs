@@ -72,7 +72,7 @@ pub enum EntraCommand {
     },
 }
 
-fn credential(settings: &Entra, figma: bool) -> Credential {
+pub(super) fn credential(settings: &Entra, figma: bool) -> Credential {
     let account = format!(
         "directory {} / app {} / Figma tenant {}",
         settings.tenant_id(),
@@ -96,14 +96,17 @@ fn credential(settings: &Entra, figma: bool) -> Credential {
     }
 }
 
+pub(super) fn connect(policy: Policy<'_>) -> Result<Client<'_>> {
+    policy.groups()?;
+    let graph = credential(policy.settings, false).read()?;
+    let figma = credential(policy.settings, true).read()?;
+    Ok(Client::new(policy, &graph, &figma)?)
+}
+
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &EntraCommand) -> Result<()> {
     let policy = Policy::new(config)?;
     let settings = policy.settings;
-    let connect = || -> Result<Client<'_>> {
-        let graph = credential(settings, false).read()?;
-        let figma = credential(settings, true).read()?;
-        Ok(Client::new(policy, &graph, &figma)?)
-    };
+    let connect = || connect(policy);
     match command {
         EntraCommand::Login { figma } => {
             let check = if *figma {
@@ -114,10 +117,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &EntraCommand
             credential(settings, *figma).save(ui, check)
         }
         EntraCommand::Logout { figma } => credential(settings, *figma).forget(ui),
-        EntraCommand::Groups => {
-            let graph = Graph::new(settings, &credential(settings, false).read()?)?;
-            show_groups(ui, &graph)
-        }
+        EntraCommand::Groups => discover(ui, settings).map(drop),
         EntraCommand::Preview {
             csv,
             as_of,
@@ -168,7 +168,12 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &EntraCommand
     }
 }
 
-fn show_groups(ui: &mut Terminal<'_>, graph: &Graph<'_>) -> Result<()> {
+pub(super) fn discover(ui: &mut Terminal<'_>, settings: &Entra) -> Result<Value> {
+    let graph = Graph::new(settings, &credential(settings, false).read()?)?;
+    show_groups(ui, &graph)
+}
+
+fn show_groups(ui: &mut Terminal<'_>, graph: &Graph<'_>) -> Result<Value> {
     let mapping = graph.discover()?;
     let settings = graph.settings;
     writeln!(
@@ -178,14 +183,15 @@ fn show_groups(ui: &mut Terminal<'_>, graph: &Graph<'_>) -> Result<()> {
         settings.service_principal_id()
     )?;
     writeln!(ui.out, "[entra.groups]")?;
+    let mut ids = serde_json::Map::new();
     for grant in &mapping.grants {
+        let seat = grant.seat.as_str().to_ascii_lowercase();
         writeln!(
             ui.out,
-            "{} = \"{}\"  # app role {}",
-            grant.seat.as_str().to_ascii_lowercase(),
-            grant.group_id,
-            grant.role_id
+            "{seat} = \"{}\"  # app role {}",
+            grant.group_id, grant.role_id
         )?;
+        ids.insert(seat, Value::from(grant.group_id.as_str()));
     }
     if settings
         .groups()
@@ -195,7 +201,7 @@ fn show_groups(ui: &mut Terminal<'_>, graph: &Graph<'_>) -> Result<()> {
             "the live mapping differs from [entra.groups]; review it before making changes".into(),
         );
     }
-    Ok(())
+    Ok(Value::Object(ids))
 }
 
 impl Provider for Client<'_> {

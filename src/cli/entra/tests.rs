@@ -49,10 +49,20 @@ fn discovered_toml_is_copyable_but_mapping_drift_is_an_error() {
         let settings = config.entra().unwrap();
         let mut graph = Graph::new(settings, "graph-example").unwrap();
         intercept(&mut graph, discovered(), &Requests::default());
-        let (result, output) = capture(|ui| show_groups(ui, &graph));
+        let mut mapping = None;
+        let (result, output) = capture(|ui| {
+            mapping = Some(show_groups(ui, &graph)?);
+            Ok(())
+        });
         assert_eq!(result.is_err(), settings.groups().is_some());
         let copied = Config::from_toml_str(&format!("{base}{output}")).unwrap();
         assert_eq!(copied, Config::from_toml_str(POLICY).unwrap());
+        if let Some(mapping) = mapping {
+            assert_eq!(
+                mapping,
+                serde_json::to_value(copied.entra().unwrap().groups()).unwrap()
+            );
+        }
         assert!(!output.contains('@') && !output.contains("graph-example"));
         assert!(output.contains(role(Full)));
     }

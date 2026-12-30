@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use jiff::civil::Date;
 use serde::Serialize;
 
-use crate::audit::audit_records;
+use crate::audit::{audit_records, recent};
 use crate::config::{Billing, BillingModel};
+use crate::people::Role;
 use crate::seat_requirements::MAPPING_VERSION;
 use crate::{Config, Decision, People, Recommendation, Seat};
 
@@ -26,11 +27,36 @@ pub(crate) struct Summary {
     pub changes: usize,
     pub reviews: usize,
     pub keeps: usize,
+    pub non_scim_changes: usize,
+    pub usage: Vec<Usage>,
     pub transitions: Vec<Transition>,
     pub seats: [Inventory; Seat::ALL.len()],
     pub billing: Option<Estimate>,
     pub limitation: Option<String>,
     pub activity_gaps: bool,
+}
+
+#[derive(Serialize, Default)]
+pub(crate) struct Usage {
+    pub population: String,
+    pub paid_active: usize,
+    pub seats: BTreeMap<&'static str, Counts>,
+}
+
+#[derive(Serialize, serde::Deserialize, Default)]
+pub(crate) struct Counts {
+    pub assigned: usize,
+    pub projected: usize,
+}
+
+impl Usage {
+    pub fn paid(&self) -> usize {
+        self.seats
+            .iter()
+            .filter(|(s, _)| **s != Seat::View.as_str())
+            .map(|(_, c)| c.assigned)
+            .sum()
+    }
 }
 
 #[derive(Serialize)]
@@ -85,10 +111,38 @@ pub(crate) enum Impact {
 }
 
 impl Report {
-    pub fn audit(people: &People, config: &Config, as_of: Date) -> Self {
+    pub fn audit(people: &People, config: &Config, as_of: Date, departments: bool) -> Self {
+        Self::for_records(people, config, as_of, departments, |_| true)
+    }
+
+    // Filter decisions, not the underlying roster: excluded people still use seats.
+    pub fn for_records(
+        people: &People,
+        config: &Config,
+        as_of: Date,
+        departments: bool,
+        include: impl Fn(usize) -> bool,
+    ) -> Self {
         let records: Vec<_> = audit_records(people, config, as_of)
+            .filter(|(person, _)| include(person.record))
             .map(|(person, rec)| (person.record, rec))
             .collect();
+        let targets: BTreeMap<_, _> = records
+            .iter()
+            .filter_map(|(record, rec)| Some((*record, rec.proposed_change()?.target())))
+            .collect();
+        let mut usage = vec![
+            Usage {
+                population: "All".into(),
+                ..Usage::default()
+            },
+            Usage {
+                population: "Guests".into(),
+                ..Usage::default()
+            },
+        ];
+        let mut by_department = BTreeMap::<Option<&str>, Usage>::new();
+        let mut non_scim_changes = 0;
         let mut seats = Seat::ALL.map(|seat| Inventory {
             seat,
             assigned: 0,
@@ -98,10 +152,49 @@ impl Report {
         });
         // An excluded person still occupies a seat. Only proposals move assignments.
         for person in people.rows() {
+            let target = targets.get(&person.record).copied().unwrap_or(person.seat);
+            if target != person.seat && person.scim_provisioned != Some(true) {
+                non_scim_changes += 1;
+            }
+            let active = person.seat.is_paid()
+                && person.usage.iter().any(|u| {
+                    let days = config.inactivity_days().for_product(u.product);
+                    [u.last_seen, u.last_edit]
+                        .into_iter()
+                        .flatten()
+                        .any(|d| recent(d, as_of, days))
+                });
+            let count = |group: &mut Usage| {
+                group
+                    .seats
+                    .entry(person.seat.as_str())
+                    .or_default()
+                    .assigned += 1;
+                group.seats.entry(target.as_str()).or_default().projected += 1;
+                group.paid_active += usize::from(active);
+            };
+            count(&mut usage[0]);
+            if person.role == Some(Role::Guest) {
+                count(&mut usage[1]);
+            }
+            if departments {
+                let key = config
+                    .directory
+                    .entry(&person.email, as_of)
+                    .and_then(|entry| entry.department.as_deref());
+                count(by_department.entry(key).or_default());
+            }
             let tier = &mut seats[usize::from(person.seat.cost_rank())];
             tier.assigned += 1;
-            tier.projected += 1;
+            seats[usize::from(target.cost_rank())].projected += 1;
         }
+        usage.extend(by_department.into_iter().map(|(name, mut group)| {
+            group.population = name.map_or_else(
+                || "No department evidence".into(),
+                |n| format!("Department: {n}"),
+            );
+            group
+        }));
         let mut moves = BTreeMap::new();
         let mut changes = 0;
         let mut reviews = 0;
@@ -111,8 +204,6 @@ impl Report {
                 Decision::Change { change, .. } => {
                     changes += 1;
                     let (from, to) = (change.current(), change.target());
-                    seats[usize::from(from.cost_rank())].projected -= 1;
-                    seats[usize::from(to.cost_rank())].projected += 1;
                     *moves.entry((from.as_str(), to.as_str())).or_default() += 1;
                 }
                 Decision::NeedsReview { .. } => reviews += 1,
@@ -147,6 +238,8 @@ impl Report {
             changes,
             reviews,
             keeps,
+            non_scim_changes,
+            usage,
             transitions: moves
                 .into_iter()
                 .map(|((current, target), count)| Transition {
@@ -233,7 +326,7 @@ mod tests {
     fn run(csv: &str, policy: &str) -> Report {
         let people = read_people(csv.as_bytes()).unwrap();
         let config = Config::from_toml_str(policy).unwrap();
-        Report::audit(&people, &config, date(2026, 12, 20))
+        Report::audit(&people, &config, date(2026, 12, 20), false)
     }
 
     #[test]
@@ -278,6 +371,8 @@ mod tests {
             &format!("{ASSIGNED}\n[policies]\nguest_handling = 'exclude'"),
         );
         assert_eq!(report.summary.excluded, 2);
+        assert_eq!(report.summary.usage[1].paid_active, 1);
+        assert_eq!(report.summary.usage[1].seats["Full"].projected, 1);
         assert_eq!(report.records[2].0, 5);
         let estimate = report.summary.billing.unwrap();
         assert_eq!(estimate.current_monthly_cents, 20150);

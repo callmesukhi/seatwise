@@ -6,6 +6,8 @@
 /plans/
 /snapshots/
 *.plan.json
+*.activity.json
+*.inventory.json
 *.receipt.jsonl
 *.csv
 !/examples/*.csv

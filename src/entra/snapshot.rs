@@ -113,6 +113,10 @@ impl Client<'_> {
         }
         let mut results = Vec::new();
         for row in records {
+            if !self.policy.config.routes_to("entra", &row.figma_user_id) {
+                results.push((row.record, Verification::Review));
+                continue;
+            }
             let assignment = &row.assignment;
             let outcome = match self.observe(&mapping, assignment, &row.figma_user_id, None) {
                 Ok(state)

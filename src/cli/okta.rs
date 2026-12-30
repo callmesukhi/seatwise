@@ -72,7 +72,7 @@ pub enum OktaCommand {
     },
 }
 
-fn credential(settings: &Okta, figma: bool) -> Credential {
+pub(super) fn credential(settings: &Okta, figma: bool) -> Credential {
     let app = format!("{} / app {}", settings.domain(), settings.app_id());
     if figma {
         return Credential {
@@ -94,14 +94,17 @@ fn credential(settings: &Okta, figma: bool) -> Credential {
     }
 }
 
+pub(super) fn connect(policy: Policy<'_>) -> Result<Client<'_>> {
+    policy.groups()?;
+    let okta = credential(policy.settings, false).read()?;
+    let figma = credential(policy.settings, true).read()?;
+    Ok(Client::new(policy, &okta, &figma)?)
+}
+
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &OktaCommand) -> Result<()> {
     let policy = Policy::new(config)?;
     let settings = policy.settings;
-    let connect = || -> Result<Client<'_>> {
-        let okta = credential(settings, false).read()?;
-        let figma = credential(settings, true).read()?;
-        Ok(Client::new(policy, &okta, &figma)?)
-    };
+    let connect = || connect(policy);
     match command {
         OktaCommand::Login { figma } => {
             let check = if *figma {
@@ -112,10 +115,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &OktaCommand)
             credential(settings, *figma).save(ui, check)
         }
         OktaCommand::Logout { figma } => credential(settings, *figma).forget(ui),
-        OktaCommand::Groups => {
-            let api = Api::new(settings, &credential(settings, false).read()?)?;
-            show_groups(ui, settings, &api)
-        }
+        OktaCommand::Groups => discover(ui, settings).map(drop),
         OktaCommand::Preview {
             csv,
             as_of,
@@ -166,7 +166,12 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &OktaCommand)
     }
 }
 
-fn show_groups(ui: &mut Terminal<'_>, settings: &Okta, api: &Api<'_>) -> Result<()> {
+pub(super) fn discover(ui: &mut Terminal<'_>, settings: &Okta) -> Result<Value> {
+    let api = Api::new(settings, &credential(settings, false).read()?)?;
+    show_groups(ui, settings, &api)
+}
+
+fn show_groups(ui: &mut Terminal<'_>, settings: &Okta, api: &Api<'_>) -> Result<Value> {
     let groups = api.discover()?;
     writeln!(
         ui.out,
@@ -175,14 +180,15 @@ fn show_groups(ui: &mut Terminal<'_>, settings: &Okta, api: &Api<'_>) -> Result<
         settings.app_id()
     )?;
     writeln!(ui.out, "[okta.groups]")?;
+    let mut ids = serde_json::Map::new();
     for group in &groups {
+        let seat = group.seat.as_str().to_ascii_lowercase();
         writeln!(
             ui.out,
-            "{} = \"{}\"  # priority {}",
-            group.seat.as_str().to_ascii_lowercase(),
-            group.id,
-            group.priority
+            "{seat} = \"{}\"  # priority {}",
+            group.id, group.priority
         )?;
+        ids.insert(seat, Value::from(group.id.as_str()));
     }
     if settings
         .groups()
@@ -192,7 +198,7 @@ fn show_groups(ui: &mut Terminal<'_>, settings: &Okta, api: &Api<'_>) -> Result<
             "the live mapping differs from [okta.groups]; review it before making changes".into(),
         );
     }
-    Ok(())
+    Ok(Value::Object(ids))
 }
 
 impl Provider for Client<'_> {

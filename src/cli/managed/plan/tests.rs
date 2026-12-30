@@ -115,12 +115,22 @@ fn dry_run_plan_binds_the_original_bytes_and_policy_but_does_not_authorize() {
         mock::POLICY.replace("44", "45"),
         mock::POLICY.replace("max_changes_per_run = 2", "max_changes_per_run = 1"),
         format!("{}\nprotected_users=['other@example.com']", mock::POLICY),
+        format!("{}\nprotected_groups=['Operations']", mock::POLICY),
+        format!(
+            "{}\nminimum_seat_by_department={{Design='Full'}}",
+            mock::POLICY
+        ),
         format!("{}\n[inactivity_days]\ndev_mode=45", mock::POLICY),
         okta::POLICY.to_owned(),
     ] {
         let changed = Config::from_toml_str(&change).unwrap();
         assert!(prepare(files.compare(), &changed, &files.csv, date).is_err());
     }
+    let directory = format!(
+        "as_of,email,figma_user_id,email_verified,department,groups\n{date},ada@example.com,42,true,Design,-\n"
+    );
+    let changed = config.clone().with_directory(directory.as_bytes()).unwrap();
+    assert!(prepare(files.compare(), &changed, &files.csv, date).is_err());
     // A change that doesn't affect the parsed records must still invalidate review.
     fs::OpenOptions::new()
         .append(true)

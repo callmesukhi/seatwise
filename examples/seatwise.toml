@@ -5,7 +5,7 @@
 # a default silently.
 #
 # Never put credentials in this file. Use the OS credential manager through
-# `seatwise figma login`, `seatwise okta login` or `seatwise entra login`.
+# the relevant `login` command. See docs/providers.md for read-only directories.
 
 # Configuration format version.
 version = 1
@@ -15,18 +15,25 @@ version = 1
 #   "figma_direct"       Apply approved seat changes through Figma's SCIM API,
 #                        for people whose seats no identity provider controls.
 #   "identity_provider"  Change Okta or Entra group membership and let the
-#                        existing SCIM integration update Figma.
-# "hybrid" (some people managed directly, others through an identity provider) is
-# planned. Whatever the mode, one person's seat is never managed by two systems.
+#                        existing SCIM integration update Figma, or compare
+#                        a read-only directory mapping.
+#   "hybrid"             Explicitly partition one Figma tenant by native Figma ID.
+# In hybrid mode use [figma_direct].allowed_user_ids for Direct, and an
+# [ownership] table with one list per configured IdP, e.g. okta = ["44"].
+# IDs cannot overlap. Unlisted people stay report-only.
 mode = "audit_only"
 
-# Your Figma plan. Required for figma_direct and identity_provider, which need
-# SCIM seat management (Enterprise, Government and Education K-12 plans).
+# Your Figma plan. Required outside audit_only. Live provider commands support
+# commercial Enterprise only. Professional lacks the required People export.
 # One of: "professional", "organization", "enterprise", "government", "education_k12".
 # figma_plan = "enterprise"
+# Optional Enterprise Activity Logs organization ID (not the SCIM tenant ID).
+# activity_org_id = "123"
+# Optional non-secret URL for explicit aggregate-only `notify send`.
+# webhook_url = "https://notify.example.com/hooks/seatwise"
 
-# Optional Figma Direct connection. Live commands require mode = "figma_direct"
-# and figma_plan = "enterprise" (commercial Figma only). These IDs are fictional.
+# Optional Figma Direct connection. Use mode = "figma_direct" or "hybrid"
+# and figma_plan = "enterprise". These IDs are fictional.
 # Get the tenant ID from SAML SSO settings, not from the organization URL.
 # Start with allowed_user_ids = []. Use `seatwise figma inventory --show-users`
 # to find IDs. Allow only members whose seats no identity provider controls.
@@ -34,8 +41,8 @@ mode = "audit_only"
 # tenant_id = "123"
 # allowed_user_ids = ["42", "43"]
 
-# Optional Okta connection, INSTEAD of [figma_direct] or [entra]. Set the top-level
-# mode = "identity_provider" and figma_plan = "enterprise" (commercial only).
+# Optional Okta connection. Set mode = "identity_provider" or "hybrid"
+# and figma_plan = "enterprise" at the top.
 # Replace these fictional values before login. Use the org hostname, the
 # existing Figma app instance in Okta and its downstream Figma SAML tenant.
 # [okta]
@@ -54,8 +61,8 @@ mode = "audit_only"
 # collab = "00gCollab"
 # view = "00gView"
 
-# Optional Microsoft Entra ID connection, INSTEAD of [okta] or [figma_direct].
-# Set mode = "identity_provider" and figma_plan = "enterprise" at the top.
+# Optional Microsoft Entra ID connection. Set mode = "identity_provider" or
+# "hybrid" and figma_plan = "enterprise" at the top.
 # Use the commercial cloud. Replace all fictional IDs before login.
 # [entra]
 # tenant_id = "11111111-1111-1111-1111-111111111111"
@@ -70,6 +77,26 @@ mode = "audit_only"
 # dev = "44444444-4444-4444-4444-444444444444"
 # collab = "55555555-5555-5555-5555-555555555555"
 # view = "66666666-6666-6666-6666-666666666666"
+
+# Optional read-only connector: google, onelogin, jumpcloud, pingone, keycloak
+# or custom. Set mode = "identity_provider" and figma_plan = "enterprise",
+# or use hybrid with an explicit ownership list named e.g. google.
+# [providers.google]
+# directory_id = "C123"
+# figma_tenant_id = "123"
+# [providers.google.groups]
+# full = "g1"
+# dev = "g2"
+# collab = "g3"
+# view = "g4"
+
+# Hybrid only: keep one entry for each configured directory. Use native
+# Figma IDs, disjoint from each other and from figma_direct.allowed_user_ids.
+# Every owner above must point to the same Figma tenant. [] assigns nobody.
+# [ownership]
+# okta = ["44"]
+# entra = ["45"]
+# google = []
 
 [safety]
 # Show what would change without changing anything. Approval is always required
@@ -101,6 +128,9 @@ guest_handling = "report_only"
 protect_admins = true
 # People who are never recommended for a change.
 protected_users = []
+# Optional rules require independent evidence via --directory directory.csv.
+# protected_groups = ["On call"]
+# minimum_seat_by_department = { Engineering = "Dev", Marketing = "Collab" }
 # Whether approved upgrades and downgrades may be applied at all. Both are off,
 # so a new configuration can only report. All integrations require dry_run
 # to be false, a fresh export, a snapshot and explicit approval in a terminal

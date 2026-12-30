@@ -64,7 +64,7 @@ pub(crate) fn user(id: &str, email: &str, seat: &str) -> Value {
     json!({
         "schemas": [USER, FIGMA],
         "id": id, "userName": email,
-        "emails": {"value": email, "primary": "true"},
+        "emails": {"value": email, "primary": "true", "verified": true},
         "roles": [{"type": "seatType", "value": seat}],
         (FIGMA): {"figmaAdmin": false}
     })
@@ -94,7 +94,13 @@ pub(crate) fn client<const N: usize>(
 ) -> (Client<'_>, Requests) {
     let direct = Direct::new(config).unwrap();
     let (reader, requests) = reader(direct.settings.tenant_id(), replies);
-    (Client { direct, reader }, requests)
+    (
+        Client {
+            direct,
+            reader: reader.for_direct(direct),
+        },
+        requests,
+    )
 }
 
 pub(crate) fn reader(tenant: &str, replies: impl IntoIterator<Item = Reply>) -> (Reader, Requests) {
@@ -125,7 +131,12 @@ pub(crate) fn agent(
             move |request: Request<SendBody<'_>>, _: MiddlewareNext<'_>| {
                 assert_eq!(request.uri().scheme_str(), Some("https"));
                 assert_eq!(request.uri().authority().unwrap().as_str(), host);
-                let auth = &request.headers()["Authorization"];
+                let header = if host.ends_with(".jumpcloud.com") {
+                    "x-api-key"
+                } else {
+                    "Authorization"
+                };
+                let auth = &request.headers()[header];
                 assert!(auth.is_sensitive());
                 assert_eq!(auth, authorization.as_str());
                 let (parts, body) = request.into_parts();

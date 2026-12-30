@@ -15,12 +15,15 @@ fn main() -> ExitCode {
         Err(error)
             if error.use_stderr()
                 && std::env::args_os()
-                    .skip_while(|arg| arg != "figma" && arg != "okta" && arg != "entra")
+                    .skip_while(|arg| {
+                        !matches!(
+                            arg.to_str(),
+                            Some("figma" | "okta" | "entra" | "provider" | "activity" | "notify")
+                        )
+                    })
                     .any(|arg| arg == "login") =>
         {
-            eprintln!(
-                "Run the provider's login command and enter the token only at the hidden prompt."
-            );
+            eprintln!("Run the login command and enter the token only at the hidden prompt.");
             return ExitCode::from(2);
         }
         Err(error) => error.exit(),

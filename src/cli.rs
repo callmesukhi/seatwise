@@ -1,11 +1,16 @@
 //! Local setup, read-only seat audits and opt-in provider commands.
 
+mod activity;
 mod credential;
+mod doctor;
 mod entra;
 mod export;
 mod figma;
+mod history;
 mod managed;
+mod notify;
 mod okta;
+mod provider;
 mod review;
 mod setup;
 
@@ -24,9 +29,13 @@ use crate::people::{HeaderError, fresh_export, today};
 use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
+pub use activity::ActivityCommand;
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
+pub use managed::monthly::Monthly;
+pub use notify::NotifyCommand;
 pub use okta::OktaCommand;
+pub use provider::ProviderCommand;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -36,7 +45,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     name = "seatwise",
     version,
     arg_required_else_help = true,
-    long_about = "Audit a Figma People CSV locally. Only `figma`, `okta` and `entra` commands can contact providers.\n\
+    long_about = "Audit a Figma People CSV locally. Live integrations require explicit commands.\n\
                   Seatwise never deactivates people or removes them from your organization.",
     after_help = "Start with `seatwise init`, then run `seatwise audit` for a guided audit."
 )]
@@ -44,6 +53,12 @@ pub struct Cli {
     /// Policy file to read, or create with init.
     #[arg(long, global = true, default_value = DEFAULT_FILE_NAME, value_name = "PATH")]
     pub config: PathBuf,
+    /// Trusted local directory CSV for protected groups, departments and verified Figma IDs.
+    #[arg(long, global = true, value_name = "CSV")]
+    pub directory: Option<PathBuf>,
+    /// Supplement the People CSV with a local Activity Logs file and dated directory IDs.
+    #[arg(long, global = true, value_name = "JSON", requires = "directory")]
+    pub activity: Option<PathBuf>,
     /// What to do.
     #[command(subcommand)]
     pub command: Command,
@@ -53,9 +68,14 @@ pub struct Cli {
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
     /// Audit a People CSV and review recommendations without changing seats.
+    #[command(group(clap::ArgGroup::new("source").args(["csv","inbox"])),
+              group(clap::ArgGroup::new("dated").args(["as_of","inbox"])))]
     Audit {
         /// Figma People CSV. Prompted for in a terminal if omitted.
         csv: Option<PathBuf>,
+        /// Pick up the newest fresh people-YYYY-MM-DD.csv in this trusted delivery directory.
+        #[arg(long, value_name = "DIR")]
+        inbox: Option<PathBuf>,
         /// UTC date the CSV was exported. Prompted for in a terminal if omitted.
         #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
         as_of: Option<Date>,
@@ -68,21 +88,53 @@ pub enum Command {
         /// File contents, independent of --show. Defaults to summary (no personal details).
         #[arg(long, value_enum, requires = "export")]
         report_details: Option<ReportDetails>,
+        /// Include named department totals from the dated directory in the private report.
+        #[arg(long, requires_all = ["directory", "export"], conflicts_with = "scheduled")]
+        departments: bool,
         /// Run once offline for a scheduler. Save totals only; use today's or yesterday's UTC export.
         /// Exit 3 for findings or incomplete evidence, 0 for a clear audit.
-        #[arg(long, requires_all = ["csv", "as_of", "export"], conflicts_with_all = ["show", "report_details"])]
+        #[arg(long, requires_all = ["source", "dated", "export"], conflicts_with_all = ["show", "report_details"])]
         scheduled: bool,
     },
-    /// Create a new audit-only policy file. Never overwrites an existing file.
+    /// Review a fresh export in a terminal. Offline unless you specify --live.
+    Monthly(Monthly),
+    /// Collect supplemental file activity using your Enterprise internal OAuth app.
+    #[command(subcommand)]
+    Activity(ActivityCommand),
+    /// Explicitly notify a private HTTPS webhook with aggregate counts only.
+    #[command(subcommand)]
+    Notify(NotifyCommand),
+    /// Compare selected local audit summaries and change receipts. Never connects to providers.
+    History {
+        /// Summary JSON (repeat for each month).
+        #[arg(long, value_name = "JSON", required_unless_present = "snapshot")]
+        report: Vec<PathBuf>,
+        /// Pre-change JSON and its sibling receipt (repeat for each batch).
+        #[arg(long, value_name = "JSON", required_unless_present = "report")]
+        snapshot: Vec<PathBuf>,
+        /// Save an aggregate-only, self-contained HTML dashboard.
+        #[arg(long, value_name = "HTML")]
+        dashboard: Option<PathBuf>,
+        /// Also show individual record numbers and transitions in the terminal only.
+        #[arg(long, requires = "snapshot")]
+        show_records: bool,
+        /// Include monthly contract projections in the terminal and dashboard.
+        #[arg(long, requires = "report")]
+        financials: bool,
+    },
+    /// Set up seat owners, policies and optional billing. Never overwrites a file.
     Init {
-        /// Write safe defaults without prompting.
+        /// Write offline, audit-only defaults without prompting.
         #[arg(long)]
         defaults: bool,
     },
-    /// Validate your policy file and optionally check a People CSV.
+    /// Check policy, local prerequisites and optional evidence without reading credentials.
     Doctor {
         /// Figma People CSV to check for import problems.
         csv: Option<PathBuf>,
+        /// Also check freshness and directory coverage for the actual UTC export date.
+        #[arg(long, requires = "csv", value_name = "YYYY-MM-DD", value_parser = parse_date)]
+        as_of: Option<Date>,
     },
     /// Manage a Figma Direct connection, preview, approve or verify changes.
     #[command(subcommand)]
@@ -93,6 +145,54 @@ pub enum Command {
     /// Check Microsoft Entra ID groups, preview, approve or verify changes.
     #[command(subcommand)]
     Entra(EntraCommand),
+    /// Check additional directory mappings and compare them with Figma. No writes.
+    Provider {
+        /// Upstream directory or local SDK export.
+        #[arg(value_enum)]
+        name: crate::config::ProviderKind,
+        /// Explicit directory operation.
+        #[command(subcommand)]
+        command: ProviderCommand,
+    },
+}
+
+/// A single seat owner to inspect. Directory readers cannot apply changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Owner {
+    /// Figma Direct.
+    Figma,
+    /// Okta assignment groups.
+    Okta,
+    /// Microsoft Entra ID security groups.
+    Entra,
+    /// A read-only directory comparison.
+    Directory(crate::config::ProviderKind),
+}
+
+impl std::str::FromStr for Owner {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "figma" => Ok(Self::Figma),
+            "okta" => Ok(Self::Okta),
+            "entra" => Ok(Self::Entra),
+            other => crate::config::ProviderKind::from_str(other, false)
+                .map(Self::Directory)
+                .map_err(|_| "choose figma, okta, entra, google, onelogin, jumpcloud, pingone, keycloak or custom"),
+        }
+    }
+}
+
+impl Owner {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Figma => "figma_direct",
+            Self::Okta => "okta",
+            Self::Entra => "entra",
+            Self::Directory(kind) => kind.as_str(),
+        }
+    }
 }
 
 /// What to display after an audit.
@@ -129,11 +229,16 @@ impl Command {
     pub const fn name(&self) -> &'static str {
         match self {
             Command::Audit { .. } => "audit",
+            Command::Monthly(_) => "monthly",
+            Command::Activity(_) => "activity",
+            Command::Notify(_) => "notify",
+            Command::History { .. } => "history",
             Command::Init { .. } => "init",
             Command::Doctor { .. } => "doctor",
             Command::Figma(_) => "figma",
             Command::Okta(_) => "okta",
             Command::Entra(_) => "entra",
+            Command::Provider { .. } => "provider",
         }
     }
 }
@@ -201,6 +306,18 @@ impl Terminal<'_> {
         Ok(self.read_line(label)?.trim().to_owned())
     }
 
+    fn confirm(&mut self, label: &str, default: bool) -> Result<bool> {
+        let prompt = format!("{label} {}", if default { "[Y/n]" } else { "[y/N]" });
+        loop {
+            match self.prompt(&prompt)?.to_ascii_lowercase().as_str() {
+                "" => return Ok(default),
+                "y" | "yes" => return Ok(true),
+                "n" | "no" => return Ok(false),
+                _ => writeln!(self.out, "  Enter y or n.")?,
+            }
+        }
+    }
+
     fn read_line(&mut self, label: &str) -> Result<String> {
         let accent = self.style(AnsiColor::Cyan);
         let input = self.input.as_mut().ok_or("a terminal is required")?;
@@ -214,34 +331,96 @@ impl Terminal<'_> {
     }
 }
 
+fn check_evidence(cli: &Cli) -> Result<()> {
+    if cli.directory.is_none() {
+        if cli.activity.is_some() {
+            return Err("--activity requires --directory".into());
+        }
+        return Ok(());
+    }
+    match &cli.command {
+        Command::Audit { .. }
+        | Command::Monthly(_)
+        | Command::Doctor { as_of: Some(_), .. }
+        | Command::Figma(FigmaCommand::Preview { .. } | FigmaCommand::Apply { .. })
+        | Command::Okta(OktaCommand::Preview { .. } | OktaCommand::Apply { .. })
+        | Command::Entra(EntraCommand::Preview { .. } | EntraCommand::Apply { .. })
+        | Command::Provider {
+            command: ProviderCommand::Preview { .. },
+            ..
+        } => Ok(()),
+        Command::Doctor { .. } if cli.activity.is_some() => {
+            Err("checking --activity requires `doctor <CSV> --as-of YYYY-MM-DD`".into())
+        }
+        Command::Doctor { .. } => Ok(()),
+        Command::Figma(FigmaCommand::Verify { .. })
+        | Command::Okta(OktaCommand::Verify { .. })
+        | Command::Entra(EntraCommand::Verify { .. }) => {
+            if cli.activity.is_some() {
+                return Err("verify accepts --directory for identity, not --activity".into());
+            }
+            Ok(())
+        }
+        _ => Err("this command does not use --directory or --activity".into()),
+    }
+}
+
 fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
+    check_evidence(cli)?;
+    let config = || -> Result<Config> {
+        let mut policy = load_config(&cli.config)?;
+        if let Some(path) = &cli.directory {
+            policy = policy.with_directory(
+                File::open(path).map_err(|_| "cannot open trusted directory CSV")?,
+            )?;
+        }
+        if let Some(path) = &cli.activity {
+            policy.activity = Some(activity::load(&policy, path)?);
+        }
+        Ok(policy)
+    };
     match &cli.command {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
-        Command::Doctor { csv } => doctor(ui, &cli.config, csv.as_deref()),
-        Command::Figma(command) => figma::run(ui, &load_config(&cli.config)?, command),
-        Command::Okta(command) => okta::run(ui, &load_config(&cli.config)?, command),
-        Command::Entra(command) => entra::run(ui, &load_config(&cli.config)?, command),
+        Command::Doctor { csv, as_of } => doctor::run(ui, &config()?, csv.as_deref(), *as_of),
+        Command::Monthly(options) => managed::monthly::run(ui, &config()?, options),
+        Command::Activity(command) => activity::run(ui, &config()?, command),
+        Command::Notify(command) => notify::run(ui, &config()?, command),
+        Command::History {
+            report,
+            snapshot,
+            dashboard,
+            show_records,
+            financials,
+        } => history::run(
+            ui,
+            report,
+            snapshot,
+            dashboard.as_deref(),
+            *show_records,
+            *financials,
+        ),
+        Command::Figma(command) => figma::run(ui, &config()?, command),
+        Command::Okta(command) => okta::run(ui, &config()?, command),
+        Command::Entra(command) => entra::run(ui, &config()?, command),
+        Command::Provider { name, command } => provider::run(ui, &config()?, *name, command),
         Command::Audit {
             csv,
+            inbox,
             as_of,
             show,
             export,
             report_details,
+            departments,
             scheduled,
         } => {
             if *scheduled {
                 ui.input = None;
                 ui.color = false;
-                if export.is_none() || show.is_some() || report_details.is_some() {
+                if export.is_none() || show.is_some() || report_details.is_some() || *departments {
                     return Err("--scheduled requires --export and only supports totals".into());
                 }
-                if !as_of.is_some_and(|date| fresh_export(date, today())) {
-                    return Err(
-                        "scheduled audits require an export from today or yesterday (UTC)".into(),
-                    );
-                }
             }
-            if ui.input.is_none() && (csv.is_none() || as_of.is_none()) {
+            if ui.input.is_none() && inbox.is_none() && (csv.is_none() || as_of.is_none()) {
                 return Err(
                     "without a terminal, use `seatwise audit <CSV> --as-of YYYY-MM-DD`".into(),
                 );
@@ -250,30 +429,27 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 "Seatwise / Read-only audit\n\n[1/3] Load policies from {}",
                 cli.config.to_string_lossy().escape_debug()
             ))?;
-            let config = load_config(&cli.config)?;
+            let config = config()?;
             ui.step("[2/3] Import Figma People")?;
-            let path = match csv {
-                Some(path) => path.clone(),
-                None => {
-                    let answer = ui.prompt("People CSV path:")?;
-                    if answer.is_empty() {
-                        return Err("a People CSV path is required".into());
-                    }
-                    PathBuf::from(answer)
-                }
-            };
+            let (path, date) = export_source(ui, csv.as_deref(), *as_of, inbox.as_deref())?;
+            if *scheduled && !fresh_export(date, today()) {
+                return Err(
+                    "scheduled audits require an export from today or yesterday (UTC)".into(),
+                );
+            }
+            activity::check_date(&config, date)?;
             let people = load_audit_people(&path, open_csv(&path)?)?;
-            let date = match as_of {
-                Some(date) => *date,
-                None => loop {
-                    match parse_date(&ui.prompt("UTC export date (YYYY-MM-DD):")?) {
-                        Ok(date) => break date,
-                        Err(message) => writeln!(ui.out, "  {message}")?,
-                    }
-                },
-            };
             ui.step("[3/3] Evaluate seat usage\n")?;
-            let report = Report::audit(&people, &config, date);
+            if ui.input.is_some() && show.is_none() && export.is_none() {
+                let review = review::Review {
+                    people: &people,
+                    config: &config,
+                    date,
+                };
+                review.menu(ui, false, None)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            let report = Report::audit(&people, &config, date, *departments);
             review::display(
                 ui,
                 &report,
@@ -297,6 +473,37 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn export_source(
+    ui: &mut Terminal<'_>,
+    csv: Option<&Path>,
+    as_of: Option<Date>,
+    inbox: Option<&Path>,
+) -> Result<(PathBuf, Date)> {
+    if let Some(dir) = inbox {
+        return activity::pickup(dir, today());
+    }
+    let path = match csv {
+        Some(path) => path.to_owned(),
+        None => {
+            let answer = ui.prompt("People CSV path:")?;
+            if answer.is_empty() {
+                return Err("a People CSV path is required".into());
+            }
+            PathBuf::from(answer)
+        }
+    };
+    let date = match as_of {
+        Some(date) => date,
+        None => loop {
+            match parse_date(&ui.prompt("UTC export date (YYYY-MM-DD):")?) {
+                Ok(date) => break date,
+                Err(message) => writeln!(ui.out, "  {message}")?,
+            }
+        },
+    };
+    Ok((path, date))
+}
+
 fn load_config(path: &Path) -> Result<Config> {
     let file = path.to_string_lossy();
     let text = fs::read_to_string(path).map_err(|error| {
@@ -305,8 +512,12 @@ fn load_config(path: &Path) -> Result<Config> {
             file.escape_debug()
         )
     })?;
+    parse_config(&text, &file)
+}
+
+fn parse_config(text: &str, file: &str) -> Result<Config> {
     // TOML's default diagnostic can echo an entire line, including a pasted secret.
-    Config::from_toml_str(&text).map_err(|error| {
+    Config::from_toml_str(text).map_err(|error| {
         let detail = match error {
             ConfigError::Parse(error) => {
                 let offset = error.span().map_or(0, |span| span.start);
@@ -394,53 +605,6 @@ fn gap_text(gap: &EvidenceGap) -> String {
     }
 }
 
-fn doctor(ui: &mut Terminal<'_>, path: &Path, csv: Option<&Path>) -> Result<()> {
-    let config = load_config(path)?;
-    let ok = ui.style(AnsiColor::Green);
-    writeln!(
-        ui.out,
-        "{ok}Configuration valid{ok:#}  |  {}  |  read-only",
-        config.mode()
-    )?;
-    let Some(csv) = csv else {
-        writeln!(
-            ui.out,
-            "To check an export, add its CSV path to this command."
-        )?;
-        return Ok(());
-    };
-    let people = load_people(csv, open_csv(csv)?)?;
-    writeln!(
-        ui.out,
-        "People CSV: {} imported, {} quarantined",
-        people.rows().len(),
-        people.quarantined().len()
-    )?;
-    let mut issues = 0;
-    for gap in people.header().activity_gaps() {
-        writeln!(ui.out, "  Header: {}", gap_text(&gap))?;
-        issues += 1;
-    }
-    for row in people.quarantined() {
-        writeln!(ui.out, "  Record {}: {}", row.record, row.reason)?;
-        issues += 1;
-    }
-    for row in people.rows() {
-        for gap in &row.gaps {
-            writeln!(ui.out, "  Record {}: {}", row.record, gap_text(gap))?;
-            issues += 1;
-        }
-    }
-    if issues > 0 {
-        return Err(format!("import issues: {issues}. Check the records listed above.").into());
-    }
-    writeln!(
-        ui.out,
-        "{ok}No import problems found.{ok:#} Use `audit` to evaluate activity."
-    )?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
@@ -511,5 +675,41 @@ mod tests {
         assert!(screen.contains("casey@example.com"));
         assert!(screen.contains("No report written") && screen.contains("Choose s, r or e"));
         assert!(!saved.contains('@') && !saved.contains("recommendations"));
+    }
+
+    #[test]
+    fn a_temporary_exclusion_omits_the_decision_but_keeps_the_paid_seat_in_a_detailed_export() {
+        let cli = Cli::try_parse_from([
+            "seatwise",
+            "--config",
+            "examples/seatwise.toml",
+            "audit",
+            "examples/people.sample.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+        .unwrap();
+        let path = env::temp_dir().join(format!("seatwise-{}-exclude.json", std::process::id()));
+        let answers = format!("x\n4\ni\n4\ne\n{}\ne\nq\n", path.display());
+        let mut out = Vec::new();
+        let code = execute(
+            &cli,
+            &mut Terminal {
+                input: Some(&mut answers.as_bytes()),
+                out: &mut out,
+                color: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        let saved = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains('@'));
+        assert!(!saved.contains("casey@example.com") && saved.contains("emery@example.com"));
+        let report: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(report["seats"][0]["assigned"], 7);
+        assert_eq!(report["seats"][0]["projected"], 6);
+        assert_eq!(report["seats"][1]["projected"], 2);
+        assert_eq!(report["recommendations"][2]["record"], 5);
     }
 }

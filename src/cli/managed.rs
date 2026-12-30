@@ -1,8 +1,9 @@
 //! Shared review and approval for live changes. Provider-specific identity
 //! evidence stays attached to each candidate through review and execution.
 
+pub(super) mod monthly;
 mod plan;
-mod receipt;
+pub(super) mod receipt;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -15,7 +16,7 @@ use jiff::civil::Date;
 use serde_json::Value;
 use sha2::Sha256;
 
-use super::{AnsiColor, Result, Terminal, write_private_file};
+use super::{AnsiColor, Result, Terminal, review::Review, write_private_file};
 use crate::figma::{Candidate, Outcome, Preview};
 use crate::snapshot::Verification;
 use crate::{Config, People};
@@ -24,7 +25,7 @@ pub(super) use receipt::Status;
 #[cfg(test)]
 pub(super) use receipt::take_receipt;
 
-fn hex_digest(hash: sha2::digest::Output<Sha256>) -> String {
+pub(super) fn hex_digest(hash: sha2::digest::Output<Sha256>) -> String {
     let mut hex = String::with_capacity(hash.len() * 2);
     for byte in hash {
         write!(hex, "{byte:02x}").expect("writing to String is infallible");
@@ -79,11 +80,9 @@ pub(super) fn run<P: Provider>(
         if ui.input.is_none() {
             return Err("applying changes requires an interactive terminal".into());
         }
-        check_new_json(snapshot, "snapshot")?;
-        if receipt::path(snapshot).try_exists()? {
-            return Err("receipt already exists. Choose a new snapshot path.".into());
-        }
+        check_snapshot(snapshot)?;
     }
+    super::activity::check_date(config, as_of)?;
     let (people, plan) = plan::prepare(action, config, csv, as_of)?;
     let client = connect()?;
     ui.step(&format!(
@@ -95,6 +94,18 @@ pub(super) fn run<P: Provider>(
         plan.check_or_save(&client, &preview)?;
     }
     summary(ui, P::NAME, &people, &preview, live)?;
+    let review = Review {
+        people: &people,
+        config,
+        date: as_of,
+    };
+    if config.billing().is_some() {
+        review.scenario(
+            ui,
+            "Passing provider checks, before the batch limit",
+            &preview.eligible.iter().map(|c| c.record).collect(),
+        )?;
+    }
     match action {
         Action::Preview {
             show_changes,
@@ -119,14 +130,17 @@ pub(super) fn run<P: Provider>(
                     "Review plan matches the current inputs and live proposals."
                 )?;
             }
-            if preview.eligible.is_empty() {
-                writeln!(ui.out, "No eligible changes. No seats changed.")?;
-                return Ok(());
-            }
-            let selected = select(&preview.eligible, client.limit())?;
-            confirm_and_apply(ui, &client, &preview, &selected, snapshot)
+            approve(ui, &review, &client, &preview, snapshot)
         }
     }
+}
+
+fn check_snapshot(snapshot: &Path) -> Result<()> {
+    check_new_json(snapshot, "snapshot")?;
+    if receipt::path(snapshot).try_exists()? {
+        return Err("receipt already exists. Choose a new snapshot path.".into());
+    }
+    Ok(())
 }
 
 fn check_new_json(path: &Path, flag: &str) -> Result<()> {
@@ -142,7 +156,7 @@ fn check_new_json(path: &Path, flag: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_artifact(path: &Path, kind: &str, max_mib: u64) -> Result<Vec<u8>> {
+pub(super) fn read_artifact(path: &Path, kind: &str, max_mib: u64) -> Result<Vec<u8>> {
     let limit = max_mib * 1024 * 1024;
     let info = fs::metadata(path).map_err(|_| format!("cannot open {kind}"))?;
     if !info.is_file() || info.len() > limit {
@@ -209,7 +223,7 @@ pub(super) fn show_verification(
     Ok(())
 }
 
-pub(super) fn summary<T>(
+fn roster<T>(
     ui: &mut Terminal<'_>,
     name: &str,
     people: &People,
@@ -217,12 +231,29 @@ pub(super) fn summary<T>(
     live: usize,
 ) -> Result<()> {
     let accent = ui.style(AnsiColor::Cyan);
-    let audited = plan.kept + plan.reviews + plan.eligible.len() + plan.blocked.len();
     writeln!(
         ui.out,
         "{accent}{name}{accent:#}  |  {} UTC  |  {live} SCIM users",
         plan.as_of
     )?;
+    writeln!(
+        ui.out,
+        "Figma roster: {} matched, {} require review (all imported rows)",
+        people.rows().len() - plan.unmatched.len(),
+        plan.unmatched.len()
+    )?;
+    Ok(())
+}
+
+pub(super) fn summary<T>(
+    ui: &mut Terminal<'_>,
+    name: &str,
+    people: &People,
+    plan: &Preview<T>,
+    live: usize,
+) -> Result<()> {
+    roster(ui, name, people, plan, live)?;
+    let audited = plan.kept + plan.reviews + plan.eligible.len() + plan.blocked.len();
     writeln!(
         ui.out,
         "{audited} audited, {} excluded, {} quarantined, {} manual reviews, {} keeps",
@@ -247,6 +278,10 @@ pub(super) fn summary<T>(
         writeln!(ui.out, "       {count:>5}  {from} -> {to}")?;
     }
     writeln!(ui.out, "{:>5}  Pass individual checks", plan.eligible.len())?;
+    skipped(ui, plan)
+}
+
+fn skipped<T>(ui: &mut Terminal<'_>, plan: &Preview<T>) -> Result<()> {
     writeln!(ui.out, "{:>5}  Skipped proposals", plan.blocked.len())?;
     let mut blocked = BTreeMap::new();
     for (_, _, reason) in &plan.blocked {
@@ -263,6 +298,9 @@ pub(super) fn show_proposals<P: Provider>(
     client: &P,
     preview: &Preview<P::Assignment>,
 ) -> Result<()> {
+    for (record, reason) in &preview.unmatched {
+        writeln!(ui.out, "  Record {record}  |  Figma roster: {reason}")?;
+    }
     for candidate in &preview.eligible {
         explain(ui, client, candidate)?;
     }
@@ -290,6 +328,30 @@ fn select<T>(eligible: &[Candidate<T>], limit: usize) -> Result<Vec<usize>> {
         .report(false)
         .interact_on_opt(&Term::stdout())?;
     Ok(selected.unwrap_or_default())
+}
+
+fn approve<P: Provider>(
+    ui: &mut Terminal<'_>,
+    review: &Review<'_>,
+    client: &P,
+    preview: &Preview<P::Assignment>,
+    snapshot: &Path,
+) -> Result<()> {
+    if preview.eligible.is_empty() {
+        writeln!(ui.out, "No eligible changes. No seats changed.")?;
+        return Ok(());
+    }
+    client.check_apply(preview.as_of)?;
+    let selected = select(&preview.eligible, client.limit())?;
+    if !selected.is_empty() && selected.len() <= client.limit() && review.config.billing().is_some()
+    {
+        let records = selected
+            .iter()
+            .map(|&i| preview.eligible[i].record)
+            .collect();
+        review.scenario(ui, "Selected for review", &records)?;
+    }
+    confirm_and_apply(ui, client, preview, &selected, snapshot)
 }
 
 fn explain<P: Provider>(

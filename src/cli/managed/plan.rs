@@ -43,10 +43,12 @@ fn policy_hash(config: &Config) -> Result<String> {
     let protected: BTreeSet<_> = p.protected_users().iter().map(UserEmail::as_str).collect();
     let policy = json!({
         "mode": config.mode().as_str(),
+        "ownership": config.ownership,
         "figma_plan": config.figma_plan().map(|v| v.as_str()),
         "figma_direct": config.figma_direct(),
         "okta": config.okta(),
         "entra": config.entra(),
+        "providers": config.providers(),
         "max_changes_per_run": config.safety().max_changes_per_run(),
         "inactivity_days": config.inactivity_days(),
         "new_hire_grace_days": p.new_hire_grace_days(),
@@ -54,6 +56,10 @@ fn policy_hash(config: &Config) -> Result<String> {
         "guest_handling": p.guest_handling(),
         "protect_admins": p.protect_admins(),
         "protected_users": protected,
+        "protected_groups": p.protected_groups(),
+        "department_floors": p.minimum_seat_by_department(),
+        "directory": config.directory.evidence().collect::<Vec<_>>(),
+        "activity_sha256": config.activity.as_ref().map(|a| &a.digest),
         "apply_upgrades": p.may_apply(ChangeDirection::Upgrade),
         "apply_downgrades": p.may_apply(ChangeDirection::Downgrade),
     });

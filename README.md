@@ -5,7 +5,7 @@ Seatwise audits Figma seats locally from the command line. Give it a People CSV 
 **Start offline.** No account, API token or network connection is needed to audit a file. Seatwise doesn't upload your CSV or reports and has no telemetry.
 
 > [!IMPORTANT]
-> **Early development.** Prereleases are for evaluation. Live integrations are experimental, opt-in and limited to commercial Figma Enterprise. They have been tested with synthetic responses, not live tenants.
+> **Early development.** This guide describes the current source. The [v0.1.0 prerelease](https://github.com/callmesukhi/seatwise/releases/tag/v0.1.0) doesn't include the [unreleased features](CHANGELOG.md#unreleased). Live Figma and directory integrations are experimental, opt-in and limited to commercial Figma Enterprise. They have been exercised with synthetic responses, not live tenants.
 
 ## Quick start
 
@@ -33,16 +33,22 @@ seatwise doctor people.csv
 seatwise audit
 ```
 
-`init` creates an audit-only `seatwise.toml` without overwriting an existing policy. `doctor` checks the import. `audit` asks for the CSV path and its UTC export date. It shows totals first. Individual views include emails and activity.
+The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group mappings, policies and optional billing. `init` defaults to offline audit only; use `init --defaults` to skip the prompts. Neither overwrites an existing policy. `doctor` checks local settings and the import. `audit` asks for the CSV path and its UTC export date. It shows totals first. Individual views include emails and activity.
 
 | I want to... | Guide |
 |---|---|
 | Understand recommendations and missing evidence | [First audit and seat requirements](docs/first-audit.md) |
-| Adjust activity windows, grace periods or protected users | [Policy settings](docs/first-audit.md#adjust-the-policy) and [commented example](examples/seatwise.toml) |
-| Save HTML, CSV, JSON, Markdown or Excel | [Reports and privacy controls](docs/reports.md) |
+| Set activity windows, grace periods, protected groups or department minimums | [Policy and directory evidence](docs/first-audit.md#adjust-the-policy) and [commented example](examples/seatwise.toml) |
+| Review a fresh export, explain one record or exclude people for this run | [Monthly review](docs/first-audit.md#monthly-review) |
+| Report on guest or department usage in HTML, CSV, JSON, Markdown or Excel | [Reports and privacy controls](docs/reports.md) |
 | Compare prepaid and pay-per-assignment costs | [Billing estimates](docs/reports.md#estimate-billing-impact) |
-| Run a one-shot job from an OS scheduler | [Scheduled audits and exit codes](docs/reports.md#schedule-an-offline-audit) |
+| Compare months and change receipts or host a private dashboard | [Local history](docs/reports.md#private-history-and-dashboard) |
+| Pick up delivered CSVs and run a scheduled audit | [Scheduling and exit codes](docs/reports.md#schedule-an-offline-audit) |
+| Supplement a CSV with file creation and duplication events | [Enterprise Activity Logs](docs/reports.md#supplemental-activity-logs) |
+| Send counts to a private webhook | [Opt-in notifications](docs/reports.md#optional-aggregate-notifications) |
+| Check prerequisites before a live connection | [Readiness and isolated pilot](docs/readiness.md) |
 | Approve selected changes or check an interrupted batch | [Plans, receipts and read-only recovery](docs/approvals.md) |
+| Integrate another directory | [Rust SDK and local inventory format](docs/providers.md#custom-providers) |
 | Diagnose a problem | [Troubleshooting and support](SUPPORT.md) |
 
 ## Choose a seat owner
@@ -55,21 +61,21 @@ The People CSV provides activity evidence in every mode. SCIM tells you about as
 | [Figma Direct](docs/figma-direct.md) | `figma_direct` | Update the seat role for explicitly listed Figma user IDs not managed by an identity provider. |
 | [Okta](docs/okta.md) | `identity_provider` | Move users between dedicated assignment groups. Verify the effective seat in Figma. |
 | [Microsoft Entra ID](docs/entra.md) | `identity_provider` | Move users between dedicated security groups. Verify group-derived app roles and the effective Figma seat. |
+| [Google Workspace, OneLogin, JumpCloud, PingOne, Keycloak or custom](docs/providers.md) | `identity_provider` | Compare existing assignments with Figma. **Read-only:** membership alone doesn't prove that a change would preserve access. |
+| [Multiple owners](docs/approvals.md#hybrid-ownership) | `hybrid` | Route disjoint sets of Figma user IDs within one tenant. Check one owner per batch. Unassigned people stay report-only. |
 
-Configure one provider only. Hybrid management is not supported. Check [plan requirements](docs/first-audit.md#plan-requirements) before setting up a connection.
+Check [plan requirements](docs/first-audit.md#plan-requirements) before setting up a connection. If Figma omits email verification, live changes also need an [independent verified email and Figma ID](docs/first-audit.md#trusted-directory-evidence).
 
 ## Safety principles
 
 - **A seat change isn't account removal.** Only Full, Dev, Collab and View are valid. In Figma SCIM, `active=false` removes a person from the organization. Seatwise never sends it or changes `figmaAdmin`. View must retain access.
-- **Review before writing.** Dry run and admin protection are on by default. Both change directions start disabled. Only `figma apply`, `okta apply` and `entra apply` can change assignments. Each requires fresh data, terminal selection and exact confirmation, even with a saved plan. The default limit is 25 changes per run.
+- **Review before writing.** Dry run and admin protection are on by default. Both change directions start disabled. Only `figma`, `okta` and `entra` can change assignments, through `apply` or [monthly selection](docs/approvals.md#monthly-selection). Both paths require fresh data, terminal selection and exact confirmation, even with a saved plan. The default limit is 25 changes per run.
 - **Record and verify.** Seatwise saves a private snapshot and execution receipt, rechecks assignments, skips verified targets and stops on uncertainty. An accepted request isn't proof that a seat changed. [Recheck the snapshot](docs/approvals.md#recheck-a-snapshot) without replaying writes.
-- **Keep credentials local.** Tokens belong in the OS credential manager, never the policy file. Only explicit provider commands can contact remote services.
+- **Keep credentials local.** Tokens belong in the OS credential manager, never the policy file. `doctor`, `audit` (including scheduled runs), `history` and ordinary `monthly` stay offline. Provider reads and changes, optional setup connection checks, `monthly --live`, `activity fetch` and actual webhook delivery require explicit action. Figma GET Users can bind accounts to SCIM even in dry run.
 
 Moving someone to View can free a paid seat for someone else. It [doesn't reduce a prepaid subscription mid-term](https://help.figma.com/hc/en-us/articles/360039960434-Compare-and-manage-seats-in-Figma). Seatwise reports reusable capacity separately from estimated savings.
 
 ## Project
-
-Future work includes notifications, more identity providers, a provider SDK and an optional self-hosted dashboard. None of these are required for local audits.
 
 [Release notes](CHANGELOG.md) · [Release checklist](docs/releasing.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Private security reporting](SECURITY.md) · [MIT license](LICENSE)
 

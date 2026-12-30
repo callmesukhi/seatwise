@@ -34,8 +34,11 @@ pub(crate) struct Policy<'a> {
 
 impl<'a> Policy<'a> {
     pub(crate) fn new(config: &'a Config) -> Result<Self, &'static str> {
-        if config.mode() != ManagementMode::IdentityProvider {
-            return Err("Entra commands require mode = \"identity_provider\"");
+        if !matches!(
+            config.mode(),
+            ManagementMode::IdentityProvider | ManagementMode::Hybrid
+        ) {
+            return Err("Entra commands require mode = \"identity_provider\" or \"hybrid\"");
         }
         if config.figma_plan() != Some(FigmaPlan::Enterprise) {
             return Err("Entra currently supports commercial Figma Enterprise tenants only");
@@ -110,7 +113,8 @@ impl<'a> Client<'a> {
             policy,
             groups: policy.groups().map_err(Error::Policy)?,
             graph: Graph::new(policy.settings, graph_token)?,
-            figma: Reader::new(policy.settings.figma_tenant_id(), figma_token)?,
+            figma: Reader::new(policy.settings.figma_tenant_id(), figma_token)?
+                .with_directory(&policy.config.directory),
         })
     }
 
@@ -127,6 +131,7 @@ impl<'a> Client<'a> {
             self.policy.config,
             as_of,
             &live,
+            "entra",
             |id, change, seat| roster.owner(&mapping, id, change, seat),
         );
         // Only query individual role grants for otherwise eligible proposals.

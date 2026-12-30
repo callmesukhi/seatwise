@@ -48,7 +48,10 @@ fn help_lists_every_subcommand() {
     let output = seatwise(&["--help"]);
     assert!(output.status.success());
     let stdout = text(&output.stdout);
-    for subcommand in ["audit", "init", "doctor", "figma", "okta", "entra"] {
+    for subcommand in [
+        "audit", "init", "doctor", "figma", "okta", "entra", "activity", "notify", "history",
+        "provider", "monthly",
+    ] {
         assert!(
             stdout.contains(subcommand),
             "help is missing {subcommand}:\n{stdout}"
@@ -73,6 +76,78 @@ fn help_lists_every_subcommand() {
                 && help.contains("--show-records")
         );
         assert!(help.contains("GET only") && help.contains("bind SCIM accounts"));
+    }
+}
+
+#[test]
+fn monthly_requires_a_terminal_one_source_and_an_explicit_owner_for_approval() {
+    for args in [
+        vec!["monthly", SAMPLE, "--inbox", "."],
+        vec!["monthly", "--as-of", "2026-12-20", "--inbox", "."],
+        vec!["monthly", "--snapshot", "batch.json"],
+        vec!["monthly", "--live", "figma", "--plan", "review.json"],
+        vec!["monthly", "--live", "okta", "--live", "entra"],
+        vec!["monthly", "--live", "google", "--yes"],
+    ] {
+        assert_eq!(seatwise(&args).status.code(), Some(2), "{args:?}");
+    }
+    let result = seatwise(&["--config", POLICY, "monthly", "--live", "figma"]);
+    assert!(!result.status.success() && text(&result.stderr).contains("interactive terminal"));
+}
+
+#[test]
+fn directory_cli_resolves_local_ids_but_never_offers_membership_writes() {
+    let dir = Workspace::new("provider");
+    fs::write(
+        dir.0.join("seatwise.toml"),
+        r#"
+        mode = "identity_provider"
+        figma_plan = "enterprise"
+        [providers.custom]
+        directory_id = "example"
+        figma_tenant_id = "123"
+        groups = { full = "g1", dev = "g2", collab = "g3", view = "g4" }
+    "#,
+    )
+    .unwrap();
+    let groups: Vec<_> = (1..=4)
+        .map(|i| {
+            serde_json::json!({
+                "id":format!("g{i}"),"name":format!("Example {i}"),"control":"unknown"
+            })
+        })
+        .collect();
+    let inventory = serde_json::json!({
+        "version":1,"directory_id":"example","figma_tenant_id":"123",
+        "as_of":jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date().to_string(),
+        "groups":groups, "users":[]
+    });
+    fs::write(dir.0.join("example.inventory.json"), inventory.to_string()).unwrap();
+    let output = run_in(
+        &dir.0,
+        &[
+            "provider",
+            "custom",
+            "groups",
+            "--inventory",
+            "example.inventory.json",
+        ],
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("dev = \"g2\"  # Example 2 (Unknown)"));
+    let missing = run_in(&dir.0, &["provider", "custom", "groups"]);
+    assert!(!missing.status.success() && text(&missing.stderr).contains("--inventory"));
+    for kind in [
+        "google",
+        "onelogin",
+        "jumpcloud",
+        "pingone",
+        "keycloak",
+        "custom",
+    ] {
+        let output = run_in(&dir.0, &["provider", kind, "apply"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(text(&output.stderr).contains("'apply'"));
     }
 }
 
@@ -304,6 +379,22 @@ fn credentials_and_approval_cannot_be_supplied_on_the_command_line_or_piped() {
         vec!["okta", "login", "do-not-print"],
         vec!["okta", "login", "--figma", "do-not-print"],
         vec!["entra", "login", "--token=do-not-print"],
+        vec!["provider", "google", "login", "do-not-print"],
+        vec![
+            "provider",
+            "custom",
+            "login",
+            "--figma",
+            "--token=do-not-print",
+        ],
+        vec!["activity", "login", "--token=do-not-print"],
+        vec![
+            "notify",
+            "--config",
+            "seatwise.toml",
+            "login",
+            "do-not-print",
+        ],
         vec![
             "entra",
             "--config",
@@ -517,6 +608,161 @@ fn doctor_identifies_bad_records_while_audit_preserves_usable_people_and_policy(
 }
 
 #[test]
+fn doctor_distinguishes_valid_discovery_settings_from_live_prerequisites() {
+    let dir = Workspace::new("readiness");
+    for (policy, expected) in [
+        (
+            "mode='figma_direct'\nfigma_plan='enterprise'".into(),
+            "tenant_id",
+        ),
+        (DIRECT.replace("\"42\"", ""), "empty allowed_user_ids"),
+        (
+            DIRECT.replace("enterprise", "government"),
+            "commercial Figma Enterprise",
+        ),
+        (
+            "mode='identity_provider'\nfigma_plan='enterprise'".into(),
+            "Configure [okta]",
+        ),
+        (
+            OKTA.split("[okta.groups]").next().unwrap().into(),
+            "[okta.groups]",
+        ),
+        (
+            ENTRA.split("[entra.groups]").next().unwrap().into(),
+            "[entra.groups]",
+        ),
+        (ENTRA.to_owned(), "Dry run is OFF"),
+    ] {
+        fs::write(dir.0.join("seatwise.toml"), policy).unwrap();
+        let output = run_in(&dir.0, &["doctor"]);
+        let screen = text(&output.stdout);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(
+            screen.contains(expected) && screen.contains("not verified"),
+            "{screen}"
+        );
+        assert!(!screen.contains("11111111") && !screen.contains("0oaExample"));
+    }
+}
+
+#[test]
+fn doctor_matches_dated_evidence_and_only_reports_aggregate_coverage() {
+    let dir = report_workspace("coverage");
+    fs::write(
+        dir.0.join("seatwise.toml"),
+        r#"
+        mode = "hybrid"
+        figma_plan = "enterprise"
+        activity_org_id = "12"
+        [policies]
+        protected_groups = ["Private"]
+        minimum_seat_by_department = { Research = "Full" }
+        [figma_direct]
+        tenant_id = "123"
+        allowed_user_ids = ["42"]
+        [providers.google]
+        directory_id = "C123"
+        figma_tenant_id = "123"
+        groups = { full = "g1", dev = "g2", collab = "g3", view = "g4" }
+        [ownership]
+        google = []
+    "#,
+    )
+    .unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    fs::write(
+        dir.0.join("directory.csv"),
+        format!(
+            "as_of,email,figma_user_id,email_verified,department,groups\n\
+            {day},casey@example.com,42,true,Research,Private\n\
+            {day},emery@example.com,59876,true,,-\n\
+            2000-01-01,blake@example.com,44,true,Research,-\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("activity.json"),
+        serde_json::json!({
+            "version":1, "org_id":"12", "from":day, "through":day, "file_activity":[]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut args = vec![
+        "doctor",
+        "people.csv",
+        "--as-of",
+        "2000-01-01",
+        "--directory",
+        "directory.csv",
+    ];
+    let historical = run_in(&dir.0, &args);
+    assert!(historical.status.success());
+    assert!(text(&historical.stdout).contains("outside the window"));
+    args.extend(["--activity", "activity.json"]);
+    let mismatch = run_in(&dir.0, &args);
+    assert!(!mismatch.status.success() && text(&mismatch.stderr).contains("through date"));
+    args[3] = &day;
+    let now = run_in(&dir.0, &args);
+    let screen = text(&now.stdout);
+    assert!(now.status.success(), "{}", text(&now.stderr));
+    for expected in [
+        "is fresh",
+        "organization and through date match",
+        "2 with verified export-day directory IDs, 10 without",
+        "0 Figma IDs routed to google",
+        "google: comparison only",
+        "Verified IDs without a hybrid owner (report-only): 1",
+        "Missing export-day department evidence: 11",
+        "Missing export-day group evidence: 10",
+        "dry_run = true, apply_upgrades = false, apply_downgrades = false",
+    ] {
+        assert!(screen.contains(expected), "{screen}");
+    }
+    for personal in ["@", "private", "research", "59876", "casey", "c123"] {
+        assert!(!screen.to_ascii_lowercase().contains(personal), "{screen}");
+    }
+}
+
+#[test]
+fn unsupported_evidence_is_rejected_before_opening_files_or_reading_credentials() {
+    let dir = Workspace::new("evidence-args");
+    for cmd in [
+        vec!["init", "--defaults"],
+        vec!["activity", "login"],
+        vec!["figma", "inventory"],
+        vec!["okta", "groups"],
+        vec!["provider", "google", "groups"],
+        vec!["notify", "send", "--report", "report.json", "--preview"],
+        vec!["history", "--report", "report.json"],
+    ] {
+        let mut args = vec!["--directory", "missing.csv"];
+        args.extend(cmd);
+        let output = run_in(&dir.0, &args);
+        assert!(
+            !output.status.success() && text(&output.stderr).contains("does not use --directory"),
+            "{args:?}"
+        );
+    }
+    assert!(!dir.0.join("seatwise.toml").exists());
+    let invalid = run_in(&dir.0, &["doctor", "--as-of", "2000-01-01"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    for command in [
+        vec!["doctor", "people.csv"],
+        vec!["entra", "verify", "--snapshot", "before.json"],
+    ] {
+        let mut args = vec!["--directory", "missing.csv", "--activity", "missing.json"];
+        args.extend(command);
+        let output = run_in(&dir.0, &args);
+        assert!(!output.status.success() && text(&output.stderr).contains("--activity"));
+    }
+}
+
+#[test]
 fn invalid_config_is_not_ignored_or_echoed() {
     let dir = Workspace::new("config");
     let path = dir.0.join("other.toml");
@@ -642,6 +888,94 @@ fn scheduled_audits_are_offline_private_and_distinguish_findings_from_errors() {
 }
 
 #[test]
+fn delivered_people_csv_uses_the_export_stamp_not_mtime_or_an_older_fallback() {
+    let dir = report_workspace("inbox");
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let args = [
+        "audit",
+        "--scheduled",
+        "--inbox",
+        ".",
+        "--export",
+        "summary.json",
+    ];
+    assert!(!run_in(&dir.0, &args).status.success());
+    let file = |d| dir.0.join(format!("people-{d}.csv"));
+    fs::copy(SAMPLE, file(today.yesterday().unwrap())).unwrap();
+    fs::write(file(today), "truncated").unwrap();
+    assert_eq!(run_in(&dir.0, &args).status.code(), Some(1));
+    fs::copy(SAMPLE, file(today)).unwrap();
+    let result = run_in(&dir.0, &args);
+    assert_eq!(result.status.code(), Some(3), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains(&today.to_string()));
+    let mut invalid = args.to_vec();
+    invalid.extend(["--as-of", "2026-12-20"]);
+    assert_eq!(run_in(&dir.0, &invalid).status.code(), Some(2));
+}
+
+#[test]
+fn recent_file_activity_only_adds_review_and_never_fills_blank_evidence() {
+    let dir = report_workspace("activity");
+    let date = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    fs::write(
+        dir.0.join("seatwise.toml"),
+        "figma_plan='enterprise'\nactivity_org_id='12'\n",
+    )
+    .unwrap();
+    let people = crate::text(&fs::read(dir.0.join("people.csv")).unwrap());
+    let rows = people
+        .lines()
+        .filter(|r| r.starts_with("name,") || r.contains("jules@") || r.contains("casey@"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("2026-12-16", "2000-01-01")
+        .replace("2025-09-12", "2000-01-01")
+        .replace("2024-06-02", "1999-01-01");
+    fs::write(dir.0.join("people.csv"), rows).unwrap();
+    fs::write(dir.0.join("directory.csv"),format!("as_of,email,figma_user_id,email_verified,department,groups\n{date},casey@example.com,42,true,Design,-\n{date},jules@example.com,43,true,Design,-\n")).unwrap();
+    let path = dir.0.join("activity.json");
+    let day = date.to_string();
+    let run = || {
+        run_in(
+            &dir.0,
+            &[
+                "--directory",
+                "directory.csv",
+                "--activity",
+                "activity.json",
+                "audit",
+                "people.csv",
+                "--as-of",
+                &day,
+                "--show",
+                "all",
+            ],
+        )
+    };
+    let mut data =
+        serde_json::json!({"version":1,"org_id":"12","from":day,"through":day,"file_activity":[]});
+    fs::write(&path, data.to_string()).unwrap();
+    let empty = run();
+    assert!(
+        text(&empty.stdout).contains("Full -> View")
+            && text(&empty.stdout).contains("no dated product activity"),
+        "{}",
+        text(&empty.stderr)
+    );
+    data["file_activity"] = serde_json::json!([["42", day]]);
+    fs::write(&path, data.to_string()).unwrap();
+    let signal = text(&run().stdout);
+    assert!(signal.contains("file created or duplicated") && !signal.contains("Full -> View"));
+    data["org_id"] = serde_json::json!("13");
+    fs::write(&path, data.to_string()).unwrap();
+    assert!(!run().status.success());
+}
+
+#[test]
 fn scheduling_requires_explicit_inputs_and_cannot_expose_personal_details() {
     let dir = report_workspace("scheduled-arguments");
     let args = [
@@ -692,6 +1026,151 @@ fn workbook(bytes: &[u8]) -> BTreeMap<String, String> {
         parts.insert(text(header.file_path().as_ref()), xml);
     }
     parts
+}
+
+#[test]
+fn departments_are_dated_opt_in_aggregates_not_terminal_or_scheduled_output() {
+    let dir = report_workspace("departments");
+    let header = "as_of,email,figma_user_id,email_verified,department,groups\n";
+    let csv = format!(
+        "{header}2026-12-20,casey@example.com,42,true,Engineering,Staff\n2026-12-19,emery@example.com,43,true,Private,-\n"
+    );
+    fs::write(dir.0.join("directory.csv"), &csv).unwrap();
+    let args = ["--directory", "directory.csv", "--departments"];
+    for ext in ["json", "csv", "html", "md", "xlsx"] {
+        let file = format!("private.{ext}");
+        let output = export(&dir, &file, &args);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(!text(&output.stdout).contains("engineering"));
+        let data = fs::read(dir.0.join(file)).unwrap();
+        let saved = if ext == "xlsx" {
+            workbook(&data).into_values().collect::<String>()
+        } else {
+            text(&data)
+        };
+        assert!(
+            saved.contains("Department: engineering") && saved.contains("No department evidence")
+        );
+        assert!(
+            !saved.contains("@example.") && !saved.contains("private") && !saved.contains("staff"),
+            "{ext}"
+        );
+        if ext == "json" {
+            let summary: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            let dept = &summary["usage"][3];
+            assert_eq!(dept["seats"]["Full"]["assigned"], 1);
+            assert_eq!(dept["seats"]["Dev"]["projected"], 1);
+            assert_eq!(dept["paid_active"], 1);
+            assert_eq!(summary["non_scim_changes"], 2);
+        }
+    }
+    assert!(export(&dir, "public.json", &args[..2]).status.success());
+    assert!(
+        !fs::read_to_string(dir.0.join("public.json"))
+            .unwrap()
+            .contains("engineering")
+    );
+    assert!(
+        !export(
+            &dir,
+            "scheduled.json",
+            &[
+                "--scheduled",
+                "--departments",
+                "--directory",
+                "directory.csv"
+            ]
+        )
+        .status
+        .success()
+    );
+    fs::write(
+        dir.0.join("directory.csv"),
+        format!("{csv}2026-12-20,other@example.com,42,true,Private,-\n"),
+    )
+    .unwrap();
+    let bad = export(&dir, "bad.json", &args);
+    assert!(!bad.status.success() && !text(&bad.stderr).contains('@'));
+}
+
+#[test]
+fn local_history_rejects_duplicate_months_and_never_publishes_private_report_fields() {
+    let dir = report_workspace("history");
+    assert!(export(&dir, "first.json", &[]).status.success());
+    assert!(
+        export(&dir, "details.json", &["--report-details", "emails"])
+            .status
+            .success()
+    );
+    let mut prior: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("first.json")).unwrap()).unwrap();
+    prior["as_of"] = serde_json::json!("2026-11-01");
+    prior["mapping_version"] = serde_json::json!("<script>private@example.com</script>");
+    prior.as_object_mut().unwrap().remove("usage");
+    fs::write(dir.0.join("older.json"), prior.to_string()).unwrap();
+    let run = |other| {
+        run_in(
+            &dir.0,
+            &[
+                "history",
+                "--report",
+                "first.json",
+                "--report",
+                other,
+                "--dashboard",
+                "index.html",
+            ],
+        )
+    };
+    assert!(!run("first.json").status.success());
+    assert!(!run("details.json").status.success());
+    let output = run("older.json");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let html = fs::read_to_string(dir.0.join("index.html")).unwrap();
+    assert!(
+        html.contains("2026-12-20")
+            && html.contains("Activity count unavailable")
+            && html.contains("Assigned")
+    );
+    assert!(
+        !html.contains("<script")
+            && !html.contains("@example.")
+            && !html.contains("USD")
+            && !html.contains("http://")
+    );
+    assert!(!run("older.json").status.success());
+    let costs = |file| {
+        run_in(
+            &dir.0,
+            &[
+                "history",
+                "--report",
+                "first.json",
+                "--report",
+                "older.json",
+                "--financials",
+                "--dashboard",
+                file,
+            ],
+        )
+    };
+    assert!(costs("prices.html").status.success());
+    let prices = fs::read_to_string(dir.0.join("prices.html")).unwrap();
+    assert!(
+        prices.contains("USD 822.00")
+            && prices.contains("Guests occupy")
+            && !prices.contains("@example.")
+    );
+    prior["billing"]["currency"] = serde_json::json!("EUR");
+    fs::write(dir.0.join("older.json"), prior.to_string()).unwrap();
+    assert!(!costs("mixed.html").status.success());
+    prior["seats"][0]["projected"] = serde_json::json!(999);
+    fs::write(dir.0.join("older.json"), prior.to_string()).unwrap();
+    assert!(
+        !run_in(&dir.0, &["history", "--report", "older.json"])
+            .status
+            .success()
+    );
 }
 
 #[test]

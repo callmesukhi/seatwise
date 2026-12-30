@@ -58,6 +58,12 @@ fn group_discovery_is_copyable_toml_but_does_not_accept_a_changed_mapping() {
         assert!(!output.contains('@') && !output.contains("okta-example"));
         let copied = Config::from_toml_str(&format!("{base}{output}")).unwrap();
         assert_eq!(copied, Config::from_toml_str(POLICY).unwrap());
+        if let Ok(mapping) = result {
+            assert_eq!(
+                mapping,
+                serde_json::to_value(copied.okta().unwrap().groups()).unwrap()
+            );
+        }
     }
 }
 

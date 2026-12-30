@@ -41,6 +41,48 @@ fn gaps(rec: &Recommendation) -> &[EvidenceGap] {
 }
 
 #[test]
+fn group_protection_and_department_floors_require_evidence_and_preserve_activity() {
+    let cfg = Config::from_toml_str(
+        r#"
+        [policies]
+        protected_groups = ["Ops"]
+        minimum_seat_by_department = { Product = "Dev" }
+    "#,
+    )
+    .unwrap();
+    let header = "as_of,email,figma_user_id,email_verified,department,groups\n";
+    let evaluate = |date, groups, edit| {
+        let csv = format!("{header}{date},ADA@example.com,42,true,product,{groups}\n");
+        let config = cfg.clone().with_directory(csv.as_bytes()).unwrap();
+        let people = read_people(export(&[("last_edit_figma", edit)]).as_bytes()).unwrap();
+        audit(&people, &config, jiff::civil::date(2026, 12, 31)).remove(0)
+    };
+    let old = "2025-08-31";
+    let day = "2026-12-31";
+    let protected = evaluate(day, "Experts; OPS", old);
+    assert!(matches!(protected.decision(), Decision::Keep { .. }));
+    assert!(protected.reason().as_str().contains("group"));
+    let floor = evaluate(day, "-", old);
+    assert!(
+        matches!(floor.decision(), Decision::Change { change, .. } if change.target() == Seat::Dev)
+    );
+    assert!(floor.reason().as_str().contains("department"));
+    assert!(matches!(
+        evaluate(day, "-", day).decision(),
+        Decision::Keep { .. }
+    ));
+    assert_eq!(gaps(&evaluate(day, "", old)), &[EvidenceGap::Directory]);
+    assert_eq!(gaps(&evaluate(old, "-", old)), &[EvidenceGap::Directory]);
+    assert_eq!(gaps(&evaluate(day, "-", "")), &[EvidenceGap::NoActivity]);
+    for duplicate in ["ADA@example.com,43", "other@example.com,42"] {
+        let csv =
+            format!("{header}{day},ada@example.com,42,true,Ops,-\n{day},{duplicate},true,Ops,-");
+        assert!(cfg.clone().with_directory(csv.as_bytes()).is_err());
+    }
+    assert!(Config::from_toml_str("[policies]\nprotected_groups=['Ops',' OPS ']").is_err());
+}
+
+#[test]
 fn quoted_reordered_fields_and_utc_timestamps_are_normalized() {
     let csv = "\u{feff} email ,role,name,seat_type,scim_provisioned,date_added,paid_seat_date_assigned,last_seen_dev_mode,teams\r\n\
         ADA@Example.COM ,Member,\"Example, \"\"Ada\"\"\nTeam\",dEv,YES,2024-02-29,2025-03-04 12:34:56 UTC,2026-12-02T00:15:00.000+01:00,\"A,B\"\r\n";

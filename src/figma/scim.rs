@@ -6,7 +6,7 @@ pub(crate) mod mock;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::json;
 use thiserror::Error;
 use ureq::http::{HeaderValue, Response};
@@ -14,6 +14,7 @@ use ureq::{Agent, Body};
 
 use super::{Block, Candidate, Direct};
 use crate::config::valid_figma_id;
+use crate::directory::Directory;
 use crate::{Seat, UserEmail, http};
 
 const PAGE_SIZE: usize = 500;
@@ -62,7 +63,7 @@ pub(crate) struct Account {
 }
 
 impl Account {
-    pub(super) fn checked_seat(&self) -> std::result::Result<Seat, Block> {
+    pub(crate) fn checked_seat(&self) -> std::result::Result<Seat, Block> {
         if let Some(reason) = self.blocked {
             return Err(reason);
         }
@@ -92,16 +93,10 @@ struct Resource {
     user_name: String,
     emails: Option<Emails>,
     roles: Option<Vec<Role>>,
-    #[serde(default, deserialize_with = "present_bool")]
+    #[serde(default, deserialize_with = "http::present")]
     active: Option<bool>,
     #[serde(rename = "urn:ietf:params:scim:schemas:extension:figma:enterprise:2.0:User")]
     figma: Option<Extension>,
-}
-
-// Figma can omit these flags. An explicit null or malformed value is not
-// the same as an omitted field.
-fn present_bool<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<bool>, D::Error> {
-    bool::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -131,12 +126,12 @@ struct Email {
     value: String,
     #[serde(default)]
     primary: serde_json::Value,
-    #[serde(default, deserialize_with = "present_bool")]
+    #[serde(default, deserialize_with = "http::present")]
     verified: Option<bool>,
 }
 
 impl Emails {
-    fn matches(&self, expected: &UserEmail) -> bool {
+    fn matches(&self, expected: &UserEmail, id: &str, directory: &Directory) -> bool {
         let addresses = match self {
             Self::One(address) => std::slice::from_ref(address),
             Self::Many(addresses) => addresses.as_slice(),
@@ -144,24 +139,31 @@ impl Emails {
         let mut primary = addresses
             .iter()
             .filter(|e| e.primary == true || e.primary == "true");
-        matches!(primary.next(), Some(e) if e.verified != Some(false)
+        matches!(primary.next(), Some(e) if directory.confirms(expected, id, e.verified, super::today())
             && UserEmail::parse(&e.value).as_ref() == Ok(expected))
             && primary.next().is_none()
     }
 }
 
 impl Resource {
-    fn account(self) -> Result<(UserEmail, Account)> {
+    fn account(self, reader: &Reader) -> Result<(UserEmail, Account)> {
         if !self.schemas.iter().any(|s| s == USER) || !valid_figma_id(&self.id) {
             return Err(Error::Invalid);
         }
         let email = UserEmail::parse(&self.user_name).map_err(|_| Error::Invalid)?;
-        let blocked = if !self.emails.is_some_and(|emails| emails.matches(&email)) {
+        let blocked = if !self
+            .emails
+            .is_some_and(|emails| emails.matches(&email, &self.id, &reader.directory))
+        {
             Some(Block::Email)
         } else if self.active == Some(false) {
             Some(Block::Inactive)
         } else if self.figma.and_then(|f| f.admin) != Some(false) {
             Some(Block::Admin)
+        } else if reader.direct && !self.external_id.is_null() {
+            Some(Block::Assignment(
+                "Figma externalId present; confirm upstream ownership instead of using Direct",
+            ))
         } else {
             None
         };
@@ -196,6 +198,8 @@ pub(crate) struct Reader {
     agent: Agent,
     users: String,
     authorization: HeaderValue,
+    directory: Directory,
+    direct: bool,
 }
 
 impl Reader {
@@ -207,7 +211,19 @@ impl Reader {
             agent: http::agent(),
             users: format!("https://www.figma.com/scim/v2/{tenant}/Users"),
             authorization: http::authorization("Bearer", token).ok_or(Error::InvalidToken)?,
+            directory: Directory::default(),
+            direct: false,
         })
+    }
+
+    pub(crate) fn with_directory(mut self, directory: &Directory) -> Self {
+        self.directory = directory.clone();
+        self
+    }
+
+    fn for_direct(mut self, direct: Direct<'_>) -> Self {
+        self.direct = true;
+        self.with_directory(&direct.config.directory)
     }
 
     pub(crate) fn inventory(&self) -> Result<Inventory> {
@@ -223,7 +239,7 @@ impl Reader {
             }
             total = Some(page.total_results);
             for resource in page.resources {
-                let (email, account) = resource.account()?;
+                let (email, account) = resource.account(self)?;
                 if !ids.insert(account.id.clone()) || accounts.insert(email, account).is_some() {
                     return Err(Error::Duplicate);
                 }
@@ -287,7 +303,7 @@ impl Reader {
             .into_iter()
             .next()
             .ok_or(Error::Changed)?
-            .account()?;
+            .account(self)?;
         if &email != expected || account.id != id {
             return Err(Error::Changed);
         }
@@ -305,7 +321,7 @@ impl<'a> Client<'a> {
     pub(crate) fn new(direct: Direct<'a>, token: &str) -> Result<Self> {
         Ok(Self {
             direct,
-            reader: Reader::new(direct.settings.tenant_id(), token)?,
+            reader: Reader::new(direct.settings.tenant_id(), token)?.for_direct(direct),
         })
     }
 

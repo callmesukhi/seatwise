@@ -82,6 +82,10 @@ pub(super) fn write(out: impl Write, data: &Export<'_>, html: bool) -> io::Resul
         .collect()],
     )?;
     doc.note(PROJECTION)?;
+    doc.note(&format!(
+        "Proposals without confirmed SCIM provisioning: {}.",
+        s.non_scim_changes
+    ))?;
 
     if !s.transitions.is_empty() {
         doc.table(
@@ -136,6 +140,17 @@ pub(super) fn write(out: impl Write, data: &Export<'_>, html: bool) -> io::Resul
     } else if s.limitation.is_none() {
         doc.note(NO_PRICES)?;
     }
+    doc.table(
+        "License utilization",
+        &super::USAGE_HEADERS,
+        super::usage_rows(s).map(|(name, state, counts, active)| {
+            let mut cells = vec![name.to_owned(), state.to_owned()];
+            cells.extend(counts.map(|n| n.to_string()));
+            cells.push(active.map_or_else(|| "-".into(), |n| n.to_string()));
+            cells
+        }),
+    )?;
+    doc.note(super::USAGE_NOTE)?;
     if let Some(rows) = &data.recommendations {
         doc.table(
             "Recommendations by CSV record",

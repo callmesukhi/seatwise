@@ -114,6 +114,9 @@ impl Client<'_> {
     }
 
     fn verify_record(&self, row: &Record) -> Result<Verification, Error> {
+        if !self.policy.config.routes_to("okta", &row.figma_user_id) {
+            return Ok(Verification::Review);
+        }
         let assignment = Assignment {
             user_id: row.okta_user_id.clone(),
             source: row.previous_group_id.clone(),

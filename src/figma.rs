@@ -47,8 +47,11 @@ pub(crate) fn check_apply(config: &Config, as_of: Date, today: Date) -> Result<(
 
 impl<'a> Direct<'a> {
     pub(crate) fn new(config: &'a Config) -> Result<Self, &'static str> {
-        if config.mode() != ManagementMode::FigmaDirect {
-            return Err("Figma commands require mode = \"figma_direct\"");
+        if !matches!(
+            config.mode(),
+            ManagementMode::FigmaDirect | ManagementMode::Hybrid
+        ) {
+            return Err("Figma commands require mode = \"figma_direct\" or \"hybrid\"");
         }
         if config.figma_plan() != Some(FigmaPlan::Enterprise) {
             return Err("Figma Direct currently supports commercial Enterprise tenants only");
@@ -72,13 +75,20 @@ impl<'a> Direct<'a> {
     }
 
     pub(crate) fn preview(&self, people: &People, as_of: Date, live: &Inventory) -> Preview {
-        reconcile(people, self.config, as_of, live, |id, _, _| {
-            self.settings
-                .allowed_user_ids()
-                .contains(id)
-                .then_some(())
-                .ok_or(Block::Ownership)
-        })
+        reconcile(
+            people,
+            self.config,
+            as_of,
+            live,
+            "figma_direct",
+            |id, _, _| {
+                self.settings
+                    .allowed_user_ids()
+                    .contains(id)
+                    .then_some(())
+                    .ok_or(Block::Ownership)
+            },
+        )
     }
 }
 
@@ -89,10 +99,26 @@ pub(crate) fn reconcile<T>(
     config: &Config,
     as_of: Date,
     live: &Inventory,
+    provider: &str,
     owner: impl Fn(&str, &SeatChange, Seat) -> Result<T, Block>,
 ) -> Preview<T> {
+    // Include kept, review and excluded rows. An identity match is not approval.
+    let unmatched = people
+        .rows()
+        .iter()
+        .filter_map(|person| {
+            let account = live.get(&person.email).ok_or(Block::NoMatch);
+            let seat = account.and_then(|account| account.checked_seat());
+            match seat {
+                Ok(seat) if seat == person.seat => None,
+                Ok(_) => Some((person.record, Block::Stale)),
+                Err(reason) => Some((person.record, reason)),
+            }
+        })
+        .collect();
     let mut preview = Preview {
         as_of,
+        unmatched,
         eligible: Vec::new(),
         blocked: Vec::new(),
         reviews: 0,
@@ -110,6 +136,9 @@ pub(crate) fn reconcile<T>(
                     }
                     let account = live.get(change.user()).ok_or(Block::NoMatch)?;
                     let seat = account.checked_seat()?;
+                    if !config.routes_to(provider, &account.id) {
+                        return Err(Block::Route);
+                    }
                     let assignment = owner(&account.id, change, seat)?;
                     if seat == change.target() {
                         return Err(Block::AlreadyAtTarget);
@@ -157,6 +186,8 @@ pub(crate) enum Block {
     UnknownSeat,
     #[error("direct ownership not confirmed by user ID")]
     Ownership,
+    #[error("not assigned to this provider in hybrid mode")]
+    Route,
     #[error("{0}")]
     Assignment(&'static str),
     #[error("already at the target seat")]
@@ -169,6 +200,7 @@ pub(crate) enum Block {
 
 pub(crate) struct Preview<T = ()> {
     pub(crate) as_of: Date,
+    pub(crate) unmatched: Vec<(usize, Block)>,
     pub(crate) eligible: Vec<Candidate<T>>,
     pub(crate) blocked: Vec<(usize, SeatChange, Block)>,
     pub(crate) reviews: usize,
@@ -223,6 +255,25 @@ impl Client<'_> {
     ) -> Result<Outcome, ApplyError> {
         // Figma does not advertise ETags. Recheck the specific identity and
         // assignment immediately before each PATCH, not just before the batch.
+        if !self
+            .direct
+            .settings
+            .allowed_user_ids()
+            .contains(candidate.user_id())
+            || !self
+                .direct
+                .config
+                .routes_to("figma_direct", candidate.user_id())
+            || !self
+                .direct
+                .config
+                .policies()
+                .may_apply(candidate.change.direction())
+        {
+            return Err(ApplyError::Policy(
+                "ownership or change direction not confirmed",
+            ));
+        }
         let current = self
             .current_seat(candidate)
             .map_err(ApplyError::Preflight)?;

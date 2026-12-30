@@ -14,7 +14,7 @@ Confirm that the app provisions the intended Figma tenant. Check other workflows
 
 ## Connect and map IDs
 
-Edit the top-level `mode` and `figma_plan` in `seatwise.toml` before the first table. Add only `[okta]`, not `[figma_direct]` or `[entra]`. Keep `dry_run = true`. Replace the fictional values with the lowercase org hostname, app instance ID and downstream tenant ID from Figma **SAML SSO**. Use `okta.com`, `okta-emea.com` or `oktapreview.com`, not a URL, custom domain or `-admin` host.
+Edit the top-level `mode` and `figma_plan` in `seatwise.toml` before the first table. For Okta alone, add only `[okta]`; for mixed populations use [hybrid ownership](approvals.md#hybrid-ownership). Keep `dry_run = true`. Replace the fictional values with the lowercase org hostname, app instance ID and downstream tenant ID from Figma **SAML SSO**. Use `okta.com`, `okta-emea.com` or `oktapreview.com`, not a URL, custom domain or `-admin` host.
 
 ```toml
 mode = "identity_provider"
@@ -47,7 +47,7 @@ view = "00gView"
 
 ## Preview and verify
 
-Use a separate authorized [Figma SCIM token](https://developers.figma.com/docs/rest-api/scim/#scim-prerequisites) for the same tenant. Don't rotate a working provisioning token just to run Seatwise. Enable only the intended direction (`apply_downgrades` or `apply_upgrades`) in `[policies]`, leaving dry run on. Supply the UTC export date:
+Use a separate authorized [Figma SCIM token](https://developers.figma.com/docs/rest-api/scim/#scim-prerequisites) for the same tenant. Don't rotate a working provisioning token just to run Seatwise. Enable only the intended direction (`apply_downgrades` or `apply_upgrades`) in `[policies]`, leaving dry run on. If SCIM omits email verification, add `--directory directory.csv` to the preview with an [independent verified binding](first-audit.md#trusted-directory-evidence). Supply the UTC export date:
 
 ```sh
 seatwise okta login --figma

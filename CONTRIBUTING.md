@@ -21,6 +21,8 @@ See [installation](docs/install.md) for platform prerequisites. Run the [first a
 
 Run `cargo run --locked --example audit` from the checkout to try the [Rust example](examples/audit.rs) on the bundled fictional data. It prints individual results. For your own data, pass a file or another `std::io::Read` to `seatwise::read_people`, inspect `people.quarantined()`, then call `seatwise::audit(&people, &config, export_date)`. Supply the UTC export date, not the run date. The library doesn't infer freshness from someone's last activity.
 
+To integrate another directory, see the [provider SDK](docs/providers.md#custom-providers) and run `cargo run --locked --example provider`. Keep the audit engine provider-independent. Resolving a group does not prove that moving a member preserves access.
+
 ## Ground rules
 
 Seatwise can change real people's access to Figma, so contributions must keep these properties:

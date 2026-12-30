@@ -10,8 +10,9 @@
 
 mod entra;
 mod okta;
+mod provider;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::change::ChangeDirection;
+use crate::directory::{Directory, label};
 use crate::product::Product;
 use crate::seat::Seat;
 use crate::user::{InvalidEmail, UserEmail};
@@ -28,6 +30,7 @@ pub(crate) use entra::ObjectId;
 pub use entra::{Entra, EntraGroups};
 pub(crate) use okta::valid_okta_id;
 pub use okta::{Okta, OktaAuth, OktaGroups};
+pub use provider::{Connection, ProviderKind};
 
 /// Conventional configuration file name.
 pub const DEFAULT_FILE_NAME: &str = "seatwise.toml";
@@ -60,6 +63,8 @@ pub enum ManagementMode {
     /// Change identity-provider group membership and let the existing SCIM sync
     /// update Figma.
     IdentityProvider,
+    /// Route disjoint sets of Figma IDs to explicitly selected seat owners.
+    Hybrid,
 }
 
 impl ManagementMode {
@@ -70,6 +75,7 @@ impl ManagementMode {
             ManagementMode::AuditOnly => "audit_only",
             ManagementMode::FigmaDirect => "figma_direct",
             ManagementMode::IdentityProvider => "identity_provider",
+            ManagementMode::Hybrid => "hybrid",
         }
     }
 
@@ -239,6 +245,8 @@ pub struct Policies {
     guest_handling: GuestHandling,
     protect_admins: bool,
     protected_users: Vec<UserEmail>,
+    protected_groups: BTreeSet<String>,
+    minimum_seat_by_department: BTreeMap<String, Seat>,
     apply_upgrades: bool,
     apply_downgrades: bool,
 }
@@ -280,6 +288,16 @@ impl Policies {
     #[must_use]
     pub fn is_protected(&self, user: &UserEmail) -> bool {
         self.protected_users.contains(user)
+    }
+
+    /// Normalized directory groups whose members keep their current seats.
+    pub fn protected_groups(&self) -> &BTreeSet<String> {
+        &self.protected_groups
+    }
+
+    /// Seat floors keyed by normalized department name.
+    pub fn minimum_seat_by_department(&self) -> &BTreeMap<String, Seat> {
+        &self.minimum_seat_by_department
     }
 
     /// Whether approved changes in `direction` may be applied at all. Both are
@@ -362,11 +380,17 @@ impl Billing {
 /// A validated Seatwise configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    pub(crate) directory: Directory,
+    pub(crate) webhook_url: Option<String>,
+    pub(crate) activity_org_id: Option<String>,
+    pub(crate) activity: Option<crate::directory::FileActivity>,
+    pub(crate) ownership: BTreeMap<String, String>,
     mode: ManagementMode,
     figma_plan: Option<FigmaPlan>,
     figma_direct: Option<FigmaDirect>,
     okta: Option<Okta>,
     entra: Option<Entra>,
+    providers: BTreeMap<ProviderKind, Connection>,
     safety: Safety,
     inactivity_days: InactivityDays,
     policies: Policies,
@@ -374,6 +398,16 @@ pub struct Config {
 }
 
 impl Config {
+    /// The unique owner of an explicitly assigned Figma ID in hybrid mode.
+    /// Unassigned IDs remain report-only.
+    pub fn owner_for(&self, figma_id: &str) -> Option<&str> {
+        self.ownership.get(figma_id).map(String::as_str)
+    }
+
+    pub(crate) fn routes_to(&self, provider: &str, id: &str) -> bool {
+        self.mode != ManagementMode::Hybrid || self.owner_for(id) == Some(provider)
+    }
+
     /// Parses and validates `seatwise.toml` content.
     ///
     /// # Errors
@@ -429,6 +463,11 @@ impl Config {
     #[must_use]
     pub const fn entra(&self) -> Option<&Entra> {
         self.entra.as_ref()
+    }
+
+    /// Read-only directory connectors. Local audits never contact them.
+    pub fn providers(&self) -> &BTreeMap<ProviderKind, Connection> {
+        &self.providers
     }
 
     /// Safety limits.
@@ -497,11 +536,11 @@ pub enum ConfigIssue {
         /// The version in the file.
         found: u32,
     },
-    /// Hybrid management is planned but not available yet.
+    /// Hybrid routing cannot choose one owner safely.
     #[error(
-        "mode = \"hybrid\" is planned but not supported yet; use audit_only, figma_direct or identity_provider"
+        "hybrid requires one Figma tenant, configured owners and disjoint Figma IDs in [ownership] and figma_direct.allowed_user_ids"
     )]
-    HybridNotSupported,
+    InvalidOwnership,
     /// A number is outside its allowed range.
     #[error("{key} = {value} is outside the allowed range {min}..={max}")]
     OutOfRange {
@@ -540,13 +579,23 @@ pub enum ConfigIssue {
     /// The tenant cannot be used as a Figma SCIM path segment.
     #[error("figma_direct.tenant_id must be a positive decimal ID (1-20 digits, no leading zero)")]
     InvalidTenantId,
+    /// Activity Logs require a separate Enterprise organization identifier.
+    #[error(
+        "activity_org_id requires a positive decimal Figma organization ID and figma_plan = \"enterprise\""
+    )]
+    InvalidActivityOrg,
+    /// An aggregate notification endpoint must not include credentials.
+    #[error(
+        "webhook_url must use https://, a lowercase DNS name and a simple non-secret path; no credentials, query or fragment"
+    )]
+    InvalidWebhook,
     /// The ownership allowlist contains invalid or repeated IDs.
     #[error(
         "figma_direct.allowed_user_ids must contain unique positive decimal IDs (1-20 digits, no leading zeros)"
     )]
     InvalidAllowedUserIds,
     /// Two providers would claim seat ownership in the same policy.
-    #[error("configure only one seat owner: [figma_direct], [okta] or [entra]")]
+    #[error("configure only one seat owner outside hybrid mode; [ownership] requires hybrid mode")]
     ConflictingProviders,
     /// Invalid non-secret Okta connection or assignment settings.
     #[error("okta.{0}")]
@@ -554,12 +603,18 @@ pub enum ConfigIssue {
     /// Invalid non-secret Microsoft Entra ID connection or assignment settings.
     #[error("entra.{0}")]
     InvalidEntra(&'static str),
+    /// Invalid directory scope, host or immutable assignment IDs.
+    #[error("providers.{name}: {1}", name = .0.as_str())]
+    InvalidProvider(ProviderKind, &'static str),
     /// An entry in `protected_users` is not an email address.
     #[error("policies.protected_users: {0}")]
     InvalidProtectedUser(InvalidEmail),
     /// An entry in `protected_users` appears more than once.
     #[error("policies.protected_users lists {0} more than once")]
     DuplicateProtectedUser(UserEmail),
+    /// Organization policy keys must be distinct after normalization.
+    #[error("invalid or duplicate group or department in [policies]")]
+    InvalidOrganizationPolicy,
     /// The billing currency is not a three-letter code.
     #[error("billing.currency must be three uppercase letters, for example USD")]
     InvalidCurrency,
@@ -575,12 +630,17 @@ pub enum ConfigIssue {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     version: Option<u32>,
+    webhook_url: Option<String>,
+    activity_org_id: Option<String>,
     #[serde(default)]
     mode: RawMode,
     figma_plan: Option<FigmaPlan>,
     figma_direct: Option<RawFigmaDirect>,
+    ownership: Option<BTreeMap<String, Vec<String>>>,
     okta: Option<Okta>,
     entra: Option<Entra>,
+    #[serde(default)]
+    providers: BTreeMap<ProviderKind, Connection>,
     #[serde(default)]
     safety: RawSafety,
     #[serde(default)]
@@ -660,6 +720,8 @@ struct RawPolicies {
     guest_handling: GuestHandling,
     protect_admins: bool,
     protected_users: Vec<String>,
+    protected_groups: Vec<String>,
+    minimum_seat_by_department: BTreeMap<String, Seat>,
     apply_upgrades: bool,
     apply_downgrades: bool,
 }
@@ -672,6 +734,8 @@ impl Default for RawPolicies {
             guest_handling: GuestHandling::default(),
             protect_admins: true,
             protected_users: Vec::new(),
+            protected_groups: Vec::new(),
+            minimum_seat_by_department: BTreeMap::new(),
             apply_upgrades: false,
             apply_downgrades: false,
         }
@@ -689,6 +753,41 @@ fn check_range(issues: &mut Vec<ConfigIssue>, key: String, value: u32, min: u32,
     }
 }
 
+pub(crate) fn valid_host(host: &str) -> bool {
+    host.len() <= 253
+        && host.contains('.')
+        && host
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_lowercase()))
+        && host.split('.').all(|part| {
+            (1..=63).contains(&part.len())
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+fn valid_webhook(url: &str) -> bool {
+    url.len() <= 200
+        && url
+            .strip_prefix("https://")
+            .and_then(|s| s.split_once('/'))
+            .is_some_and(|(host, path)| {
+                valid_host(host)
+                    && path.split('/').all(|p| {
+                        !p.is_empty()
+                            && p.bytes().all(|b| {
+                                b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || matches!(b, b'-' | b'_')
+                            })
+                    })
+            })
+}
+
 fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
     let mut issues = Vec::new();
 
@@ -697,19 +796,30 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
     }
 
     let mode = match raw.mode {
-        RawMode::AuditOnly => Some(ManagementMode::AuditOnly),
-        RawMode::FigmaDirect => Some(ManagementMode::FigmaDirect),
-        RawMode::IdentityProvider => Some(ManagementMode::IdentityProvider),
-        RawMode::Hybrid => {
-            issues.push(ConfigIssue::HybridNotSupported);
-            None
-        }
+        RawMode::AuditOnly => ManagementMode::AuditOnly,
+        RawMode::FigmaDirect => ManagementMode::FigmaDirect,
+        RawMode::IdentityProvider => ManagementMode::IdentityProvider,
+        RawMode::Hybrid => ManagementMode::Hybrid,
     };
 
     if let Some(plan) = raw.figma_plan.filter(|plan| !plan.has_people_csv_export()) {
         issues.push(ConfigIssue::NoPeopleCsvExport(plan));
     }
-    if let Some(mode) = mode.filter(|mode| mode.can_apply_changes()) {
+    if raw
+        .webhook_url
+        .as_ref()
+        .is_some_and(|url| !valid_webhook(url))
+    {
+        issues.push(ConfigIssue::InvalidWebhook);
+    }
+    if raw
+        .activity_org_id
+        .as_ref()
+        .is_some_and(|id| !valid_figma_id(id) || raw.figma_plan != Some(FigmaPlan::Enterprise))
+    {
+        issues.push(ConfigIssue::InvalidActivityOrg);
+    }
+    if mode.can_apply_changes() {
         match raw.figma_plan {
             None => issues.push(ConfigIssue::PlanRequired(mode)),
             Some(plan) if !plan.supports_scim_seat_management() => {
@@ -735,17 +845,39 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     });
 
-    let providers = [
-        figma_direct.is_some(),
-        raw.okta.is_some(),
-        raw.entra.is_some(),
-    ];
-    if providers
-        .into_iter()
-        .filter(|&configured| configured)
-        .count()
-        > 1
-    {
+    let mut tenants = BTreeMap::new();
+    if let Some(okta) = &raw.okta {
+        tenants.insert("okta", okta.figma_tenant_id());
+    }
+    if let Some(entra) = &raw.entra {
+        tenants.insert("entra", entra.figma_tenant_id());
+    }
+    for (&kind, settings) in &raw.providers {
+        tenants.insert(kind.as_str(), settings.figma_tenant_id());
+        settings.validate(kind, &mut issues);
+    }
+    let mut ownership = BTreeMap::new();
+    if mode == ManagementMode::Hybrid {
+        let routes = raw.ownership.unwrap_or_default();
+        let mut valid = tenants
+            .keys()
+            .copied()
+            .eq(routes.keys().map(String::as_str));
+        if let Some(direct) = &figma_direct {
+            tenants.insert("figma_direct", direct.tenant_id());
+            for id in direct.allowed_user_ids() {
+                ownership.insert(id.clone(), "figma_direct".to_owned());
+            }
+        }
+        for (provider, ids) in routes {
+            for id in ids {
+                valid &= valid_figma_id(&id) && ownership.insert(id, provider.clone()).is_none();
+            }
+        }
+        if !valid || tenants.values().collect::<BTreeSet<_>>().len() != 1 {
+            issues.push(ConfigIssue::InvalidOwnership);
+        }
+    } else if raw.ownership.is_some() || tenants.len() + usize::from(figma_direct.is_some()) > 1 {
         issues.push(ConfigIssue::ConflictingProviders);
     }
     if let Some(okta) = &raw.okta {
@@ -755,7 +887,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         entra.validate(&mut issues);
     }
 
-    if mode == Some(ManagementMode::AuditOnly) && !raw.safety.dry_run {
+    if mode == ManagementMode::AuditOnly && !raw.safety.dry_run {
         issues.push(ConfigIssue::DryRunOffInAuditOnly);
     }
     check_range(
@@ -809,6 +941,21 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     }
 
+    let mut protected_groups = BTreeSet::new();
+    let mut minimum_seat_by_department = BTreeMap::new();
+    for group in &policies.protected_groups {
+        if !label(group).is_some_and(|key| protected_groups.insert(key)) {
+            issues.push(ConfigIssue::InvalidOrganizationPolicy);
+        }
+    }
+    for (department, seat) in policies.minimum_seat_by_department {
+        if !label(&department)
+            .is_some_and(|key| minimum_seat_by_department.insert(key, seat).is_none())
+        {
+            issues.push(ConfigIssue::InvalidOrganizationPolicy);
+        }
+    }
+
     if let Some(billing) = &raw.billing {
         if billing.currency.len() != 3 || !billing.currency.bytes().all(|b| b.is_ascii_uppercase())
         {
@@ -821,13 +968,19 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     }
 
-    match mode {
-        Some(mode) if issues.is_empty() => Ok(Config {
+    if issues.is_empty() {
+        Ok(Config {
+            directory: Directory::default(),
+            webhook_url: raw.webhook_url,
+            activity_org_id: raw.activity_org_id,
+            activity: None,
+            ownership,
             mode,
             figma_plan: raw.figma_plan,
             figma_direct,
             okta: raw.okta,
             entra: raw.entra,
+            providers: raw.providers,
             safety: Safety {
                 dry_run: raw.safety.dry_run,
                 max_changes_per_run: raw.safety.max_changes_per_run,
@@ -840,11 +993,14 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
                 guest_handling: policies.guest_handling,
                 protect_admins: policies.protect_admins,
                 protected_users,
+                protected_groups,
+                minimum_seat_by_department,
                 apply_upgrades: policies.apply_upgrades,
                 apply_downgrades: policies.apply_downgrades,
             },
-        }),
-        _ => Err(issues),
+        })
+    } else {
+        Err(issues)
     }
 }
 
@@ -1023,11 +1179,34 @@ dry_run = "no""#,
     }
 
     #[test]
-    fn hybrid_mode_is_reserved_for_later() {
-        assert_eq!(
-            issues(r#"mode = "hybrid""#),
-            [ConfigIssue::HybridNotSupported]
-        );
+    fn hybrid_routes_disjoint_native_ids_and_rejects_ambiguous_owners() {
+        let text = r#"mode = "hybrid"
+            figma_plan = "enterprise"
+            [figma_direct]
+            tenant_id = "123"
+            allowed_user_ids = ["42"]
+            [okta]
+            domain = "example.okta.com"
+            app_id = "0oaExample"
+            figma_tenant_id = "123"
+            [ownership]
+            okta = ["43"]
+        "#;
+        let config = Config::from_toml_str(text).unwrap();
+        assert_eq!(config.owner_for("42"), Some("figma_direct"));
+        assert!(config.routes_to("okta", "43"));
+        assert!(!config.routes_to("figma_direct", "43"));
+        assert!(!config.routes_to("okta", "44"));
+        for bad in [
+            text.replace("43", "42"),
+            text.replace("43", "043"),
+            text.replace("okta =", "entra ="),
+            text.replace("figma_tenant_id = \"123\"", "figma_tenant_id = \"456\""),
+            text.replace("hybrid", "identity_provider"),
+            text.replace("okta = [\"43\"]", ""),
+        ] {
+            assert!(Config::from_toml_str(&bad).is_err());
+        }
     }
 
     #[test]

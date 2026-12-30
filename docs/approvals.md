@@ -1,41 +1,70 @@
 # Review plans, approval and recovery
 
-Use this guide only after configuring **one** experimental provider for a commercial Figma Enterprise tenant: [Figma Direct](figma-direct.md), [Okta](okta.md) or [Microsoft Entra ID](entra.md). Each guide explains the required access, ownership checks and credential prompts. If you only want recommendations, use an [offline audit](first-audit.md).
+Choose **one seat owner per batch** for a commercial Figma Enterprise tenant: [Figma Direct](figma-direct.md), [Okta](okta.md) or [Microsoft Entra ID](entra.md). Each guide explains the required access, ownership checks and credential prompts. All live integrations are experimental. If you only want recommendations, use an [offline audit](first-audit.md).
 
 The examples use `figma`. **For an identity provider, replace `figma` with `okta` or `entra` throughout.** Don't switch to Direct to work around a blocked group change. Preview, apply and verify read live assignments. Figma [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind accounts to its SCIM table.
 
-Enter tokens only through the hidden `login` prompt, never in flags, environment variables or files. Seatwise uses macOS Keychain, Windows Credential Manager or the Linux kernel keyring. Linux entries can expire and don't survive reboot. There's no plaintext fallback. `logout` asks before removing a local entry; revoke access separately at the provider.
+Enter tokens only through the hidden `login` or [setup](first-audit.md#guided-setup) prompts, never in flags, environment variables or files. Seatwise uses macOS Keychain, Windows Credential Manager or the Linux kernel keyring. Linux entries can expire and don't survive reboot. There's no plaintext fallback. `logout` asks before removing a local entry; revoke access separately at the provider.
 
 ## Check eligibility
 
-Use a complete People export from the same tenant. Keep `dry_run = true`. Under `[policies]` enable only the directions to consider: `apply_downgrades` and `apply_upgrades` both default to `false`. Check `max_changes_per_run` before previewing. Consider a limit of 1 for an isolated pilot.
+Use a complete People export from the same tenant. Keep `dry_run = true`. Under `[policies]` enable only the directions to consider: `apply_downgrades` and `apply_upgrades` both default to `false`. Check `max_changes_per_run` before previewing. Start with a limit of 1 for an [isolated pilot](readiness.md).
 
 An offline proposal must pass additional checks before you can select it:
 
 - The CSV must identify a SCIM-provisioned member, not a guest or administrator. Keeps and manual reviews aren't actionable.
-- The normalized email must match the live Figma `userName` and one unambiguous primary email, which must not be explicitly unverified. Figma must report `figmaAdmin: false`. Explicit inactivity blocks changes. If `active` is omitted, SCIM membership and the fresh provisioned member record are required for a write.
+- The normalized email must match the live Figma `userName` and one unambiguous primary email. If Figma omits `verified`, pass `--directory directory.csv` with a [trusted verified binding](first-audit.md#trusted-directory-evidence) to the same Figma ID from today or yesterday UTC. An explicit `false`, a conflicting binding or a stale directory match blocks the change even when the other source is positive. Figma must report `figmaAdmin: false`. Explicit inactivity blocks changes. If `active` is omitted, SCIM membership and the fresh provisioned member record are required for a write.
 - One known `seatType` role must agree with the CSV. The provider must confirm ownership, identity and any group or role mappings. An already effective target doesn't need a write.
 
-Preview shows counts and reasons for skipped proposals. `--show-changes` adds individual emails, IDs and evidence. Keep terminal history and logs private. **Dry run prevents writes, not live reads.**
+Preview compares the whole imported roster (including keeps, reviews and excluded guests) with Figma's eligible identities and seat values. Only proposed moves undergo provider-specific assignment checks. `--show-changes` adds unmatched record numbers and reasons, individual emails, IDs and evidence. Keep terminal history and logs private. **Dry run prevents writes, not live reads.**
+
+### Hybrid ownership
+
+Set `mode = "hybrid"` and `figma_plan = "enterprise"`. Configure the provider blocks for the **same Figma tenant**. Keep Direct IDs in `figma_direct.allowed_user_ids`, and add one list per configured identity provider, for example:
+
+```toml
+[ownership]
+okta = ["44", "45"]
+entra = ["46"]
+```
+
+Use native Figma IDs, not emails or directory identifiers. Omit providers you haven't configured. An empty list assigns nobody. Duplicate IDs, cross-tenant connections and unknown providers invalidate the configuration. Unassigned people stay report-only. Run preview, apply and verify separately for each owner with the same policy, using a separate snapshot per batch. Policy changes invalidate saved plans. These routes are an administrator's declaration, not a way to override upstream automation: check for competing systems first.
 
 ## Save a live review plan
 
-Create private `plans` and `snapshots` directories. Use `umask 077` on Unix or restrict the directories' inherited permissions on Windows. Replace `YYYY-MM-DD` with the actual UTC export date. A plain preview can examine older exports, but saving a plan and applying changes require **today or yesterday UTC**.
+Create private `plans` and `snapshots` directories. Use `umask 077` on Unix or restrict the directories' inherited permissions on Windows. Replace `YYYY-MM-DD` with the actual UTC export date. A plain preview can examine older exports, but saving a plan and applying changes require **today or yesterday UTC**. The examples use an independent directory file; omit `--directory directory.csv` only if it isn't needed for verification, policies or activity evidence.
 
 ```sh
-seatwise figma preview people.csv --as-of YYYY-MM-DD --save-plan plans/review.plan.json
+seatwise --directory directory.csv figma preview people.csv --as-of YYYY-MM-DD --save-plan plans/review.plan.json
 ```
 
-The new JSON file contains **all eligible proposals**, including CSV record numbers, immutable IDs, assignments, previous and target seats, reasons and confidence. It records the export date, mapping version and SHA-256 fingerprints of the CSV bytes and effective policy. These are comparisons, not signatures. `--show-changes` affects the screen only.
+The new JSON file contains **all eligible proposals**, including CSV record numbers, immutable IDs, assignments, previous and target seats, reasons and confidence. It records the export date, mapping version and SHA-256 fingerprints of the CSV bytes and effective policy, including hybrid routes and any directory and Activity Logs evidence. Use the same evidence flags throughout. These are comparisons, not signatures. `--show-changes` affects the screen only.
 
 **A plan is not authorization.** `apply --plan` reads the original CSV and rebuilds proposals from live assignments. The regenerated plan must match byte for byte. Even reformatting the JSON, editing an unused CSV column, changing a limit or changing the set of eligible users stops approval. Changing `dry_run` or report-only billing terms doesn't invalidate the plan. Never edit a plan to select a subset; preview again if anything has changed.
+
+## Monthly selection
+
+You can start with a [monthly review](first-audit.md#monthly-review) instead of going directly to `apply`. For example, preview with dry run on:
+
+```sh
+seatwise --directory directory.csv monthly people.csv --as-of YYYY-MM-DD --live figma
+```
+
+For approval, use the same safety settings, original inputs and **new** snapshot path required [below](#approve-a-batch). `--plan` is optional; if supplied, the full live comparison must match **before** you can exclude anyone.
+
+```sh
+seatwise --directory directory.csv monthly people.csv --as-of YYYY-MM-DD \
+  --live figma --snapshot snapshots/before.json --plan plans/review.plan.json
+```
+
+Use `i` to inspect a record and its live checks, `x` to temporarily exclude records and `a` to start selection from the eligible remainder. This option appears only if at least one change is eligible. Without approval, quit with `q` or Enter. A comparison-only directory never offers selection or accepts a snapshot. From selection onward, `monthly` and `apply` follow the same steps.
 
 ## Approve a batch
 
 Avoid concurrent provisioning or policy changes. Check the provider, tenant and intended directions again. Set `dry_run = false` under `[safety]` only when ready. Use the same CSV and export date and a **new** snapshot filename:
 
 ```sh
-seatwise figma apply people.csv --as-of YYYY-MM-DD --plan plans/review.plan.json --snapshot snapshots/before.json
+seatwise --directory directory.csv figma apply people.csv --as-of YYYY-MM-DD --plan plans/review.plan.json --snapshot snapshots/before.json
 ```
 
 1. **Select people.** Nothing is selected by default. Use the arrows to move, Space to toggle, Enter to review or `q` to cancel. An empty selection cancels. A selection over the limit stops instead of being truncated.
@@ -70,12 +99,12 @@ Plans, snapshots and receipts omit names, emails and tokens. IDs, record numbers
 Keep dry run on. Choose **only the matching command** with the original pre-change JSON snapshot, not the plan or receipt:
 
 ```sh
-seatwise figma verify --snapshot snapshots/before.json
-seatwise okta verify --snapshot snapshots/before.json
-seatwise entra verify --snapshot snapshots/before.json
+seatwise --directory directory.csv figma verify --snapshot snapshots/before.json
+seatwise --directory directory.csv okta verify --snapshot snapshots/before.json
+seatwise --directory directory.csv entra verify --snapshot snapshots/before.json
 ```
 
-`verify` uses GET requests only. It needs the matching provider configuration and read credentials, not the CSV, write permissions or an unexpired export. It accepts version 1 snapshots without receipts, up to 1 MiB and 500 records. The separate review plan limit is 16 MiB.
+`verify` uses GET requests only. It needs the matching provider configuration, read credentials and current identity evidence, not the People CSV, `--activity` or write permissions. If SCIM omits email verification, supply a **fresh** directory binding even for an old snapshot. It accepts version 1 snapshots without receipts, up to 1 MiB and 500 records. The separate review plan limit is 16 MiB.
 
 Totals describe **current state**, not which actions Seatwise performed. Add `--show-records` to see logical CSV record numbers. Verification exits nonzero unless every target is confirmed.
 

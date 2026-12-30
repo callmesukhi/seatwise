@@ -13,7 +13,40 @@ use super::{ReportDetails, Result, gap_text, write_private_file};
 use crate::report::{Estimate, Impact, Report, Summary};
 use crate::{Decision, EvidenceGap, Recommendation, Seat};
 
-const PROJECTION: &str = "Only proposed changes move seats. People under review and excluded guests keep their current seats.";
+const PROJECTION: &str = "Projections include all proposals, not just changes eligible for automation. Reviews and exclusions keep their seats.";
+const USAGE_NOTE: &str = "Active paid counts paid assignments with dated activity inside a product window, including views. It does not establish a need for a paid seat.";
+const USAGE_HEADERS: [&str; 7] = [
+    "Population",
+    "Status",
+    "Full",
+    "Dev",
+    "Collab",
+    "View",
+    "Active paid",
+];
+
+fn usage_rows(
+    s: &Summary,
+) -> impl Iterator<Item = (&str, &'static str, [usize; 4], Option<usize>)> {
+    s.usage.iter().flat_map(|group| {
+        let tiers = [Seat::Full, Seat::Dev, Seat::Collab, Seat::View].map(Seat::as_str);
+        let name = group.population.as_str();
+        [
+            (
+                name,
+                "Assigned",
+                tiers.map(|seat| group.seats.get(&seat).map_or(0, |c| c.assigned)),
+                Some(group.paid_active),
+            ),
+            (
+                name,
+                "Projected",
+                tiers.map(|seat| group.seats.get(&seat).map_or(0, |c| c.projected)),
+                None,
+            ),
+        ]
+    })
+}
 const ACTIVITY_WARNING: &str =
     "Missing or unknown activity columns. Check the export with seatwise doctor.";
 const NO_PRICES: &str =
@@ -203,6 +236,7 @@ fn csv_report(out: impl Write, data: &Export<'_>) -> Result<()> {
         ("excluded", s.excluded),
         ("quarantined", s.quarantined),
         ("changes", s.changes),
+        ("non_scim_changes", s.non_scim_changes),
         ("reviews", s.reviews),
         ("keeps", s.keeps),
     ] {
@@ -210,6 +244,14 @@ fn csv_report(out: impl Write, data: &Export<'_>) -> Result<()> {
     }
     if let Some(reason) = &s.limitation {
         metric("audit", "limitation", reason, "", "")?;
+    }
+    for (population, state, counts, active) in usage_rows(s) {
+        for (seat, count) in USAGE_HEADERS[2..6].iter().zip(counts) {
+            metric("usage", state, &count.to_string(), seat, population)?;
+        }
+        if let Some(n) = active {
+            metric("usage", "paid_active", &n.to_string(), "", population)?;
+        }
     }
     for t in &s.transitions {
         metric(
@@ -342,7 +384,7 @@ fn escape(text: &str) -> String {
     output
 }
 
-fn decimal(cents: i128) -> String {
+pub(super) fn decimal(cents: i128) -> String {
     let sign = if cents < 0 { "-" } else { "" };
     let amount = cents.unsigned_abs();
     format!("{sign}{}.{:02}", amount / 100, amount % 100)
