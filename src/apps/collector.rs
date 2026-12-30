@@ -300,6 +300,45 @@ mod tests {
     use jiff::civil::date;
 
     #[test]
+    fn collector_preserves_bundled_dates_and_separate_add_on_decisions() {
+        let scope = Scope {
+            application: "custom",
+            workspace: "training",
+            account: None,
+        };
+        let policy: Policy = toml::from_str(
+            "licenses.pro = { inactive='downgrade', target='basic', premium_activity='editor', bundled_activity=['mail','drive'] }\n\
+             licenses.basic.inactive='keep'\n\
+             licenses.extra = { inactive='remove_addon', requires='pro', bundled_activity=['mail'] }",
+        ).unwrap();
+        let day = date(2026, 12, 20);
+        let roster = b"user_id,email,license,assigned_on,protected\n\
+            u1,lee@example.com,extra,2025-01-01,false\n\
+            u1,lee@example.com,pro,2025-01-01,false\n\
+            u2,jo@example.com,pro,2025-01-01,false\n";
+        let blank = String::from_utf8(scope.template(&policy, roster, day, 120).unwrap()).unwrap();
+        let header = blank.lines().next().unwrap();
+        assert!(header.ends_with("last_active,drive,editor,mail"));
+        let report = format!(
+            "{header}\n\
+            signals-v1,custom,training,,2026-12-20,120,u2,jo@example.com,pro,2026-09-10,2026-12-19,2026-09-07,2026-09-01\n\
+            signals-v1,custom,training,,2026-12-20,120,u1,lee@example.com,pro,2026-09-10,2026-09-01,2026-09-07,2026-09-01\n\
+            signals-v1,custom,training,,2026-12-20,120,u1,lee@example.com,extra,2026-09-10,,,2026-09-01\n"
+        );
+        let joined = scope
+            .import(&policy, roster, report.as_bytes(), day, 120)
+            .unwrap();
+        let rows = scope.evaluate(&joined[..], &policy, day, None).unwrap();
+        assert_eq!(
+            rows[0].outcome,
+            evidence::Outcome::Propose(Action::RemoveAddon)
+        );
+        assert_eq!(rows[1].outcome, evidence::Outcome::Review);
+        assert_eq!(rows[2].outcome, evidence::Outcome::Keep);
+        assert_eq!(rows[2].last_active, Some(date(2026, 12, 19)));
+    }
+
+    #[test]
     fn collector_rechecks_policy_period_and_grant_scope_on_audit() {
         let scope = Scope {
             application: "custom",

@@ -1211,6 +1211,14 @@ fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() 
             text(&result.stderr)
         );
         assert!(!text(&result.stdout).contains('@'));
+        let contents = fs::read_to_string(dir.0.join(&dest)).unwrap();
+        let edited = if key == "microsoft-365" {
+            contents.replace("last_exchange,last_teams", "last_teams,last_exchange")
+        } else {
+            contents.replace("user_id", "other_id")
+        };
+        fs::write(dir.0.join(&dest), edited).unwrap();
+        assert!(!audit("2026-12-20").status.success());
     }
 }
 
@@ -1324,6 +1332,16 @@ fn chatgpt_import_checks_workspace_and_matches_both_identifiers_without_exposing
     let result = audit();
     assert!(text(&result.stdout).contains("proposals: 0 | reviews: 1 | keeps: 2"));
     assert!(!text(&result.stdout).contains('@'));
+    for bad in [
+        joined.replace("last_active", "other_date"),
+        joined.replace("last_message", "other_signal"),
+        joined.replace(",chatgpt,", ",codex,"),
+        joined.replace("W1,", "W2,"),
+    ] {
+        fs::write(&output, bad).unwrap();
+        assert!(!audit().status.success());
+    }
+    fs::write(&output, &joined).unwrap();
     fs::write(
         &profile,
         config

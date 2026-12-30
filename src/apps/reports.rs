@@ -5,12 +5,19 @@ use jiff::civil::Date;
 use serde::Serialize;
 
 use super::collector::{Scope, identities};
-use super::evidence::{self, Policy};
+use super::evidence::{self, Finding, Policy};
 use super::{find, graph};
 
 mod chatgpt;
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+const MARKERS: [&str; 4] = [
+    "seatwise_app",
+    "seatwise_workspace",
+    "seatwise_as_of",
+    "seatwise_period",
+];
 
 /// Native CSV formats, distinct from normalized external collector files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -63,6 +70,50 @@ pub(super) fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result
 }
 
 impl NativeReport {
+    fn supplied<'a>(
+        self,
+        scope: Scope<'_>,
+        policy: &'a Policy,
+        fields: &StringRecord,
+        people: &[Finding],
+    ) -> Result<&'a [String]> {
+        match self {
+            Self::Graph => {
+                if scope.application == "microsoft-teams" {
+                    identities(people)?;
+                }
+                Ok(&policy.signals)
+            }
+            Self::Chatgpt => {
+                column(fields, "last_active")?;
+                if identities(people)?.len() != people.len()
+                    || people.iter().any(|p| p.license != "chatgpt")
+                {
+                    return Err("expected exactly one ChatGPT seat per workspace report user");
+                }
+                Ok(&policy.signals[..1])
+            }
+        }
+    }
+
+    pub(super) fn check_join(
+        self,
+        scope: Scope<'_>,
+        policy: &Policy,
+        fields: &StringRecord,
+        people: &[Finding],
+    ) -> Result<()> {
+        let supplied = self.supplied(scope, policy, fields, people)?;
+        let offset = fields.len().saturating_sub(MARKERS.len() + supplied.len());
+        if !fields.iter().skip(offset).eq(MARKERS
+            .into_iter()
+            .chain(supplied.iter().map(String::as_str)))
+        {
+            return Err("native report columns do not match the current profile; import again");
+        }
+        Ok(())
+    }
+
     /// Import a vendor report using the roster's actual UTC evidence date. This
     /// checks identity and scope, but callers must establish trust in both inputs.
     pub fn import(
@@ -87,22 +138,16 @@ impl NativeReport {
             .account
             .map(|id| column(fields, "account").map(|index| (index, id)))
             .transpose()?;
-        let (users, supplied) = match self {
-            Self::Graph => (
-                graph::parse(scope.application, report, date, period)?,
-                policy.signals.as_slice(),
-            ),
+        let supplied = self.supplied(scope, policy, fields, &people)?;
+        let users = match self {
+            Self::Graph => graph::parse(scope.application, report, date, period)?,
             Self::Chatgpt => {
-                column(fields, "last_active")?;
                 let account = scope.account.ok_or("missing workspace account")?;
                 let users = chatgpt::parse(report, account, date, period)?;
-                if identities(&people)?.len() != people.len()
-                    || users.len() != people.len()
-                    || people.iter().any(|p| p.license != "chatgpt")
-                {
+                if users.len() != people.len() {
                     return Err("expected exactly one ChatGPT seat per workspace report user");
                 }
-                (users, &policy.signals[..1])
+                users
             }
         };
         if fields.iter().any(|h| supplied.iter().any(|s| s == h)) {
@@ -116,12 +161,7 @@ impl NativeReport {
             .write_record(
                 fields
                     .iter()
-                    .chain([
-                        "seatwise_app",
-                        "seatwise_workspace",
-                        "seatwise_as_of",
-                        "seatwise_period",
-                    ])
+                    .chain(MARKERS)
                     .chain(supplied.iter().map(String::as_str)),
             )
             .map_err(|_| failed)?;

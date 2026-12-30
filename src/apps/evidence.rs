@@ -400,15 +400,12 @@ pub(super) fn evaluate_for(
                 {
                     return Err("inconsistent activity report periods");
                 }
-                if collector {
-                    if get("seatwise_collector") != super::collector::FORMAT
+                if collector
+                    && (get("seatwise_collector") != super::collector::FORMAT
                         || period < policy.days
-                        || get("account") != profile.account.unwrap_or_default()
-                    {
-                        return Err("invalid collector format, identity, account or coverage");
-                    }
-                } else if i == 0 {
-                    super::reports::validate(*profile, policy, period)?;
+                        || get("account") != profile.account.unwrap_or_default())
+                {
+                    return Err("invalid collector format, identity, account or coverage");
                 }
                 if get("seatwise_workspace") != profile.workspace {
                     return Err("activity report belongs to another workspace");
@@ -550,10 +547,15 @@ pub(super) fn evaluate_for(
     if !required_bases.is_subset(&grants) {
         return Err("incomplete roster: an add-on is missing its required base license");
     }
-    if !required_bases.is_empty()
-        || collector
-        || (imported && profile.is_some_and(|p| p.application == "chatgpt-enterprise"))
-    {
+    if let (false, Some((scope, _)), Some(period)) = (collector, binding, report_period) {
+        super::reports::validate(scope, policy, period)?.check_join(
+            scope,
+            policy,
+            csv.headers().map_err(|_| "invalid inventory")?,
+            &result,
+        )?;
+    }
+    if !required_bases.is_empty() || collector {
         super::collector::identities(&result)?;
     }
     for item in &mut result {
