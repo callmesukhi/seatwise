@@ -5,7 +5,7 @@ Seatwise audits Figma seats locally from the command line. Give it a People CSV 
 **Start offline.** No account, API token or network connection is needed to audit a file. Seatwise doesn't upload your CSV or reports and has no telemetry.
 
 > [!IMPORTANT]
-> **Early development.** This guide describes the current source. The [v0.1.0 prerelease](https://github.com/callmesukhi/seatwise/releases/tag/v0.1.0) doesn't include the [unreleased features](CHANGELOG.md#unreleased). Live Figma and directory integrations are experimental, opt-in and limited to commercial Figma Enterprise. They have been exercised with synthetic responses, not live tenants.
+> **Early development.** This guide covers [Seatwise 0.2.0](CHANGELOG.md#020-prerelease). If `seatwise --version` prints `seatwise 0.1.0`, use the [0.1.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.1.0/README.md). Live Figma and directory integrations are experimental, opt-in and limited to commercial Figma Enterprise. They have been exercised with synthetic responses, not live tenants.
 
 ## Quick start
 
