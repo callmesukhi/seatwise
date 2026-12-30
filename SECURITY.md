@@ -2,13 +2,13 @@
 
 ## Supported versions
 
-Seatwise has no releases yet. Security fixes are made on the `main` branch.
+Seatwise has no releases yet. Security fixes are made on the `main` branch. Workflow artifacts are evaluation builds, not supported releases. Include the source commit when reporting an issue with one.
 
 ## Reporting a vulnerability
 
 Please **do not** report security vulnerabilities through public issues, discussions or pull requests.
 
-Report them privately through GitHub's private vulnerability reporting: open the repository's **Security** tab and select **Report a vulnerability**.
+Use GitHub's [private vulnerability reporting form](https://github.com/callmesukhi/seatwise/security/advisories/new), or open the repository's **Security** tab and select **Report a vulnerability**.
 
 Please include:
 

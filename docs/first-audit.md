@@ -1,0 +1,102 @@
+# Your first seat audit
+
+An audit answers a local question: which seats does the recorded activity support? It doesn't sign in, fetch activity, change access or send telemetry. You can stop at a report, even if your organization manages seats through an identity provider.
+
+## Try the sample
+
+After [installing from source](install.md), run these commands in the checkout. They use the [example policy](../examples/seatwise.toml) and [12 fictional people](../examples/people.sample.csv), not a local `seatwise.toml` or your Figma account.
+
+```sh
+seatwise doctor examples/people.sample.csv --config examples/seatwise.toml
+seatwise audit examples/people.sample.csv --config examples/seatwise.toml --as-of 2026-12-20 --show summary
+```
+
+`doctor` should report **12 imported, 0 quarantined**. It checks the file, not whether each person has enough activity evidence. The audit uses the sample's export date, so its result stays the same when you run it later. In a terminal, progress messages precede this summary:
+
+```text
+Seat audit  |  2026-12-20 UTC  |  Read-only
+12 audited, 0 excluded, 0 quarantined
+
+    3  Proposed changes
+          1  Collab -> View
+          1  Full -> Dev
+          1  Full -> View
+    4  Manual reviews
+    5  Keep current seat
+
+No seats changed.
+```
+
+Remove `--show summary` to browse in a terminal. Type a letter and press Enter. **Individual views show emails and activity.**
+
+| Key | What to look for in the sample |
+|---|---|
+| `c` | Casey used Dev Mode recently but last edited a Design file outside the window. Seatwise proposes Full to Dev. Emery has dated but old activity, so Full to View is a medium-confidence proposal. |
+| `r` | Jules has no activity dates. That's missing evidence, not proof of inactivity. Devon edited Slides, but the export can't tell us which editing mode. |
+| `k` | Avery is a protected administrator. Gray is still in the new-hire grace period. |
+| `e` | Save a [report](reports.md). Press Enter at the detail prompt for totals only. |
+| `q` or Enter | Leave without making changes. Browsing is never approval. |
+
+For groups larger than five, use `n` and `p` to page through results and Enter to return to the menu.
+
+## Use your own export
+
+1. Create a private working directory **outside** the checkout. On Linux or macOS set `umask 077` before creating the directory; on Windows restrict the directory's inherited permissions. Avoid shared folders and logs.
+2. Download the [People CSV from Figma Admin](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). Save the original as `people.csv` there and note the **UTC date of export**. SCIM inventory alone doesn't contain the product activity history.
+3. Open a terminal in that directory. Run `init` once, check the import, then start the guided audit:
+
+```sh
+seatwise init
+seatwise doctor people.csv
+seatwise audit
+```
+
+`init` previews your choices before creating `seatwise.toml`. It never overwrites a file. If you already have a policy, skip `init`. Use `--config PATH` on any command to select a different policy. `doctor` with no CSV checks just the policy; it doesn't check export freshness, credentials or live access.
+
+At the audit prompts enter `people.csv` and the actual export date, not today's date or the last activity date. You can audit historical data. [Scheduled audits](reports.md#schedule-an-offline-audit), saving live review plans and applying changes require an export from today or yesterday UTC.
+
+### Without prompts
+
+For a **new** policy use `seatwise init --defaults`. With either input or output redirected, `init` requires `--defaults` and `audit` needs both a path and `--as-of`. Replace `YYYY-MM-DD` below.
+
+```sh
+seatwise audit people.csv --as-of YYYY-MM-DD --show summary
+```
+
+Any `--show` skips the menu. Redirected output defaults to totals, including configured financial estimates. `--show changes`, `reviews`, `keeps` or `all` explicitly include personal details. Use `NO_COLOR=1` for plain terminal output. [File detail](reports.md#choose-what-to-save) is independent of the screen.
+
+## Adjust the policy
+
+Edit the existing keys in `seatwise.toml`, then run `seatwise doctor`. Unknown keys are rejected. Keep credentials out of this file. The [commented example](../examples/seatwise.toml) shows every product and the optional settings.
+
+| Setting | Default and effect |
+|---|---|
+| `mode` | `audit_only`. A local audit gives the same recommendations regardless of provider, dry run, allowed change directions or batch size. |
+| `[inactivity_days]` | 90 days per product, adjustable from 30 to 730. A 90-day window includes the export day and the preceding 89 UTC dates. |
+| `[policies]` grace periods | `new_hire_grace_days` and `new_paid_seat_grace_days` are each 30 days (0 to 365; 0 disables that window). A person in either applicable window keeps the current seat. |
+| `protect_admins`, `protected_users` | Administrators are protected by default. To keep specific people on their seats, set `protected_users = ["casey@example.com"]` under `[policies]`. |
+| `guest_handling` | `report_only` keeps guests' seats. `exclude` omits guest decisions; `include` evaluates guests like members. Live changes still require a non-admin member. |
+| `[safety]` and change directions | `dry_run = true`, `max_changes_per_run = 25` (1 to 500). `apply_upgrades` and `apply_downgrades` under `[policies]` both default to `false`. |
+
+### Plan requirements
+
+`figma_plan` describes the plan you declare, not a live entitlement check. For an audit you can omit it. `organization` supports audits only; `professional` lacks the required People export. `enterprise`, `government` and `education_k12` pass the SCIM plan check in the policy, but live commands support **commercial Enterprise only**. Never use Government credentials with this client. See [SCIM seat management](https://help.figma.com/hc/en-us/articles/360048787534) and [Figma's SCIM schema](https://developers.figma.com/docs/rest-api/scim-supported-schemas/).
+
+## Understand a decision
+
+The importer expects UTF-8 CSV. Column order doesn't matter. Required headers are `name`, `email`, `role`, `date_added`, `seat_type`, `paid_seat_date_assigned` and `scim_provisioned`. Keep the product columns too: see the [sample header](../examples/people.sample.csv). Missing or unfamiliar `last_seen_*` or `last_edit_*` columns are evidence gaps. See [import troubleshooting](../SUPPORT.md#policy-and-csv).
+
+Seatwise checks protections first. For everyone else, invalid or future dates, missing dates needed for grace periods, missing activity columns or no dated activity require review. Dates and timestamps are evaluated in UTC. An old date is different from a blank cell: a recent view with a blank corresponding edit date blocks a downgrade. Dev Mode has no edit column.
+
+Seatwise combines all recent requirements and picks the lowest qualifying seat in the order View, Collab, Dev, Full. This order follows the [seat comparison](https://help.figma.com/hc/en-us/articles/360039960434-Compare-and-manage-seats-in-Figma), not your contract prices.
+
+| Recent activity | Requirement |
+|---|---|
+| Editing Figma Design files | Full |
+| Using Dev Mode | Dev or Full |
+| Editing FigJam | Collab, Dev or Full |
+| Viewing Design, FigJam or Slides | Any seat, subject to the evidence checks above |
+| Editing Slides | Review: [design mode](https://help.figma.com/hc/en-us/articles/24170630629911-Explore-Figma-Slides) requires Full, but the CSV doesn't distinguish modes. |
+| Make, Sites, Buzz or Weave | Review: the recorded activity doesn't establish a single minimum tier. |
+
+Before July 2026, Design dates could include Make activity. If those dates are still in either window, Seatwise asks for review. When all dated activity is outside its windows and the evidence checks pass, View is sufficient. Check the reasons before acting; a [billing projection](reports.md#estimate-billing-impact) isn't permission to move anyone.

@@ -15,6 +15,12 @@ cargo test --locked
 cargo deny check   # optional locally; install with `cargo install cargo-deny --locked`
 ```
 
+See [installation](docs/install.md) for platform prerequisites. Run the [first audit](docs/first-audit.md#try-the-sample) after changing CLI behavior or examples. Keep the documented commands and expected results in sync.
+
+### Use the audit library
+
+Run `cargo run --locked --example audit` from the checkout to try the [Rust example](examples/audit.rs) on the bundled fictional data. It prints individual results. For your own data, pass a file or another `std::io::Read` to `seatwise::read_people`, inspect `people.quarantined()`, then call `seatwise::audit(&people, &config, export_date)`. Supply the UTC export date, not the run date. The library doesn't infer freshness from someone's last activity.
+
 ## Ground rules
 
 Seatwise can change real people's access to Figma, so contributions must keep these properties:
@@ -44,5 +50,7 @@ When Figma changes its seat types or adds a product, update `src/seat_requiremen
 - Keep pull requests focused, and include tests for new behavior.
 - Update documentation when behavior or configuration changes.
 - CI must pass.
+
+For release preparation, follow the [maintainer checklist](docs/releasing.md). Building a candidate does not publish a release.
 
 By contributing, you agree that your contributions are licensed under the [MIT license](LICENSE).
