@@ -4,7 +4,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::{Policy, Profile, Result, Terminal, setup::number, write_private_file};
-use crate::apps::contracts::{Band, Basis, Contract, Meter, Proration, Renewal, Tier};
+use crate::apps::contracts::{
+    Band, Basis, Contract, Frequency, Meter, PeakRate, Proration, Renewal, Tier, TrueUp,
+};
 use crate::apps::evidence::{Action, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
@@ -191,6 +193,13 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         if profile.contract.is_some() {
             writeln!(ui.out, "  5  Update an existing tier")?;
         }
+        if profile
+            .contract
+            .as_ref()
+            .is_some_and(|c| c.model == BillingModel::Prepaid)
+        {
+            writeln!(ui.out, "  6  Set or replace peak-seat true-up terms")?;
+        }
     } else {
         writeln!(
             ui.out,
@@ -233,7 +242,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 return Err("configure license rules before setting prices".into());
             }
             if profile.contract.is_some() && !ui.confirm(
-                "Replace all pricing, meters and release assumptions using the policy's license keys?", false,
+                "Replace all pricing, meters, true-ups and release assumptions using the policy's license keys?", false,
             )? {
                 return Ok(());
             }
@@ -268,6 +277,52 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 Some(t.planned_additions),
                 0..=u32::MAX,
             )?;
+        }
+        "6" if profile
+            .contract
+            .as_ref()
+            .is_some_and(|c| c.model == BillingModel::Prepaid) =>
+        {
+            let contract = profile.contract.as_mut().ok_or("missing pricing")?;
+            let start = ui.prompt("First day of contract year YYYY-MM-DD (Enter to cancel):")?;
+            if start.is_empty() {
+                return Ok(());
+            }
+            let frequency = match ui
+                .prompt("Peak billing (quarterly for remaining quarters, annual for full year):")?
+                .as_str()
+            {
+                "quarterly" => Frequency::Quarterly,
+                "annual" => Frequency::Annual,
+                _ => return Err("expected quarterly or annual".into()),
+            };
+            let mut tiers = BTreeMap::new();
+            for (name, tier) in &contract.tiers {
+                if ui.confirm(&format!("Include {name} in peak billing?"), false)? {
+                    tiers.insert(
+                        name.clone(),
+                        PeakRate {
+                            opening: number(
+                                ui,
+                                "Seats covered at term start",
+                                None,
+                                0..=tier.maximum.unwrap_or(u32::MAX),
+                            )?,
+                            annual_cents: number(
+                                ui,
+                                "Net annual overage price per seat in hundredths",
+                                None,
+                                0..=u32::MAX,
+                            )?,
+                        },
+                    );
+                }
+            }
+            contract.true_up = Some(TrueUp {
+                start,
+                frequency,
+                tiers,
+            });
         }
         _ => return Err("choose an available subscription setting".into()),
     }
@@ -413,6 +468,7 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
         fixed_monthly_cents,
         minimum_monthly_cents: 0,
         proration: None,
+        true_up: None,
         tiers,
         meters: BTreeMap::new(),
     };

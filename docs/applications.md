@@ -258,6 +258,31 @@ custom,sample,2026-11,credits,consumption,111
 
 This adds 2.40 for two billable active users and 1.10 for two started blocks of credits to the monthly estimate. Use the vendor's billable unique-user count, not Seatwise activity counts. Supply net rates: seat discounts, spend floors and proration do not apply to these charges. Do not also price the same usage as a seat. Seatwise holds measured costs constant across projections; reclaiming a license does not prove lower consumption. Missing files stop the audit. Incomplete, duplicate or mismatched readings withhold estimates. Keep the original statement for worklist review and verification.
 
+### Estimate peak-seat overages
+
+Use `seatwise app edit training` and choose **Set or replace peak-seat true-up terms**, or append these terms to the sample prepaid profile. Set the **opening** covered quantity, not the current `purchased` quantity after any true-ups. Use the net annual price per extra seat in hundredths, after all discounts. Replacing the full pricing model clears these terms.
+
+```toml
+[contract.true_up]
+start = "2024-01-01"
+frequency = "quarterly"
+tiers.pro = { opening = 5, annual_cents = 21600 }
+```
+
+Save the vendor's maximum billable seats per period as `peaks.csv`. Point-in-time audits do not establish a peak. Include every configured true-up tier for every **closed** period of this contract year, even if usage was zero. The end date is the first day of the next period. Quarterly boundaries are three-month multiples from the original start, clamped to the last day of shorter months.
+
+```csv
+application,workspace,currency,start,end_exclusive,license,peak
+custom,sample,USD,2024-01-01,2024-04-01,pro,7
+custom,sample,USD,2024-04-01,2024-07-01,pro,6
+custom,sample,USD,2024-07-01,2024-10-01,pro,8
+custom,sample,USD,2024-10-01,2025-01-01,pro,9
+```
+
+Run `seatwise contracts true-up --app training --peaks peaks.csv --export overage.json` or choose **Estimate peak-seat overages**. In this quarterly model each new high above the opening commitment is charged only for the remaining quarters. The first two extra seats cost USD 324 for nine months. The drop to six does not undo that charge. The eighth seat costs USD 54 for three months. The ninth has no remaining months. Total: **USD 378**. For `frequency = "annual"` supply one peak for the entire closed year instead. A peak of nine costs **USD 864** at the full annual rate.
+
+Use this only for matching twelve-month agreements with constant net overage rates and no separate mid-term purchases, credits or resets. Seatwise rounds each tier's period charge to the nearest hundredth, ties up. This is a cumulative estimate, not the outstanding balance. It does not change the profile, current capacity, projections or paid invoice totals.
+
 ### Reconcile paid invoices
 
 `seatwise contracts reconcile --invoices paid.csv --export confirmed.json` is independent of projections. Supply one complete calendar month per configured subscription in its pricing currency. The application and workspace must match; the invoice file is trusted, not fetched or authenticated. For example:

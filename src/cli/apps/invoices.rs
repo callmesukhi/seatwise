@@ -16,6 +16,18 @@ use crate::people::today;
 pub enum ContractCommand {
     /// Show the terms saved in each profile.
     List,
+    /// Estimate peak-seat charges for completed periods of a prepaid subscription.
+    TrueUp {
+        /// Mapped profile with explicit true-up terms.
+        #[arg(long)]
+        app: String,
+        /// Vendor-reported billing peaks for all closed periods of the configured term.
+        #[arg(long)]
+        peaks: PathBuf,
+        /// Optional new private JSON file.
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
     /// Summarize confirmed reductions from a trusted, like-for-like monthly invoice CSV.
     Reconcile {
         /// One full billing month per application and workspace.
@@ -25,6 +37,57 @@ pub enum ContractCommand {
         #[arg(long)]
         export: Option<PathBuf>,
     },
+}
+
+pub(in crate::cli) fn true_up(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    peaks: &Path,
+    export: Option<&Path>,
+) -> Result<()> {
+    let profile = super::load(key)?;
+    let contract = profile
+        .contract
+        .ok_or("true-up requires a mapped prepaid contract")?;
+    let input = std::fs::File::open(peaks).map_err(|_| "cannot open peak statement CSV")?;
+    let rows = contract.settle_peaks(&profile.application, &profile.workspace, today(), input)?;
+    let total = rows
+        .iter()
+        .try_fold(0i64, |sum, row| sum.checked_add(row.charge_cents))
+        .ok_or("total true-up exceeds supported amount")?;
+    if let Some(path) = export {
+        export_json(
+            path,
+            &json!({
+                "kind":"peak_charge_estimate","version":1,"profile":key,
+                "application":profile.application,"workspace":profile.workspace,
+                "currency":contract.currency,"terms":contract.true_up,"periods":rows,
+                "estimated_charge_cents":total
+            }),
+        )?;
+    }
+    for row in rows {
+        writeln!(
+            ui.out,
+            "{} to {} (exclusive) | {} | covered {} | peak {} | additional {} | {} months | {} {}",
+            row.start,
+            row.end_exclusive,
+            row.license,
+            row.covered,
+            row.peak,
+            row.additional,
+            row.months,
+            contract.currency,
+            decimal(row.charge_cents.into())
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "{key} | estimated term-to-date overage {} {}. Not an invoice or savings.",
+        contract.currency,
+        decimal(total.into())
+    )?;
+    Ok(())
 }
 
 #[derive(Deserialize)]

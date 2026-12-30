@@ -10,6 +10,9 @@ use super::evidence::{Action, Finding, Outcome};
 use super::valid_key;
 use crate::config::BillingModel;
 
+mod true_up;
+pub use true_up::{Frequency, PeakRate, Settlement, TrueUp};
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Renewal {
@@ -50,6 +53,8 @@ pub struct Contract {
     pub minimum_monthly_cents: u32,
     /// Optional day-count terms for prepaid additions in the current cycle.
     pub proration: Option<Proration>,
+    /// Historic high-water billing, separate from recurring spend and renewal forecasts.
+    pub true_up: Option<TrueUp>,
     /// Negotiated rates by exact normalized license key.
     pub tiers: BTreeMap<String, Tier>,
     /// Separate monthly charges measured by the vendor, not inferred from seat activity.
@@ -220,6 +225,9 @@ impl Contract {
                 || p.remaining_days > p.period_days
         }) {
             return Err("proration requires prepaid terms and valid days in one monthly cycle");
+        }
+        if let Some(terms) = &self.true_up {
+            terms.validate(self)?;
         }
         if self
             .meters

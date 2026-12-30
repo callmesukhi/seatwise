@@ -1719,6 +1719,71 @@ fn measured_charges_use_prior_month_blocks_and_never_inflate_license_savings() {
 }
 
 #[test]
+fn peak_true_up_preserves_high_water_counts_and_separates_charges_from_savings() {
+    let dir = mapped_workspace("true-up");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let terms = format!(
+        "{}\n[contract.true_up]\nstart = \"2024-01-01\"\nfrequency = \"quarterly\"\ntiers.pro = {{ opening = 5, annual_cents = 21600 }}\n",
+        fs::read_to_string(&path).unwrap()
+    );
+    let header = "application,workspace,currency,start,end_exclusive,license,peak\n";
+    let q1 = "custom,sample,USD,2024-01-01,2024-04-01,pro,7\n";
+    let q2 = "custom,sample,USD,2024-04-01,2024-07-01,pro,6\n";
+    let q3 = "custom,sample,USD,2024-07-01,2024-10-01,pro,8\n";
+    let q4 = "custom,sample,USD,2024-10-01,2025-01-01,pro,9\n";
+    let csv = format!("{header}{q4}{q2}{q3}{q1}");
+    let estimate = |data: &str, name: &str| {
+        fs::write(dir.0.join("peaks.csv"), data).unwrap();
+        run_in(
+            &dir.0,
+            &[
+                "contracts",
+                "true-up",
+                "--app",
+                "training",
+                "--peaks",
+                "peaks.csv",
+                "--export",
+                name,
+            ],
+        )
+    };
+    assert!(!estimate(&csv, "peak.json").status.success());
+    fs::write(&path, &terms).unwrap();
+    for bad in [
+        csv.replace(q2, ""),
+        format!("{csv}{q3}"),
+        csv.replace("2024-04-01", "2024-04-02"),
+        csv.replace("sample", "another"),
+        csv.replace("USD", "CAD"),
+        csv.replace("pro", "basic"),
+    ] {
+        let output = estimate(&bad, "peak.json");
+        assert!(
+            !output.status.success()
+                && output.stdout.is_empty()
+                && !dir.0.join("peak.json").exists()
+        );
+    }
+    let output = estimate(&csv, "peak.json");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("estimated term-to-date overage USD 378.00"));
+    let data = fs::read(dir.0.join("peak.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(saved["estimated_charge_cents"], 37800);
+    assert_eq!(saved["periods"][1]["additional"], 0);
+    assert_eq!(saved["periods"][2]["covered"], 7);
+    assert_eq!(saved["periods"][3]["charge_cents"], 0);
+    assert!(!estimate(&csv, "peak.json").status.success());
+    assert_eq!(fs::read(dir.0.join("peak.json")).unwrap(), data);
+    fs::write(&path, terms.replace("quarterly", "annual")).unwrap();
+    assert!(!estimate(&csv, "year.json").status.success());
+    let annual = format!("{header}custom,sample,USD,2024-01-01,2025-01-01,pro,9\n");
+    let output = estimate(&annual, "year.json");
+    assert!(output.status.success() && text(&output.stdout).contains("overage USD 864.00"));
+}
+
+#[test]
 fn invoice_reconciliation_requires_closed_matched_periods_and_omits_pending_spend() {
     let dir = mapped_workspace("invoices");
     let csv = "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\ncustom,sample,2025-02,USD,12300,10500,true\ncustom,sample,2025-03,USD,55555,11111,false\n";

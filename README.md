@@ -33,6 +33,8 @@ seatwise renewals --within 90
 
 After the catalog search these commands assume a configured `sales` profile and saved inputs. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
 
+For prepaid agreements, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods. Keep these charges separate from projected savings and [reconcile paid invoices](docs/applications.md#reconcile-paid-invoices) independently.
+
 ## Quick start
 
 Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for prerelease downloads. To try one without Rust, [verify and extract the archive](docs/install.md#verify-a-prerelease-archive), then run the [sample audit](docs/first-audit.md#try-the-sample). Binaries are unsigned and not notarized.

@@ -76,7 +76,7 @@ pub enum Command {
     Review(Handoff),
     /// Compare a mapped worklist with independent application evidence offline.
     Verify(Verify),
-    /// List configured pricing or reconcile administrator-supplied invoice amounts.
+    /// List pricing, estimate peak overages or reconcile paid invoices.
     Contracts {
         /// Defaults to list.
         #[command(subcommand)]
@@ -460,6 +460,9 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         Command::Contracts {
             command: Some(ContractCommand::Reconcile { invoices, export }),
         } => apps::invoices::reconcile(ui, invoices, export.as_deref()),
+        Command::Contracts {
+            command: Some(ContractCommand::TrueUp { app, peaks, export }),
+        } => apps::invoices::true_up(ui, app, peaks, export.as_deref()),
         Command::Contracts { .. } => apps::contracts(ui),
         Command::Renewals { within } => apps::renewals(ui, *within),
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),

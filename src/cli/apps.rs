@@ -640,7 +640,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -700,6 +700,20 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 }
             }
             "11" => handoff::guided_verify(ui)?,
+            "12" => {
+                let key = ui.prompt("Prepaid profile key (Enter to cancel):")?;
+                if !key.is_empty() {
+                    let peaks = ui.prompt("Peak statement CSV for completed periods:")?;
+                    let output =
+                        ui.prompt("New private estimate JSON path (Enter for screen only):")?;
+                    invoices::true_up(
+                        ui,
+                        &key,
+                        Path::new(&peaks),
+                        (!output.is_empty()).then(|| Path::new(&output)),
+                    )?;
+                }
+            }
             _ => {
                 let key = if matches!(choice.as_str(), "2" | "4") {
                     ui.prompt("Profile key:")?
@@ -863,6 +877,20 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                     "  Top-up proration: {} of {} days",
                     p.remaining_days, p.period_days
                 )?;
+            }
+            if let Some(terms) = c.true_up {
+                writeln!(
+                    ui.out,
+                    "  {:?} peak billing from {}",
+                    terms.frequency, terms.start
+                )?;
+                for (tier, rate) in terms.tiers {
+                    writeln!(
+                        ui.out,
+                        "    {tier}: {} opening seats | {} net cents/year per extra seat",
+                        rate.opening, rate.annual_cents
+                    )?;
+                }
             }
         } else if let Some(path) = p.config {
             let config = load_config(&path)?;
