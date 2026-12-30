@@ -14,11 +14,11 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 | Evidence path | Applications |
 |---|---|
 | Native People CSV, optional supplemental activity | Figma |
-| Mapped inventory with optional read-only API enrichment | Google Workspace, Slack, GitHub Copilot, GitLab.com |
+| Mapped inventory with optional read-only API enrichment | Google Workspace, Slack, GitHub Copilot, GitLab.com, [Gong daily call stats](docs/applications.md#gong-daily-call-activity) |
 | Mapped roster with offline Graph CSV import | Microsoft 365, Microsoft Teams |
 | Offline Graph CSV import or optional read-only Graph enrichment | Microsoft 365 Copilot (licensed add-on only) |
 | Offline [workspace user report](docs/applications.md#chatgpt-workspace-analytics) plus independent activity | ChatGPT Enterprise and Edu (standard ChatGPT seats) |
-| Mapped CSV with product-specific guidance | Gong, Outreach, Zoom, Salesforce, GitHub Enterprise Cloud, Jira, Confluence, Claude |
+| Mapped CSV with product-specific guidance | Outreach, Zoom, Salesforce, GitHub Enterprise Cloud, Jira, Confluence, Claude |
 | Operator-supplied evidence; native capabilities unverified | ZoomInfo, 42 named CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.

@@ -13,6 +13,8 @@ use super::evidence::{self, Policy};
 use crate::config::ObjectId;
 use crate::{UserEmail, http};
 
+mod gong;
+
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "incomplete or inconsistent application response";
 const TRANSPORT: &str = "activity request failed; check connectivity and TLS";
@@ -23,6 +25,7 @@ pub(crate) enum Adapter<'a> {
     Copilot(&'a str),
     MicrosoftCopilot(&'a str),
     Gitlab(&'a str),
+    Gong(&'a str),
 }
 
 #[derive(Default)]
@@ -453,6 +456,14 @@ impl<'a> Adapter<'a> {
             Collection::Directory if account.starts_with('C') => Self::Google(account),
             Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
+            Collection::GongDaily => {
+                if !gong::valid_account(account) || p.days > gong::MAX_DAYS {
+                    return Err(
+                        "use the Gong us-<digits> company API label and at most 118 inactivity days, or use mapped CSV",
+                    );
+                }
+                Self::Gong(account)
+            }
             Collection::CopilotReport => {
                 if ObjectId::try_from(account.to_owned())?.as_str() != account || p.days > 180 {
                     return Err(
@@ -492,6 +503,7 @@ impl<'a> Adapter<'a> {
             Self::Google(_) => "last_login",
             Self::Slack(_) => "last_access",
             Self::Gitlab(_) => "last_gitlab_activity",
+            Self::Gong(_) => "last_gong_activity",
             Self::Copilot(_) | Self::MicrosoftCopilot(_) => "last_copilot_activity",
         }
     }
@@ -501,6 +513,7 @@ impl<'a> Adapter<'a> {
             Self::Google(_) => "google-workspace",
             Self::Slack(_) => "slack",
             Self::Gitlab(_) => "gitlab",
+            Self::Gong(_) => "gong",
             Self::Copilot(_) => "github-copilot",
             Self::MicrosoftCopilot(_) => "microsoft-365-copilot",
         }
@@ -530,6 +543,7 @@ impl<'a> Adapter<'a> {
         let protected = index(&p.protected)?;
         let account = match self {
             Self::Google(a)
+            | Self::Gong(a)
             | Self::Slack(a)
             | Self::Copilot(a)
             | Self::MicrosoftCopilot(a)
@@ -554,6 +568,8 @@ impl<'a> Adapter<'a> {
                 ObjectId::try_from(user.to_owned())?.as_str() == user
             } else if matches!(self, Self::Gitlab(_)) {
                 numeric_id(user)
+            } else if matches!(self, Self::Gong(_)) {
+                gong::valid_id(user)
             } else {
                 !user.is_empty() && user.bytes().all(|b| b.is_ascii_alphanumeric())
             };
@@ -574,6 +590,7 @@ impl<'a> Adapter<'a> {
         let users = match self {
             Self::Google(a) => google(agent, &auth, a, as_of)?,
             Self::Slack(a) => slack(agent, &auth, a, as_of)?,
+            Self::Gong(a) => gong::fetch(agent, &auth, a, as_of, &emails)?,
             Self::Gitlab(a) => {
                 if ids.len() != records.len() {
                     return Err("expected one GitLab billing row per user");

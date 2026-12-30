@@ -36,10 +36,12 @@ pub enum Collection {
     CopilotReport,
     /// GitLab.com billable users of one top-level group.
     GitlabMembers,
+    /// Company-wide Gong call activity aggregated by day.
+    GongDaily,
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 6;
+pub const CATALOG_VERSION: u32 = 7;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -247,10 +249,10 @@ pub const CATALOG: &[Application] = &[
         id: "gong",
         category: SALES,
         name: "Gong",
-        collection: Collection::Mapped,
-        activity: "Mapped CSV. Insights export or Stats API (api:stats:user-actions). Derive last use from dated actions, not period totals.",
-        actions: "Manual only. Check the report validity date and recording ownership.",
-        source: "https://help.gong.io/apidocs/stats",
+        collection: Collection::GongDaily,
+        activity: "Mapped CSV or opt-in daily call stats. The reader requires independent usage, a completed UTC day and a company day ending at or after UTC midnight.",
+        actions: "Manual only. Review recordings, coaching and non-call use. Missing stats aren't proof of inactivity.",
+        source: "https://help.gong.io/apidocs/retrieve-activity-by-date-range-grouped-by-time-periods",
         signals: &["last_gong_activity"],
     },
     Application {

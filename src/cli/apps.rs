@@ -95,7 +95,7 @@ pub enum AppCommand {
         /// Trusted inventory including stable user_id values.
         #[arg(long)]
         roster: PathBuf,
-        /// UTC inventory date (today, or Microsoft 365 Copilot's exact report refresh date).
+        /// UTC inventory date (today, a completed day for Gong, or the Microsoft Copilot refresh date).
         #[arg(long,value_parser=parse_date)]
         as_of: Date,
         /// New private enriched CSV. Never overwrites input.
@@ -516,11 +516,16 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             } = op
             {
                 let today = crate::people::today();
-                if *as_of > today
-                    || (*as_of != today
-                        && !matches!(adapter, apps::usage::Adapter::MicrosoftCopilot(_)))
-                {
-                    return Err("use today's UTC inventory date or the actual Microsoft 365 Copilot refresh date".into());
+                match adapter {
+                    apps::usage::Adapter::Gong(_) if *as_of >= today => {
+                        return Err("use a completed UTC inventory day for Gong".into());
+                    }
+                    apps::usage::Adapter::Gong(_) => {}
+                    apps::usage::Adapter::MicrosoftCopilot(_) if *as_of <= today => {}
+                    _ if *as_of != today => {
+                        return Err("use today's UTC inventory date or the actual Microsoft 365 Copilot refresh date".into());
+                    }
+                    _ => {}
                 }
                 if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
                     return Err("use a new .csv output path".into());
@@ -606,7 +611,10 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             }
             if signal.is_empty()
                 && account.is_some()
-                && app.collection == apps::Collection::CopilotReport
+                && matches!(
+                    app.collection,
+                    apps::Collection::CopilotReport | apps::Collection::GongDaily
+                )
             {
                 policy.signals.push("last_active".into());
             }

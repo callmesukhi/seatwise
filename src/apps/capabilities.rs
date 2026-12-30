@@ -84,6 +84,12 @@ impl Application {
                 Some("Enterprise Activity Logs, supplemental only; internal OAuth app"),
             ),
             Collection::Directory => (Conditional, Some("admin.directory.user.readonly")),
+            Collection::GongDaily => (
+                Conditional,
+                Some(
+                    "Tech-admin approved OAuth api:stats:user-actions; US company API label us-<digits>, 30-118 day policy",
+                ),
+            ),
             Collection::AccessLogs => (
                 match plan {
                     "pro" | "business-plus" => Conditional,

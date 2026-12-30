@@ -95,14 +95,20 @@ pub(super) fn configure(
         p.max_changes = number(ui, "Maximum records per worklist", Some(25), 1..=500)? as usize;
     }
     if capabilities.activity_api == Support::Conditional {
-        let account =
-            ui.prompt("Vendor account ID for optional activity reads (Enter for offline only):")?;
+        let account = ui.prompt(if app.collection == crate::apps::Collection::GongDaily {
+            "Gong API company label us-<digits> (Enter for offline only):"
+        } else {
+            "Vendor account ID for optional activity reads (Enter for offline only):"
+        })?;
         if !account.is_empty() {
-            if app.collection == crate::apps::Collection::CopilotReport && p.signals == app.signals
+            if matches!(
+                app.collection,
+                crate::apps::Collection::CopilotReport | crate::apps::Collection::GongDaily
+            ) && p.signals == app.signals
             {
                 writeln!(
                     ui.out,
-                    "Live reports also require an independent Copilot usage date in last_active."
+                    "Live reports also require an independent usage date in last_active."
                 )?;
                 p.signals.push("last_active".into());
             }

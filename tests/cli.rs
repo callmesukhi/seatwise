@@ -910,6 +910,46 @@ fn catalog_distinguishes_manual_from_live_and_suggests_product_signals() {
 }
 
 #[test]
+fn gong_reader_needs_corroboration_and_a_completed_day_before_reading_credentials() {
+    let dir = Workspace::new("gong");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&["app", "add", "gong", "--account", "us-12345"])
+            .status
+            .success()
+    );
+    let check = run(&["app", "check", "gong"]);
+    assert!(check.status.success() && text(&check.stdout).contains("api:stats:user-actions"));
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let result = run(&[
+        "app",
+        "fetch",
+        "gong",
+        "--roster",
+        "absent.csv",
+        "--as-of",
+        &today,
+        "--out",
+        "enriched.csv",
+    ]);
+    assert!(!result.status.success() && text(&result.stderr).contains("completed UTC"));
+    assert!(!dir.0.join("enriched.csv").exists());
+    assert!(
+        run(&["app", "add", "gong", "--name", "mapped"])
+            .status
+            .success()
+    );
+    let read =
+        |name: &str| fs::read_to_string(dir.0.join(format!("seatwise.d/{name}.toml"))).unwrap();
+    assert!(read("gong").contains("last_active"));
+    assert!(!read("mapped").contains("last_active"));
+    assert!(run(&["app", "check", "mapped"]).status.success());
+}
+
+#[test]
 fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
     let dir = Workspace::new("templates");
     let result = run_in(
