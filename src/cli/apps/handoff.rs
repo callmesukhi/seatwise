@@ -1,13 +1,16 @@
 //! Export a manual review queue, never a provider plan or a source of authorization.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use clap::Args;
 use jiff::civil::Date;
 use serde_json::{Value, json};
 
-use super::{Result, Terminal, detail, evaluate, export_json, load, parse_date, source, summarize};
+use super::{
+    Result, Terminal, detail, evaluate_bytes, export_json, load, parse_date, portfolio::Coverage,
+    source, summarize,
+};
 use crate::apps::evidence::{Outcome, Owner};
 use crate::cli::export_source;
 use crate::people::{fresh_export, today};
@@ -16,13 +19,19 @@ use crate::people::{fresh_export, today};
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct Handoff {
     /// Mapped application profile.
-    #[arg(long)]
-    app: String,
+    #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+    app: Option<String>,
+    /// Review explicit selections from a detailed portfolio, never all records by default.
+    #[arg(long, requires = "select", conflicts_with_all = ["record", "csv", "as_of"])]
+    all: bool,
+    /// Select profile:record from a portfolio (repeat or comma separate).
+    #[arg(long, requires = "all", value_delimiter = ',')]
+    select: Vec<String>,
     /// Private JSON audit with --report-details records or emails.
     #[arg(long)]
     from: PathBuf,
     /// Select a proposal by CSV record number (repeat or separate with commas).
-    #[arg(long, required = true, value_delimiter = ',')]
+    #[arg(long, required_unless_present = "all", value_delimiter = ',')]
     record: Vec<usize>,
     /// New private .json handoff file.
     #[arg(long)]
@@ -60,13 +69,71 @@ fn instructions(owner: Owner) -> Result<&'static str> {
 }
 
 pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()> {
-    let profile = load(&options.app)?;
+    let saved: Value = serde_json::from_slice(&crate::cli::managed::read_artifact(
+        &options.from,
+        "reviewed report",
+        64,
+    )?)
+    .map_err(|_| "cannot read the reviewed application report")?;
+    let portfolio = saved["kind"] == "portfolio" && saved["version"] == 1;
+    let mut coverage = Coverage::default();
+    let (work, count) = if let Some(key) = options.app.as_deref() {
+        let previous = if portfolio {
+            &saved["reports"][key]
+        } else {
+            &saved
+        };
+        (
+            prepare(ui, options, key, previous, &options.record, &mut coverage)?,
+            options.record.len(),
+        )
+    } else {
+        if !portfolio || options.select.is_empty() || options.select.len() > 500 {
+            return Err("select 1-500 profile:record entries from a detailed portfolio".into());
+        }
+        let mut choices = BTreeMap::<_, Vec<usize>>::new();
+        for value in &options.select {
+            let (key, n) = value.split_once(':').ok_or("expected profile:record")?;
+            choices
+                .entry(key)
+                .or_default()
+                .push(n.parse().map_err(|_| "expected profile:record")?);
+        }
+        let mut worklists = BTreeMap::new();
+        for (key, records) in choices {
+            let entry = &saved["reports"][key];
+            let work = prepare(ui, options, key, entry, &records, &mut coverage)?;
+            worklists.insert(key, work);
+        }
+        (
+            json!({"version":1, "kind":"manual_portfolio_review_only", "worklists":worklists}),
+            options.select.len(),
+        )
+    };
+    export_json(&options.export, &work)?;
+    writeln!(
+        ui.out,
+        "{count} manual review items exported. No changes authorized or applied."
+    )?;
+    Ok(())
+}
+
+fn prepare(
+    ui: &mut Terminal<'_>,
+    options: &Handoff,
+    key: &str,
+    previous: &Value,
+    records: &[usize],
+    coverage: &mut Coverage,
+) -> Result<Value> {
+    let profile = load(key)?;
     let policy = profile
         .policy
         .as_ref()
         .ok_or("use the Figma review workflow for People exports")?;
-    let selected: BTreeSet<_> = options.record.iter().copied().collect();
-    if selected.len() != options.record.len() || selected.len() > policy.max_changes {
+    let selected: BTreeSet<_> = records.iter().copied().collect();
+    if selected.is_empty() || selected.len() != records.len() || selected.len() > policy.max_changes
+    {
         return Err("duplicate records or selection exceeds the handoff limit".into());
     }
     let (csv, date, inbox) = source(Some(&profile), options.csv.as_deref(), options.as_of, None)?;
@@ -74,18 +141,9 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
     if !fresh_export(date, today()) {
         return Err("review requires today's or yesterday's UTC inventory".into());
     }
-    let (mut rows, id) = evaluate(&profile, &path, date)?;
-    let saved: Value = serde_json::from_slice(&crate::cli::managed::read_artifact(
-        &options.from,
-        "reviewed report",
-        64,
-    )?)
-    .map_err(|_| "cannot read the reviewed application report")?;
-    let previous = if saved["kind"] == "portfolio" && saved["version"] == 1 {
-        &saved["reports"][&options.app]
-    } else {
-        &saved
-    };
+    let bytes = std::fs::read(&path).map_err(|_| "cannot open assignment CSV")?;
+    coverage.check(&profile, profile.account.as_deref(), &bytes)?;
+    let (mut rows, id) = evaluate_bytes(&profile, &bytes, date)?;
     let original_emails = previous["detail_level"] == "emails";
     if previous["version"] != 1
         || previous["review_id"] != id
@@ -113,7 +171,13 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
             );
         }
         let mut item = detail(row, options.emails);
-        item["route"] = json!(instructions(row.owner.ok_or("unresolved owner")?)?);
+        item["route"] = if row.grant == Some(crate::apps::grants::GrantKind::Attribute) {
+            json!(
+                "Review the upstream assignment attribute and all its consumers. Stop if shared or inherited. Never modify the directory identity to reclaim a license."
+            )
+        } else {
+            json!(instructions(row.owner.ok_or("unresolved owner")?)?)
+        };
         item["access_loss_review"] = json!(action.access_risk());
         items.push(item);
     }
@@ -122,24 +186,15 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
     }
     let application = profile.validate()?;
     let scenario = summarize(&profile, date, &rows);
-    export_json(
-        &options.export,
-        &json!({
-            "version":1, "kind":"manual_review_only", "review_id":id, "profile":options.app,
-            "plan":policy.plan, "inactivity_days":policy.days, "signals":policy.signals,
-            "selected_scenario":scenario, "items":items, "application_guidance":application.actions,
-            "checks":[
-                "Obtain approval. Recheck stable identity, current license, ownership, protections, billing and dependencies. Stop on drift.",
-                "Snapshot grants and prepare recovery. Review data retention, ownership transfer and continuity before any access loss.",
-                "For a downgrade establish and verify the destination first. Never delete accounts or disable an organization identity.",
-                "Verify effective access and billing after synchronization. Record the outcome; reconcile before retrying."
-            ]
-        }),
-    )?;
-    writeln!(
-        ui.out,
-        "{} manual review items exported. No changes authorized or applied.",
-        items.len()
-    )?;
-    Ok(())
+    Ok(json!({
+        "version":1, "kind":"manual_review_only", "review_id":id, "profile":key,
+        "plan":policy.plan, "inactivity_days":policy.days, "signals":policy.signals,
+        "selected_scenario":scenario, "items":items, "application_guidance":application.actions,
+        "checks":[
+            "Obtain approval. Recheck stable identity, current license, ownership, protections, billing and dependencies. Stop on drift.",
+            "Snapshot grants and prepare recovery. Review data retention, ownership transfer and continuity before any access loss.",
+            "For a downgrade establish and verify the destination first. Never delete accounts or disable an organization identity.",
+            "Verify effective access and billing after synchronization. Record the outcome; reconcile before retrying."
+        ]
+    }))
 }

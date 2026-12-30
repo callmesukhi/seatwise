@@ -8,6 +8,7 @@ mod capabilities;
 pub use capabilities::{Capabilities, Support};
 pub mod contracts;
 pub mod evidence;
+pub mod grants;
 pub(crate) mod graph;
 pub(crate) mod usage;
 
@@ -707,6 +708,7 @@ pub(crate) struct Profile {
     pub csv: Option<PathBuf>,
     pub as_of: Option<String>,
     pub inbox: Option<PathBuf>,
+    pub grants: Option<PathBuf>,
     pub policy: Option<evidence::Policy>,
     pub contract: Option<contracts::Contract>,
     pub renewal: Option<contracts::Renewal>,
@@ -738,7 +740,7 @@ impl Profile {
             return Err("invalid profile export date; use YYYY-MM-DD");
         }
         match (app.id, &self.config, &self.policy) {
-            ("figma", Some(_), None) if self.contract.is_none() => {}
+            ("figma", Some(_), None) if self.contract.is_none() && self.grants.is_none() => {}
             ("figma", _, _) => return Err("a Figma profile requires only a Figma policy file"),
             (_, None, Some(policy)) => {
                 policy.validate()?;

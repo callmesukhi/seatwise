@@ -6,7 +6,10 @@ use std::io::Read;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use super::valid_key;
+use super::{
+    grants::{GrantKind, Grants},
+    valid_key,
+};
 use crate::UserEmail;
 use crate::audit::recent;
 
@@ -202,6 +205,10 @@ pub struct Finding {
     pub license: String,
     /// Resolved authority, absent for missing or inconsistent ownership.
     pub owner: Option<Owner>,
+    /// Optional corroborated assignment path; never a write handle.
+    pub grant: Option<GrantKind>,
+    /// Policy interpretation, independent of the proposed operation.
+    pub classification: Classification,
     /// Destination for an explicit downgrade.
     pub target: Option<String>,
     /// Most recent qualifying activity.
@@ -212,6 +219,20 @@ pub struct Finding {
     pub outcome: Outcome,
     /// Explanation without personal information.
     pub reason: &'static str,
+}
+
+/// Why a particular entitlement is retained, flagged or proposed for review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Classification {
+    /// Kept by policy, grace, protection or recent activity.
+    Retained,
+    /// All required signals were outside their window.
+    Inactive,
+    /// Recent ordinary use without recent premium use.
+    Underutilized,
+    /// Evidence, coverage, ownership or the proposed transition needs review.
+    InsufficientEvidence,
 }
 
 pub(super) fn date(value: &str, as_of: Date) -> Option<Date> {
@@ -231,7 +252,17 @@ pub fn evaluate(
     policy: &Policy,
     as_of: Date,
 ) -> Result<Vec<Finding>, &'static str> {
-    evaluate_for(reader, policy, as_of, None)
+    evaluate_for(reader, policy, as_of, None, None)
+}
+
+/// Audit a normalized roster with independent, organization-wide grant evidence.
+pub fn evaluate_with_grants(
+    reader: impl Read,
+    policy: &Policy,
+    as_of: Date,
+    grants: &Grants,
+) -> Result<Vec<Finding>, &'static str> {
+    evaluate_for(reader, policy, as_of, None, Some(grants))
 }
 
 pub(crate) fn evaluate_for(
@@ -239,8 +270,12 @@ pub(crate) fn evaluate_for(
     policy: &Policy,
     as_of: Date,
     profile: Option<&super::Profile>,
+    dependencies: Option<&Grants>,
 ) -> Result<Vec<Finding>, &'static str> {
     policy.validate()?;
+    if dependencies.is_some_and(|map| map.date != as_of) {
+        return Err("assignment authority export date does not match inventory");
+    }
     let mut csv = csv::ReaderBuilder::new()
         .trim(csv::Trim::All)
         .from_reader(reader);
@@ -310,7 +345,9 @@ pub(crate) fn evaluate_for(
             return Err("duplicate email and license assignment");
         }
         *grant_counts.entry(email.clone()).or_insert(0usize) += 1;
-        let owner = match policy.owner {
+        let route = dependencies.and_then(|map| map.resolve(&email, license));
+        let declared = match policy.owner {
+            Owner::Hybrid if !headers.contains_key("owner") => route.map(|(owner, _)| owner),
             Owner::Hybrid => get("owner")
                 .parse()
                 .ok()
@@ -320,6 +357,9 @@ pub(crate) fn evaluate_for(
             }
             fixed => Some(fixed),
         };
+        let owner = declared.filter(|owner| {
+            dependencies.is_none() || route.is_some_and(|(actual, _)| actual == *owner)
+        });
         let assigned = date(get(&policy.assigned), as_of);
         let rule = policy.licenses.get(license);
         let premium_column = rule.and_then(|r| r.premium_activity.as_deref());
@@ -378,6 +418,17 @@ pub(crate) fn evaluate_for(
             email,
             license: license.to_owned(),
             owner,
+            grant: route.filter(|_| owner.is_some()).map(|(_, kind)| kind),
+            classification: match outcome {
+                Outcome::Keep => Classification::Retained,
+                Outcome::Review => Classification::InsufficientEvidence,
+                Outcome::Propose(_)
+                    if last_active.is_some_and(|day| recent(day, as_of, policy.days)) =>
+                {
+                    Classification::Underutilized
+                }
+                Outcome::Propose(_) => Classification::Inactive,
+            },
             target: rule.and_then(|r| r.target.clone()),
             last_active,
             premium,
@@ -390,7 +441,9 @@ pub(crate) fn evaluate_for(
     }
     for item in &mut result {
         if let Outcome::Propose(action) = item.outcome {
-            let conflict = if item.owner.is_none() {
+            let conflict = if item.owner.is_none() && dependencies.is_some() {
+                Some("missing, conflicting, shared or indirect assignment authority")
+            } else if item.owner.is_none() {
                 Some("missing or ambiguous assignment owner")
             } else if policy.coverage_days.is_some_and(|days| days < policy.days) {
                 Some("activity coverage shorter than policy window")
@@ -406,6 +459,7 @@ pub(crate) fn evaluate_for(
             };
             if let Some(reason) = conflict {
                 item.outcome = Outcome::Review;
+                item.classification = Classification::InsufficientEvidence;
                 item.reason = reason;
             }
         }

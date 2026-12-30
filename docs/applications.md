@@ -36,12 +36,26 @@ The export day is day zero. A date exactly `days` old is outside the window (def
 
 ### Manual handoff and ownership
 
+Mapped proposals distinguish inactive assignments from active users without recent premium use. A priced downgrade is also counted as potentially overlicensed; this overlaps the first two counts. Unassigned capacity is separate (`unused_now` per prepaid tier). None of these is a confirmed reduction.
+
+For independent assignment checks, set `grants = "grants.csv"` at profile top level or pass `--grants grants.csv` to `app add`. Supply a trusted, complete export of **all** effects of each grant across applications, even outside the audited portfolio. Normalize stable directory and grant IDs consistently; reuse the same ID across dependent grants. Do not put credentials here. Example:
+
+```csv
+as_of,application,workspace,email,license,owner,kind,authority_id,grant_id
+2026-12-20,custom,sample,ada@example.com,pro,okta,group,example-directory,group1
+2026-12-20,gong,sales,ada@example.com,paid,okta,group,example-directory,group1
+```
+
+Both grants require review because the group serves multiple entitlements. The snapshot must match the inventory date. `hybrid` can resolve owners from it when the inventory omits `owner`. Missing, duplicate, conflicting, shared, `dynamic` or `inherited` grants block proposals. A unique `direct`, `group`, `attribute` or `middleware` route must agree with the declared authority. This check cannot discover omitted dependencies. Without a snapshot the route is only a declaration. Recheck upstream before acting.
+
 Run `seatwise app` in a terminal to enter signals, rules, pricing and renewal terms. `app add` is the noninteractive starting point; edit the generated TOML to add your rules and contract. Use one `[policy]` owner: `direct`, `okta`, `entra`, `pingone`, `idp`, `middleware`, `manual` (resolve authority first), or `hybrid`. Hybrid requires exactly one concrete route in the `owner` column for each proposal. A conflicting owner column, short `coverage_days` relative to `days`, a second proposal to the same destination, or application access loss with other grants requires review. Set `coverage_days` to the shortest continuous period covered by all signals when retention is bounded. Leave missing data blank rather than supplying placeholder dates.
 
 ```sh
 seatwise audit --app sales --export reviewed.json --report-details records
 seatwise review --app sales --from reviewed.json --record 2,8 --export queue.json
 ```
+
+For several mapped profiles, run `seatwise audit --all --report-details records --export detailed.json`, then `seatwise review --all --from detailed.json --select sales:2,training:3 --export bundle.json`. Selection is always explicit, capped at 500 total and each profile's limit. Every selected worklist must pass the same review checks, including any grant snapshot binding, before the single output file is created. Unselected subscriptions are not approved. Keep Figma on its separate approval path.
 
 Inspect the report and choose only actual proposal record numbers. Use a saved CSV/date or inbox, or repeat the audit input with `--csv file.csv --as-of YYYY-MM-DD` on `review`. The handoff re-evaluates fresh inputs (today or yesterday UTC), compares the profile, date, inventory and detailed records, and recalculates costs for just the selection against the full roster. `max_changes` defaults to 25 per handoff (1–500). `--emails` explicitly includes addresses. Keep both files private. `--include-access-loss` is required to queue removal of app access, suspension or deactivation for additional review. A worklist is **not approval** and is never executable. Obtain separate approval, recheck the live grant, snapshot and verify manually. Never disable a directory identity. Use the existing [Figma approval flow](approvals.md) for Figma.
 

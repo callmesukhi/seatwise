@@ -127,6 +127,9 @@ pub enum AppCommand {
         /// Declared administrator or identity route. Never enables writes.
         #[arg(long)]
         owner: Option<String>,
+        /// Dated organization-wide assignment dependencies for a mapped profile.
+        #[arg(long)]
+        grants: Option<PathBuf>,
         /// Last-use date column, repeat for each qualifying signal.
         #[arg(long)]
         signal: Vec<String>,
@@ -482,6 +485,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             inbox,
             plan,
             owner,
+            grants,
             signal,
             recommended,
             coverage_days,
@@ -492,6 +496,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 && (plan.is_some()
                     || owner.is_some()
                     || !signal.is_empty()
+                    || grants.is_some()
                     || *recommended
                     || coverage_days.is_some())
             {
@@ -534,6 +539,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     csv: csv.clone(),
                     as_of: as_of.map(|d| d.to_string()),
                     inbox: inbox.clone(),
+                    grants: grants.clone(),
                 },
             )
         }
@@ -574,6 +580,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                         csv: None,
                         as_of: None,
                         inbox: None,
+                        grants: None,
                     };
                     if !figma {
                         wizard::configure(ui, app, &mut profile)?;
@@ -722,6 +729,16 @@ pub(super) struct Summary {
     pub activity_gaps: bool,
     pub billing: Option<crate::apps::contracts::Projection>,
     pub limitation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opportunities: Option<Opportunities>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Opportunities {
+    pub inactive: usize,
+    pub underutilized: usize,
+    pub overlicensed: Option<usize>,
 }
 
 fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
@@ -739,6 +756,11 @@ fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
         Ok(billing) => (billing, None),
         Err(message) => (None, Some(message.to_string())),
     };
+    let overlicensed = billing.as_ref().map(|_| {
+        rows.iter()
+            .filter(|r| r.outcome == Outcome::Propose(evidence::Action::Downgrade))
+            .count()
+    });
     Summary {
         application: profile.application.clone(),
         workspace: profile.workspace.clone(),
@@ -755,11 +777,28 @@ fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
             .is_some_and(|p| p.coverage_days.is_some_and(|n| n < p.days)),
         billing,
         limitation,
+        opportunities: Some(Opportunities {
+            inactive: rows
+                .iter()
+                .filter(|r| {
+                    matches!(r.outcome, Outcome::Propose(_))
+                        && r.classification == evidence::Classification::Inactive
+                })
+                .count(),
+            underutilized: rows
+                .iter()
+                .filter(|r| {
+                    matches!(r.outcome, Outcome::Propose(_))
+                        && r.classification == evidence::Classification::Underutilized
+                })
+                .count(),
+            overlicensed,
+        }),
     }
 }
 
 fn detail(r: &Finding, email: bool) -> serde_json::Value {
-    let mut result = json!({"record":r.record,"owner":r.owner,"license":r.license,"target":r.target,"outcome":r.outcome,
+    let mut result = json!({"record":r.record,"owner":r.owner,"grant":r.grant,"classification":r.classification,"license":r.license,"target":r.target,"outcome":r.outcome,
                         "reason":r.reason,"last_active":r.last_active.map(|v|v.to_string()),"premium":r.premium.map(|v|v.to_string())});
     if email {
         result["email"] = json!(r.email.as_str());
@@ -792,7 +831,19 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<(Vec<Fi
         .policy
         .as_ref()
         .ok_or("use the Figma review workflow for People exports")?;
-    let rows = evidence::evaluate_for(bytes, policy, date, Some(profile))?;
+    let dependencies = profile
+        .grants
+        .as_deref()
+        .map(fs::read)
+        .transpose()
+        .map_err(|_| "cannot read assignment dependency export")?;
+    let grants = dependencies
+        .as_deref()
+        .map(|input| {
+            apps::grants::Grants::read(input, &profile.application, &profile.workspace, date)
+        })
+        .transpose()?;
+    let rows = evidence::evaluate_for(bytes, policy, date, Some(profile), grants.as_ref())?;
     let mut digest = Sha256::new();
     digest.update(serde_json::to_vec(&(
         env!("CARGO_PKG_VERSION"),
@@ -800,6 +851,9 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<(Vec<Fi
         profile,
         date.to_string(),
     ))?);
+    if let Some(input) = dependencies {
+        digest.update(Sha256::digest(input));
+    }
     digest.update(bytes);
     Ok((rows, super::managed::hex_digest(digest.finalize())))
 }
@@ -825,6 +879,15 @@ pub(super) fn audit(
     )?;
     if summary.activity_gaps {
         writeln!(ui.out, "Incomplete activity coverage.")?;
+    }
+    if let Some(o) = &summary.opportunities {
+        writeln!(
+            ui.out,
+            "Inactive: {} | underutilized: {} | cheaper tier identified: {} (overlapping)",
+            o.inactive,
+            o.underutilized,
+            o.overlicensed.map_or("unpriced".into(), |n| n.to_string())
+        )?;
     }
     if let Some(b) = &summary.billing {
         writeln!(

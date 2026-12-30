@@ -1359,6 +1359,93 @@ fn invoice_reconciliation_requires_closed_matched_periods_and_omits_pending_spen
     assert_eq!(saved["months"]["2025-03"]["USD"]["pending"], 1);
 }
 
+#[test]
+fn shared_group_blocks_even_a_scoped_audit_and_changed_grants_invalidate_portfolio_review() {
+    let dir = mapped_workspace("authority");
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let path = dir.0.join("seatwise.d/training.toml");
+    let policy = fs::read_to_string(&path)
+        .unwrap()
+        .replace("2026-12-20", &today)
+        .replace("owner = \"manual\"", "owner = \"hybrid\"")
+        .replace("version = 1", "version = 1\ngrants = \"grants.csv\"");
+    fs::write(&path, &policy).unwrap();
+    fs::write(
+        dir.0.join("seatwise.d/sales.toml"),
+        policy
+            .replace("custom", "gong")
+            .replace("\"sample\"", "\"west\""),
+    )
+    .unwrap();
+    let grants = format!(
+        "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+        {today},custom,sample,ada@example.com,pro,okta,group,tenant,A\n\
+        {today},custom,sample,sam@example.com,pro,entra,attribute,other,B\n\
+        {today},gong,west,ada@example.com,pro,okta,group,tenant,A\n\
+        {today},gong,west,sam@example.com,pro,okta,direct,tenant,C\n"
+    );
+    fs::write(dir.0.join("grants.csv"), &grants).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let scoped = run(&["audit", "--all", "--only", "training"]);
+    assert!(
+        text(&scoped.stdout).contains("proposals: 1 | reviews: 2"),
+        "{}",
+        text(&scoped.stderr)
+    );
+    let audit = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "records",
+        "--export",
+        "review.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let review = |records: &str| {
+        run(&[
+            "review",
+            "--all",
+            "--from",
+            "review.json",
+            "--select",
+            records,
+            "--export",
+            "bundle.json",
+        ])
+    };
+    for bad in [
+        "training:3,sales:2",
+        "training:3,training:3",
+        "training:3,missing:3",
+    ] {
+        assert!(!review(bad).status.success() && !dir.0.join("bundle.json").exists());
+    }
+    fs::write(
+        dir.0.join("grants.csv"),
+        grants.replace("tenant,C", "tenant,D"),
+    )
+    .unwrap();
+    assert!(!review("sales:3,training:3").status.success() && !dir.0.join("bundle.json").exists());
+    fs::write(dir.0.join("grants.csv"), grants).unwrap();
+    let result = review("sales:3,training:3");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let file = fs::read_to_string(dir.0.join("bundle.json")).unwrap();
+    assert!(!file.contains('@') && !file.contains("tenant,C"));
+    let saved: serde_json::Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(saved["worklists"]["sales"]["items"][0]["owner"], "okta");
+    assert_eq!(
+        saved["worklists"]["training"]["items"][0]["grant"],
+        "attribute"
+    );
+    assert_eq!(
+        saved["worklists"]["training"]["items"][0]["classification"],
+        "inactive"
+    );
+}
+
 const PREPAID: &str = r#"
     [billing]
     model = "prepaid"

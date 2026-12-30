@@ -551,18 +551,30 @@ mod tests {
             .unwrap()
             .enrich(&client, "sample", p, input, date)
             .unwrap();
-        let rows = evidence::evaluate_for(out.as_slice(), p, date, Some(&profile)).unwrap();
+        let rows = evidence::evaluate_for(out.as_slice(), p, date, Some(&profile), None).unwrap();
         assert_eq!(rows[0].last_active, Some(jiff::civil::date(2025, 1, 1)));
         assert_eq!(rows[1].outcome, evidence::Outcome::Review);
         assert!(
-            evidence::evaluate_for(out.as_slice(), p, date.yesterday().unwrap(), Some(&profile))
-                .is_err()
+            evidence::evaluate_for(
+                out.as_slice(),
+                p,
+                date.yesterday().unwrap(),
+                Some(&profile),
+                None
+            )
+            .is_err()
         );
         let data = String::from_utf8(out).unwrap();
         assert!(!data.contains("192.0.2.1") && !data.contains("private"));
         assert!(
-            evidence::evaluate_for(data.replace("T1", "T2").as_bytes(), p, date, Some(&profile))
-                .is_err()
+            evidence::evaluate_for(
+                data.replace("T1", "T2").as_bytes(),
+                p,
+                date,
+                Some(&profile),
+                None
+            )
+            .is_err()
         );
     }
 

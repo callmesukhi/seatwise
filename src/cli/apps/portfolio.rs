@@ -202,18 +202,19 @@ fn figma(p: &Profile, report: &Report) -> Result<Summary> {
         activity_gaps: s.activity_gaps,
         billing,
         limitation: s.limitation.clone(),
+        opportunities: None,
     })
 }
 
 #[derive(Default)]
-struct Coverage {
+pub(super) struct Coverage {
     workspaces: BTreeSet<(String, String)>,
     accounts: BTreeSet<(String, String)>,
     inventories: BTreeSet<(String, [u8; 32])>,
 }
 
 impl Coverage {
-    fn check(&mut self, p: &Profile, account: Option<&str>, bytes: &[u8]) -> Result<()> {
+    pub(super) fn check(&mut self, p: &Profile, account: Option<&str>, bytes: &[u8]) -> Result<()> {
         let key = |value: String| (p.application.clone(), value);
         if !self.workspaces.insert(key(p.workspace.clone()))
             || account.is_some_and(|a| !self.accounts.insert(key(a.to_ascii_lowercase())))
