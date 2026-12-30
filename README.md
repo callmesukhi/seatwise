@@ -41,7 +41,7 @@ If your organization already collects usage separately, use [`app template` and 
 
 For subscriptions with [bundles and add-ons](docs/applications.md#bundles-and-add-ons), check use of every included service and protect the base license while an add-on depends on it.
 
-For prepaid agreements, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods. Keep these charges separate from projected savings and [reconcile paid invoices](docs/applications.md#reconcile-paid-invoices) independently.
+Model [shared seat minimums and caps](docs/applications.md#shared-seat-commitments) across tiers of one subscription. For prepaid agreements, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods. Keep these charges separate from projected savings and [reconcile paid invoices](docs/applications.md#reconcile-paid-invoices) independently.
 
 ## Quick start
 

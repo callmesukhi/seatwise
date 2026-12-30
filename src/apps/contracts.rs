@@ -1,6 +1,6 @@
 //! Contract projections use integer hundredths and never drive an activity decision.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
 use jiff::{Span, civil::Date};
@@ -51,6 +51,9 @@ pub struct Contract {
     /// Minimum monthly charge for discounted seats, before fixed fees.
     #[serde(default)]
     pub minimum_monthly_cents: u32,
+    /// Combined billable seat limits for selected tiers of this subscription.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commitment: Option<Commitment>,
     /// Optional day-count terms for prepaid additions in the current cycle.
     pub proration: Option<Proration>,
     /// Historic high-water billing, separate from recurring spend and renewal forecasts.
@@ -60,6 +63,85 @@ pub struct Contract {
     /// Separate monthly charges measured by the vendor, not inferred from seat activity.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub meters: BTreeMap<String, Meter>,
+}
+
+/// Shared billing terms. A shortfall fee does not purchase or reassign seats.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Commitment {
+    /// Distinct license keys contributing billable units to this commitment.
+    pub tiers: Vec<String>,
+    /// Minimum combined billable quantity.
+    #[serde(default)]
+    pub minimum: u32,
+    /// Price per unit below the minimum, before the seat discount.
+    #[serde(default)]
+    pub shortfall_monthly_cents: u32,
+    /// Maximum combined billable quantity, including prepaid stock and top-ups.
+    pub maximum: Option<u32>,
+}
+
+impl Commitment {
+    fn validate(&self, contract: &Contract) -> Result<(), &'static str> {
+        if self.tiers.len() < 2
+            || self.tiers.iter().collect::<BTreeSet<_>>().len() != self.tiers.len()
+        {
+            return Err("a shared commitment requires at least two distinct pricing tiers");
+        }
+        if (self.minimum == 0) != (self.shortfall_monthly_cents == 0)
+            || (self.minimum == 0 && self.maximum.is_none())
+        {
+            return Err("set a shared cap or a positive minimum with a shortfall rate");
+        }
+        let mut reserved = 0u128;
+        for name in &self.tiers {
+            let tier = contract
+                .tiers
+                .get(name)
+                .ok_or("unknown shared commitment tier")?;
+            // A top-up must not reduce a prepaid bill by replacing a larger fee.
+            if self.shortfall_monthly_cents > tier.lowest_rate() {
+                return Err("shortfall price exceeds a participating tier's lowest marginal rate");
+            }
+            reserved += u128::from(tier.purchased.unwrap_or(tier.minimum));
+        }
+        if self
+            .maximum
+            .is_some_and(|cap| cap < self.minimum || reserved > u128::from(cap))
+        {
+            return Err("shared allocation cap is below committed or purchased quantities");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct SeatCost {
+    cents: i128,
+    qualifying: i128,
+}
+
+impl SeatCost {
+    fn include(&mut self, tier: &Tier, units: usize, qualifies: bool) {
+        self.cents += tier.subtotal(units);
+        if qualifies {
+            self.qualifying += units as i128;
+        }
+    }
+
+    fn subtotal(self, commitment: Option<&Commitment>) -> Result<i128, &'static str> {
+        let Some(terms) = commitment else {
+            return Ok(self.cents);
+        };
+        if terms
+            .maximum
+            .is_some_and(|cap| self.qualifying > i128::from(cap))
+        {
+            return Err("billing quantity, top-ups or forecast exceed the shared allocation cap");
+        }
+        let shortfall = (i128::from(terms.minimum) - self.qualifying).max(0);
+        Ok(self.cents + shortfall * i128::from(terms.shortfall_monthly_cents))
+    }
 }
 
 /// Basis for a vendor's monthly measurement.
@@ -154,6 +236,12 @@ pub struct Tier {
 }
 
 impl Tier {
+    fn lowest_rate(&self) -> u32 {
+        self.bands
+            .last()
+            .map_or(self.monthly_cents, |b| b.monthly_cents)
+    }
+
     fn subtotal(&self, units: usize) -> i128 {
         let mut total = units as i128 * i128::from(self.monthly_cents);
         let mut previous = self.monthly_cents;
@@ -257,6 +345,9 @@ impl Contract {
                 );
             }
         }
+        if let Some(terms) = &self.commitment {
+            terms.validate(self)?;
+        }
         Ok(())
     }
 
@@ -346,10 +437,7 @@ impl Contract {
                         .get(target)
                         .ok_or("unpriced destination")?
                         .monthly_cents
-                        >= tier
-                            .bands
-                            .last()
-                            .map_or(tier.monthly_cents, |b| b.monthly_cents)
+                        >= tier.lowest_rate()
                     {
                         return Err("downgrade target is not cheaper");
                     }
@@ -364,8 +452,11 @@ impl Contract {
                 _ => stock.projected += 1,
             }
         }
-        let (mut current, mut next, mut renewal) = (0i128, 0i128, 0i128);
-        let (mut growth_before, mut growth_after) = (0i128, 0i128);
+        let mut current = SeatCost::default();
+        let mut next = SeatCost::default();
+        let mut renewal = SeatCost::default();
+        let mut growth_before = SeatCost::default();
+        let mut growth_after = SeatCost::default();
         for (name, t) in &self.tiers {
             let stock = inventory.get_mut(name).ok_or("missing inventory")?;
             let growth = t.planned_additions as usize;
@@ -389,16 +480,21 @@ impl Contract {
                 stock.reusable_after = Some(n.saturating_sub(stock.projected));
                 stock.additional_needed = after.saturating_sub(n);
             }
-            current += t.subtotal(floor.max(stock.assigned));
-            next += t.subtotal(floor.max(stock.projected));
-            renewal += t.subtotal(after);
-            growth_before += t.subtotal(floor.max(stock.assigned + growth));
-            growth_after += t.subtotal(floor.max(stock.projected + growth));
+            let qualifies = self
+                .commitment
+                .as_ref()
+                .is_some_and(|c| c.tiers.contains(name));
+            current.include(t, floor.max(stock.assigned), qualifies);
+            next.include(t, floor.max(stock.projected), qualifies);
+            renewal.include(t, after, qualifies);
+            growth_before.include(t, floor.max(stock.assigned + growth), qualifies);
+            growth_after.include(t, floor.max(stock.projected + growth), qualifies);
         }
         let metered = usage.as_ref().map_or(0, |u| {
             i128::from(u.active_user_cents) + i128::from(u.consumption_cents)
         });
-        let charge = |subtotal: i128| {
+        let charge = |cost: SeatCost| {
+            let subtotal = cost.subtotal(self.commitment.as_ref())?;
             let seats = (subtotal * i128::from(10_000 - self.discount_bps) + 5_000) / 10_000;
             let cents = seats.max(i128::from(self.minimum_monthly_cents))
                 + i128::from(self.fixed_monthly_cents)

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::{GrantSource, Policy, Profile, Result, Terminal, setup::number, write_private_file};
 use crate::apps::contracts::{
-    Band, Basis, Contract, Frequency, Meter, PeakRate, Proration, Renewal, Tier, TrueUp,
+    Band, Basis, Commitment, Contract, Frequency, Meter, PeakRate, Proration, Renewal, Tier, TrueUp,
 };
 use crate::apps::evidence::{Action, Owner, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
@@ -429,6 +429,13 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             ui.out,
             "  8  Adjust individual activity windows and coverage\n  9  Map roster and activity columns\n 10  Add or revise license rules\n 11  Update ownership, grant exports and impact checks\n 12  Change plan for this subscription\n 13  Replace vendor account and start a new workspace"
         )?;
+        if profile
+            .contract
+            .as_ref()
+            .is_some_and(|c| c.tiers.len() >= 2)
+        {
+            writeln!(ui.out, " 14  Set or clear a shared seat commitment")?;
+        }
     } else {
         writeln!(
             ui.out,
@@ -469,7 +476,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 return Err("configure license rules before setting prices".into());
             }
             if profile.contract.is_some() && !ui.confirm(
-                "Replace all pricing, meters, true-ups and release assumptions using the policy's license keys?", false,
+                "Replace all pricing, commitments, meters, true-ups and release assumptions using the policy's license keys?", false,
             )? {
                 return Ok(());
             }
@@ -658,6 +665,13 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "11" if profile.policy.is_some() => edit_authority(ui, &mut profile)?,
         "12" if profile.policy.is_some() => edit_plan(ui, &mut profile)?,
         "13" if profile.policy.is_some() => rebind(ui, key, &mut profile, &super::profiles()?)?,
+        "14" if profile
+            .contract
+            .as_ref()
+            .is_some_and(|c| c.tiers.len() >= 2) =>
+        {
+            commitment(ui, profile.contract.as_mut().ok_or("missing pricing")?)?;
+        }
         _ => return Err("choose an available subscription setting".into()),
     }
     let app = profile.validate()?;
@@ -850,13 +864,14 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
         discount_bps,
         fixed_monthly_cents,
         minimum_monthly_cents: 0,
+        commitment: None,
         proration: None,
         true_up: None,
         tiers,
         meters: BTreeMap::new(),
     };
     if ui.confirm(
-        "Configure spend floor, proration, volume bands or forecast growth?",
+        "Configure spend floor, shared commitments, proration, volume bands or forecast growth?",
         false,
     )? {
         advanced(ui, &mut contract)?;
@@ -937,6 +952,63 @@ fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
             });
         }
     }
+    if contract.tiers.len() >= 2
+        && ui.confirm("Set a combined seat minimum or cap across tiers?", false)?
+    {
+        commitment(ui, contract)?;
+    }
+    Ok(())
+}
+
+fn commitment(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
+    writeln!(
+        ui.out,
+        "Pricing tiers: {}",
+        contract
+            .tiers
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    )?;
+    ui.step("Count billable seats including prepaid stock and top-ups. A shortfall fee adds no inventory.")?;
+    let keys =
+        ui.prompt("Participating tier keys, comma separated (Enter to cancel, - to clear):")?;
+    match keys.as_str() {
+        "" => return Ok(()),
+        "-" => {
+            contract.commitment = None;
+            return Ok(());
+        }
+        _ => {}
+    }
+    let minimum = number(ui, "Minimum combined quantity", Some(0), 0..=u32::MAX)?;
+    let shortfall_monthly_cents = if minimum > 0 {
+        number(
+            ui,
+            "Monthly fee per missing seat in hundredths, before discount",
+            None,
+            1..=u32::MAX,
+        )?
+    } else {
+        0
+    };
+    let maximum = if minimum == 0 || ui.confirm("Is there a combined cap?", false)? {
+        Some(number(
+            ui,
+            "Maximum combined quantity",
+            None,
+            minimum..=u32::MAX,
+        )?)
+    } else {
+        None
+    };
+    contract.commitment = Some(Commitment {
+        tiers: keys.split(',').map(|key| key.trim().to_owned()).collect(),
+        minimum,
+        shortfall_monthly_cents,
+        maximum,
+    });
     Ok(())
 }
 
@@ -965,6 +1037,7 @@ mod tests {
         edit("5\npro\n2500\n\n\n\n").unwrap();
         edit("12\nenterprise\n\n\n").unwrap();
         assert!(edit("12\nnot a plan\n").is_err());
+        assert!(edit("14\npro, basic\n7\n501\nn\ny\n").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         edit("5\npro\n2500\n6\n1\ny\n").unwrap();
@@ -1025,6 +1098,17 @@ mod tests {
         use crate::apps::evidence::Outcome;
         assert_eq!(findings[0].outcome, Outcome::Propose(Action::Unassign));
         assert_eq!(findings[1].outcome, Outcome::Keep);
+        edit("14\npro, basic\n7\n500\ny\n8\ny\n").unwrap();
+        let read_terms = || {
+            super::super::parse_profile("training", &fs::read_to_string(&path).unwrap())
+                .unwrap()
+                .contract
+                .unwrap()
+                .commitment
+        };
+        assert_eq!(read_terms().unwrap().maximum, Some(8));
+        edit("14\n-\ny\n").unwrap();
+        assert!(read_terms().is_none());
         for file in files() {
             fs::remove_file(file).unwrap();
         }

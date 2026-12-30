@@ -1144,6 +1144,16 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                 "  Discounted seat spend floor: {} cents/month",
                 c.minimum_monthly_cents
             )?;
+            if let Some(terms) = c.commitment {
+                writeln!(
+                    ui.out,
+                    "  Combined billable seats ({}): minimum {} | maximum {} | shortfall {} cents per missing seat/month before discount",
+                    terms.tiers.join(", "),
+                    terms.minimum,
+                    terms.maximum.map_or("uncapped".into(), |n| n.to_string()),
+                    terms.shortfall_monthly_cents
+                )?;
+            }
             if let Some(p) = c.proration {
                 writeln!(
                     ui.out,

@@ -442,6 +442,22 @@ planned_additions = 2
 
 Include all other tiers, even free ones. The first three pro seats cost 20.00 each and only subsequent seats cost 15.00 each. Thresholds increase and rates decrease. The highest destination rate must be below the lowest source rate. The spend minimum applies after discounts and before fixed fees. Proration is optional: the extra recurring prepaid cost times remaining days divided by days in **this** monthly cycle, rounded half up. Update the day counts before each estimate. `planned_additions` models extra demand, not existing assignments. Cost avoidance is the incremental price of that same demand before proposals minus its incremental price after proposals. It can be negative. Do not add it to savings or assume demand will occur. These models exclude taxes, retroactive discounts, pooled bundles and tiered true-ups. Omit pricing if the model does not fit.
 
+### Shared seat commitments
+
+Some subscriptions count several tiers toward one minimum or cap. Choose **14** in `app edit` after pricing the tiers, or add this table to the [mapped example](../examples/custom.toml):
+
+```toml
+[contract.commitment]
+tiers = ["pro", "basic"]
+minimum = 7
+shortfall_monthly_cents = 500
+maximum = 8
+```
+
+The cap counts **billable quantities**, not people. The seven purchased seats count now; a basic top-up brings the total to eight even though some pro seats are idle. At renewal three pro seats (the tier minimum) and three basic seats count. The one-unit shortfall adds USD 5.00 per month before the 10% discount, lowering the potential annual renewal savings from USD 378.00 to **USD 324.00**. The fee adds no inventory. It does not make a pro seat usable as a basic seat.
+
+Use at least two distinct priced tiers from the same subscription. For a cap alone omit `minimum` and `shortfall_monthly_cents`. A positive minimum requires an explicit positive shortfall rate no greater than the lowest participating marginal price. Seat discounts and the monthly spend floor apply after this charge. Current billing, proposals, renewal and planned demand each use their own totals. A cap violation withholds the estimate. Don't use this model for shared entitlements, retroactive discounts, historical peak charges or agreements spanning profiles.
+
 ### Metered charges
 
 For active-user or consumption charges, configure the meters during guided pricing or add `usage = "usage.csv"` **above all tables** in a mapped profile and append, for example:

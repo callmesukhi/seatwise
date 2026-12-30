@@ -2595,6 +2595,71 @@ fn mapped_contract_separates_topups_renewal_floors_and_inconsistent_inventory() 
 }
 
 #[test]
+fn shared_commitments_price_each_scenario_without_creating_spare_licenses() {
+    let dir = mapped_workspace("seat-commitment");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let terms = format!(
+        "{}\n[contract.commitment]\ntiers=['pro','basic']\nminimum=7\nmaximum=8\nshortfall_monthly_cents=500\n",
+        fs::read_to_string(&path).unwrap()
+    );
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    fs::write(&path, &terms).unwrap();
+    let list = run(&["contracts", "list"]);
+    assert!(
+        text(&list.stdout).contains("Combined billable seats (pro, basic): minimum 7 | maximum 8")
+    );
+    let result = run(&["report", "--all", "--export", "shared.json"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("shared.json")).unwrap()).unwrap();
+    let costs = &saved["totals"]["currencies"]["USD"];
+    assert_eq!(costs["current_monthly_cents"], 10900);
+    assert_eq!(costs["next_month_savings_cents"], -450);
+    assert_eq!(costs["renewal_annual_savings_cents"], 32400);
+    assert_eq!(costs["prepaid"]["reclaimable"], 2);
+    assert_eq!(costs["prepaid"]["additional_needed"], 1);
+    assert!(run(&["app", "history", "shared.json"]).status.success());
+
+    let per_assignment = terms
+        .replace("prepaid", "per_assignment")
+        .replace("purchased = 5, ", "planned_additions = 2, ")
+        .replace("purchased = 2, ", "");
+    fs::write(&path, per_assignment).unwrap();
+    let audit = ["audit", "--app", "training"];
+    let screen = text(&run(&audit).stdout);
+    assert!(
+        screen.contains("current monthly 95.50")
+            && screen.contains("next-month savings 13.50")
+            && screen.contains("monthly cost avoidance on planned additions: USD 13.50"),
+        "{screen}"
+    );
+    for capped in [
+        terms.replace("maximum=8", "maximum=7"),
+        terms.replace("purchased = 5", "purchased = 5, planned_additions = 3"),
+    ] {
+        fs::write(&path, capped).unwrap();
+        let result = run(&audit);
+        assert!(
+            result.status.success()
+                && text(&result.stdout).contains("exceed the shared allocation cap")
+        );
+    }
+    for invalid in [
+        terms.replace("'pro','basic'", "'pro','pro'"),
+        terms.replace("'basic'", "'unknown'"),
+        terms.replace("maximum=8", "maximum=6"),
+        terms.replace("minimum=7", "minimum=0"),
+        terms.replace(
+            "monthly_cents = 500",
+            "monthly_cents = 500, bands = [{ after=3, monthly_cents=400 }]",
+        ),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(!run(&["contracts", "list"]).status.success());
+    }
+}
+
+#[test]
 fn graduated_prices_respect_spend_floor_and_separate_growth_from_topups() {
     let dir = mapped_workspace("bands");
     let path = dir.0.join("seatwise.d/training.toml");
