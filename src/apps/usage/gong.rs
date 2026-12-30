@@ -120,7 +120,7 @@ pub(super) fn fetch(
     auth: &HeaderValue,
     company: &str,
     as_of: Date,
-    roster: &BTreeMap<&UserEmail, String>,
+    roster: &BTreeMap<&UserEmail, &str>,
 ) -> Result<Users> {
     if !valid_account(company) {
         return Err("invalid Gong company API label");
@@ -164,7 +164,7 @@ pub(super) fn fetch(
         for member in page.users_aggregate_activity {
             let email = UserEmail::parse(&member.user_email_address).map_err(|_| INVALID)?;
             if !valid_id(&member.user_id)
-                || roster.get(&email).is_some_and(|id| id != &member.user_id)
+                || roster.get(&email).is_some_and(|&id| id != member.user_id)
             {
                 return Err("inconsistent Gong user identity");
             }
@@ -186,7 +186,7 @@ pub(super) fn fetch(
         }
         Ok(r.cursor)
     })?;
-    if !roster.values().any(|id| users.contains_key(id)) {
+    if !roster.values().any(|&id| users.contains_key(id)) {
         return Err("no Gong users matched the roster; verify company and assignment IDs");
     }
     Ok(users)

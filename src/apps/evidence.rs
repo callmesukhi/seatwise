@@ -355,13 +355,18 @@ pub(super) fn evaluate_for(
         || headers.contains_key("seatwise_workspace");
     let enriched =
         imported || headers.contains_key("seatwise_app") || headers.contains_key("seatwise_as_of");
+    let mut reader_adapter = None;
     let binding = if enriched {
         let profile = profile.ok_or("use a matching application profile for enriched data")?;
         if !imported {
             let account = profile
                 .account
                 .ok_or("enriched data requires a vendor account")?;
-            super::usage::Adapter::for_policy(profile.application, account, policy)?;
+            reader_adapter = Some(super::usage::Adapter::for_policy(
+                profile.application,
+                account,
+                policy,
+            )?);
         }
         Some((profile, as_of.to_string()))
     } else {
@@ -547,7 +552,13 @@ pub(super) fn evaluate_for(
     if !required_bases.is_subset(&grants) {
         return Err("incomplete roster: an add-on is missing its required base license");
     }
-    if let (false, Some((scope, _)), Some(period)) = (collector, binding, report_period) {
+    if let Some(adapter) = reader_adapter {
+        adapter.check_join(
+            policy,
+            csv.headers().map_err(|_| "invalid inventory")?,
+            &result,
+        )?;
+    } else if let (false, Some((scope, _)), Some(period)) = (collector, binding, report_period) {
         super::reports::validate(scope, policy, period)?.check_join(
             scope,
             policy,

@@ -54,6 +54,12 @@ impl Application {
         )
     }
 
+    pub(crate) fn reader_configured(&self, policy: &Policy) -> bool {
+        // Earlier Gong profiles could bind a CSV to an account without a reader.
+        self.has_reader()
+            && !(self.collection == Collection::GongDaily && policy.signals.len() == 1)
+    }
+
     /// Return the local capabilities for a declared plan key.
     pub fn capabilities(&self, plan: &str) -> Capabilities {
         use Support::*;

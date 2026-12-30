@@ -409,7 +409,11 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
                 "No license rules. Unmapped assignments need review."
             )?;
         }
-        if let Some(account) = profile.account.as_deref().filter(|_| app.has_reader()) {
+        if let Some(account) = profile
+            .account
+            .as_deref()
+            .filter(|_| app.reader_configured(p))
+        {
             apps::usage::Adapter::for_policy(app.id, account, p)?;
             writeln!(
                 ui.out,

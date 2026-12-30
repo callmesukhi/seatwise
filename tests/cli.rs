@@ -947,6 +947,37 @@ fn gong_reader_needs_corroboration_and_a_completed_day_before_reading_credential
     assert!(read("gong").contains("last_active"));
     assert!(!read("mapped").contains("last_active"));
     assert!(run(&["app", "check", "mapped"]).status.success());
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "gong",
+            "--name",
+            "offline",
+            "--account",
+            "sales",
+            "--signal",
+            "last_gong_activity"
+        ])
+        .status
+        .success()
+    );
+    let offline = run(&["app", "check", "offline"]);
+    assert!(
+        offline.status.success() && text(&offline.stdout).contains("No live reader configured")
+    );
+    let bad = run(&[
+        "app",
+        "fetch",
+        "offline",
+        "--roster",
+        "absent.csv",
+        "--as-of",
+        "2026-01-01",
+        "--out",
+        "enriched.csv",
+    ]);
+    assert!(!bad.status.success() && text(&bad.stderr).contains("company API label"));
 }
 
 #[test]

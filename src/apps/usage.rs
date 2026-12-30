@@ -358,7 +358,7 @@ fn microsoft_copilot(
     agent: &Agent,
     auth: &HeaderValue,
     account: &str,
-    roster: &BTreeMap<String, &UserEmail>,
+    roster: &BTreeMap<&str, &UserEmail>,
     as_of: Date,
 ) -> Result<Users> {
     const BASE: &str = "https://graph.microsoft.com/v1.0";
@@ -519,6 +519,57 @@ impl<'a> Adapter<'a> {
         }
     }
 
+    fn columns(&self) -> [&'static str; 3] {
+        ["seatwise_app", "seatwise_as_of", self.signal()]
+    }
+
+    fn identities<'r>(
+        &self,
+        rows: &'r [evidence::Finding],
+    ) -> Result<BTreeMap<&'r str, &'r UserEmail>> {
+        let ids = super::collector::identities(rows)?;
+        if matches!(
+            self,
+            Self::Gitlab(_) | Self::MicrosoftCopilot(_) | Self::Copilot(_)
+        ) && ids.len() != rows.len()
+        {
+            return Err("expected one billed assignment per user");
+        }
+        for &id in ids.keys() {
+            let valid = match self {
+                Self::MicrosoftCopilot(_) => ObjectId::try_from(id.to_owned())?.as_str() == id,
+                Self::Gitlab(_) | Self::Copilot(_) => numeric_id(id),
+                Self::Gong(_) => gong::valid_id(id),
+                Self::Slack(_) | Self::Google(_) => id.bytes().all(|b| b.is_ascii_alphanumeric()),
+            };
+            if !valid {
+                return Err("invalid vendor user ID");
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(super) fn check_join(
+        &self,
+        policy: &Policy,
+        headers: &csv::StringRecord,
+        rows: &[evidence::Finding],
+    ) -> Result<()> {
+        let columns = self.columns();
+        let offset = headers.len().saturating_sub(columns.len());
+        if !headers.iter().skip(offset).eq(columns)
+            || policy
+                .signals
+                .iter()
+                .chain([&policy.protected])
+                .any(|name| !headers.iter().any(|h| h == name))
+        {
+            return Err("reader columns do not match the profile; fetch again");
+        }
+        self.identities(rows)?;
+        Ok(())
+    }
+
     pub fn enrich(
         &self,
         agent: &Agent,
@@ -559,30 +610,11 @@ impl<'a> Adapter<'a> {
             return Err("omit the API column and include independent signals in the input roster");
         }
         let mut records = vec![];
-        let mut ids = BTreeMap::new();
-        let mut emails = BTreeMap::new();
-        for (row, source) in csv.records().zip(&original) {
+        let ids = self.identities(&original)?;
+        for row in csv.records() {
             let row = row.map_err(|_| "invalid roster")?;
-            let user = &row[id];
-            let valid_id = if matches!(self, Self::MicrosoftCopilot(_)) {
-                ObjectId::try_from(user.to_owned())?.as_str() == user
-            } else if matches!(self, Self::Gitlab(_)) {
-                numeric_id(user)
-            } else if matches!(self, Self::Gong(_)) {
-                gong::valid_id(user)
-            } else {
-                !user.is_empty() && user.bytes().all(|b| b.is_ascii_alphanumeric())
-            };
-            if &row[tenant] != account
-                || !valid_id
-                || ids
-                    .insert(user.to_owned(), &source.email)
-                    .is_some_and(|v| v != &source.email)
-                || emails
-                    .insert(&source.email, user.to_owned())
-                    .is_some_and(|v| v != user)
-            {
-                return Err("missing, conflicting or out-of-scope vendor identity");
+            if &row[tenant] != account {
+                return Err("roster account does not match the reader");
             }
             records.push(row);
         }
@@ -590,26 +622,21 @@ impl<'a> Adapter<'a> {
         let users = match self {
             Self::Google(a) => google(agent, &auth, a, as_of)?,
             Self::Slack(a) => slack(agent, &auth, a, as_of)?,
-            Self::Gong(a) => gong::fetch(agent, &auth, a, as_of, &emails)?,
+            Self::Gong(a) => {
+                let emails = ids.iter().map(|(&id, &email)| (email, id)).collect();
+                gong::fetch(agent, &auth, a, as_of, &emails)?
+            }
             Self::Gitlab(a) => {
-                if ids.len() != records.len() {
-                    return Err("expected one GitLab billing row per user");
-                }
                 let billed = gitlab(agent, &auth, a, as_of, ids.len())?;
-                if !ids.keys().eq(billed.keys()) {
+                if !ids.keys().copied().eq(billed.keys().map(String::as_str)) {
                     return Err("GitLab billable members do not match the trusted roster");
                 }
                 billed
             }
-            Self::MicrosoftCopilot(a) => {
-                if ids.len() != records.len() {
-                    return Err("expected one Microsoft 365 Copilot add-on per principal");
-                }
-                microsoft_copilot(agent, &auth, a, &ids, as_of)?
-            }
+            Self::MicrosoftCopilot(a) => microsoft_copilot(agent, &auth, a, &ids, as_of)?,
             Self::Copilot(a) => {
                 let seats = copilot(agent, &auth, a, as_of)?;
-                if ids.len() != records.len() || !ids.keys().eq(seats.keys()) {
+                if !ids.keys().copied().eq(seats.keys().map(String::as_str)) {
                     return Err("Copilot assignments do not match the trusted roster");
                 }
                 seats
@@ -619,11 +646,7 @@ impl<'a> Adapter<'a> {
         let failed = "cannot encode activity CSV";
         let stamp = as_of.to_string();
         output
-            .write_record(
-                headers
-                    .iter()
-                    .chain(["seatwise_app", "seatwise_as_of", self.signal()]),
-            )
+            .write_record(headers.iter().chain(self.columns()))
             .map_err(|_| failed)?;
         for (row, source) in records.iter().zip(original) {
             let usage = users.get(&row[id]);
@@ -989,12 +1012,22 @@ mod tests {
         );
         let data = String::from_utf8(out).unwrap();
         assert!(!data.contains("192.0.2.1") && !data.contains("private"));
-        assert!(
-            profile
-                .scope()
-                .evaluate(data.replace("T1", "T2").as_bytes(), p, date, None)
-                .is_err()
-        );
+        for edited in [
+            data.replace("T1", "T2"),
+            data.replace("U1", "U2"),
+            data.replace("user_id", "old_id"),
+            data.replace("last_active", "last_login"),
+            data.replace("last_access", "old_access"),
+            data.replace("protected", "unused"),
+            data.replace("seatwise_as_of,last_access", "last_access,seatwise_as_of"),
+        ] {
+            assert!(
+                profile
+                    .scope()
+                    .evaluate(edited.as_bytes(), p, date, None)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

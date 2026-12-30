@@ -258,7 +258,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 1..=500,
             )? as usize;
             if let Some(account) = profile.account.as_deref().filter(|_| {
-                crate::apps::find(&profile.application).is_some_and(Application::has_reader)
+                crate::apps::find(&profile.application).is_some_and(|app| app.reader_configured(p))
             }) {
                 Adapter::for_policy(&profile.application, account, p)?;
             }
