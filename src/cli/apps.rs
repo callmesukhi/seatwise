@@ -14,7 +14,7 @@ use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, writ
 use super::{ReportDetails, Show};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{Grants, Source as GrantSource};
-use crate::apps::{self, CATALOG, Profile};
+use crate::apps::{self, CATALOG, NativeReport, Profile};
 
 pub(super) mod handoff;
 pub(super) mod invoices;
@@ -81,7 +81,7 @@ pub enum AppCommand {
         /// Profile, roster, date, reporting period and destination.
         #[command(flatten)]
         source: ImportSource,
-        /// Native Microsoft usage report or a completed external collector template.
+        /// Native usage report or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
         /// Activity CSV corresponding to this roster and date.
@@ -113,6 +113,8 @@ pub enum AppCommand {
 pub enum ImportFormat {
     /// Microsoft 365, Teams or licensed Microsoft 365 Copilot usage detail.
     Graph,
+    /// ChatGPT Enterprise or Edu Date Range workspace user report.
+    Chatgpt,
     /// External activity dates with exact account, user and entitlement matching.
     SignalsV1,
 }
@@ -125,7 +127,7 @@ pub struct ImportSource {
     /// Trusted roster without the activity columns supplied by the report.
     #[arg(long)]
     roster: PathBuf,
-    /// UTC report refresh date and roster date.
+    /// UTC roster date matching the report refresh date or ChatGPT period end.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
     /// Actual coverage in days (Graph: 30, 90 or 180; Copilot: 90 or 180).
@@ -344,6 +346,13 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
             "  External activity: {format} via `app template` and `app import`"
         )?;
     }
+    if let Some(format) = c.native_format {
+        let key = match format {
+            NativeReport::Graph => "graph",
+            NativeReport::Chatgpt => "chatgpt",
+        };
+        writeln!(ui.out, "  Native report: `app import --format {key}`")?;
+    }
     if let Some(access) = c.read_access {
         writeln!(ui.out, "  Reader prerequisites: {access}")?;
     }
@@ -351,6 +360,21 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
         writeln!(ui.out, "  Optional policy: {preset}")?;
     }
     Ok(())
+}
+
+fn native_import(
+    app: &apps::Application,
+    p: &Policy,
+    account: Option<&str>,
+) -> Option<ImportFormat> {
+    if p.signals != app.signals {
+        return None;
+    }
+    match app.capabilities(&p.plan).native_format? {
+        NativeReport::Graph if p.days <= 180 => Some(ImportFormat::Graph),
+        NativeReport::Chatgpt if account.is_some() => Some(ImportFormat::Chatgpt),
+        _ => None,
+    }
 }
 
 fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
@@ -391,23 +415,23 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
                 ui.out,
                 "Optional reader configured. Permissions and upstream ownership not verified."
             )?;
-        } else if app.capabilities(plan).activity_import == apps::Support::Supported {
-            if p.signals == app.signals && p.days <= 180 {
-                writeln!(
-                    ui.out,
-                    "Offline Graph CSV import available via `seatwise app import`. No live reader configured."
-                )?;
-            } else {
-                writeln!(
-                    ui.out,
-                    "Graph import requires the catalog signals and a window of at most 180 days. Use mapped CSV."
-                )?;
-            }
         } else {
-            writeln!(
-                ui.out,
-                "Mapped CSV or external collector. No live reader configured."
-            )?;
+            let source = match native_import(app, p, profile.account.as_deref()) {
+                Some(ImportFormat::Graph) => {
+                    "Offline Graph CSV import available via `seatwise app import`."
+                }
+                Some(ImportFormat::Chatgpt) => {
+                    "Offline ChatGPT user report via `seatwise app import --format chatgpt`. Include independent last_active on the roster."
+                }
+                _ if app.id == "chatgpt-enterprise" => {
+                    "ChatGPT import requires Enterprise or Edu, an account ID and catalog signals. Otherwise use mapped CSV."
+                }
+                _ if app.capabilities(plan).native_format == Some(NativeReport::Graph) => {
+                    "Graph import requires the catalog signals and a window of at most 180 days. Use mapped CSV."
+                }
+                _ => "Mapped CSV or external collector.",
+            };
+            writeln!(ui.out, "{source} No live reader configured.")?;
         }
     }
     if profile.csv.is_none() && profile.inbox.is_none() {
@@ -647,7 +671,22 @@ fn import(
         Some((format, file)) => {
             let report = fs::read(file).map_err(|_| "cannot read activity report")?;
             match format {
-                ImportFormat::Graph => apps::graph::import(&p, &roster, &report, *as_of, *period)?,
+                ImportFormat::Graph => NativeReport::Graph.import(
+                    p.scope(),
+                    policy,
+                    &roster,
+                    &report,
+                    *as_of,
+                    *period,
+                )?,
+                ImportFormat::Chatgpt => NativeReport::Chatgpt.import(
+                    p.scope(),
+                    policy,
+                    &roster,
+                    &report,
+                    *as_of,
+                    *period,
+                )?,
                 ImportFormat::SignalsV1 => p
                     .scope()
                     .import(policy, &roster, &report, *as_of, *period)?,
@@ -822,17 +861,22 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         ui.out,
         "1  Create a blank signals-v1 template\n2  Import a completed signals-v1 file"
     )?;
-    let graph = app.capabilities(&policy.plan).activity_import == apps::Support::Supported
-        && policy.signals == app.signals
-        && policy.days <= 180;
-    if graph {
-        writeln!(ui.out, "3  Import a native Microsoft Graph usage CSV")?;
+    let native = native_import(app, policy, p.account.as_deref());
+    match native {
+        Some(ImportFormat::Graph) => {
+            writeln!(ui.out, "3  Import a native Microsoft Graph usage CSV")?
+        }
+        Some(ImportFormat::Chatgpt) => writeln!(
+            ui.out,
+            "3  Import a ChatGPT Date Range user CSV (include independent last_active on the roster)"
+        )?,
+        _ => {}
     }
     let format = match ui.prompt("Choose a number (Enter to cancel):")?.as_str() {
         "" => return Ok(()),
         "1" => None,
         "2" => Some(ImportFormat::SignalsV1),
-        "3" if graph => Some(ImportFormat::Graph),
+        "3" if native.is_some() => native,
         _ => return Err("choose an available activity source".into()),
     };
     let roster = ui
@@ -843,7 +887,11 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     } else {
         None
     };
-    let as_of = parse_date(&ui.prompt("UTC export date (YYYY-MM-DD):")?)?;
+    let as_of = parse_date(&ui.prompt(if format == Some(ImportFormat::Chatgpt) {
+        "UTC period end and roster date (YYYY-MM-DD):"
+    } else {
+        "UTC export date (YYYY-MM-DD):"
+    })?)?;
     let period = ui
         .prompt("Continuous coverage in days:")?
         .parse::<u32>()

@@ -371,8 +371,8 @@ pub(super) fn evaluate_for(
                     {
                         return Err("invalid collector format, identity, account or coverage");
                     }
-                } else {
-                    super::graph::validate(profile.application, policy, period)?;
+                } else if i == 0 {
+                    super::reports::validate(*profile, policy, period)?;
                 }
                 if get("seatwise_workspace") != profile.workspace {
                     return Err("activity report belongs to another workspace");
@@ -495,7 +495,7 @@ pub(super) fn evaluate_for(
     if result.is_empty() {
         return Err("empty assignment inventory");
     }
-    if collector {
+    if collector || (imported && profile.is_some_and(|p| p.application == "chatgpt-enterprise")) {
         super::collector::identities(&result)?;
     }
     for item in &mut result {

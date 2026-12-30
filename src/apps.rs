@@ -11,6 +11,8 @@ pub mod contracts;
 pub mod evidence;
 pub mod grants;
 pub(crate) mod graph;
+mod reports;
+pub use reports::NativeReport;
 pub(crate) mod usage;
 pub mod verification;
 
@@ -37,7 +39,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 5;
+pub const CATALOG_VERSION: u32 = 6;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -194,6 +196,24 @@ impl Application {
                 },
                 "GitLab.com group SCIM requires group SAML SSO. Deprovisioning can remove group access; it is not a seat downgrade.",
                 "https://docs.gitlab.com/user/group/saml_sso/scim_setup/",
+            ),
+            "chatgpt-enterprise" => (
+                match plan {
+                    "enterprise" | "edu" => Documented,
+                    "business" => Unsupported,
+                    _ => Unknown,
+                },
+                "Workspace SCIM requires an Enterprise or Edu workspace owner. Tenant-wide mappings can control other products. Losing workspace access is not a downgrade.",
+                "https://help.openai.com/en/articles/10011769-scim-provisioning-and-management",
+            ),
+            "claude" => (
+                match plan {
+                    "enterprise" => Documented,
+                    "team" => Unsupported,
+                    _ => Unknown,
+                },
+                "Claude organization SCIM requires Enterprise and SSO. Team supports JIT, not SCIM. Role groups control membership separately from seat tiers.",
+                "https://support.claude.com/en/articles/13133195-set-up-jit-or-scim-provisioning",
             ),
             _ => {
                 return Provisioning {
@@ -546,20 +566,26 @@ pub const CATALOG: &[Application] = &[
         "https://www.servicenow.com/",
         "Review inherited roles and service ownership.",
     ),
-    template(
-        AI,
-        "chatgpt-enterprise",
-        "ChatGPT Enterprise",
-        "https://openai.com/enterprise/",
-        "Separate workspace activity from API consumption.",
-    ),
-    template(
-        AI,
-        "claude",
-        "Claude",
-        "https://claude.com/",
-        "Check workspace, developer tool and API use separately.",
-    ),
+    Application {
+        category: AI,
+        id: "chatgpt-enterprise",
+        name: "ChatGPT Enterprise and Edu",
+        collection: Collection::Mapped,
+        activity: "Enterprise or Edu: import a Date Range workspace user CSV with --format chatgpt. Corroborate message dates independently, including non-chat use. Check report lag.",
+        actions: "Keep or review workspace access loss only. Check retention and project ownership. Codex-only is not a free ChatGPT seat.",
+        source: "https://help.openai.com/en/articles/10875114-workspace-analytics-for-chatgpt-enterprise-and-edu",
+        signals: &["last_message", "last_active"],
+    },
+    Application {
+        category: AI,
+        id: "claude",
+        name: "Claude",
+        collection: Collection::Mapped,
+        activity: "Team or Enterprise: map dated use across Chat, Claude Code, Design and Cowork. Spend or weekly totals are not last-use dates.",
+        actions: "Check the agreement. On Team, confirm spare Standard capacity before reviewing a Premium downgrade. Current single-tier Enterprise seats have no such downgrade.",
+        source: "https://support.claude.com/en/articles/12883420-view-usage-analytics-for-team-and-enterprise-plans",
+        signals: &["last_active"],
+    },
     template(
         AI,
         "gemini",

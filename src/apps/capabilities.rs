@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use super::evidence::{Action, Policy, Rule};
-use super::{Application, Collection};
+use super::{Application, Collection, NativeReport};
 
 /// What this build can do, independently of the vendor's provisioning offer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -28,6 +28,8 @@ pub struct Capabilities {
     pub inventory: Support,
     /// Offline import of a separate, vendor-format usage report.
     pub activity_import: Support,
+    /// Native usage format accepted by `app import --format` for this edition.
+    pub native_format: Option<NativeReport>,
     /// Versioned, operator-supplied evidence format, not a native vendor export.
     pub collector_format: Option<&'static str>,
     /// Optional network activity collection.
@@ -60,6 +62,8 @@ impl Application {
             "slack" => &["free", "pro", "business-plus", "enterprise"],
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
+            "chatgpt-enterprise" => &["enterprise", "edu"],
+            "claude" => &["team", "enterprise"],
             "zoom" => &["business", "education", "enterprise"],
             "salesforce" => &[
                 "professional",
@@ -109,9 +113,25 @@ impl Application {
                 },
                 Some("GitLab.com REST v4: top-level group Owner with read_api access"),
             ),
+            Collection::Mapped if self.id == "chatgpt-enterprise" => (
+                Unsupported,
+                Some(
+                    "Workspace analytics CSV: analytics viewer, admin or owner on Enterprise or Edu",
+                ),
+            ),
             Collection::Mapped | Collection::Template => (Unsupported, None),
         };
+        let native_format = match self.id {
+            "microsoft-365" | "microsoft-teams" | "microsoft-365-copilot" => {
+                Some(NativeReport::Graph)
+            }
+            "chatgpt-enterprise" if matches!(plan, "enterprise" | "edu") => {
+                Some(NativeReport::Chatgpt)
+            }
+            _ => None,
+        };
         Capabilities {
+            native_format,
             collector_format: (self.collection != Collection::People)
                 .then_some(super::collector::FORMAT),
             inventory: if self.collection == Collection::People {
@@ -119,11 +139,10 @@ impl Application {
             } else {
                 Manual
             },
-            activity_import: if matches!(
-                self.id,
-                "microsoft-365" | "microsoft-teams" | "microsoft-365-copilot"
-            ) {
+            activity_import: if native_format.is_some() {
                 Supported
+            } else if self.id == "chatgpt-enterprise" && plan == "unknown" {
+                Unknown
             } else {
                 Unsupported
             },

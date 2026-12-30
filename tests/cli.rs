@@ -1175,6 +1175,163 @@ fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() 
 }
 
 #[test]
+fn chatgpt_import_checks_workspace_and_matches_both_identifiers_without_exposing_usage() {
+    let dir = Workspace::new("chatgpt");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let app = "chatgpt-enterprise";
+    assert!(
+        run(&[
+            "app",
+            "add",
+            app,
+            "--name",
+            "ai",
+            "--plan",
+            "edu",
+            "--account",
+            "W1"
+        ])
+        .status
+        .success()
+    );
+    let profile = dir.0.join("seatwise.d/ai.toml");
+    let config = format!(
+        "{}\n[policy.licenses.chatgpt]\ninactive = \"remove_access\"\n",
+        fs::read_to_string(&profile).unwrap()
+    );
+    fs::write(&profile, &config).unwrap();
+    let check = run(&["app", "check", "ai"]);
+    assert!(check.status.success() && text(&check.stdout).contains("--format chatgpt"));
+    let roster = "user_id,account,email,license,assigned_on,protected,last_active\n\
+        u1,W1,jo@example.com,chatgpt,2025-01-01,false,2026-08-01\n\
+        u2,W1,lee@example.com,chatgpt,2025-01-01,false,2026-12-19\n\
+        u3,W1,sam@example.com,chatgpt,2025-01-01,false,2026-08-01\n";
+    let report = "cadence,period_start,period_end,account_id,public_id,email,user_role,user_status,seat_type,is_active,first_day_active_in_period,last_day_active_in_period,messages,department\n\
+        Date Range,2026-07-01,2026-12-20,W1,u2,LEE@example.com,member,active,ChatGPT,true,2026-07-02,2026-07-02,1,private\n\
+        Date Range,2026-07-01,2026-12-20,W1,u3,sam@example.com,member,active,ChatGPT,false,,,0,private\n\
+        Date Range,2026-07-01,2026-12-20,W1,u1,jo@example.com,member,active,ChatGPT,true,2026-08-01,2026-12-19,3,private\n";
+    let output = dir.0.join("joined.csv");
+    let import = |data: &str, input: &str, format: &str| {
+        fs::write(dir.0.join("roster.csv"), input).unwrap();
+        fs::write(dir.0.join("report.csv"), data).unwrap();
+        run(&[
+            "app",
+            "import",
+            "ai",
+            "--format",
+            format,
+            "--roster",
+            "roster.csv",
+            "--report",
+            "report.csv",
+            "--period",
+            "173",
+            "--as-of",
+            "2026-12-20",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    for bad in [
+        report.replace("Date Range", "Partial Monthly"),
+        report.replacen("W1,", "W2,", 1),
+        report.replace("2026-07-01", "2026-07-02"),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace("u1,", "U1,"),
+        report.replace("u1,", "u2,"),
+        report.replace("LEE@", "jo@"),
+        report.replace("LEE@", "unknown@"),
+        report.replace("ChatGPT", "Codex"),
+        report.replace("department", "messages"),
+        report.replace("user_role", "role"),
+        report.lines().take(3).collect::<Vec<_>>().join("\n"),
+    ] {
+        let result = import(&bad, roster, "chatgpt");
+        assert!(!result.status.success() && !output.exists());
+        assert!(!text(&result.stderr).contains('@'));
+    }
+    assert!(
+        !import(report, &roster.replace("W1,", "W2,"), "chatgpt")
+            .status
+            .success()
+    );
+    assert!(
+        !import(
+            report,
+            &roster.replace("last_active", "last_message"),
+            "chatgpt"
+        )
+        .status
+        .success()
+    );
+    assert!(!import(report, roster, "graph").status.success());
+    let result = import(report, roster, "chatgpt");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(!text(&result.stdout).contains('@'));
+    let joined = fs::read_to_string(&output).unwrap();
+    assert!(!joined.contains("private") && !joined.contains("department"));
+    assert!(joined.lines().nth(1).unwrap().ends_with("173,2026-12-19"));
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "ai",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    let result = audit();
+    assert!(text(&result.stdout).contains("proposals: 0 | reviews: 1 | keeps: 2"));
+    assert!(!text(&result.stdout).contains('@'));
+    fs::write(
+        &profile,
+        config
+            .replace("\"edu\"", "\"business\"")
+            .replace("remove_access", "keep"),
+    )
+    .unwrap();
+    assert!(!audit().status.success());
+    fs::write(&profile, config.replace("remove_access", "unassign")).unwrap();
+    assert!(!run(&["app", "check", "ai"]).status.success());
+}
+
+#[test]
+fn claude_team_downgrades_are_not_available_on_single_tier_enterprise() {
+    let dir = Workspace::new("claude");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    for (plan, status) in [("team", "unsupported"), ("enterprise", "documented")] {
+        let output = run(&["app", "catalog", "claude", "--plan", plan, "--json"]);
+        let catalog: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let entry = &catalog["applications"][0];
+        assert_eq!(entry["provisioning"]["status"], status);
+        assert!(entry["capabilities"]["native_format"].is_null());
+        assert!(
+            run(&["app", "add", "claude", "--plan", plan, "--name", plan])
+                .status
+                .success()
+        );
+        let file = dir.0.join(format!("seatwise.d/{plan}.toml"));
+        let original = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            format!(
+                "{original}\n[policy.licenses.premium]\ninactive='downgrade'\ntarget='standard'\n\
+             [policy.licenses.standard]\ninactive='keep'\n"
+            ),
+        )
+        .unwrap();
+        let check = run(&["app", "check", plan]);
+        assert_eq!(
+            check.status.success(),
+            plan == "team",
+            "{}",
+            text(&check.stderr)
+        );
+    }
+}
+
+#[test]
 fn named_figma_audit_reuses_policy_and_never_mixes_export_dates() {
     let dir = report_workspace("named-figma");
     let add = [

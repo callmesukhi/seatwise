@@ -109,6 +109,15 @@ pub(super) fn configure(
             Adapter::for_policy(app.id, &account, &p)?;
             profile.account = Some(account);
         }
+    } else if !app.has_reader() {
+        let account = ui.prompt(if app.id == "chatgpt-enterprise" {
+            "Workspace account_id (required for native user reports, Enter to skip):"
+        } else {
+            "Bind offline evidence to a vendor account ID (Enter to skip):"
+        })?;
+        if !account.is_empty() {
+            profile.account = Some(account);
+        }
     }
     ui.step("Manual recommendations only. Unmapped licenses require review.")?;
     if !recommended {
@@ -386,6 +395,12 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &str) -> Result<()> {
         let value = ui.prompt(match app {
             "github-copilot" | "microsoft-365-copilot" => "Inactive add-on proposal (keep or remove_addon) [keep]:",
             "gitlab" => "Inactive group proposal (keep, downgrade, unassign, remove_addon, remove_access) [keep]:",
+            "chatgpt-enterprise" if key == "chatgpt" && matches!(p.plan.as_str(), "enterprise" | "edu") =>
+                "Inactive workspace proposal (keep or remove_access) [keep]:",
+            "chatgpt-enterprise" => "Only keep is available for this plan or license [keep]:",
+            "claude" if p.plan == "team" && key == "premium" =>
+                "Inactive Team proposal (keep, downgrade to standard via downgrade, remove_access) [keep]:",
+            "claude" => "Inactive organization proposal (keep or remove_access) [keep]:",
             _ => "Inactive proposal (keep, downgrade, unassign, remove_addon, remove_access, suspend, deactivate) [keep]:",
         })?;
         let inactive = if value.is_empty() {

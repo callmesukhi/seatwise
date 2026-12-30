@@ -97,7 +97,7 @@ impl Scope<'_> {
         if self.application == "figma" {
             return Err("use the Figma People workflow instead");
         }
-        for rule in policy.licenses.values() {
+        for (license, rule) in &policy.licenses {
             match self.application {
                 "github-copilot" | "microsoft-365-copilot"
                     if !matches!(rule.inactive, Action::Keep | Action::RemoveAddon) =>
@@ -106,6 +106,27 @@ impl Scope<'_> {
                 }
                 "gitlab" if matches!(rule.inactive, Action::Deactivate | Action::Suspend) => {
                     return Err("GitLab group reviews must not suspend or deactivate an account");
+                }
+                "chatgpt-enterprise"
+                    if rule.inactive != Action::Keep
+                        && !(rule.inactive == Action::RemoveAccess
+                            && license == "chatgpt"
+                            && matches!(policy.plan.as_str(), "enterprise" | "edu")) =>
+                {
+                    return Err(
+                        "ChatGPT seats only support keep or explicit workspace access-loss review on Enterprise or Edu",
+                    );
+                }
+                "claude"
+                    if !matches!(rule.inactive, Action::Keep | Action::RemoveAccess)
+                        && !(policy.plan == "team"
+                            && rule.inactive == Action::Downgrade
+                            && license == "premium"
+                            && rule.target.as_deref() == Some("standard")) =>
+                {
+                    return Err(
+                        "Claude supports keep, access-loss review or Team premium to standard downgrade",
+                    );
                 }
                 _ => {}
             }
