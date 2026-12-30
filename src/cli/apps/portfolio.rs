@@ -18,6 +18,7 @@ use super::{
 };
 use crate::apps::{
     contracts::{Projection, RenewalSplit, Stock},
+    evidence::{Action, Finding, Outcome},
     find, valid_key,
 };
 use crate::cli::{
@@ -179,10 +180,9 @@ fn check_inventory(s: &Summary, bill: &Projection) -> Result<()> {
     Ok(())
 }
 
-fn totals(reports: &BTreeMap<String, Entry>, version: u8) -> Result<Totals> {
+fn totals<'a>(summaries: impl Iterator<Item = &'a Summary>, version: u8) -> Result<Totals> {
     let mut total = Totals::default();
-    for entry in reports.values() {
-        let s = &entry.summary;
+    for s in summaries {
         if s.changes
             .checked_add(s.reviews)
             .and_then(|count| count.checked_add(s.keeps))
@@ -259,6 +259,110 @@ fn display(ui: &mut Terminal<'_>, portfolio: &Portfolio) -> Result<()> {
         t.excluded,
         t.quarantined
     )?;
+    display_costs(ui, t)
+}
+
+#[derive(Serialize)]
+struct Movement {
+    action: Action,
+    target: Option<String>,
+    access_loss_review: bool,
+    assignments: usize,
+}
+
+#[derive(Serialize)]
+pub(super) struct Scenario {
+    summary: Summary,
+    by_license: BTreeMap<String, Movement>,
+}
+
+impl Scenario {
+    pub(super) fn new(summary: Summary, rows: &[Finding]) -> Self {
+        let mut by_license = BTreeMap::new();
+        // The profile has exactly one rule per source license.
+        for row in rows {
+            if let Outcome::Propose(action) = row.outcome {
+                let movement = by_license
+                    .entry(row.license.clone())
+                    .or_insert_with(|| Movement {
+                        action,
+                        target: row.target.clone(),
+                        access_loss_review: action.access_risk(),
+                        assignments: 0,
+                    });
+                movement.assignments += 1;
+            }
+        }
+        Self {
+            summary,
+            by_license,
+        }
+    }
+}
+
+pub(super) fn preview(
+    ui: &mut Terminal<'_>,
+    scenarios: &BTreeMap<&str, Scenario>,
+    json: bool,
+) -> Result<()> {
+    let totals = totals(scenarios.values().map(|s| &s.summary), VERSION)?;
+    if json {
+        #[derive(Serialize)]
+        struct Preview<'a> {
+            kind: &'static str,
+            version: u8,
+            scenarios: &'a BTreeMap<&'a str, Scenario>,
+            totals: Totals,
+        }
+        let preview = Preview {
+            kind: "manual_selection_preview",
+            version: 1,
+            scenarios,
+            totals,
+        };
+        writeln!(ui.out, "{}", serde_json::to_string(&preview)?)?;
+        return Ok(());
+    }
+    writeln!(
+        ui.out,
+        "{} selected proposals across {} subscriptions. Unselected assignments stay unchanged.",
+        totals.changes,
+        scenarios.len()
+    )?;
+    for (key, scenario) in scenarios {
+        let s = &scenario.summary;
+        writeln!(
+            ui.out,
+            "{key} / {} | {} UTC | {} selected",
+            s.application, s.as_of, s.changes
+        )?;
+        for (license, movement) in &scenario.by_license {
+            write!(
+                ui.out,
+                "  {} {license}: {}",
+                movement.assignments,
+                movement.action.key()
+            )?;
+            if let Some(target) = &movement.target {
+                write!(ui.out, " -> {target}")?;
+            }
+            if movement.access_loss_review {
+                write!(ui.out, " (access loss: separate review required)")?;
+            }
+            writeln!(ui.out)?;
+        }
+        super::display_estimate(ui, s)?;
+    }
+    writeln!(ui.out, "Totals for selected subscriptions only:")?;
+    display_costs(ui, &totals)?;
+    writeln!(
+        ui.out,
+        "Preview only. No worklist saved or changes authorized."
+    )?;
+    Ok(())
+}
+
+fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
     for (currency, c) in &t.currencies {
         writeln!(
             ui.out,
@@ -559,7 +663,7 @@ pub(in crate::cli) fn run(
         kind: "portfolio".into(),
         run_date: date.to_string(),
         detail_level: level,
-        totals: totals(&reports, VERSION)?,
+        totals: totals(reports.values().map(|entry| &entry.summary), VERSION)?,
         reports,
     };
     if let Some(path) = export {
@@ -604,7 +708,7 @@ pub(super) fn history(
         {
             return Err(INVALID.into());
         }
-        let computed = totals(&p.reports, p.version)?;
+        let computed = totals(p.reports.values().map(|entry| &entry.summary), p.version)?;
         if p.version == 1 {
             // Legacy portfolios kept these scenarios only in each subscription.
             for (code, old) in &mut p.totals.currencies {

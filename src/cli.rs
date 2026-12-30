@@ -72,7 +72,7 @@ pub struct Cli {
 pub enum Command {
     /// Choose an application, browse capabilities or configure a local workspace.
     App(AppMenu),
-    /// Review a profile or export selected manual instructions. Never applies changes.
+    /// Review a profile, preview a selection or export manual instructions. Never applies changes.
     Review(Handoff),
     /// Compare a mapped worklist with independent application evidence offline.
     Verify(Verify),

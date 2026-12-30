@@ -10,8 +10,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Evaluation, Profile, Result, Terminal, detail, evaluate_bytes, export_json, load, parse_date,
-    portfolio::Coverage, source, summarize,
+    Evaluation, Profile, Result, Summary, Terminal, detail, evaluate_bytes, export_json, load,
+    parse_date,
+    portfolio::{self, Coverage},
+    source, summarize,
 };
 use crate::apps::evidence::{Finding, Outcome, Owner};
 use crate::apps::verification::{self, Status};
@@ -21,6 +23,7 @@ use crate::people::{fresh_export, today};
 
 /// Review selected proposals without connecting to an application.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[command(group(clap::ArgGroup::new("destination").args(["preview", "export"])))]
 pub struct Handoff {
     /// Profile to audit, or a mapped profile for a manual worklist.
     #[arg(long, required_unless_present = "all", conflicts_with = "all")]
@@ -32,7 +35,7 @@ pub struct Handoff {
     #[arg(long, requires_all = ["all", "from"], value_delimiter = ',')]
     select: Vec<String>,
     /// Private JSON audit with --report-details records or emails.
-    #[arg(long, requires = "export")]
+    #[arg(long, requires = "destination")]
     from: Option<PathBuf>,
     /// Select a proposal by CSV record number (repeat or separate with commas).
     #[arg(long, requires = "from", value_delimiter = ',')]
@@ -40,8 +43,14 @@ pub struct Handoff {
     /// New private .json handoff file.
     #[arg(long, requires = "from")]
     export: Option<PathBuf>,
-    /// Include emails in the new handoff. By default only record numbers identify people.
+    /// Reprice the selection without saving a worklist.
     #[arg(long, requires = "from")]
+    preview: bool,
+    /// Print aggregate selection estimates in JSON, without individual records.
+    #[arg(long, requires = "preview", conflicts_with = "export")]
+    json: bool,
+    /// Include emails in the new handoff. By default only record numbers identify people.
+    #[arg(long, requires = "export", conflicts_with = "preview")]
     emails: bool,
     /// Include application access loss for additional human review, not execution.
     #[arg(long, requires = "from")]
@@ -113,10 +122,6 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         .from
         .as_deref()
         .ok_or("select a detailed audit with --from")?;
-    let export = options
-        .export
-        .as_deref()
-        .ok_or("choose a worklist path with --export")?;
     let saved: Value = serde_json::from_slice(&read_artifact(path, "reviewed report", 64)?)
         .map_err(|_| "cannot read the reviewed application report")?;
     let portfolio = saved["kind"] == "portfolio"
@@ -124,6 +129,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
             .as_u64()
             .is_some_and(|v| (1..=u64::from(super::portfolio::VERSION)).contains(&v));
     let mut coverage = Coverage::default();
+    let mut scenarios = BTreeMap::new();
     let (work, count) = if let Some(key) = options.app.as_deref() {
         if options.record.is_empty() {
             return Err("select at least one proposal with --record".into());
@@ -133,10 +139,9 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         } else {
             &saved
         };
-        (
-            prepare(ui, options, key, previous, &options.record, &mut coverage)?,
-            options.record.len(),
-        )
+        let (work, scenario) = prepare(ui, options, key, previous, &options.record, &mut coverage)?;
+        scenarios.insert(key, scenario);
+        (work, options.record.len())
     } else {
         if !portfolio || options.select.is_empty() || options.select.len() > 500 {
             return Err("select 1-500 profile:record entries from a detailed portfolio".into());
@@ -152,14 +157,22 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         let mut worklists = BTreeMap::new();
         for (key, records) in choices {
             let entry = &saved["reports"][key];
-            let work = prepare(ui, options, key, entry, &records, &mut coverage)?;
+            let (work, scenario) = prepare(ui, options, key, entry, &records, &mut coverage)?;
             worklists.insert(key, work);
+            scenarios.insert(key, scenario);
         }
         (
             json!({"version":1, "kind":"manual_portfolio_review_only", "worklists":worklists}),
             options.select.len(),
         )
     };
+    if options.preview {
+        return portfolio::preview(ui, &scenarios, options.json);
+    }
+    let export = options
+        .export
+        .as_deref()
+        .ok_or("choose --preview or --export")?;
     export_json(export, &work)?;
     writeln!(
         ui.out,
@@ -175,12 +188,15 @@ fn prepare(
     previous: &Value,
     records: &[usize],
     coverage: &mut Coverage,
-) -> Result<Value> {
+) -> Result<(Value, portfolio::Scenario)> {
     let profile = load(key)?;
     let (csv, date, inbox) = source(Some(&profile), options.csv.as_deref(), options.as_of, None)?;
+    if options.json && csv.is_none() && inbox.is_none() {
+        return Err("save a dated inventory or inbox, or supply --csv and --as-of".into());
+    }
     let (path, date) = export_source(ui, csv, date, inbox)?;
     let mut evaluation = reviewed(&profile, &path, date, previous, coverage)?;
-    worklist(
+    let (work, summary) = worklist(
         key,
         &profile,
         date,
@@ -190,7 +206,8 @@ fn prepare(
             emails: options.emails,
             include_access_loss: options.include_access_loss,
         },
-    )
+    )?;
+    Ok((work, portfolio::Scenario::new(summary, &evaluation.rows)))
 }
 
 fn reviewed(
@@ -237,7 +254,7 @@ fn worklist(
     date: Date,
     evaluation: &mut Evaluation,
     options: Selection<'_>,
-) -> Result<Value> {
+) -> Result<(Value, Summary)> {
     let policy = profile.policy.as_ref().ok_or("expected a mapped profile")?;
     let selected: BTreeSet<_> = options.records.iter().copied().collect();
     if selected.is_empty()
@@ -302,7 +319,7 @@ fn worklist(
     if !policy.signal_days.is_empty() {
         work["signal_days"] = json!(policy.signal_days);
     }
-    Ok(work)
+    Ok((work, scenario))
 }
 
 pub(super) fn guided(
@@ -351,7 +368,7 @@ pub(super) fn guided(
     let Some((records, include_access_loss)) = select(ui, &evaluation.rows, limit)? else {
         return Ok(());
     };
-    let work = worklist(
+    let (work, scenario) = worklist(
         key,
         &profile,
         date,
@@ -367,7 +384,7 @@ pub(super) fn guided(
         "Selected proposals: {}. Manual review only.",
         records.len()
     )?;
-    super::display_estimate(ui, &summarize(&profile, date, &evaluation))?;
+    super::display_estimate(ui, &scenario)?;
     let dest = ui.prompt("New private worklist without emails (.json, Enter to cancel):")?;
     if !dest.is_empty() {
         reviewed(&load(key)?, &path, date, &saved, &mut Coverage::default())?;
@@ -517,7 +534,7 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     }
     let before = std::fs::read(&options.before).map_err(|_| "cannot open original roster")?;
     let mut evaluation = evaluate_bytes(&profile, &before, date)?;
-    let rebuilt = worklist(
+    let (rebuilt, _) = worklist(
         key,
         &profile,
         date,

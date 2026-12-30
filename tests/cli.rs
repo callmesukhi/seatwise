@@ -2669,6 +2669,25 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     );
     fs::write(&impact, &checks).unwrap();
     assert!(!review("new.json", "2", &[]).status.success());
+    let mut preview = vec![
+        "review",
+        "--app",
+        "training",
+        "--from",
+        "new.json",
+        "--record",
+        "2",
+        "--preview",
+    ];
+    let blocked = run_in(&dir.0, &preview);
+    assert!(!blocked.status.success() && blocked.stdout.is_empty());
+    preview.push("--include-access-loss");
+    let warning = run_in(&dir.0, &preview);
+    assert!(warning.status.success(), "{}", text(&warning.stderr));
+    assert!(
+        text(&warning.stdout).contains("1 pro: deactivate (access loss: separate review required)")
+    );
+    assert!(!text(&warning.stdout).contains('@'));
     assert!(!dir.0.join("queue.json").exists());
     let result = review("new.json", "2", &["--include-access-loss"]);
     assert!(result.status.success(), "{}", text(&result.stderr));
@@ -3676,6 +3695,141 @@ fn report_workspace(label: &str) -> Workspace {
     fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
     fs::write(dir.0.join("seatwise.toml"), PREPAID).unwrap();
     dir
+}
+
+#[test]
+fn selection_preview_reprices_only_selected_assignments_and_separates_currencies() {
+    let dir = mapped_workspace("selection-preview");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let path = dir.0.join("seatwise.d/training.toml");
+    let policy = fs::read_to_string(&path)
+        .unwrap()
+        .replace("2026-12-20", &today);
+    fs::write(&path, &policy).unwrap();
+    fs::write(
+        dir.0.join("seatwise.d/sales.toml"),
+        policy.replace("custom", "gong"),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("seatwise.d/events.toml"),
+        policy.replace("custom", "zoom").replace("USD", "CAD"),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("seatwise.d/unpriced.toml"),
+        policy
+            .split("[contract]")
+            .next()
+            .unwrap()
+            .replace("custom", "outreach"),
+    )
+    .unwrap();
+    let report = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "emails",
+        "--export",
+        "detailed.json",
+    ]);
+    assert!(report.status.success(), "{}", text(&report.stderr));
+    let preview = |selection: &str| {
+        run(&[
+            "review",
+            "--all",
+            "--from",
+            "detailed.json",
+            "--select",
+            selection,
+            "--preview",
+            "--json",
+        ])
+    };
+    let result = preview("training:3,sales:2,sales:3,events:3,unpriced:3");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let output = text(&result.stdout);
+    for sensitive in [
+        "@",
+        "last_active",
+        "last_login",
+        "review_id",
+        "\"records\"",
+        "\"items\"",
+    ] {
+        assert!(!output.contains(sensitive), "{sensitive}");
+    }
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["kind"], "manual_selection_preview");
+    assert_eq!(data["version"], 1);
+    assert_eq!(data["totals"]["changes"], 5);
+    assert_eq!(data["totals"]["without_estimate"], 1);
+    let usd = &data["totals"]["currencies"]["USD"];
+    assert_eq!(usd["subscriptions"], 2);
+    assert_eq!(usd["prepaid"]["reclaimable"], 3);
+    assert_eq!(usd["prepaid"]["additional_needed"], 1);
+    assert_eq!(usd["next_month_savings_cents"], -450);
+    assert_eq!(
+        usd["renewal_split"],
+        serde_json::json!({
+            "without_changes_cents":54000, "from_changes_cents":27000
+        })
+    );
+    assert_eq!(
+        data["totals"]["currencies"]["CAD"]["renewal_annual_savings_cents"],
+        43200
+    );
+    assert_eq!(
+        data["scenarios"]["sales"]["by_license"]["pro"],
+        serde_json::json!({
+            "action":"downgrade", "target":"basic", "assignments":2, "access_loss_review":false
+        })
+    );
+    let single = preview("training:3");
+    let subset: serde_json::Value = serde_json::from_slice(&single.stdout).unwrap();
+    assert_eq!(subset["totals"]["audited"], 5);
+    assert_eq!(
+        subset["totals"]["currencies"]["USD"]["next_month_savings_cents"],
+        0
+    );
+    assert!(subset["totals"]["currencies"].get("CAD").is_none());
+    let mut selection = vec![
+        "review",
+        "--app",
+        "training",
+        "--from",
+        "detailed.json",
+        "--record",
+        "3",
+    ];
+    for invalid in [
+        &["--preview", "--export", "queue.json"][..],
+        &["--preview", "--emails"],
+        &["--json", "--export", "queue.json"],
+        &["--json"],
+        &[],
+    ] {
+        let mut args = selection.clone();
+        args.extend_from_slice(invalid);
+        assert_eq!(run(&args).status.code(), Some(2), "{args:?}");
+    }
+    assert!(!dir.0.join("queue.json").exists());
+    selection.extend(["--export", "queue.json"]);
+    assert!(run(&selection).status.success());
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("queue.json")).unwrap()).unwrap();
+    assert_eq!(
+        data["scenarios"]["training"]["summary"],
+        saved["selected_scenario"]
+    );
+    fs::write(path, policy.replace("USD", "EUR")).unwrap();
+    let stale = preview("sales:3,training:3");
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    assert!(text(&stale.stderr).contains("review mismatch"));
 }
 
 #[test]
