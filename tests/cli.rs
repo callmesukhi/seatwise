@@ -823,6 +823,73 @@ fn named_figma_audit_reuses_policy_and_never_mixes_export_dates() {
     }
 }
 
+fn mapped_workspace(label: &str) -> Workspace {
+    let dir = Workspace::new(label);
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    fs::create_dir(dir.0.join("examples")).unwrap();
+    fs::copy(
+        "examples/custom.toml",
+        dir.0.join("seatwise.d/training.toml"),
+    )
+    .unwrap();
+    fs::copy(
+        "examples/licenses.sample.csv",
+        dir.0.join("examples/licenses.sample.csv"),
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn mapped_audit_separates_dormancy_from_feature_usage_and_keeps_exports_private() {
+    let dir = mapped_workspace("mapped");
+    let output = run_in(
+        &dir.0,
+        &[
+            "audit", "--app", "training", "--show", "changes", "--export", "out.json",
+        ],
+    );
+    let screen = text(&output.stdout);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(screen.contains("2 proposals | 1 reviews | 2 keeps"));
+    assert!(
+        screen.contains("active without recent premium")
+            && screen.contains("all configured activity outside")
+    );
+    assert_eq!(screen.matches('@').count(), 2);
+    let file = fs::read_to_string(dir.0.join("out.json")).unwrap();
+    assert!(!file.contains('@') && !file.contains("records"));
+    let input = dir.0.join("examples/licenses.sample.csv");
+    let original = fs::read_to_string(&input).unwrap();
+    for csv in [
+        original.replace("false", ""),
+        original
+            .replace("2026-04-01", "2099-01-01")
+            .replace("2026-06-01", ""),
+        original.replace("pro,2026-", "unknown,2026-"),
+    ] {
+        fs::write(&input, csv).unwrap();
+        let result = run_in(&dir.0, &["audit", "--app", "training"]);
+        assert!(result.status.success() && text(&result.stdout).contains("0 proposals"));
+    }
+    fs::write(
+        &input,
+        format!(
+            "{}\n{}",
+            original.trim(),
+            original
+                .lines()
+                .nth(1)
+                .unwrap()
+                .to_uppercase()
+                .replace("PRO", "pro")
+        ),
+    )
+    .unwrap();
+    let duplicate = run_in(&dir.0, &["audit", "--app", "training"]);
+    assert!(!duplicate.status.success() && !text(&duplicate.stderr).contains('@'));
+}
+
 const PREPAID: &str = r#"
     [billing]
     model = "prepaid"

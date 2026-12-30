@@ -123,7 +123,7 @@ fn required(ui: &mut Terminal<'_>, prompt: &str) -> Result<String> {
     }
 }
 
-fn number(
+pub(super) fn number(
     ui: &mut Terminal<'_>,
     label: &str,
     default: Option<u32>,

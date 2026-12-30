@@ -1,0 +1,20 @@
+version = 1
+application = "custom"
+workspace = "sample"
+csv = "examples/licenses.sample.csv"
+as_of = "2026-12-20"
+
+[policy]
+plan = "team"
+owner = "manual"
+signals = ["last_login", "last_use"]
+days = 90
+grace_days = 30
+
+[policy.licenses.pro]
+inactive = "downgrade"
+target = "basic"
+premium_activity = "last_premium"
+
+[policy.licenses.basic]
+inactive = "keep"

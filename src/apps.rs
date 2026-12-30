@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+pub mod evidence;
+
 /// A catalog entry describes the connector, not the permissions of a tenant.
 #[derive(Debug)]
 pub struct Application {
@@ -20,13 +22,22 @@ pub struct Application {
 }
 
 /// Applications available in this build. Discovery never contacts a vendor.
-pub const CATALOG: &[Application] = &[Application {
-    id: "figma",
-    name: "Figma",
-    activity: "People CSV (Organization/Enterprise); product edits and Dev Mode. Enterprise Activity Logs supplement, never replace, the CSV.",
-    actions: "Seat changes only. Commercial Enterprise: experimental Figma Direct, Okta or Entra, with approval. Never deactivate.",
-    source: "https://developers.figma.com/docs/rest-api/scim-endpoints/",
-}];
+pub const CATALOG: &[Application] = &[
+    Application {
+        id: "figma",
+        name: "Figma",
+        activity: "People CSV (Organization/Enterprise); product edits and Dev Mode. Enterprise Activity Logs supplement, never replace, the CSV.",
+        actions: "Seat changes only. Commercial Enterprise: experimental Figma Direct, Okta or Entra, with approval. Never deactivate.",
+        source: "https://developers.figma.com/docs/rest-api/scim-endpoints/",
+    },
+    Application {
+        id: "custom",
+        name: "Custom application",
+        activity: "Mapped CSV. Choose one or more activity columns supported by your export.",
+        actions: "Manual review only. Configure entitlement rules before proposing changes.",
+        source: "docs/applications.md",
+    },
+];
 
 /// Match only explicit catalog keys; unknown apps must not inherit Figma behavior.
 pub fn find(id: &str) -> Option<&'static Application> {
@@ -55,6 +66,7 @@ pub(crate) struct Profile {
     pub csv: Option<PathBuf>,
     pub as_of: Option<String>,
     pub inbox: Option<PathBuf>,
+    pub policy: Option<evidence::Policy>,
 }
 
 impl Profile {
@@ -75,8 +87,11 @@ impl Profile {
         }) {
             return Err("invalid profile export date; use YYYY-MM-DD");
         }
-        if self.config.is_none() {
-            return Err("a Figma profile requires a policy file");
+        match (app.id, &self.config, &self.policy) {
+            ("figma", Some(_), None) => {}
+            ("figma", _, _) => return Err("a Figma profile requires only a Figma policy file"),
+            (_, None, Some(policy)) => policy.validate()?,
+            _ => return Err("mapped applications require [policy], not a Figma config"),
         }
         Ok(app)
     }

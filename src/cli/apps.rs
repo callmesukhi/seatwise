@@ -5,8 +5,12 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, write_private_file};
+use super::{ReportDetails, Show};
+use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::{self, CATALOG, Profile};
 
 const ROOT: &str = "seatwise.d";
@@ -45,6 +49,15 @@ pub enum AppCommand {
         /// Trusted directory of dated exports.
         #[arg(long)]
         inbox: Option<PathBuf>,
+        /// Subscription key for a mapped application.
+        #[arg(long)]
+        plan: Option<String>,
+        /// Declared administrator or identity route. Never enables writes.
+        #[arg(long)]
+        owner: Option<String>,
+        /// Last-use date column, repeat for each qualifying signal.
+        #[arg(long)]
+        signal: Vec<String>,
     },
     /// List configured profiles in seatwise.d.
     List,
@@ -173,6 +186,12 @@ fn list(ui: &mut Terminal<'_>) -> Result<()> {
                 config.figma_plan().map_or("unknown", |p| p.as_str()),
                 config.mode()
             )?;
+        } else if let Some(p) = profile.policy {
+            writeln!(
+                ui.out,
+                "{key} | {} | {} | {} | {} (manual)",
+                profile.application, profile.workspace, p.plan, p.owner
+            )?;
         }
     }
     Ok(())
@@ -189,8 +208,28 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             csv,
             as_of,
             inbox,
+            plan,
+            owner,
+            signal,
         }) => {
             let key = name.as_deref().unwrap_or(application);
+            let figma = application == "figma";
+            if figma && (plan.is_some() || owner.is_some() || !signal.is_empty()) {
+                return Err("configure the Figma policy using `seatwise init`".into());
+            }
+            if !figma && config != Path::new(crate::config::DEFAULT_FILE_NAME) {
+                return Err("--config is only for Figma".into());
+            }
+            let mut policy = Policy::default();
+            if let Some(p) = plan {
+                policy.plan.clone_from(p);
+            }
+            if let Some(o) = owner {
+                policy.owner.clone_from(o);
+            }
+            if !signal.is_empty() {
+                policy.signals.clone_from(signal);
+            }
             save(
                 ui,
                 key,
@@ -198,7 +237,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     version: 1,
                     application: application.clone(),
                     workspace: workspace.clone().unwrap_or_else(|| key.to_owned()),
-                    config: Some(config.to_owned()),
+                    config: figma.then(|| config.to_owned()),
+                    policy: (!figma).then_some(policy),
                     csv: csv.clone(),
                     as_of: as_of.map(|d| d.to_string()),
                     inbox: inbox.clone(),
@@ -214,7 +254,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             match choice.as_str() {
                 "" => Ok(()),
                 "+" => {
-                    catalog(ui, "")?;
+                    let query = ui.prompt("Search applications (Enter for all):")?;
+                    catalog(ui, &query)?;
                     let id = ui.prompt("Application key:")?;
                     apps::find(&id).ok_or("unknown application")?;
                     let key = ui.prompt("Profile key (Enter for application key):")?;
@@ -222,12 +263,39 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     if path(key)?.try_exists()? {
                         return Err("profile already exists".into());
                     }
-                    if !config.try_exists()? {
+                    let figma = id == "figma";
+                    if figma && !config.try_exists()? {
                         setup::init(ui, config, false)?;
                         if !config.try_exists()? {
                             return Ok(());
                         }
                     }
+                    let policy = if figma {
+                        None
+                    } else {
+                        let mut p = Policy::default();
+                        let plan = ui.prompt("Subscription key [unknown]:")?;
+                        if !plan.is_empty() {
+                            p.plan = plan;
+                        }
+                        let owner = ui.prompt(
+                            "Owner key (direct, okta, entra, middleware, hybrid) [manual]:",
+                        )?;
+                        if !owner.is_empty() {
+                            p.owner = owner;
+                        }
+                        let signals =
+                            ui.prompt("Last-use date columns, comma separated [last_active]:")?;
+                        if !signals.is_empty() {
+                            p.signals = signals.split(',').map(|v| v.trim().to_owned()).collect();
+                        }
+                        p.days = setup::number(ui, "Inactivity days", Some(90), 30..=730)?;
+                        writeln!(
+                            ui.out,
+                            "Set per-license actions in seatwise.d/{key}.toml. Unmapped licenses require review."
+                        )?;
+                        Some(p)
+                    };
                     save(
                         ui,
                         key,
@@ -235,13 +303,15 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                             version: 1,
                             application: id.clone(),
                             workspace: key.to_owned(),
-                            config: Some(config.to_owned()),
+                            config: figma.then(|| config.to_owned()),
+                            policy,
                             csv: None,
                             as_of: None,
                             inbox: None,
                         },
                     )
                 }
+
                 _ => {
                     let code = super::execute(
                         &Cli {
@@ -270,4 +340,113 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             }
         }
     }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Summary {
+    pub application: String,
+    pub workspace: String,
+    pub as_of: String,
+    pub audited: usize,
+    pub changes: usize,
+    pub reviews: usize,
+    pub keeps: usize,
+}
+
+fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
+    let changes = rows
+        .iter()
+        .filter(|r| matches!(r.outcome, Outcome::Propose(_)))
+        .count();
+    let reviews = rows.iter().filter(|r| r.outcome == Outcome::Review).count();
+    Summary {
+        application: profile.application.clone(),
+        workspace: profile.workspace.clone(),
+        as_of: date.to_string(),
+        audited: rows.len(),
+        changes,
+        reviews,
+        keeps: rows.len() - changes - reviews,
+    }
+}
+
+fn detail(r: &Finding, email: bool) -> serde_json::Value {
+    let mut result = json!({"record":r.record,"license":r.license,"target":r.target,"outcome":r.outcome,
+                        "reason":r.reason,"last_active":r.last_active.map(|v|v.to_string()),"premium":r.premium.map(|v|v.to_string())});
+    if email {
+        result["email"] = json!(r.email.as_str());
+    }
+    result
+}
+
+pub(super) fn export_json(path: &Path, report: &impl Serialize) -> Result<()> {
+    if !path.extension().is_some_and(|e| e == "json") {
+        return Err("use a new .json file for application reports".into());
+    }
+    write_private_file(path, "report", |mut file| {
+        serde_json::to_writer_pretty(&mut file, report)?;
+        file.sync_all()?;
+        Ok(())
+    })
+}
+
+pub(super) fn audit(
+    ui: &mut Terminal<'_>,
+    profile: &Profile,
+    path: &Path,
+    date: Date,
+    show: Option<Show>,
+    export: Option<&Path>,
+    level: ReportDetails,
+) -> Result<bool> {
+    let policy = profile
+        .policy
+        .as_ref()
+        .ok_or("missing application policy")?;
+    let rows = evidence::evaluate(
+        fs::File::open(path).map_err(|_| "cannot open assignment CSV")?,
+        policy,
+        date,
+    )?;
+    let summary = summarize(profile, date, &rows);
+    writeln!(
+        ui.out,
+        "{} / {} | {date} UTC | manual only\n{} assignments | {} proposals | {} reviews | {} keeps",
+        summary.application,
+        summary.workspace,
+        summary.audited,
+        summary.changes,
+        summary.reviews,
+        summary.keeps
+    )?;
+    if let Some(file) = export {
+        let mut report = json!({"version":1,"summary":summary, "detail_level":level});
+        if level != ReportDetails::Summary {
+            report["records"] = rows
+                .iter()
+                .map(|r| detail(r, level == ReportDetails::Emails))
+                .collect();
+        }
+        export_json(file, &report)?;
+    }
+    let group = if ui.input.is_some()
+        && show.is_none()
+        && export.is_none()
+        && ui.confirm("Show individual emails and activity?", false)?
+    {
+        Show::All
+    } else {
+        show.unwrap_or(Show::Summary)
+    };
+    for row in rows.iter().filter(|r| match group {
+        Show::Summary => false,
+        Show::Changes => matches!(r.outcome, Outcome::Propose(_)),
+        Show::Reviews => r.outcome == Outcome::Review,
+        Show::Keeps => r.outcome == Outcome::Keep,
+        Show::All => true,
+    }) {
+        writeln!(ui.out, "{}", detail(row, true))?;
+    }
+    writeln!(ui.out, "No licenses changed.")?;
+    Ok(summary.changes + summary.reviews > 0)
 }

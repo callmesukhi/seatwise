@@ -1,0 +1,285 @@
+//! Read-only CSV evidence for a single subscription. No provider write handles.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+
+use super::valid_key;
+use crate::UserEmail;
+use crate::audit::recent;
+
+/// A proposed manual operation. None of these values authorizes execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// Explicitly retain a tier, e.g. a free license.
+    Keep,
+    /// Move to a configured lower tier.
+    Downgrade,
+    /// Reclaim a license while retaining the account.
+    Unassign,
+    /// Reclaim an independently assigned add-on.
+    RemoveAddon,
+    /// Revoke application access, not the organization-wide identity.
+    RemoveAccess,
+    /// Application suspension for administrator review.
+    Suspend,
+    /// Application deactivation for administrator review.
+    Deactivate,
+}
+
+/// One operator-defined license rule. Rules are scoped to one subscription.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// Action proposed when all configured activity is old.
+    pub inactive: Action,
+    /// Required for downgrade. Must point to a different, retained tier.
+    pub target: Option<String>,
+    /// If set, recent general use but stale use of this feature can justify downgrade.
+    pub premium_activity: Option<String>,
+}
+
+/// Header mappings and audit rules. Values are column names, not column positions.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Policy {
+    /// Subscription edition; never confers permission to use an API.
+    pub plan: String,
+    /// Declared management route for manual work.
+    pub owner: String,
+    /// Email column.
+    pub email: String,
+    /// Entitlement key column.
+    pub license: String,
+    /// Boolean protection flag including administrators and other exclusions.
+    pub protected: String,
+    /// License assignment date column.
+    pub assigned: String,
+    /// UTC last-use columns. Every signal must be known for an inactivity proposal.
+    pub signals: Vec<String>,
+    /// Number of days to consider recent, including the export day.
+    pub days: u32,
+    /// Minimum time to hold a new license.
+    pub grace_days: u32,
+    /// Exact entitlement keys, not a universal ordering of tiers.
+    pub licenses: BTreeMap<String, Rule>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            plan: "unknown".into(),
+            owner: "manual".into(),
+            email: "email".into(),
+            license: "license".into(),
+            protected: "protected".into(),
+            assigned: "assigned_on".into(),
+            signals: vec!["last_active".into()],
+            days: 90,
+            grace_days: 30,
+            licenses: BTreeMap::new(),
+        }
+    }
+}
+
+impl Policy {
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
+        if !valid_key(&self.plan) || !valid_key(&self.owner) {
+            return Err("use lowercase plan and management keys");
+        }
+        if !(30..=730).contains(&self.days) || self.grace_days > 365 || self.signals.is_empty() {
+            return Err("expected activity signals, 30-730 inactivity days and 0-365 grace days");
+        }
+        let mut headers = BTreeSet::new();
+        for h in [&self.email, &self.license, &self.protected, &self.assigned]
+            .into_iter()
+            .chain(&self.signals)
+        {
+            if h.trim().is_empty() || h.chars().any(char::is_control) || !headers.insert(h) {
+                return Err("mapped column names must be distinct and nonempty");
+            }
+        }
+        for (name, rule) in &self.licenses {
+            if !valid_key(name) {
+                return Err("use lowercase license keys");
+            }
+            if rule.inactive == Action::Downgrade {
+                if !rule
+                    .target
+                    .as_ref()
+                    .and_then(|t| self.licenses.get(t))
+                    .is_some_and(|r| r.inactive == Action::Keep)
+                {
+                    return Err("downgrade requires a target with a keep rule");
+                }
+            } else if rule.target.is_some() || rule.premium_activity.is_some() {
+                return Err("target and premium_activity require a downgrade rule");
+            }
+            if rule.premium_activity.as_ref().is_some_and(|h| {
+                h.trim().is_empty() || h.chars().any(char::is_control) || headers.contains(h)
+            }) {
+                return Err("premium activity requires a separate column");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Per-entitlement outcome, never an execution command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// No license change.
+    Keep,
+    /// Evidence is insufficient.
+    Review,
+    /// An administrator must review the action and its effects.
+    Propose(Action),
+}
+
+/// Private record, not part of aggregate serialization.
+pub struct Finding {
+    /// CSV record number including the header.
+    pub record: usize,
+    /// Normalized identity, not sufficient for live operations.
+    pub email: UserEmail,
+    /// Source entitlement.
+    pub license: String,
+    /// Destination for an explicit downgrade.
+    pub target: Option<String>,
+    /// Most recent qualifying activity.
+    pub last_active: Option<Date>,
+    /// Most recent premium activity if requested.
+    pub premium: Option<Date>,
+    /// Evidence-based result.
+    pub outcome: Outcome,
+    /// Explanation without personal information.
+    pub reason: &'static str,
+}
+
+fn date(value: &str, as_of: Date) -> Option<Date> {
+    value
+        .parse::<Date>()
+        .ok()
+        .filter(|d| *d <= as_of && d.to_string() == value)
+}
+
+/// Evaluate a complete assignment inventory. Reject malformed or ambiguous identities
+/// rather than projecting savings from a partially imported file.
+///
+/// # Errors
+/// Returns a non-personal diagnostic for invalid policy, headers, identities or duplicate grants.
+pub fn evaluate(
+    reader: impl Read,
+    policy: &Policy,
+    as_of: Date,
+) -> Result<Vec<Finding>, &'static str> {
+    policy.validate()?;
+    let mut csv = csv::ReaderBuilder::new()
+        .trim(csv::Trim::All)
+        .from_reader(reader);
+    let mut headers = BTreeMap::new();
+    for (i, h) in csv
+        .headers()
+        .map_err(|_| "cannot read CSV headers")?
+        .iter()
+        .enumerate()
+    {
+        if h.is_empty() || headers.insert(h.to_owned(), i).is_some() {
+            return Err("empty or duplicate CSV header");
+        }
+    }
+    if !headers.contains_key(&policy.email) || !headers.contains_key(&policy.license) {
+        return Err("missing mapped identity or license column");
+    }
+    let mut grants = BTreeSet::new();
+    let mut result = Vec::new();
+    for (i, row) in csv.records().enumerate() {
+        let row = row.map_err(|_| "malformed application CSV record")?;
+        let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
+        let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;
+        let license = get(&policy.license);
+        if email.as_str().chars().any(char::is_control) || !valid_key(license) {
+            return Err("expected an email and a normalized license key on every record");
+        }
+        if !grants.insert((email.clone(), license.to_owned())) {
+            return Err("duplicate email and license assignment");
+        }
+        let assigned = date(get(&policy.assigned), as_of);
+        let rule = policy.licenses.get(license);
+        let premium_column = rule.and_then(|r| r.premium_activity.as_deref());
+        let premium = premium_column.and_then(|c| date(get(c), as_of));
+        let last_active = policy
+            .signals
+            .iter()
+            .map(|s| date(get(s), as_of))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|days| days.into_iter().max());
+        let (outcome, reason) = match (get(&policy.protected), assigned, rule, last_active) {
+            ("true", ..) => (Outcome::Keep, "protected assignment"),
+            ("false", Some(day), _, _) if recent(day, as_of, policy.grace_days) => {
+                (Outcome::Keep, "assignment in grace period")
+            }
+            ("false", Some(_), Some(r), _) if r.inactive == Action::Keep => {
+                (Outcome::Keep, "retained tier")
+            }
+            ("false", Some(_), Some(r), Some(last)) => {
+                if premium_column.is_some() && premium.is_none() {
+                    (Outcome::Review, "missing or invalid premium evidence")
+                } else if premium.is_some_and(|d| recent(d, as_of, policy.days)) {
+                    (Outcome::Keep, "recent premium activity")
+                } else if !recent(last, as_of, policy.days) {
+                    (
+                        Outcome::Propose(r.inactive),
+                        "all configured activity outside window",
+                    )
+                } else if premium_column.is_some() {
+                    (
+                        Outcome::Propose(Action::Downgrade),
+                        "active without recent premium activity",
+                    )
+                } else {
+                    (Outcome::Keep, "recent activity")
+                }
+            }
+            ("false", Some(_), None, _) => (Outcome::Review, "no rule for this license"),
+            ("false", Some(_), _, None) => (Outcome::Review, "missing, invalid or future activity"),
+            ("false", None, ..) => (
+                Outcome::Review,
+                "missing, invalid or future assignment date",
+            ),
+            _ => (Outcome::Review, "missing or invalid protection evidence"),
+        };
+        result.push(Finding {
+            record: i + 2,
+            email,
+            license: license.to_owned(),
+            target: rule.and_then(|r| r.target.clone()),
+            last_active,
+            premium,
+            outcome,
+            reason,
+        });
+    }
+    if result.is_empty() {
+        return Err("empty assignment inventory");
+    }
+    for item in &mut result {
+        if item.outcome == Outcome::Propose(Action::Downgrade)
+            && item
+                .target
+                .as_ref()
+                .is_some_and(|t| grants.contains(&(item.email.clone(), t.clone())))
+        {
+            item.outcome = Outcome::Review;
+            item.reason = "destination license already assigned";
+        }
+        if item.outcome != Outcome::Propose(Action::Downgrade) {
+            item.target = None;
+        }
+    }
+    Ok(result)
+}

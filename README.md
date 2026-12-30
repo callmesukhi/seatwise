@@ -9,6 +9,8 @@ Seatwise audits application licenses locally from the command line. It explains 
 
 Run `seatwise` in a terminal to choose an application, or `seatwise app catalog` for capability notes. In a private working directory, `seatwise app add figma --name design --config seatwise.toml` registers an existing policy. Run `seatwise app list` and `seatwise audit --app design`. Each profile in `seatwise.d/` uses paths relative to that working directory. Supply `--csv FILE --as-of YYYY-MM-DD` or `--inbox DIR` when adding a profile to save a default source. Override both the CSV and its date together. Existing Figma commands continue to work without profiles.
 
+See [application workspaces](docs/applications.md) for mapped exports, custom inactivity signals and per-license recommendations.
+
 ## Quick start
 
 Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for prerelease downloads. To try one without Rust, [verify and extract the archive](docs/install.md#verify-a-prerelease-archive), then run the [sample audit](docs/first-audit.md#try-the-sample). Binaries are unsigned and not notarized.

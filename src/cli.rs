@@ -446,6 +446,31 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                     "without a terminal, use `seatwise audit <CSV> --as-of YYYY-MM-DD`".into(),
                 );
             }
+            if let Some(profile) = profile.as_ref().filter(|p| p.policy.is_some()) {
+                if cli.directory.is_some() || cli.activity.is_some() || *departments {
+                    return Err("Figma evidence flags cannot be used with mapped exports".into());
+                }
+                let (path, date) = export_source(ui, csv, as_of, inbox)?;
+                if date > today() || (*scheduled && !fresh_export(date, today())) {
+                    return Err(
+                        "future export or stale scheduled input; check the UTC export date".into(),
+                    );
+                }
+                let findings = apps::audit(
+                    ui,
+                    profile,
+                    &path,
+                    date,
+                    *show,
+                    export.as_deref(),
+                    report_details.unwrap_or_default(),
+                )?;
+                return Ok(if *scheduled && findings {
+                    ExitCode::from(3)
+                } else {
+                    ExitCode::SUCCESS
+                });
+            }
             ui.step(&format!(
                 "Seatwise / Read-only audit\n\n[1/3] Load policies from {}",
                 policy.to_string_lossy().escape_debug()
@@ -506,7 +531,7 @@ fn export_source(
     let path = match csv {
         Some(path) => path.to_owned(),
         None => {
-            let answer = ui.prompt("People CSV path:")?;
+            let answer = ui.prompt("CSV path:")?;
             if answer.is_empty() {
                 return Err("a People CSV path is required".into());
             }
