@@ -11,6 +11,115 @@ const SAMPLE_PEOPLE: &str = include_str!("../examples/people.sample.csv");
 const RESERVED_DOMAINS: [&str; 3] = ["example.com", "example.net", "example.org"];
 
 #[test]
+fn discovered_manual_rules_agree_with_the_public_policy_validator() {
+    use seatwise::apps::{
+        collector::Scope,
+        evidence::{Action, Policy, Rule},
+        find,
+    };
+    for (application, plan, license, action, destination, allowed) in [
+        ("jira", "premium", "user", Action::RemoveAccess, None, true),
+        (
+            "confluence",
+            "free",
+            "user",
+            Action::RemoveAccess,
+            None,
+            false,
+        ),
+        (
+            "notion",
+            "enterprise",
+            "guest",
+            Action::RemoveAccess,
+            None,
+            false,
+        ),
+        (
+            "chatgpt-enterprise",
+            "edu",
+            "chatgpt",
+            Action::RemoveAccess,
+            None,
+            true,
+        ),
+        (
+            "claude",
+            "team",
+            "premium",
+            Action::Downgrade,
+            Some("basic"),
+            false,
+        ),
+        (
+            "claude",
+            "team",
+            "premium",
+            Action::Downgrade,
+            Some("standard"),
+            true,
+        ),
+        (
+            "claude",
+            "unknown",
+            "premium",
+            Action::RemoveAccess,
+            None,
+            false,
+        ),
+        ("gitlab", "ultimate", "user", Action::Suspend, None, false),
+        (
+            "github-copilot",
+            "business",
+            "copilot",
+            Action::Unassign,
+            None,
+            false,
+        ),
+        (
+            "custom",
+            "unknown",
+            "extra",
+            Action::RemoveAddon,
+            None,
+            true,
+        ),
+    ] {
+        let choices = find(application)
+            .unwrap()
+            .capabilities(plan)
+            .manual_policy
+            .unwrap();
+        let offered = choices
+            .for_license(license)
+            .any(|o| o.action == action && o.target.is_none_or(|t| Some(t) == destination));
+        assert_eq!(offered, allowed, "{application} / {plan}");
+        let scope = Scope {
+            application,
+            workspace: "example",
+            account: None,
+        };
+        let mut policy = Policy {
+            plan: plan.into(),
+            ..Policy::default()
+        };
+        let mut rule = Rule::new(action);
+        if let Some(target) = destination {
+            rule.target = Some(target.into());
+            policy
+                .licenses
+                .insert(target.into(), Rule::new(Action::Keep));
+        }
+        policy.licenses.insert(license.into(), rule);
+        assert_eq!(
+            scope.validate_policy(&policy).is_ok(),
+            allowed,
+            "{application} / {plan}"
+        );
+    }
+}
+
+#[test]
 fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
     use seatwise::apps::{
         collector::Scope,

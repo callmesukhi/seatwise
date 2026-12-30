@@ -7,7 +7,7 @@ use std::io::Read;
 use csv::StringRecord;
 use jiff::civil::Date;
 
-use super::evidence::{self, Action, Finding, Policy};
+use super::evidence::{self, Finding, Policy};
 use super::grants::{Grants, valid_user_id};
 use super::{find, valid_key};
 use crate::UserEmail;
@@ -77,8 +77,9 @@ pub struct Scope<'a> {
 }
 
 impl Scope<'_> {
-    pub(super) fn validate(&self) -> Result<()> {
-        if find(self.application).is_none() || !valid_key(self.workspace) {
+    pub(super) fn validate(&self) -> Result<&'static super::Application> {
+        let app = find(self.application).ok_or("expected a catalog application")?;
+        if !valid_key(self.workspace) {
             return Err("expected a catalog application and a lowercase workspace key");
         }
         if self.account.is_some_and(|id| {
@@ -88,7 +89,7 @@ impl Scope<'_> {
         }) {
             return Err("invalid vendor account identifier");
         }
-        Ok(())
+        Ok(app)
     }
 
     /// Check application restrictions, column mappings and policy consistency
@@ -108,69 +109,21 @@ impl Scope<'_> {
     /// # Ok::<(), &'static str>(())
     /// ```
     pub fn validate_policy(&self, policy: &Policy) -> Result<()> {
-        self.validate()?;
+        let app = self.validate()?;
         policy.validate()?;
-        if self.application == "figma" {
-            return Err("use the Figma People workflow instead");
-        }
+        let manual = app
+            .manual_policy(&policy.plan)
+            .ok_or("use the Figma People workflow instead")?;
         for (license, rule) in &policy.licenses {
-            match self.application {
-                "github-copilot" | "microsoft-365-copilot"
-                    if !matches!(rule.inactive, Action::Keep | Action::RemoveAddon) =>
-                {
-                    return Err("Copilot profiles can only keep or propose removing the add-on");
-                }
-                "gitlab" if matches!(rule.inactive, Action::Deactivate | Action::Suspend) => {
-                    return Err("GitLab group reviews must not suspend or deactivate an account");
-                }
-                "jira" | "confluence"
-                    if rule.inactive != Action::Keep
-                        && !(rule.inactive == Action::RemoveAccess
-                            && license == "user"
-                            && matches!(
-                                policy.plan.as_str(),
-                                "standard" | "premium" | "enterprise"
-                            )) =>
-                {
-                    return Err(
-                        "Jira and Confluence only support keep or guarded app access review for paid users",
-                    );
-                }
-                "notion"
-                    if rule.inactive != Action::Keep
-                        && !(rule.inactive == Action::RemoveAccess
-                            && license == "member"
-                            && matches!(
-                                policy.plan.as_str(),
-                                "plus" | "business" | "enterprise"
-                            )) =>
-                {
-                    return Err(
-                        "Notion only supports keep or guarded workspace access review for paid members",
-                    );
-                }
-                "chatgpt-enterprise"
-                    if rule.inactive != Action::Keep
-                        && !(rule.inactive == Action::RemoveAccess
-                            && license == "chatgpt"
-                            && matches!(policy.plan.as_str(), "enterprise" | "edu")) =>
-                {
-                    return Err(
-                        "ChatGPT seats only support keep or explicit workspace access-loss review on Enterprise or Edu",
-                    );
-                }
-                "claude"
-                    if !matches!(rule.inactive, Action::Keep | Action::RemoveAccess)
-                        && !(policy.plan == "team"
-                            && rule.inactive == Action::Downgrade
-                            && license == "premium"
-                            && rule.target.as_deref() == Some("standard")) =>
-                {
-                    return Err(
-                        "Claude supports keep, access-loss review or Team premium to standard downgrade",
-                    );
-                }
-                _ => {}
+            if !manual.for_license(license).any(|option| {
+                option.action == rule.inactive
+                    && option
+                        .target
+                        .is_none_or(|t| rule.target.as_deref() == Some(t))
+            }) {
+                return Err(
+                    "proposal or destination not allowed for this plan and license; see `seatwise app catalog KEY --plan PLAN`",
+                );
             }
         }
         Ok(())
@@ -339,6 +292,7 @@ pub(super) fn identities(rows: &[Finding]) -> Result<BTreeMap<&str, &UserEmail>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evidence::Action;
     use jiff::civil::date;
 
     #[test]

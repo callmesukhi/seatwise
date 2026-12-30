@@ -21,6 +21,48 @@ pub enum Support {
     Unknown,
 }
 
+/// A choice in the mapped policy editor, never a vendor permission.
+#[derive(Debug, Serialize)]
+pub struct ManualOption {
+    /// Value of the rule's `inactive` field.
+    pub action: Action,
+    /// Exact normalized source key, or any operator-defined key if absent.
+    pub license: Option<&'static str>,
+    /// Required destination, if fixed. Every downgrade still needs a keep rule.
+    pub target: Option<&'static str>,
+    /// Whether the action requires evidence and acknowledgement of access loss.
+    pub access_loss: bool,
+}
+
+impl ManualOption {
+    const fn new(action: Action) -> Self {
+        Self {
+            action,
+            license: None,
+            target: None,
+            access_loss: action.access_risk(),
+        }
+    }
+}
+
+/// Local rule vocabulary for one plan, before evidence and ownership checks.
+#[derive(Debug, Serialize)]
+pub struct ManualPolicy {
+    /// True for the generic vocabulary without product-specific constraints.
+    pub operator_defined: bool,
+    /// Choices accepted by the policy parser, subject to source and target keys.
+    pub options: &'static [ManualOption],
+}
+
+impl ManualPolicy {
+    /// Filter by the normalized entitlement key, not the vendor's display label.
+    pub fn for_license(&self, key: &str) -> impl Iterator<Item = &'static ManualOption> {
+        self.options
+            .iter()
+            .filter(move |o| o.license.is_none_or(|s| s == key))
+    }
+}
+
 /// Machine-readable capabilities, scoped to Seatwise rather than vendor promises.
 #[derive(Debug, Serialize)]
 pub struct Capabilities {
@@ -42,11 +84,77 @@ pub struct Capabilities {
     pub audit: Support,
     /// Optional rule set in the normalized entitlement vocabulary.
     pub preset: Option<&'static str>,
+    /// Plan-specific mapped rule constraints. Figma uses separate seat types.
+    pub manual_policy: Option<ManualPolicy>,
     /// Assignment modification. Manual means worklist only.
     pub changes: Support,
 }
 
 impl Application {
+    pub(crate) fn manual_policy(&self, plan: &str) -> Option<ManualPolicy> {
+        const KEEP: ManualOption = ManualOption::new(Action::Keep);
+        const DOWNGRADE: ManualOption = ManualOption::new(Action::Downgrade);
+        const UNASSIGN: ManualOption = ManualOption::new(Action::Unassign);
+        const ADDON: ManualOption = ManualOption::new(Action::RemoveAddon);
+        const ACCESS: ManualOption = ManualOption::new(Action::RemoveAccess);
+        const GENERIC: &[ManualOption] = &[
+            KEEP,
+            DOWNGRADE,
+            UNASSIGN,
+            ADDON,
+            ACCESS,
+            ManualOption::new(Action::Suspend),
+            ManualOption::new(Action::Deactivate),
+        ];
+        let options: &[ManualOption] = match (self.id, plan) {
+            ("figma", _) => return None,
+            ("github-copilot" | "microsoft-365-copilot", _) => &[KEEP, ADDON],
+            ("gitlab", _) => &[KEEP, DOWNGRADE, UNASSIGN, ADDON, ACCESS],
+            ("jira" | "confluence", "standard" | "premium" | "enterprise") => &[
+                KEEP,
+                ManualOption {
+                    license: Some("user"),
+                    ..ACCESS
+                },
+            ],
+            ("notion", "plus" | "business" | "enterprise") => &[
+                KEEP,
+                ManualOption {
+                    license: Some("member"),
+                    ..ACCESS
+                },
+            ],
+            ("chatgpt-enterprise", "enterprise" | "edu") => &[
+                KEEP,
+                ManualOption {
+                    license: Some("chatgpt"),
+                    ..ACCESS
+                },
+            ],
+            ("claude", "team") => &[
+                KEEP,
+                ManualOption {
+                    license: Some("premium"),
+                    target: Some("standard"),
+                    ..DOWNGRADE
+                },
+                ACCESS,
+            ],
+            ("claude", "enterprise") => &[KEEP, ACCESS],
+            ("jira" | "confluence" | "notion" | "chatgpt-enterprise" | "claude", _) => &[KEEP],
+            _ => {
+                return Some(ManualPolicy {
+                    operator_defined: true,
+                    options: GENERIC,
+                });
+            }
+        };
+        Some(ManualPolicy {
+            operator_defined: false,
+            options,
+        })
+    }
+
     pub(crate) fn has_reader(&self) -> bool {
         !matches!(
             self.collection,
@@ -160,6 +268,7 @@ impl Application {
         };
         Capabilities {
             native_format,
+            manual_policy: self.manual_policy(plan),
             collector_format: (self.collection != Collection::People)
                 .then_some(super::collector::FORMAT),
             inventory: if self.collection == Collection::People {

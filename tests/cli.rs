@@ -901,6 +901,16 @@ fn catalog_distinguishes_manual_from_live_and_suggests_product_signals() {
         let profile = fs::read_to_string(dir.0.join(format!("seatwise.d/{key}.toml"))).unwrap();
         assert!(profile.contains("last_copilot_activity"));
         assert_eq!(profile.contains("last_active"), key == "github-copilot");
+        let options = product["capabilities"]["manual_policy"]["options"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            options
+                .iter()
+                .map(|o| o["action"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["keep", "remove_addon"]
+        );
     }
     let error = run_in(
         &dir.0,
@@ -992,11 +1002,20 @@ fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
     for app in catalog["applications"].as_array().unwrap() {
         let id = app["id"].as_str().unwrap();
         assert!(keys.insert(id));
+        let policy = &app["capabilities"]["manual_policy"];
+        assert_eq!(policy.is_null(), id == "figma");
+        if id == "notion" {
+            let access = &policy["options"][1];
+            assert_eq!(access["action"], "remove_access");
+            assert_eq!(access["license"], "member");
+            assert_eq!(access["access_loss"], true);
+        }
         assert_eq!(
             app["capabilities"]["collector_format"].as_str(),
             (id != "figma").then_some("signals-v1")
         );
         if app["collection"] == "template" {
+            assert_eq!(policy["operator_defined"], true);
             assert_eq!(app["provisioning"]["status"], "unknown");
             assert_eq!(app["capabilities"]["activity_api"], "unsupported");
             assert_eq!(app["capabilities"]["changes"], "manual");
@@ -1878,6 +1897,16 @@ fn claude_team_downgrades_are_not_available_on_single_tier_enterprise() {
         let entry = &catalog["applications"][0];
         assert_eq!(entry["provisioning"]["status"], status);
         assert!(entry["capabilities"]["native_format"].is_null());
+        let options = entry["capabilities"]["manual_policy"]["options"]
+            .as_array()
+            .unwrap();
+        let downgrade = options.iter().find(|o| o["action"] == "downgrade");
+        assert_eq!(downgrade.is_some(), plan == "team");
+        if let Some(option) = downgrade {
+            assert_eq!(option["license"], "premium");
+            assert_eq!(option["target"], "standard");
+            assert_eq!(option["access_loss"], false);
+        }
         assert!(
             run(&["app", "add", "claude", "--plan", plan, "--name", plan])
                 .status

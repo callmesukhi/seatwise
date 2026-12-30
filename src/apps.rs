@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 mod capabilities;
-pub use capabilities::{Capabilities, Support};
+pub use capabilities::{Capabilities, ManualOption, ManualPolicy, Support};
 pub mod collector;
 pub mod contracts;
 pub mod evidence;
@@ -41,7 +41,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 9;
+pub const CATALOG_VERSION: u32 = 10;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]

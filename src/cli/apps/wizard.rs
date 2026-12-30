@@ -141,7 +141,7 @@ pub(super) fn configure(
     }
     ui.step("Manual recommendations only. Unmapped licenses require review.")?;
     if !recommended {
-        rules(ui, &mut p, app.id)?;
+        rules(ui, &mut p, app)?;
     }
     if p.licenses.values().any(|rule| rule.inactive.access_risk()) {
         writeln!(
@@ -635,8 +635,9 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             }
         }
         "10" if profile.policy.is_some() => {
+            let app = profile.validate()?;
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
-            rules(ui, p, &profile.application)?;
+            rules(ui, p, app)?;
             if p.licenses.values().any(|rule| rule.inactive.access_risk()) {
                 writeln!(
                     ui.out,
@@ -723,7 +724,10 @@ pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()>
     Ok(())
 }
 
-fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &str) -> Result<()> {
+fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &Application) -> Result<()> {
+    let manual = app
+        .manual_policy(&p.plan)
+        .ok_or("use the Figma People workflow instead")?;
     let mut changed = BTreeSet::new();
     for (name, rule) in &p.licenses {
         writeln!(
@@ -747,30 +751,32 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &str) -> Result<()> {
         {
             continue;
         }
-        let value = ui.prompt(match app {
-            "github-copilot" | "microsoft-365-copilot" => "Inactive add-on proposal (keep or remove_addon) [keep]:",
-            "gitlab" => "Inactive group proposal (keep, downgrade, unassign, remove_addon, remove_access) [keep]:",
-            "chatgpt-enterprise" if key == "chatgpt" && matches!(p.plan.as_str(), "enterprise" | "edu") =>
-                "Inactive workspace proposal (keep or remove_access) [keep]:",
-            "notion" if key == "member" && matches!(p.plan.as_str(), "plus" | "business" | "enterprise") =>
-                "Inactive workspace proposal (keep or remove_access) [keep]:",
-            "jira" | "confluence" if key == "user" && matches!(p.plan.as_str(), "standard" | "premium" | "enterprise") =>
-                "Inactive app proposal (keep or remove_access) [keep]:",
-            "chatgpt-enterprise" | "notion" | "jira" | "confluence" => "Only keep is available for this plan or license [keep]:",
-            "claude" if p.plan == "team" && key == "premium" =>
-                "Inactive Team proposal (keep, downgrade to standard via downgrade, remove_access) [keep]:",
-            "claude" => "Inactive organization proposal (keep or remove_access) [keep]:",
-            _ => "Inactive proposal (keep, downgrade, unassign, remove_addon, remove_access, suspend, deactivate) [keep]:",
-        })?;
-        let inactive = if value.is_empty() {
-            Action::Keep
-        } else {
-            serde_json::from_value(serde_json::Value::String(value))
-                .map_err(|_| "unknown proposal")?
-        };
+        let choices = manual
+            .for_license(&key)
+            .map(|o| o.action.key())
+            .collect::<Vec<_>>();
+        let value = ui.prompt(&format!(
+            "Inactive proposal ({}) [keep]:",
+            choices.join(", ")
+        ))?;
+        let value = if value.is_empty() { "keep" } else { &value };
+        let option = manual
+            .for_license(&key)
+            .find(|o| o.action.key() == value)
+            .ok_or("choose an available proposal for this plan and license")?;
+        let inactive = option.action;
         let mut rule = Rule::new(inactive);
         if inactive == Action::Downgrade {
-            rule.target = Some(ui.prompt("Destination key (configure it separately with keep):")?);
+            let target = if let Some(required) = option.target {
+                let selected = ui.prompt(&format!("Destination must be {required} (configure it separately with keep) [{required}]:"))?;
+                if !selected.is_empty() && selected != required {
+                    return Err("destination not allowed for this plan and license".into());
+                }
+                required.to_owned()
+            } else {
+                ui.prompt("Destination key (configure it separately with keep):")?
+            };
+            rule.target = Some(target);
             let premium = ui.prompt("Last premium use date column (Enter to skip):")?;
             if !premium.is_empty() {
                 rule.premium_activity = Some(premium);
@@ -1023,6 +1029,46 @@ mod tests {
             fs::remove_file(file).unwrap();
         }
         fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn wizard_offers_only_the_manual_choices_for_the_current_entitlement() {
+        let configure = |application: &str, plan: &str, answers: &str| {
+            let app = crate::apps::find(application).unwrap();
+            let mut p = Policy {
+                plan: plan.into(),
+                ..Policy::default()
+            };
+            let mut out = Vec::new();
+            let result = rules(
+                &mut Terminal {
+                    input: Some(&mut answers.as_bytes()),
+                    out: &mut out,
+                    color: false,
+                },
+                &mut p,
+                app,
+            );
+            (result, p, String::from_utf8(out).unwrap())
+        };
+        let (status, _, prompt) = configure("notion", "enterprise", "guest\nremove_access\n\n");
+        assert!(status.is_err() && prompt.contains("proposal (keep)"));
+        let (status, p, prompt) = configure("notion", "enterprise", "member\nremove_access\n\n");
+        assert!(status.is_ok() && prompt.contains("proposal (keep, remove_access)"));
+        assert_eq!(p.licenses["member"].inactive, Action::RemoveAccess);
+        let (status, p, _) = configure("claude", "team", "premium\ndowngrade\n\n\nstandard\n\n\n");
+        status.unwrap();
+        assert_eq!(p.licenses["premium"].target.as_deref(), Some("standard"));
+        assert!(
+            configure("claude", "team", "premium\ndowngrade\nfree\n\n\n")
+                .0
+                .is_err()
+        );
+        assert!(
+            configure("claude", "unknown", "premium\nremove_access\n\n")
+                .0
+                .is_err()
+        );
     }
 
     #[test]

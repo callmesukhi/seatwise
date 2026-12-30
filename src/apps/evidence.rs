@@ -35,8 +35,20 @@ pub enum Action {
 }
 
 impl Action {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Downgrade => "downgrade",
+            Self::Unassign => "unassign",
+            Self::RemoveAddon => "remove_addon",
+            Self::RemoveAccess => "remove_access",
+            Self::Suspend => "suspend",
+            Self::Deactivate => "deactivate",
+        }
+    }
+
     /// Potential loss of application access requires a separate review.
-    pub fn access_risk(self) -> bool {
+    pub const fn access_risk(self) -> bool {
         matches!(self, Self::RemoveAccess | Self::Suspend | Self::Deactivate)
     }
 }

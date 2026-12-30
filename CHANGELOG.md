@@ -5,6 +5,7 @@
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 41 are unverified CSV templates, not integrations.
+- Catalog v10 exposes manual rule choices by plan, license, destination and access risk in `app catalog --json`. The editor and validator use the same restrictions. For Claude, confirm Team or Enterprise before configuring `remove_access`; unrecognized plans now allow only `keep`.
 - Catalog v9 adds [Atlassian Cloud directory](docs/applications.md#atlassian-cloud-directory) imports. New Jira and Confluence profiles use per-site activity with independent `last_active`. Existing single-signal CSVs remain mapped only. Review policies: paid `user` access review is the only option beyond keep.
 - Catalog v8 adds [Notion Enterprise user activity](docs/applications.md#notion-member-activity) CSV imports. Review former Notion template policies: only keep and guarded paid-member access review are available. Recreate detailed audits after catalog changes.
 - Catalog v7 adds an opt-in [Gong daily activity reader](docs/applications.md#gong-daily-call-activity), with independent usage and completed-day checks. Mapped Gong profiles without a reader still work offline.

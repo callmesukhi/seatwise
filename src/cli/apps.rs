@@ -390,6 +390,33 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
     if let Some(preset) = c.preset {
         writeln!(ui.out, "  Optional policy: {preset}")?;
     }
+    if let Some(policy) = c.manual_policy {
+        if policy.operator_defined {
+            writeln!(
+                ui.out,
+                "  Manual rules: operator-defined, not verified vendor actions."
+            )?;
+        } else {
+            let choices = policy
+                .options
+                .iter()
+                .map(|option| {
+                    let mut text = option.action.key().to_owned();
+                    if let Some(license) = option.license {
+                        text.push_str(&format!(" {license}"));
+                    }
+                    if let Some(target) = option.target {
+                        text.push_str(&format!(" -> {target}"));
+                    }
+                    if option.access_loss {
+                        text.push_str(" (access loss)");
+                    }
+                    text
+                })
+                .collect::<Vec<_>>();
+            writeln!(ui.out, "  Manual rules: {}", choices.join(", "))?;
+        }
+    }
     Ok(())
 }
 
