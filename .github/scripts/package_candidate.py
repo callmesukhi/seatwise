@@ -1,5 +1,7 @@
 """Package a native Seatwise install and exercise the extracted files offline."""
 
+import argparse
+import csv
 import hashlib
 import json
 import os
@@ -88,6 +90,69 @@ def write_notices(bundle, metadata):
     )
 
 
+def check_evidence(directory, run):
+    (directory / "roster.csv").write_text(
+        "user_id,email,license,assigned_on,protected\n"
+        "u1,lee@example.com,pro,2025-01-01,false\n"
+        "u2,jo@example.com,pro,2025-01-01,false\n", encoding="ascii"
+    )
+    source = ["--roster", "roster.csv", "--as-of", "2026-12-20", "--period", "120"]
+    run("app", "template", "demo", *source, "--out", "template.csv")
+    with (directory / "template.csv").open(newline="", encoding="utf-8") as f:
+        header, first, second = csv.reader(f)
+    if header[-3:] != ["last_login", "last_use", "last_premium"] or any(first[-3:] + second[-3:]):
+        raise SystemExit("Unexpected collector template")
+    first[-3:] = ["2026-12-19", "2026-12-15", "2026-09-01"]
+    second[-3:] = ["2026-09-01", "", "2026-09-01"]
+    with (directory / "activity.csv").open("x", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerows([header, second, first])
+    run("app", "import", "demo", *source, "--format", "signals-v1",
+        "--report", "activity.csv", "--out", "joined.csv")
+    audit = run("audit", "--app", "demo", "joined.csv", "--as-of", "2026-12-20")
+    if "proposals: 1 | reviews: 1 | keeps: 0" not in audit or "@" in audit:
+        raise SystemExit("Unexpected collector decisions or disclosure")
+
+    run("app", "add", "chatgpt-enterprise", "--plan", "edu", "--account", "W1")
+    (directory / "seats.csv").write_text(
+        "account,user_id,email,license,assigned_on,protected,last_active\n"
+        "W1,u1,jo@example.com,chatgpt,2025-01-01,false,2026-12-19\n", encoding="ascii"
+    )
+    (directory / "users.csv").write_text(
+        "cadence,period_start,period_end,account_id,public_id,email,user_role,user_status,"
+        "seat_type,is_active,first_day_active_in_period,last_day_active_in_period,messages,department\n"
+        "Date Range,2026-07-01,2026-12-20,W1,u1,jo@example.com,Member,Active,ChatGPT,"
+        "true,2026-07-02,2026-08-15,3,private\n", encoding="ascii"
+    )
+    run("app", "import", "chatgpt-enterprise", "--format", "chatgpt", "--roster", "seats.csv",
+        "--report", "users.csv", "--as-of", "2026-12-20", "--period", "173", "--out", "ai.csv")
+    joined = (directory / "ai.csv").read_text(encoding="utf-8")
+    if not joined.rstrip().endswith(",173,2026-08-15") or "private" in joined:
+        raise SystemExit("Incorrect native usage join or unexpected report metadata")
+    if os.name != "nt":
+        for name in ("template.csv", "joined.csv", "ai.csv"):
+            if (directory / name).stat().st_mode & 0o077:
+                raise SystemExit(f"Unexpected public permissions on {name}")
+
+
+def check_peaks(directory, run):
+    with (directory / "seatwise.d/demo.toml").open("a", encoding="utf-8") as profile:
+        profile.write(
+            '\n[contract.true_up]\nstart = "2024-01-01"\nfrequency = "quarterly"\n'
+            'tiers.pro = { opening = 5, annual_cents = 21600 }\n'
+        )
+    (directory / "peaks.csv").write_text(
+        "application,workspace,currency,start,end_exclusive,license,peak\n"
+        "custom,sample,USD,2024-01-01,2024-04-01,pro,7\n"
+        "custom,sample,USD,2024-04-01,2024-07-01,pro,6\n"
+        "custom,sample,USD,2024-07-01,2024-10-01,pro,8\n"
+        "custom,sample,USD,2024-10-01,2025-01-01,pro,9\n", encoding="ascii"
+    )
+    run("contracts", "true-up", "--app", "demo", "--peaks", "peaks.csv", "--export", "peak.json")
+    estimate = json.loads((directory / "peak.json").read_bytes())
+    if estimate["kind"] != "peak_charge_estimate" or estimate["estimated_charge_cents"] != 37800:
+        raise SystemExit("Unexpected peak charge estimate")
+
+
 def smoke_test(directory, binary, version):
     def run(*args):
         return subprocess.check_output(
@@ -128,9 +193,15 @@ def smoke_test(directory, binary, version):
         "examples/people.sample.csv", "--as-of", "2026-12-20")
     portfolio = run("audit", "--all", "--export", "portfolio.json")
     data = (directory / "portfolio.json").read_text(encoding="utf-8")
-    totals = json.loads(data)["totals"]
-    if totals["audited"] != 17 or totals["changes"] != 5 or "@" in data or "@" in portfolio:
+    summary = json.loads(data)
+    totals = summary["totals"]
+    if (summary["version"] != 2 or totals["audited"] != 17 or totals["changes"] != 5
+            or "@" in data or "@" in portfolio):
         raise SystemExit("Unexpected portfolio totals or detail level")
+    prepaid = totals["currencies"]["USD"]["prepaid"]
+    if prepaid != {"subscriptions": 1, "purchased": 7, "unused_now": 2, "reclaimable": 2,
+                   "spares_used": 1, "reusable_after": 3, "additional_needed": 1}:
+        raise SystemExit("Capacity from different tiers was netted together")
     run("app", "history", "portfolio.json", "--dashboard", "history.html")
     run("report", "--all", "--export", "overview.html")
     html = (directory / "overview.html").read_text(encoding="utf-8")
@@ -138,18 +209,19 @@ def smoke_test(directory, binary, version):
         raise SystemExit("Unexpected dashboard privacy or financial output")
     if html != (directory / "history.html").read_text(encoding="utf-8"):
         raise SystemExit("Dashboard and portfolio summary disagree")
+    check_evidence(directory, run)
+    check_peaks(directory, run)
     print(doctor, end="")
     print(output)
 
 
-def package(target, metadata):
+def package(target, metadata, bin_dir, output):
     windows = os.name == "nt"
     binary = "seatwise.exe" if windows else "seatwise"
-    installed = Path("target/install/bin") / binary
+    installed = bin_dir / binary
     _, version = subprocess.check_output([installed, "--version"], text=True).split()
     revision = os.environ["GITHUB_SHA"]
     name = f"seatwise-{version}-{revision[:12]}-{target}"
-    output = Path("target/candidate")
     output.mkdir()
 
     with TemporaryDirectory() as temp:
@@ -173,14 +245,28 @@ def package(target, metadata):
 
     with TemporaryDirectory() as temp:
         shutil.unpack_archive(archive, temp)
-        smoke_test(Path(temp) / name, binary, version)
         directory = Path(temp) / name
-        with TemporaryDirectory() as home:
+        if (directory / "REVISION").read_text(encoding="ascii").strip() != revision:
+            raise SystemExit("Unexpected revision in archive")
+        smoke_test(directory, binary, version)
+        with TemporaryDirectory(prefix="seatwise test ") as home:
             env = dict(os.environ, HOME=home, LOCALAPPDATA=home)
-            subprocess.run([str(directory / installer)], cwd=directory, env=env, check=True)
+            command = ["cmd.exe", "/d", "/c", installer] if windows else [str(directory / installer)]
+            subprocess.run(command, cwd=directory, env=env, check=True)
             installed = Path(home) / ("Seatwise" if windows else ".local") / "bin" / binary
             if installed.read_bytes() != (directory / binary).read_bytes():
                 raise SystemExit("Installed binary differs from the release")
+            previous = installed.with_suffix(".previous")
+            installed.rename(previous)
+            subprocess.run(command, cwd=directory, env=env, check=True)
+            if installed.read_bytes() != previous.read_bytes():
+                raise SystemExit("Reinstall did not preserve the previous executable")
+            report = subprocess.check_output(
+                [installed, "audit", "--app", "demo", "--export", "reinstalled.json"],
+                cwd=directory, env=env, encoding="utf-8"
+            )
+            if "proposals: 2 | reviews: 1 | keeps: 2" not in report or "@" in report:
+                raise SystemExit("Reinstalled CLI could not audit an existing subscription")
 
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = f"{digest}  {archive.name}\n"
@@ -189,4 +275,13 @@ def package(target, metadata):
 
 
 if __name__ == "__main__":
-    package(sys.argv[1], json.load(sys.stdin.buffer))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target")
+    parser.add_argument("--smoke-only", action="store_true", help="test a debug build without retaining an archive")
+    args = parser.parse_args()
+    metadata = json.load(sys.stdin.buffer)
+    if args.smoke_only:
+        with TemporaryDirectory() as scratch:
+            package(args.target, metadata, Path("target/debug"), Path(scratch) / "smoke")
+    else:
+        package(args.target, metadata, Path("target/install/bin"), Path("target/candidate"))
