@@ -7,12 +7,16 @@ use clap::{Args, Subcommand};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use super::credential::Credential;
 use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, write_private_file};
 use super::{ReportDetails, Show};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::{self, CATALOG, Profile};
+
+pub(super) mod handoff;
+mod wizard;
 
 const ROOT: &str = "seatwise.d";
 
@@ -227,7 +231,7 @@ fn list(ui: &mut Terminal<'_>) -> Result<()> {
         } else if let Some(p) = profile.policy {
             writeln!(
                 ui.out,
-                "{key} | {} | {} | {} | {} (manual)",
+                "{key} | {} | {} | {} | {:?} (manual)",
                 profile.application, profile.workspace, p.plan, p.owner
             )?;
         }
@@ -337,7 +341,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 policy.plan.clone_from(p);
             }
             if let Some(o) = owner {
-                policy.owner.clone_from(o);
+                policy.owner = o.parse()?;
             }
             if !signal.is_empty() {
                 policy.signals.clone_from(signal);
@@ -385,52 +389,23 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                             return Ok(());
                         }
                     }
-                    let policy = if figma {
-                        None
-                    } else {
-                        let mut p = Policy::default();
-                        let plan = ui.prompt("Subscription key [unknown]:")?;
-                        if !plan.is_empty() {
-                            p.plan = plan;
-                        }
-                        let owner = ui.prompt(
-                            "Owner key (direct, okta, entra, middleware, hybrid) [manual]:",
-                        )?;
-                        if !owner.is_empty() {
-                            p.owner = owner;
-                        }
-                        p.signals = app.signals.iter().map(|s| s.to_string()).collect();
-                        let signals = ui.prompt(&format!(
-                            "Last-use date columns, comma separated [{}]:",
-                            app.signals.join(", ")
-                        ))?;
-                        if !signals.is_empty() {
-                            p.signals = signals.split(',').map(|v| v.trim().to_owned()).collect();
-                        }
-                        p.days = setup::number(ui, "Inactivity days", Some(90), 30..=730)?;
-                        writeln!(
-                            ui.out,
-                            "Set per-license actions in seatwise.d/{key}.toml. Unmapped licenses require review."
-                        )?;
-                        Some(p)
+                    let mut profile = Profile {
+                        version: 1,
+                        application: id.clone(),
+                        workspace: key.to_owned(),
+                        account: None,
+                        config: figma.then(|| config.to_owned()),
+                        policy: None,
+                        renewal: None,
+                        contract: None,
+                        csv: None,
+                        as_of: None,
+                        inbox: None,
                     };
-                    save(
-                        ui,
-                        key,
-                        &Profile {
-                            version: 1,
-                            application: id.clone(),
-                            workspace: key.to_owned(),
-                            account: None,
-                            config: figma.then(|| config.to_owned()),
-                            policy,
-                            renewal: None,
-                            contract: None,
-                            csv: None,
-                            as_of: None,
-                            inbox: None,
-                        },
-                    )
+                    if !figma {
+                        wizard::configure(ui, app, &mut profile)?;
+                    }
+                    save(ui, key, &profile)
                 }
 
                 _ => {
@@ -577,7 +552,7 @@ fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
 }
 
 fn detail(r: &Finding, email: bool) -> serde_json::Value {
-    let mut result = json!({"record":r.record,"license":r.license,"target":r.target,"outcome":r.outcome,
+    let mut result = json!({"record":r.record,"owner":r.owner,"license":r.license,"target":r.target,"outcome":r.outcome,
                         "reason":r.reason,"last_active":r.last_active.map(|v|v.to_string()),"premium":r.premium.map(|v|v.to_string())});
     if email {
         result["email"] = json!(r.email.as_str());
@@ -596,6 +571,24 @@ pub(super) fn export_json(path: &Path, report: &impl Serialize) -> Result<()> {
     })
 }
 
+fn evaluate(profile: &Profile, path: &Path, date: Date) -> Result<(Vec<Finding>, String)> {
+    let policy = profile
+        .policy
+        .as_ref()
+        .ok_or("use the Figma review workflow for People exports")?;
+    let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
+    let rows = evidence::evaluate(bytes.as_slice(), policy, date)?;
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&(
+        env!("CARGO_PKG_VERSION"),
+        apps::CATALOG_VERSION,
+        profile,
+        date.to_string(),
+    ))?);
+    digest.update(&bytes);
+    Ok((rows, super::managed::hex_digest(digest.finalize())))
+}
+
 pub(super) fn audit(
     ui: &mut Terminal<'_>,
     profile: &Profile,
@@ -605,15 +598,7 @@ pub(super) fn audit(
     export: Option<&Path>,
     level: ReportDetails,
 ) -> Result<bool> {
-    let policy = profile
-        .policy
-        .as_ref()
-        .ok_or("missing application policy")?;
-    let rows = evidence::evaluate(
-        fs::File::open(path).map_err(|_| "cannot open assignment CSV")?,
-        policy,
-        date,
-    )?;
+    let (rows, review_id) = evaluate(profile, path, date)?;
     let summary = summarize(profile, date, &rows);
     writeln!(
         ui.out,
@@ -641,6 +626,7 @@ pub(super) fn audit(
     if let Some(file) = export {
         let mut report = json!({"version":1,"summary":summary, "detail_level":level});
         if level != ReportDetails::Summary {
+            report["review_id"] = json!(review_id);
             report["records"] = rows
                 .iter()
                 .map(|r| detail(r, level == ReportDetails::Emails))

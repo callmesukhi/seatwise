@@ -30,6 +30,43 @@ pub enum Action {
     Deactivate,
 }
 
+impl Action {
+    /// Potential loss of application access requires a separate review.
+    pub fn access_risk(self) -> bool {
+        matches!(self, Self::RemoveAccess | Self::Suspend | Self::Deactivate)
+    }
+}
+
+/// A single authority for an assignment. Hybrid is resolved per CSV record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Owner {
+    /// Administrator must first establish the source of truth.
+    Manual,
+    /// Managed within the application.
+    Direct,
+    /// Okta app or dedicated group.
+    Okta,
+    /// Microsoft Entra enterprise application or dedicated group.
+    Entra,
+    /// PingOne assignment.
+    PingOne,
+    /// Other identity provider.
+    Idp,
+    /// Existing script or provisioning workflow.
+    Middleware,
+    /// Read the authoritative owner of each grant from the roster.
+    Hybrid,
+}
+
+impl std::str::FromStr for Owner {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
+            .map_err(|_| "expected manual, direct, okta, entra, pingone, idp, middleware or hybrid")
+    }
+}
+
 /// One operator-defined license rule. Rules are scoped to one subscription.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -49,7 +86,11 @@ pub struct Policy {
     /// Subscription edition; never confers permission to use an API.
     pub plan: String,
     /// Declared management route for manual work.
-    pub owner: String,
+    pub owner: Owner,
+    /// Maximum proposals to include in one manual handoff.
+    pub max_changes: usize,
+    /// Known continuous coverage through the export day, if bounded by retention.
+    pub coverage_days: Option<u32>,
     /// Email column.
     pub email: String,
     /// Entitlement key column.
@@ -72,7 +113,9 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             plan: "unknown".into(),
-            owner: "manual".into(),
+            owner: Owner::Manual,
+            max_changes: 25,
+            coverage_days: None,
             email: "email".into(),
             license: "license".into(),
             protected: "protected".into(),
@@ -87,18 +130,22 @@ impl Default for Policy {
 
 impl Policy {
     pub(super) fn validate(&self) -> Result<(), &'static str> {
-        if !valid_key(&self.plan) || !valid_key(&self.owner) {
-            return Err("use lowercase plan and management keys");
+        if !valid_key(&self.plan) || !(1..=500).contains(&self.max_changes) {
+            return Err("use a lowercase plan key and a handoff limit of 1-500");
         }
         if !(30..=730).contains(&self.days) || self.grace_days > 365 || self.signals.is_empty() {
             return Err("expected activity signals, 30-730 inactivity days and 0-365 grace days");
         }
         let mut headers = BTreeSet::new();
+        if self.owner == Owner::Hybrid {
+            headers.insert("owner");
+        }
         for h in [&self.email, &self.license, &self.protected, &self.assigned]
             .into_iter()
             .chain(&self.signals)
         {
-            if h.trim().is_empty() || h.chars().any(char::is_control) || !headers.insert(h) {
+            if h.trim().is_empty() || h.chars().any(char::is_control) || !headers.insert(h.as_str())
+            {
                 return Err("mapped column names must be distinct and nonempty");
             }
         }
@@ -119,7 +166,9 @@ impl Policy {
                 return Err("target and premium_activity require a downgrade rule");
             }
             if rule.premium_activity.as_ref().is_some_and(|h| {
-                h.trim().is_empty() || h.chars().any(char::is_control) || headers.contains(h)
+                h.trim().is_empty()
+                    || h.chars().any(char::is_control)
+                    || headers.contains(h.as_str())
             }) {
                 return Err("premium activity requires a separate column");
             }
@@ -148,6 +197,8 @@ pub struct Finding {
     pub email: UserEmail,
     /// Source entitlement.
     pub license: String,
+    /// Resolved authority, absent for missing or inconsistent ownership.
+    pub owner: Option<Owner>,
     /// Destination for an explicit downgrade.
     pub target: Option<String>,
     /// Most recent qualifying activity.
@@ -164,7 +215,7 @@ fn date(value: &str, as_of: Date) -> Option<Date> {
     value
         .parse::<Date>()
         .ok()
-        .filter(|d| *d <= as_of && d.to_string() == value)
+        .filter(|d| *d > jiff::civil::date(1970, 1, 1) && *d <= as_of && d.to_string() == value)
 }
 
 /// Evaluate a complete assignment inventory. Reject malformed or ambiguous identities
@@ -196,6 +247,8 @@ pub fn evaluate(
         return Err("missing mapped identity or license column");
     }
     let mut grants = BTreeSet::new();
+    let mut grant_counts = BTreeMap::new();
+    let mut destinations = BTreeMap::new();
     let mut result = Vec::new();
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
@@ -208,6 +261,17 @@ pub fn evaluate(
         if !grants.insert((email.clone(), license.to_owned())) {
             return Err("duplicate email and license assignment");
         }
+        *grant_counts.entry(email.clone()).or_insert(0usize) += 1;
+        let owner = match policy.owner {
+            Owner::Hybrid => get("owner")
+                .parse()
+                .ok()
+                .filter(|o| !matches!(o, Owner::Hybrid | Owner::Manual)),
+            fixed if headers.contains_key("owner") && get("owner").parse().ok() != Some(fixed) => {
+                None
+            }
+            fixed => Some(fixed),
+        };
         let assigned = date(get(&policy.assigned), as_of);
         let rule = policy.licenses.get(license);
         let premium_column = rule.and_then(|r| r.premium_activity.as_deref());
@@ -253,10 +317,19 @@ pub fn evaluate(
             ),
             _ => (Outcome::Review, "missing or invalid protection evidence"),
         };
+        if outcome == Outcome::Propose(Action::Downgrade) {
+            let target = rule
+                .and_then(|r| r.target.clone())
+                .ok_or("missing destination")?;
+            *destinations
+                .entry((email.clone(), target))
+                .or_insert(0usize) += 1;
+        }
         result.push(Finding {
             record: i + 2,
             email,
             license: license.to_owned(),
+            owner,
             target: rule.and_then(|r| r.target.clone()),
             last_active,
             premium,
@@ -268,14 +341,25 @@ pub fn evaluate(
         return Err("empty assignment inventory");
     }
     for item in &mut result {
-        if item.outcome == Outcome::Propose(Action::Downgrade)
-            && item
-                .target
-                .as_ref()
-                .is_some_and(|t| grants.contains(&(item.email.clone(), t.clone())))
-        {
-            item.outcome = Outcome::Review;
-            item.reason = "destination license already assigned";
+        if let Outcome::Propose(action) = item.outcome {
+            let conflict = if item.owner.is_none() {
+                Some("missing or ambiguous assignment owner")
+            } else if policy.coverage_days.is_some_and(|days| days < policy.days) {
+                Some("activity coverage shorter than policy window")
+            } else if action.access_risk() && grant_counts[&item.email] > 1 {
+                Some("other assignments may depend on application access")
+            } else if item.target.as_ref().is_some_and(|t| {
+                let key = (item.email.clone(), t.clone());
+                grants.contains(&key) || destinations.get(&key).is_some_and(|n| *n > 1)
+            }) {
+                Some("destination already assigned or proposed more than once")
+            } else {
+                None
+            };
+            if let Some(reason) = conflict {
+                item.outcome = Outcome::Review;
+                item.reason = reason;
+            }
         }
         if item.outcome != Outcome::Propose(Action::Downgrade) {
             item.target = None;

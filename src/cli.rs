@@ -31,6 +31,7 @@ use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
 pub use activity::ActivityCommand;
+pub use apps::handoff::Handoff;
 pub use apps::{AppCommand, AppMenu};
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
@@ -71,6 +72,8 @@ pub struct Cli {
 pub enum Command {
     /// Choose an application, browse capabilities or configure a local workspace.
     App(AppMenu),
+    /// Export selected manual instructions from a reviewed mapped audit. Never applies changes.
+    Review(Handoff),
     /// List local subscriptions and configured pricing.
     Contracts {
         /// List all configured profiles.
@@ -248,6 +251,7 @@ impl Command {
     pub const fn name(&self) -> &'static str {
         match self {
             Command::App(_) => "app",
+            Command::Review(_) => "review",
             Command::Contracts { .. } => "contracts",
             Command::Renewals { .. } => "renewals",
             Command::Audit { .. } => "audit",
@@ -404,6 +408,12 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     let config = || config_at(&cli.config);
     match &cli.command {
         Command::App(menu) => apps::run(ui, &cli.config, menu),
+        Command::Review(options) => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("review uses the named profile, not --config".into());
+            }
+            apps::handoff::run(ui, options)
+        }
         Command::Contracts { .. } => apps::contracts(ui),
         Command::Renewals { within } => apps::renewals(ui, *within),
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),

@@ -920,6 +920,87 @@ fn mapped_audit_separates_dormancy_from_feature_usage_and_keeps_exports_private(
 }
 
 #[test]
+fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
+    let dir = mapped_workspace("handoff");
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let profile = dir.0.join("seatwise.d/training.toml");
+    let original = fs::read_to_string(&profile)
+        .unwrap()
+        .replace("2026-12-20", &today)
+        .replace("owner = \"manual\"", "owner = \"hybrid\"\nmax_changes = 1");
+    fs::write(&profile, &original).unwrap();
+    let inventory = dir.0.join("examples/licenses.sample.csv");
+    let csv = "owner,email,license,assigned_on,protected,last_login,last_use,last_premium\nokta,lee@example.com,pro,2020-01-01,false,2020-03-01,2020-04-01,2020-03-01\n,jo@example.com,pro,2020-01-01,false,2020-03-01,2020-04-01,2020-03-01\n";
+    fs::write(&inventory, csv).unwrap();
+    let audit = |file| {
+        run_in(
+            &dir.0,
+            &[
+                "audit",
+                "--app",
+                "training",
+                "--export",
+                file,
+                "--report-details",
+                "records",
+            ],
+        )
+    };
+    let output = audit("review.json");
+    assert!(
+        text(&output.stdout).contains("1 proposals | 1 reviews"),
+        "{}",
+        text(&output.stderr)
+    );
+    let review = |from, record, extra: &[&str]| {
+        let mut args = vec![
+            "review",
+            "--app",
+            "training",
+            "--from",
+            from,
+            "--record",
+            record,
+            "--export",
+            "queue.json",
+        ];
+        args.extend_from_slice(extra);
+        run_in(&dir.0, &args)
+    };
+    for selection in ["2,2", "2,3", "3", "4"] {
+        assert!(!review("review.json", selection, &[]).status.success());
+    }
+    fs::write(&inventory, csv.replace("lee@", "lynn@")).unwrap();
+    assert!(!review("review.json", "2", &[]).status.success());
+    fs::write(&inventory, csv).unwrap();
+    fs::write(
+        &profile,
+        original.replace(
+            "inactive = \"downgrade\"\ntarget = \"basic\"\npremium_activity = \"last_premium\"",
+            "inactive = \"deactivate\"",
+        ),
+    )
+    .unwrap();
+    assert!(!review("review.json", "2", &[]).status.success());
+    assert!(audit("new.json").status.success());
+    assert!(!review("new.json", "2", &[]).status.success());
+    assert!(!dir.0.join("queue.json").exists());
+    let result = review("new.json", "2", &["--include-access-loss"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let saved = fs::read_to_string(dir.0.join("queue.json")).unwrap();
+    assert!(!saved.contains('@') && saved.contains("okta") && saved.contains("SCIM"));
+    let data: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        data["selected_scenario"]["billing"]["inventory"]["pro"]["projected"],
+        2
+    );
+}
+
+#[test]
 fn mapped_contract_separates_topups_renewal_floors_and_inconsistent_inventory() {
     let dir = mapped_workspace("contracts");
     let args = ["audit", "--app", "training"];

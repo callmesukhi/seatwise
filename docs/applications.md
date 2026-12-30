@@ -34,6 +34,17 @@ The export day is day zero. A date exactly `days` old is outside the window (def
 
 `inactive` can be `keep`, `downgrade` (requires a different `target` with a keep rule), `unassign`, `remove_addon`, `remove_access`, `suspend` or `deactivate`. All mapped actions are **manual recommendations only**. Never represent Figma with this schema. Use `app add figma --config seatwise.toml`; its typed seat changes, People CSV, protected users, per-product evidence and approvals stay separate.
 
+### Manual handoff and ownership
+
+Run `seatwise app` in a terminal to enter signals, rules, pricing and renewal terms. `app add` is the noninteractive starting point; edit the generated TOML to add your rules and contract. Use one `[policy]` owner: `direct`, `okta`, `entra`, `pingone`, `idp`, `middleware`, `manual` (resolve authority first), or `hybrid`. Hybrid requires exactly one concrete route in the `owner` column for each proposal. A conflicting owner column, short `coverage_days` relative to `days`, a second proposal to the same destination, or application access loss with other grants requires review. Set `coverage_days` to the shortest continuous period covered by all signals when retention is bounded. Leave missing data blank rather than supplying placeholder dates.
+
+```sh
+seatwise audit --app sales --export reviewed.json --report-details records
+seatwise review --app sales --from reviewed.json --record 2,8 --export queue.json
+```
+
+Inspect the report and choose only actual proposal record numbers. Use a saved CSV/date or inbox, or repeat the audit input with `--csv file.csv --as-of YYYY-MM-DD` on `review`. The handoff re-evaluates fresh inputs (today or yesterday UTC), compares the profile, date, inventory and detailed records, and recalculates costs for just the selection against the full roster. `max_changes` defaults to 25 per handoff (1–500). `--emails` explicitly includes addresses. Keep both files private. `--include-access-loss` is required to queue removal of app access, suspension or deactivation for additional review. A worklist is **not approval** and is never executable. Obtain separate approval, recheck the live grant, snapshot and verify manually. Never disable a directory identity. Use the existing [Figma approval flow](approvals.md) for Figma.
+
 ## Where to get evidence
 
 `app catalog` lists sources and suggested **normalized** columns. These are not raw-file parsers or vendor inactivity definitions. Choose a threshold and signals that your subscription actually covers. The plan is operator-declared; confirm APIs, role permissions and availability in your tenant. Unknown capabilities are not enabled.
