@@ -119,7 +119,7 @@ impl<'a> Api<'a> {
     }
 
     pub(super) fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        decode(self.request(Method::GET, &self.url(path))?)
+        http::read_json(self.request(Method::GET, &self.url(path))?).map_err(|_| Error::Invalid)
     }
 
     pub(super) fn list<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
@@ -133,7 +133,7 @@ impl<'a> Api<'a> {
             }
             let response = self.request(Method::GET, &url)?;
             let next = next_page(response.headers(), &collection)?;
-            let page: Vec<T> = decode(response)?;
+            let page: Vec<T> = http::read_json(response).map_err(|_| Error::Invalid)?;
             if page.is_empty() && next.is_some() {
                 return Err(Error::Pagination);
             }
@@ -155,16 +155,6 @@ impl<'a> Api<'a> {
         self.request(method, &self.url(&path))?;
         Ok(())
     }
-}
-
-fn decode<T: DeserializeOwned>(mut response: Response<Body>) -> Result<T> {
-    let data = response
-        .body_mut()
-        .with_config()
-        .limit(10 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|_| Error::Invalid)?;
-    serde_json::from_slice(&data).map_err(|_| Error::Invalid)
 }
 
 // Okta supplies opaque absolute URLs in separate or combined Link headers.

@@ -22,7 +22,7 @@ Use synthetic data only. Never include real People CSV exports, provider respons
 
 We are especially interested in issues that could:
 
-- change someone's Okta memberships or Figma access unintentionally, including deprovisioning;
+- change someone's Okta or Microsoft Entra ID memberships or Figma access unintentionally, including deprovisioning;
 - bypass approval, dry-run or change limits;
 - expose credentials or People data;
 - compromise the build or its dependencies.

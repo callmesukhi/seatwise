@@ -18,6 +18,7 @@ pub mod audit;
 pub mod change;
 pub mod cli;
 pub mod config;
+mod entra;
 mod figma;
 mod http;
 mod okta;

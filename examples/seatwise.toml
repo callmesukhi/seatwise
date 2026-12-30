@@ -4,8 +4,8 @@
 # the defaults. Unknown keys are rejected so that typos never fall back to
 # a default silently.
 #
-# Never put credentials in this file. Use `seatwise figma login` or
-# `seatwise okta login` to save tokens in the OS credential manager.
+# Never put credentials in this file. Use the OS credential manager through
+# `seatwise figma login`, `seatwise okta login` or `seatwise entra login`.
 
 # Configuration format version.
 version = 1
@@ -14,7 +14,7 @@ version = 1
 #   "audit_only"         Analyze and report. Administrators make changes manually.
 #   "figma_direct"       Apply approved seat changes through Figma's SCIM API,
 #                        for people whose seats no identity provider controls.
-#   "identity_provider"  Change Okta assignment group membership and let the
+#   "identity_provider"  Change Okta or Entra group membership and let the
 #                        existing SCIM integration update Figma.
 # "hybrid" (some people managed directly, others through an identity provider) is
 # planned. Whatever the mode, one person's seat is never managed by two systems.
@@ -34,7 +34,7 @@ mode = "audit_only"
 # tenant_id = "123"
 # allowed_user_ids = ["42", "43"]
 
-# Optional Okta connection, INSTEAD of [figma_direct]. Set the top-level
+# Optional Okta connection, INSTEAD of [figma_direct] or [entra]. Set the top-level
 # mode = "identity_provider" and figma_plan = "enterprise" (commercial only).
 # Replace these fictional values before login. Use the org hostname, the
 # existing Figma app instance in Okta and its downstream Figma SAML tenant.
@@ -53,6 +53,23 @@ mode = "audit_only"
 # dev = "00gDev"
 # collab = "00gCollab"
 # view = "00gView"
+
+# Optional Microsoft Entra ID connection, INSTEAD of [okta] or [figma_direct].
+# Set mode = "identity_provider" and figma_plan = "enterprise" at the top.
+# Use the commercial cloud. Replace all fictional IDs before login.
+# [entra]
+# tenant_id = "11111111-1111-1111-1111-111111111111"
+# service_principal_id = "22222222-2222-2222-2222-222222222222"  # Enterprise app object ID
+# figma_tenant_id = "123"  # From Figma's SAML SSO settings
+#
+# Use `seatwise entra login` for a short-lived Graph access token. Run
+# `seatwise entra groups`, review the app roles, then copy the four dedicated
+# security group IDs. Use `seatwise entra login --figma` for SCIM verification.
+# [entra.groups]
+# full = "33333333-3333-3333-3333-333333333333"
+# dev = "44444444-4444-4444-4444-444444444444"
+# collab = "55555555-5555-5555-5555-555555555555"
+# view = "66666666-6666-6666-6666-666666666666"
 
 [safety]
 # Show what would change without changing anything. Approval is always required
@@ -84,7 +101,7 @@ protect_admins = true
 # People who are never recommended for a change.
 protected_users = []
 # Whether approved upgrades and downgrades may be applied at all. Both are off,
-# so a new configuration can only report. Both integrations require dry_run
+# so a new configuration can only report. All integrations require dry_run
 # to be false, a fresh export, a snapshot and explicit approval in a terminal.
 apply_upgrades = false
 apply_downgrades = false
