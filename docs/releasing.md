@@ -39,6 +39,18 @@ Download **one artifact per empty directory** from the trusted run. Unzip the **
 ./seatwise audit examples/people.sample.csv --config examples/seatwise.toml --as-of 2026-12-20 --show summary
 ```
 
+## Prepare package-manager drafts offline
+
+For a numeric release version only, collect the four **final** inner archives and their four `.sha256` files in a private directory. Match the source checkout to the reviewed revision so the archive allowlist is current. With Python 3.10 or later, run from that checkout:
+
+```sh
+python3 -B .github/scripts/package_manifests.py ARCHIVE_DIRECTORY VERSION FULL_COMMIT_SHA NEW_DIRECTORY
+```
+
+Use the version without `v`. The script checks the named archives, SHA-256 files, embedded revisions, expected member lists and native executable header formats. It writes an offline [Homebrew formula](https://docs.brew.sh/Formula-Cookbook) for a separate tap and a [WinGet singleton manifest](https://learn.microsoft.com/windows/package-manager/package/manifest) for a nested Windows x64 portable executable. It does not check signatures, authenticate the archives, fetch release URLs or submit anything. Never use drafts generated before signing, notarization or repackaging.
+
+Review the proposed publisher and package names. Check the URLs against the approved GitHub release and independently verify the downloaded bytes. In isolated environments validate the formula with `brew audit` and `brew test`, and the YAML with `winget validate --manifest PATH`. Check installation, upgrade, removal, notices and the sample audit on each supported platform. Test Linux system libraries separately. A manifest draft does not reserve a name or make the package available. Publication in either channel requires separate approval.
+
 ## Before any release
 
 - [ ] Confirm the private enforcement contact in the [Code of Conduct](../CODE_OF_CONDUCT.md#enforcement) is monitored. Separately, confirm GitHub private vulnerability reporting is enabled and the [security reporting link](../SECURITY.md#reporting-a-vulnerability) works.

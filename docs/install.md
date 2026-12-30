@@ -1,6 +1,6 @@
 # Install Seatwise
 
-Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for evaluation builds or [build from source](#prerequisites). There is no registry package. Running a local audit needs neither a network connection nor provider credentials.
+Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for evaluation builds or [build from source](#prerequisites). There is no published Homebrew, WinGet or crates.io package. Running a local audit needs neither a network connection nor provider credentials.
 
 ## Verify a prerelease archive
 
