@@ -18,8 +18,9 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 | Mapped roster with offline Graph CSV import | Microsoft 365, Microsoft Teams |
 | Offline Graph CSV import or optional read-only Graph enrichment | Microsoft 365 Copilot (licensed add-on only) |
 | Offline [workspace user report](docs/applications.md#chatgpt-workspace-analytics) plus independent activity | ChatGPT Enterprise and Edu (standard ChatGPT seats) |
+| Offline [user activity CSV](docs/applications.md#notion-member-activity) plus independent activity | Notion Enterprise (Admin API analytics beta) |
 | Mapped CSV with product-specific guidance | Outreach, Zoom, Salesforce, GitHub Enterprise Cloud, Jira, Confluence, Claude |
-| Operator-supplied evidence; native capabilities unverified | ZoomInfo, 42 named CSV templates and custom applications |
+| Operator-supplied evidence; native capabilities unverified | ZoomInfo, 41 named CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

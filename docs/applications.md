@@ -167,7 +167,7 @@ Use today's or yesterday's UTC observation date, not earlier than the original i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v7 contains 60 named products and `custom`. **42 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v8 contains 60 named products and `custom`. **41 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 For explicit, suggested Seatwise policies use `seatwise app add zoom --recommended --coverage-days 120` or the guided menu. These are not vendor inactivity definitions. Enter the actual continuous coverage of **all** signals. Short coverage blocks proposals. The Zoom policy expects `licensed` and `basic`, with `last_active`, `last_hosted` and a separately validated `last_paid_feature` date. Recent hosting alone does not establish paid feature use. Check recordings, scheduled meetings and the destination's limits before any downgrade. `github-copilot` and `microsoft-365-copilot` offer `copilot` add-on removal only, with the catalog signals; never remove membership or the base suite. Without opt-in, no license rules are inferred. Unknown tiers need review.
 
@@ -191,6 +191,7 @@ For explicit, suggested Seatwise policies use `seatwise app add zoom --recommend
 | `gitlab` | [Billable group members](https://docs.gitlab.com/api/group_members/#list-all-billable-group-members) include subgroup and project access. Check every role: [Guest is normally billable on Premium, but not on Ultimate if it is the only role](https://docs.gitlab.com/subscriptions/manage_seats/). Verify custom permissions separately. |
 | `jira`, `confluence` | [Per-product last active](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag. Map one product at a time, not the organization-wide date. |
 | `chatgpt-enterprise` | [Workspace user reports](#chatgpt-workspace-analytics) measure messages, not every use of a seat. Check the actual workspace and plan. |
+| `notion` | [Enterprise user activity](#notion-member-activity) measures page views and edits. Other plans use mapped evidence. |
 | `claude` | [Usage analytics](https://support.claude.com/en/articles/12883420-view-usage-analytics-for-team-and-enterprise-plans) are available to Team and Enterprise owners and to Enterprise admins (except Spend). Map the latest dated use across relevant products to `last_active`. Neither zero spend nor a weekly total establishes a last-use date. |
 
 For [Claude Team](https://support.claude.com/en/articles/12004354-purchase-and-manage-seats-on-team-plans), `premium` to `standard` is a possible manual downgrade. Check capacity, usage limits and reassignment restrictions; an additional Standard seat can cost money and freeing Premium doesn't guarantee a refund. Don't assume [Enterprise](https://support.claude.com/en/articles/13393991-purchase-and-manage-seats-on-enterprise-plans) has these tiers. Confirm legacy agreements separately. Seatwise accepts only `keep` and separately guarded `remove_access` for Claude outside the Team downgrade. [SCIM](https://support.claude.com/en/articles/13133195-set-up-jit-or-scim-provisioning) requires Enterprise, not just JIT. Removing a role group can remove membership, while removing a seat group alone may leave the current tier unchanged.
@@ -257,6 +258,34 @@ The importer accepts one `Date Range`, counting both endpoints, with one matchin
 Only a consistent positive message count, `is_active=true` and ordered in-range activity dates for `user_role=Member` and `user_status=Active` supply `last_message`. These values are matched case-insensitively; other encodings stay unknown. The onboarding `role` is ignored. Zero messages, missing evidence and other roles or statuses cannot establish inactivity. Only the date is appended alongside the scope markers. Protect administrators separately in the roster.
 
 New profiles have no rules, so this example needs review. For `chatgpt`, only `keep` and separately guarded `remove_access` are allowed. Switching to [Codex-only](https://help.openai.com/en/articles/8266401-managing-members-workspace-roles-and-seats-in-chatgpt-enterprise-and-edu) removes ChatGPT access. Verify retention, project and GPT ownership and [SCIM scope](https://help.openai.com/en/articles/10011769-scim-provisioning-and-management) before considering loss of access. Tenant assignment changes can affect other workspaces and products. Message counts are not credits or invoice savings.
+
+### Notion member activity
+
+An organization owner with access to the [Enterprise analytics beta](https://www.notion.com/help/download-analytics-reports-with-the-admin-api-beta) can obtain a [user activity CSV](https://developers.notion.com/reference/admin/create-user-activity-analytics-report) with `user-analytics:read`. Use Admin API version `2026-06-01`, not the AI or content report. Seatwise reads the downloaded file only. The [report limits](https://developers.notion.com/reference/admin/analytics-reports) exclude HIPAA workspaces. Request UTC and confirm it independently: the CSV has no timezone field for the range. Use 30-365 completed days, inclusive, covering `last_page_activity`.
+
+```sh
+seatwise app add notion --plan enterprise --account aaaaaaaa-1111-4111-8111-000000000001
+seatwise app import notion --format notion --roster members.csv --report pages.csv --period 173 --as-of 2026-12-20 --out notes.csv
+seatwise audit --app notion notes.csv --as-of 2026-12-20
+```
+
+Example `members.csv` with independent `last_active` and a **separate**, trusted paid-member inventory. Include administrators and mark them protected. Verify membership has not changed since the report date.
+
+```csv
+account,user_id,email,license,assigned_on,protected,last_active
+aaaaaaaa-1111-4111-8111-000000000001,bbbbbbbb-2222-4222-8222-000000000002,lee@example.com,member,2025-01-01,false,2026-08-01
+```
+
+Example `pages.csv` (unused fields omitted):
+
+```csv
+workspace_id,start_date,end_date,user_id,email,current_role,page_views,page_edits,active_days,last_recorded_activity_at
+aaaaaaaa-1111-4111-8111-000000000001,2026-07-01,2026-12-20,bbbbbbbb-2222-4222-8222-000000000002,lee@example.com,member,0,2,2,2026-12-19T08:00:00Z
+```
+
+Use lowercase, hyphenated UUIDs. The importer checks unique IDs and emails across the whole file, excludes `page_guest`, then requires a one-to-one match of all remaining identities. Only `member` rows with consistent positive activity and an in-range timestamp supply a UTC date. Other roles, missing timestamps, contradictory counts and zero activity stay unknown. The example needs review until rules are configured.
+
+Only `keep` and, for `member` on Plus, Business or Enterprise, guarded `remove_access` review are available. Never assume a guest retains member access. Check private pages, ownership and [SCIM scope](https://www.notion.com/help/provision-users-and-groups-with-scim) separately. [Released capacity](https://www.notion.com/help/billing) can normally be reused until the next billing cycle, not refunded mid-cycle. Confirm negotiated terms.
 
 ### Offline Microsoft Graph reports
 

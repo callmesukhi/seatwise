@@ -115,8 +115,21 @@ pub enum ImportFormat {
     Graph,
     /// ChatGPT Enterprise or Edu Date Range workspace user report.
     Chatgpt,
+    /// Notion Enterprise user activity report for a completed UTC range.
+    Notion,
     /// External activity dates with exact account, user and entitlement matching.
     SignalsV1,
+}
+
+impl ImportFormat {
+    fn native(self) -> Option<NativeReport> {
+        match self {
+            Self::Graph => Some(NativeReport::Graph),
+            Self::Chatgpt => Some(NativeReport::Chatgpt),
+            Self::Notion => Some(NativeReport::Notion),
+            Self::SignalsV1 => None,
+        }
+    }
 }
 
 /// Source and period shared by offline collectors and their templates.
@@ -127,7 +140,7 @@ pub struct ImportSource {
     /// Trusted roster without the activity columns supplied by the report.
     #[arg(long)]
     roster: PathBuf,
-    /// UTC roster date matching the report refresh date or ChatGPT period end.
+    /// UTC roster date matching the report refresh date or period end.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
     /// Actual coverage in days (Graph: 30, 90 or 180; Copilot: 90 or 180).
@@ -365,10 +378,7 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
         )?;
     }
     if let Some(format) = c.native_format {
-        let key = match format {
-            NativeReport::Graph => "graph",
-            NativeReport::Chatgpt => "chatgpt",
-        };
+        let key = format.key();
         writeln!(ui.out, "  Native report: `app import --format {key}`")?;
     }
     if let Some(access) = c.read_access {
@@ -380,21 +390,16 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
     Ok(())
 }
 
-fn native_import(
-    app: &apps::Application,
-    p: &Policy,
-    account: Option<&str>,
-) -> Option<ImportFormat> {
-    if p.signals != app.signals {
+fn native_import(app: &apps::Application, p: &Policy, profile: &Profile) -> Option<ImportFormat> {
+    let format = app.capabilities(&p.plan).native_format?;
+    if !format.available(profile.scope(), p) {
         return None;
     }
-    match app.capabilities(&p.plan).native_format? {
-        NativeReport::Graph if NativeReport::Graph.required_days(p) <= 180 => {
-            Some(ImportFormat::Graph)
-        }
-        NativeReport::Chatgpt if account.is_some() => Some(ImportFormat::Chatgpt),
-        _ => None,
-    }
+    Some(match format {
+        NativeReport::Graph => ImportFormat::Graph,
+        NativeReport::Chatgpt => ImportFormat::Chatgpt,
+        NativeReport::Notion => ImportFormat::Notion,
+    })
 }
 
 fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
@@ -463,12 +468,18 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
                 "Optional reader configured. Permissions and upstream ownership not verified."
             )?;
         } else {
-            let source = match native_import(app, p, profile.account.as_deref()) {
+            let source = match native_import(app, p, &profile) {
                 Some(ImportFormat::Graph) => {
                     "Offline Graph CSV import available via `seatwise app import`."
                 }
                 Some(ImportFormat::Chatgpt) => {
                     "Offline ChatGPT user report via `seatwise app import --format chatgpt`. Include independent last_active on the roster."
+                }
+                Some(ImportFormat::Notion) => {
+                    "Offline Notion user report via `seatwise app import --format notion`. Include independent last_active on the member roster."
+                }
+                _ if app.id == "notion" => {
+                    "Notion import requires Enterprise, a lowercase workspace UUID, catalog signals and at most 365 days of page activity. Otherwise use mapped CSV."
                 }
                 _ if app.id == "chatgpt-enterprise" => {
                     "ChatGPT import requires Enterprise or Edu, an account ID and catalog signals. Otherwise use mapped CSV."
@@ -715,26 +726,11 @@ fn import(
         None => p.scope().template(policy, &roster, *as_of, *period)?,
         Some((format, file)) => {
             let report = fs::read(file).map_err(|_| "cannot read activity report")?;
-            match format {
-                ImportFormat::Graph => NativeReport::Graph.import(
-                    p.scope(),
-                    policy,
-                    &roster,
-                    &report,
-                    *as_of,
-                    *period,
-                )?,
-                ImportFormat::Chatgpt => NativeReport::Chatgpt.import(
-                    p.scope(),
-                    policy,
-                    &roster,
-                    &report,
-                    *as_of,
-                    *period,
-                )?,
-                ImportFormat::SignalsV1 => p
-                    .scope()
-                    .import(policy, &roster, &report, *as_of, *period)?,
+            if let Some(native) = format.native() {
+                native.import(p.scope(), policy, &roster, &report, *as_of, *period)?
+            } else {
+                p.scope()
+                    .import(policy, &roster, &report, *as_of, *period)?
             }
         }
     };
@@ -906,7 +902,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         ui.out,
         "1  Create a blank signals-v1 template\n2  Import a completed signals-v1 file"
     )?;
-    let native = native_import(app, policy, p.account.as_deref());
+    let native = native_import(app, policy, &p);
     match native {
         Some(ImportFormat::Graph) => {
             writeln!(ui.out, "3  Import a native Microsoft Graph usage CSV")?
@@ -914,6 +910,10 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         Some(ImportFormat::Chatgpt) => writeln!(
             ui.out,
             "3  Import a ChatGPT Date Range user CSV (include independent last_active on the roster)"
+        )?,
+        Some(ImportFormat::Notion) => writeln!(
+            ui.out,
+            "3  Import a Notion user activity CSV (completed UTC days, member roster with independent last_active)"
         )?,
         _ => {}
     }
@@ -940,11 +940,13 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     } else {
         None
     };
-    let as_of = parse_date(&ui.prompt(if format == Some(ImportFormat::Chatgpt) {
-        "UTC period end and roster date (YYYY-MM-DD):"
-    } else {
-        "UTC export date (YYYY-MM-DD):"
-    })?)?;
+    let as_of = parse_date(&ui.prompt(
+        if matches!(format, Some(ImportFormat::Chatgpt | ImportFormat::Notion)) {
+            "UTC period end and roster date (YYYY-MM-DD):"
+        } else {
+            "UTC export date (YYYY-MM-DD):"
+        },
+    )?)?;
     let period = ui
         .prompt("Continuous coverage in days:")?
         .parse::<u32>()

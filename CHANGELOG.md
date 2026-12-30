@@ -4,7 +4,8 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
-- The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 42 are unverified CSV templates, not integrations.
+- The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 41 are unverified CSV templates, not integrations.
+- Catalog v8 adds [Notion Enterprise user activity](docs/applications.md#notion-member-activity) CSV imports. Review former Notion template policies: only keep and guarded paid-member access review are available. Recreate detailed audits after catalog changes.
 - Catalog v7 adds an opt-in [Gong daily activity reader](docs/applications.md#gong-daily-call-activity), with independent usage and completed-day checks. Mapped Gong profiles without a reader still work offline.
 - Catalog v6 adds offline `--format chatgpt` user reports for Enterprise and Edu and distinguishes Claude Team downgrades from Enterprise licensing. Review existing policies for these two former templates: unsupported actions now fail validation. Recreate detailed reports before manual selection.
 - [Mapped inventories](docs/applications.md) distinguish inactivity from underused premium features. Import Microsoft 365, Teams and licensed Microsoft 365 Copilot usage CSVs offline. Optional Google Workspace, Slack, GitHub Copilot, GitLab.com and Microsoft 365 Copilot readers enrich an independently trusted inventory. Both Copilot profiles are add-on-only.

@@ -69,6 +69,7 @@ impl Application {
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
             "chatgpt-enterprise" => &["enterprise", "edu"],
+            "notion" => &["free", "plus", "business", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["business", "education", "enterprise"],
             "salesforce" => &[
@@ -131,6 +132,12 @@ impl Application {
                     "Workspace analytics CSV: analytics viewer, admin or owner on Enterprise or Edu",
                 ),
             ),
+            Collection::Mapped if self.id == "notion" => (
+                Unsupported,
+                Some(
+                    "Offline Enterprise report: organization owner, user-analytics:read, analytics beta enabled, non-HIPAA workspace",
+                ),
+            ),
             Collection::Mapped | Collection::Template => (Unsupported, None),
         };
         let native_format = match self.id {
@@ -140,6 +147,7 @@ impl Application {
             "chatgpt-enterprise" if matches!(plan, "enterprise" | "edu") => {
                 Some(NativeReport::Chatgpt)
             }
+            "notion" if plan == "enterprise" => Some(NativeReport::Notion),
             _ => None,
         };
         Capabilities {
@@ -153,7 +161,7 @@ impl Application {
             },
             activity_import: if native_format.is_some() {
                 Supported
-            } else if self.id == "chatgpt-enterprise" && plan == "unknown" {
+            } else if matches!(self.id, "chatgpt-enterprise" | "notion") && plan == "unknown" {
                 Unknown
             } else {
                 Unsupported

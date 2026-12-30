@@ -41,7 +41,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 7;
+pub const CATALOG_VERSION: u32 = 8;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -198,6 +198,15 @@ impl Application {
                 },
                 "GitLab.com group SCIM requires group SAML SSO. Deprovisioning can remove group access; it is not a seat downgrade.",
                 "https://docs.gitlab.com/user/group/saml_sso/scim_setup/",
+            ),
+            "notion" => (
+                match plan {
+                    "enterprise" => Documented,
+                    "free" | "plus" | "business" => Unsupported,
+                    _ => Unknown,
+                },
+                "Enterprise SCIM manages members and groups, not guests. Check each member's upstream owner before removing workspace access.",
+                "https://www.notion.com/help/provision-users-and-groups-with-scim",
             ),
             "chatgpt-enterprise" => (
                 match plan {
@@ -453,13 +462,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.webex.com/",
         "Review scheduled meetings, calling and recordings.",
     ),
-    template(
-        PRODUCTIVITY,
-        "notion",
-        "Notion",
-        "https://www.notion.com/",
-        "Review private pages, workspace owners and guests.",
-    ),
+    Application {
+        id: "notion",
+        category: PRODUCTIVITY,
+        name: "Notion",
+        collection: Collection::Mapped,
+        activity: "Enterprise Admin API user activity CSV (beta). Use a completed UTC range and corroborate page views or edits with independent usage.",
+        actions: "Manual only. Review private pages and workspace membership. Guests are not equivalent to members; a free seat is not a mid-cycle refund.",
+        source: "https://developers.notion.com/reference/admin/create-user-activity-analytics-report",
+        signals: &["last_page_activity", "last_active"],
+    },
     template(
         PRODUCTIVITY,
         "dropbox",

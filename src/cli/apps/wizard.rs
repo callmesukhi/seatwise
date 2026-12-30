@@ -112,6 +112,8 @@ pub(super) fn configure(
     } else if !app.has_reader() {
         let account = ui.prompt(if app.id == "chatgpt-enterprise" {
             "Workspace account_id (required for native user reports, Enter to skip):"
+        } else if app.id == "notion" {
+            "Lowercase workspace UUID (required for native user reports, Enter to skip):"
         } else {
             "Bind offline evidence to a vendor account ID (Enter to skip):"
         })?;
@@ -625,7 +627,9 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &str) -> Result<()> {
             "gitlab" => "Inactive group proposal (keep, downgrade, unassign, remove_addon, remove_access) [keep]:",
             "chatgpt-enterprise" if key == "chatgpt" && matches!(p.plan.as_str(), "enterprise" | "edu") =>
                 "Inactive workspace proposal (keep or remove_access) [keep]:",
-            "chatgpt-enterprise" => "Only keep is available for this plan or license [keep]:",
+            "notion" if key == "member" && matches!(p.plan.as_str(), "plus" | "business" | "enterprise") =>
+                "Inactive workspace proposal (keep or remove_access) [keep]:",
+            "chatgpt-enterprise" | "notion" => "Only keep is available for this plan or license [keep]:",
             "claude" if p.plan == "team" && key == "premium" =>
                 "Inactive Team proposal (keep, downgrade to standard via downgrade, remove_access) [keep]:",
             "claude" => "Inactive organization proposal (keep or remove_access) [keep]:",

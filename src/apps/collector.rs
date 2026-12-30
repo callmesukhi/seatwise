@@ -123,6 +123,19 @@ impl Scope<'_> {
                 "gitlab" if matches!(rule.inactive, Action::Deactivate | Action::Suspend) => {
                     return Err("GitLab group reviews must not suspend or deactivate an account");
                 }
+                "notion"
+                    if rule.inactive != Action::Keep
+                        && !(rule.inactive == Action::RemoveAccess
+                            && license == "member"
+                            && matches!(
+                                policy.plan.as_str(),
+                                "plus" | "business" | "enterprise"
+                            )) =>
+                {
+                    return Err(
+                        "Notion only supports keep or guarded workspace access review for paid members",
+                    );
+                }
                 "chatgpt-enterprise"
                     if rule.inactive != Action::Keep
                         && !(rule.inactive == Action::RemoveAccess

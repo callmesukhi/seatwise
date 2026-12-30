@@ -1425,6 +1425,143 @@ fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() 
 }
 
 #[test]
+fn notion_member_activity_is_scoped_and_never_infers_inactivity_from_missing_views() {
+    let dir = Workspace::new("notion");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let workspace = "aaaaaaaa-1111-4111-8111-000000000001";
+    let member = "bbbbbbbb-2222-4222-8222-000000000002";
+    let guest = "cccccccc-3333-4333-8333-000000000003";
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "notion",
+            "--account",
+            workspace,
+            "--plan",
+            "enterprise",
+            "--signal-days",
+            "last_active=365"
+        ])
+        .status
+        .success()
+    );
+    let profile = dir.0.join("seatwise.d/notion.toml");
+    let config = format!(
+        "{}\n[policy.licenses.member]\ninactive = \"remove_access\"\n",
+        fs::read_to_string(&profile).unwrap()
+    );
+    fs::write(&profile, &config).unwrap();
+    let roster = format!(
+        "account,user_id,email,license,assigned_on,protected,last_active\n\
+        {workspace},{member},lee@example.com,member,2025-01-01,false,2026-01-01\n"
+    );
+    let report = format!(
+        "workspace_id,start_date,end_date,user_id,email,current_role,page_views,page_edits,active_days,last_recorded_activity_at,current_teamspaces\n\
+        {workspace},2026-07-01,2026-12-20,{guest},guest@example.com,page_guest,0,0,0,,private\n\
+        {workspace},2026-07-01,2026-12-20,{member},LEE@example.com,member,0,2,2,2026-12-18T23:30:00-02:00,private\n"
+    );
+    let joined = dir.0.join("joined.csv");
+    let import = |users: &str, seats: &str| {
+        fs::write(dir.0.join("users.csv"), users).unwrap();
+        fs::write(dir.0.join("members.csv"), seats).unwrap();
+        run(&[
+            "app",
+            "import",
+            "notion",
+            "--format",
+            "notion",
+            "--roster",
+            "members.csv",
+            "--report",
+            "users.csv",
+            "--period",
+            "173",
+            "--as-of",
+            "2026-12-20",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    for bad in [
+        report.replacen(workspace, guest, 1),
+        report.replace(member, guest),
+        report.replace(member, "bad-id"),
+        report.replace("guest@", "lee@"),
+        report.replace("page_guest", "member"),
+        report.replace("2026-07-01", "2026-07-02"),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace("page_edits", "page_views"),
+    ] {
+        let result = import(&bad, &roster);
+        assert!(!result.status.success() && !joined.exists());
+        assert!(!text(&result.stderr).contains('@'));
+    }
+    for bad in [
+        roster.replace("last_active", "other"),
+        roster.replace("member,", "guest,"),
+        roster.replace(member, guest),
+    ] {
+        assert!(!import(&report, &bad).status.success() && !joined.exists());
+    }
+    for bad in [
+        config.replace("enterprise", "business"),
+        config.replace("remove_access", "unassign"),
+        config.replace("enterprise", "unknown"),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert!(!import(&report, &roster).status.success() && !joined.exists());
+    }
+    fs::write(&profile, config).unwrap();
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "notion",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    for unclear in [
+        report.replace(",member,", ",membership_admin,"),
+        report.replace(",member,", ",restricted_member,"),
+        report.replace(",0,2,2,", ",0,0,0,"),
+        report.replace(",0,2,2,", ",0,1,2,"),
+        report.replace("2026-12-18T23:30:00-02:00", ""),
+        report.replace("2026-12-18", "2026-12-20"),
+        report.replace("2026-12-18", "2026-06-30"),
+    ] {
+        assert!(import(&unclear, &roster).status.success());
+        assert!(
+            fs::read_to_string(&joined)
+                .unwrap()
+                .trim_end()
+                .ends_with("173,")
+        );
+        assert!(text(&audit().stdout).contains("proposals: 0 | reviews: 1 | keeps: 0"));
+        fs::remove_file(&joined).unwrap();
+    }
+    let result = import(&report, &roster);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let data = fs::read_to_string(&joined).unwrap();
+    assert!(data.trim_end().ends_with("173,2026-12-19"));
+    assert!(!data.contains("guest") && !data.contains("private"));
+    let result = audit();
+    assert!(text(&result.stdout).contains("proposals: 0 | reviews: 0 | keeps: 1"));
+    assert!(!text(&result.stdout).contains('@'));
+    for edited in [
+        data.replace(member, "u1"),
+        data.replace("member,", "guest,"),
+        data.replace("last_active", "other"),
+        data.replace(",173,", ",366,"),
+    ] {
+        fs::write(&joined, edited).unwrap();
+        assert!(!audit().status.success());
+    }
+}
+
+#[test]
 fn chatgpt_import_checks_workspace_and_matches_both_identifiers_without_exposing_usage() {
     let dir = Workspace::new("chatgpt");
     let run = |args: &[&str]| run_in(&dir.0, args);

@@ -1,5 +1,7 @@
 //! Offline vendor usage reports joined to an independent assignment roster.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use csv::StringRecord;
 use jiff::civil::Date;
 use serde::Serialize;
@@ -7,8 +9,10 @@ use serde::Serialize;
 use super::collector::{Scope, identities};
 use super::evidence::{self, Finding, Policy};
 use super::{find, graph};
+use crate::UserEmail;
 
 mod chatgpt;
+mod notion;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -27,6 +31,8 @@ pub enum NativeReport {
     Graph,
     /// ChatGPT Enterprise or Edu workspace analytics user report.
     Chatgpt,
+    /// Notion Enterprise Admin API user activity CSV.
+    Notion,
 }
 
 pub(super) struct Usage {
@@ -39,6 +45,44 @@ pub(super) fn column(headers: &StringRecord, key: &str) -> Result<usize> {
         .iter()
         .position(|h| h == key)
         .ok_or("missing required report or roster column")
+}
+
+fn report_headers<'a>(csv: &'a mut csv::Reader<&[u8]>) -> Result<&'a StringRecord> {
+    let headers = csv.headers().map_err(|_| "cannot read user report")?;
+    if headers.iter().any(|h| h.is_empty() || h.trim() != h)
+        || headers.iter().collect::<BTreeSet<_>>().len() != headers.len()
+    {
+        return Err("invalid or duplicate user report headers");
+    }
+    Ok(headers)
+}
+
+fn user_dates(
+    mut csv: csv::Reader<&[u8]>,
+    id: usize,
+    email: usize,
+    mut activity: impl FnMut(&StringRecord) -> Result<Option<Date>>,
+) -> Result<BTreeMap<UserEmail, Usage>> {
+    let mut users = BTreeMap::new();
+    let mut ids = BTreeSet::new();
+    for row in csv.records() {
+        let row = row.map_err(|_| "malformed user report")?;
+        let principal = UserEmail::parse(&row[email]).map_err(|_| "invalid report email")?;
+        if !super::grants::valid_user_id(&row[id])
+            || !ids.insert(row[id].to_owned())
+            || users.contains_key(&principal)
+        {
+            return Err("missing or ambiguous report identity");
+        }
+        users.insert(
+            principal,
+            Usage {
+                id: Some(row[id].to_owned()),
+                dates: vec![activity(&row)?],
+            },
+        );
+    }
+    Ok(users)
 }
 
 pub(super) fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result<NativeReport> {
@@ -61,15 +105,37 @@ pub(super) fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result
                 return Err("unsupported Graph report period for this application");
             }
         }
+        NativeReport::Notion if !scope.account.is_some_and(notion::valid_id) || period > 365 => {
+            return Err(
+                "Notion requires a lowercase workspace UUID and at most 365 completed UTC days",
+            );
+        }
         NativeReport::Chatgpt if scope.account.is_none() => {
             return Err("configure the ChatGPT workspace account ID before import");
         }
-        NativeReport::Chatgpt => {}
+        NativeReport::Chatgpt | NativeReport::Notion => {}
     }
     Ok(format)
 }
 
 impl NativeReport {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Graph => "graph",
+            Self::Chatgpt => "chatgpt",
+            Self::Notion => "notion",
+        }
+    }
+
+    pub(crate) fn available(self, scope: Scope<'_>, policy: &Policy) -> bool {
+        let period = match self {
+            Self::Graph => 180,
+            Self::Chatgpt => self.required_days(policy),
+            Self::Notion => 365,
+        };
+        validate(scope, policy, period) == Ok(self)
+    }
+
     pub(crate) fn required_days(self, policy: &Policy) -> u32 {
         match self {
             Self::Graph => policy
@@ -79,6 +145,7 @@ impl NativeReport {
                 .max()
                 .unwrap_or(policy.days),
             Self::Chatgpt => policy.window_for("last_message"),
+            Self::Notion => policy.window_for("last_page_activity"),
         }
     }
 
@@ -96,12 +163,19 @@ impl NativeReport {
                 }
                 Ok(&policy.signals)
             }
-            Self::Chatgpt => {
+            Self::Chatgpt | Self::Notion => {
                 column(fields, "last_active")?;
-                if identities(people)?.len() != people.len()
-                    || people.iter().any(|p| p.license != "chatgpt")
-                {
-                    return Err("expected exactly one ChatGPT seat per workspace report user");
+                let ids = identities(people)?;
+                let license = if self == Self::Notion {
+                    if !ids.keys().all(|id| notion::valid_id(id)) {
+                        return Err("expected lowercase Notion user UUIDs");
+                    }
+                    "member"
+                } else {
+                    "chatgpt"
+                };
+                if ids.len() != people.len() || people.iter().any(|p| p.license != license) {
+                    return Err("expected one standard workspace assignment per user");
                 }
                 Ok(&policy.signals[..1])
             }
@@ -153,15 +227,22 @@ impl NativeReport {
         let supplied = self.supplied(scope, policy, fields, &people)?;
         let users = match self {
             Self::Graph => graph::parse(scope.application, report, date, period)?,
-            Self::Chatgpt => {
-                let account = scope.account.ok_or("missing workspace account")?;
-                let users = chatgpt::parse(report, account, date, period)?;
-                if users.len() != people.len() {
-                    return Err("expected exactly one ChatGPT seat per workspace report user");
-                }
-                users
-            }
+            Self::Chatgpt => chatgpt::parse(
+                report,
+                scope.account.ok_or("missing workspace account")?,
+                date,
+                period,
+            )?,
+            Self::Notion => notion::parse(
+                report,
+                scope.account.ok_or("missing workspace UUID")?,
+                date,
+                period,
+            )?,
         };
+        if matches!(self, Self::Chatgpt | Self::Notion) && users.len() != people.len() {
+            return Err("roster must match all workspace members in the report");
+        }
         if fields.iter().any(|h| supplied.iter().any(|s| s == h)) {
             return Err("omit the activity columns supplied by the report from the roster");
         }
@@ -188,7 +269,7 @@ impl NativeReport {
             if let Some(id) = &usage.id {
                 let matches = person.user_id.as_ref().is_some_and(|stable| match self {
                     Self::Graph => id.eq_ignore_ascii_case(stable),
-                    Self::Chatgpt => stable == id,
+                    Self::Chatgpt | Self::Notion => stable == id,
                 });
                 if !matches {
                     return Err("report user ID and roster principal do not match");

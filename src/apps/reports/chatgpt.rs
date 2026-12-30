@@ -1,12 +1,12 @@
 //! Only the Date Range user export, not GPT, project, cost or API reports.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use jiff::civil::Date;
 
-use super::{Result, Usage, column};
+use super::{Result, Usage, column, report_headers, user_dates};
 use crate::UserEmail;
-use crate::apps::{evidence, grants::valid_user_id};
+use crate::apps::evidence;
 
 pub(super) fn parse(
     report: &[u8],
@@ -15,12 +15,7 @@ pub(super) fn parse(
     period: u32,
 ) -> Result<BTreeMap<UserEmail, Usage>> {
     let mut csv = csv::Reader::from_reader(report);
-    let headers = csv.headers().map_err(|_| "cannot read ChatGPT report")?;
-    if headers.iter().any(|h| h.is_empty() || h.trim() != h)
-        || headers.iter().collect::<BTreeSet<_>>().len() != headers.len()
-    {
-        return Err("invalid or duplicate ChatGPT headers");
-    }
+    let headers = report_headers(&mut csv)?;
     let index = |key| column(headers, key);
     let cadence = index("cadence")?;
     let start = index("period_start")?;
@@ -35,10 +30,7 @@ pub(super) fn parse(
     let first = index("first_day_active_in_period")?;
     let last = index("last_day_active_in_period")?;
     let messages = index("messages")?;
-    let mut users = BTreeMap::new();
-    let mut ids = BTreeSet::new();
-    for row in csv.records() {
-        let row = row.map_err(|_| "malformed ChatGPT user report")?;
+    user_dates(csv, id, email, |row| {
         let first_day = evidence::date(&row[start], date).ok_or("invalid ChatGPT period start")?;
         if &row[cadence] != "Date Range"
             || &row[workspace] != account
@@ -49,13 +41,6 @@ pub(super) fn parse(
         }
         if seat.is_some_and(|i| !row[i].eq_ignore_ascii_case("ChatGPT")) {
             return Err("only standard ChatGPT seats are supported by this importer");
-        }
-        let principal = UserEmail::parse(&row[email]).map_err(|_| "invalid workspace email")?;
-        if !valid_user_id(&row[id])
-            || !ids.insert(row[id].to_owned())
-            || users.contains_key(&principal)
-        {
-            return Err("missing or ambiguous ChatGPT identity");
         }
         // The onboarding `role` is not a workspace permission. Unknown roles,
         // statuses and contradictory message evidence must not enable a proposal.
@@ -77,15 +62,8 @@ pub(super) fn parse(
             }
             _ => None,
         };
-        users.insert(
-            principal,
-            Usage {
-                id: Some(row[id].to_owned()),
-                dates: vec![activity],
-            },
-        );
-    }
-    Ok(users)
+        Ok(activity)
+    })
 }
 
 #[cfg(test)]
