@@ -68,13 +68,20 @@ jobs:
         with:
           toolchain: stable
       - run: cargo test --locked
-      - name: Exercise a temporary native archive and per-user reinstall
+      - name: Check out the v0.2.0 upgrade baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fa7a88445b5ed92648a5b6d87fd1fd788bedf433
+          path: target/previous
+          persist-credentials: false
+      - name: Exercise native install, reinstall, upgrade and rollback
         shell: bash
         run: |
-          target=$(rustc -vV | sed -n 's/^host: //p')
+          target=$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')
+          cargo build --locked --manifest-path target/previous/Cargo.toml --target-dir target/previous/target
           cargo build --locked
           cargo metadata --locked --format-version 1 --filter-platform "$target" |
-            ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package_candidate.py "$target" --smoke-only
+            ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package_candidate.py "$target" --smoke-only --upgrade-from target/previous
 
   msrv:
     name: Minimum supported Rust version

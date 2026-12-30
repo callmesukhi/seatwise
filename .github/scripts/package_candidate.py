@@ -215,7 +215,58 @@ def smoke_test(directory, binary, version):
     print(output)
 
 
-def package(target, metadata, bin_dir, output):
+def check_upgrade(previous, installed, command, directory, env):
+    """Use only a locally built v0.2.0 CLI and its own sample in an isolated home."""
+    workspace = Path(env["HOME"]) / "existing workspace"
+    workspace.mkdir()
+    installed.parent.mkdir(parents=True)
+    shutil.copy2(previous / "target/debug" / installed.name, installed)
+    shutil.copyfile(previous / "examples/people.sample.csv", workspace / "people.csv")
+
+    def run(*args):
+        text = subprocess.check_output(
+            [installed, *args], cwd=workspace, env=env, encoding="utf-8", stdin=subprocess.DEVNULL
+        )
+        if "@" in text:
+            raise SystemExit("Unexpected identity in redirected output during upgrade")
+        return text
+
+    def audit(label, *args):
+        results = {}
+        for level in ("summary", "records"):
+            name = f"{label}-{level}.json"
+            run("audit", *args, "--report-details", level, "--export", name)
+            results[level] = json.loads((workspace / name).read_bytes())
+        return results
+
+    if run("--version").strip() != "seatwise 0.2.0":
+        raise SystemExit("Expected the pinned v0.2.0 upgrade baseline")
+    run("init", "--defaults")
+    sample = ["people.csv", "--as-of", "2026-12-20"]
+    before = audit("before", *sample)
+    originals = {p: p.read_bytes() for p in workspace.iterdir()}
+    backup = installed.with_name("previous-" + installed.name)
+    installed.rename(backup)
+    subprocess.run(command, cwd=directory, env=env, check=True)
+    if installed.read_bytes() != (directory / installed.name).read_bytes():
+        raise SystemExit("Upgrade did not install the candidate")
+    if audit("after", *sample) != before:
+        raise SystemExit("Existing Figma policy produced different results after upgrade")
+    run("app", "add", "figma", "--config", "seatwise.toml", "--csv", *sample)
+    if audit("named", "--app", "figma") != before:
+        raise SystemExit("Named Figma profile changed the previous results")
+    run("history", "--report", "before-summary.json", "--dashboard", "history.html")
+    html = (workspace / "history.html").read_text(encoding="utf-8")
+    if "2026-12-20" not in html or "example.com" in html:
+        raise SystemExit("Unexpected dashboard for the previous summary")
+    installed.unlink()
+    backup.rename(installed)
+    if audit("rollback", *sample) != before or any(p.read_bytes() != b for p, b in originals.items()):
+        raise SystemExit("Upgrade or rollback changed existing Figma data")
+    print("v0.2.0 upgrade and rollback preserved policy, Figma decisions and history")
+
+
+def package(target, metadata, bin_dir, output, previous_source=None):
     windows = os.name == "nt"
     binary = "seatwise.exe" if windows else "seatwise"
     installed = bin_dir / binary
@@ -267,6 +318,11 @@ def package(target, metadata, bin_dir, output):
             )
             if "proposals: 2 | reviews: 1 | keeps: 2" not in report or "@" in report:
                 raise SystemExit("Reinstalled CLI could not audit an existing subscription")
+        if previous_source is not None:
+            with TemporaryDirectory(prefix="seatwise upgrade ") as home:
+                env = dict(os.environ, HOME=home, LOCALAPPDATA=home)
+                installed = Path(home) / ("Seatwise" if windows else ".local") / "bin" / binary
+                check_upgrade(previous_source, installed, command, directory, env)
 
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = f"{digest}  {archive.name}\n"
@@ -278,10 +334,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target")
     parser.add_argument("--smoke-only", action="store_true", help="test a debug build without retaining an archive")
+    parser.add_argument("--upgrade-from", type=Path, help="trusted v0.2.0 source with a local debug build")
     args = parser.parse_args()
     metadata = json.load(sys.stdin.buffer)
     if args.smoke_only:
         with TemporaryDirectory() as scratch:
-            package(args.target, metadata, Path("target/debug"), Path(scratch) / "smoke")
+            package(args.target, metadata, Path("target/debug"), Path(scratch) / "smoke", args.upgrade_from)
     else:
-        package(args.target, metadata, Path("target/install/bin"), Path("target/candidate"))
+        package(args.target, metadata, Path("target/install/bin"), Path("target/candidate"), args.upgrade_from)
