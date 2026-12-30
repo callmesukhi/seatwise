@@ -30,50 +30,126 @@ impl Renewal {
     }
 }
 
+/// Terms for one subscription. All money is in hundredths of the named currency.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Contract {
+pub struct Contract {
+    /// Three-letter uppercase code; amounts are never converted.
     pub currency: String,
+    /// Whether current charges reflect assignments or prepaid quantities.
     pub model: BillingModel,
+    /// Discount on the seat subtotal, 100 basis points per percent.
     #[serde(default)]
     pub discount_bps: u16,
+    /// Non-discountable recurring fee.
     #[serde(default)]
     pub fixed_monthly_cents: u32,
+    /// Minimum monthly charge for discounted seats, before fixed fees.
+    #[serde(default)]
+    pub minimum_monthly_cents: u32,
+    /// Optional day-count terms for prepaid additions in the current cycle.
+    pub proration: Option<Proration>,
+    /// Negotiated rates by exact normalized license key.
     pub tiers: BTreeMap<String, Tier>,
 }
 
+/// Customer-supplied day counts for a single monthly billing cycle.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Tier {
+pub struct Proration {
+    /// Billable days through cycle end.
+    pub remaining_days: u32,
+    /// Total days in this cycle.
+    pub period_days: u32,
+}
+
+/// Graduated pricing, never retroactive to earlier units.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Band {
+    /// Number of units charged at preceding rates.
+    pub after: u32,
+    /// Price per additional unit up to the next threshold.
     pub monthly_cents: u32,
+}
+
+/// License inventory and pricing terms.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tier {
+    /// Monthly unit price before the first volume threshold.
+    pub monthly_cents: u32,
+    /// Ordered marginal price reductions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<Band>,
+    /// Additional customer-forecast demand, separate from current assignments.
+    #[serde(default)]
+    pub planned_additions: u32,
+    /// Required only for prepaid quantities.
     pub purchased: Option<u32>,
+    /// Minimum billable quantity at renewal or per assignment.
     #[serde(default)]
     pub minimum: u32,
+    /// Optional hard allocation limit.
     pub maximum: Option<u32>,
+    /// Explicitly verified contractual consequence, not permission to act.
     #[serde(default)]
     pub access_loss_releases_license: bool,
 }
 
+impl Tier {
+    fn subtotal(&self, units: usize) -> i128 {
+        let mut total = units as i128 * i128::from(self.monthly_cents);
+        let mut previous = self.monthly_cents;
+        for band in &self.bands {
+            total -= units.saturating_sub(band.after as usize) as i128
+                * i128::from(previous - band.monthly_cents);
+            previous = band.monthly_cents;
+        }
+        total
+    }
+}
+
+/// Per-tier counts. Capacity is not an invoice reduction.
 #[derive(Debug, Serialize, Deserialize, Default)]
-pub(crate) struct Stock {
+pub struct Stock {
+    /// Assigned now, including retained and review-only grants.
     pub assigned: usize,
+    /// Assigned if the selected proposals are implemented.
     pub projected: usize,
+    /// Prepaid seats.
     pub purchased: Option<u32>,
+    /// Already unassigned seats.
     pub unused_now: Option<usize>,
+    /// Total unassigned seats after proposals.
     pub reusable_after: Option<usize>,
+    /// Purchases required by the proposals before forecast demand.
     pub additional_needed: usize,
 }
 
+/// Financial scenarios, never evidence of realized savings.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Projection {
+pub struct Projection {
+    /// Original contract currency.
     pub currency: String,
+    /// Recurring monthly charge.
     pub current_monthly_cents: i64,
+    /// Full-month difference; negative means an increase.
     pub next_month_savings_cents: i64,
+    /// Annualized potential reduction at renewal.
     pub renewal_annual_savings_cents: i64,
+    /// Incremental cost difference of meeting the same planned demand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_avoidance_monthly_cents: Option<i64>,
+    /// Estimated current-cycle charge for prepaid additions, not recurring savings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prorated_top_up_cents: Option<i64>,
+    /// Counts by entitlement.
     pub inventory: BTreeMap<String, Stock>,
 }
 
 impl Contract {
+    /// Validate pricing and quantity bounds independently of an audit.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.currency.len() != 3
             || !self.currency.bytes().all(|b| b.is_ascii_uppercase())
@@ -84,7 +160,23 @@ impl Contract {
                 "expected a three-letter currency, 0-10000 discount basis points and explicit tiers",
             );
         }
+        if self.proration.as_ref().is_some_and(|p| {
+            self.model != BillingModel::Prepaid
+                || !(1..=31).contains(&p.period_days)
+                || p.remaining_days > p.period_days
+        }) {
+            return Err("proration requires prepaid terms and valid days in one monthly cycle");
+        }
         for (name, tier) in &self.tiers {
+            let mut start = 0;
+            let mut price = tier.monthly_cents;
+            for band in &tier.bands {
+                if band.after <= start || band.monthly_cents >= price {
+                    return Err("volume bands need increasing thresholds and decreasing rates");
+                }
+                start = band.after;
+                price = band.monthly_cents;
+            }
             let bound = tier.purchased.unwrap_or(tier.minimum);
             if !valid_key(name)
                 || (self.model == BillingModel::Prepaid) != tier.purchased.is_some()
@@ -99,7 +191,12 @@ impl Contract {
         Ok(())
     }
 
+    /// Project all proposals against a complete, nonempty inventory from the evaluator.
     pub fn project(&self, rows: &[Finding]) -> Result<Projection, &'static str> {
+        self.validate()?;
+        if rows.is_empty() {
+            return Err("cannot estimate from an empty inventory");
+        }
         let mut inventory: BTreeMap<_, _> = self
             .tiers
             .keys()
@@ -117,7 +214,10 @@ impl Contract {
                         .get(target)
                         .ok_or("unpriced destination")?
                         .monthly_cents
-                        >= tier.monthly_cents
+                        >= tier
+                            .bands
+                            .last()
+                            .map_or(tier.monthly_cents, |b| b.monthly_cents)
                     {
                         return Err("downgrade target is not cheaper");
                     }
@@ -133,16 +233,20 @@ impl Contract {
             }
         }
         let (mut current, mut next, mut renewal) = (0i128, 0i128, 0i128);
+        let (mut growth_before, mut growth_after) = (0i128, 0i128);
         for (name, t) in &self.tiers {
             let stock = inventory.get_mut(name).ok_or("missing inventory")?;
-            if t.maximum
-                .is_some_and(|m| stock.assigned.max(stock.projected) > m as usize)
-            {
-                return Err("assignment or projected demand exceeds allocation cap");
+            let growth = t.planned_additions as usize;
+            let max_demand = stock
+                .assigned
+                .max(stock.projected)
+                .checked_add(growth)
+                .ok_or("forecast exceeds supported quantity")?;
+            if t.maximum.is_some_and(|m| max_demand > m as usize) {
+                return Err("assignment, projection or forecast exceeds allocation cap");
             }
-            let before = stock.assigned.max(t.minimum as usize);
+            let floor = t.purchased.unwrap_or(t.minimum) as usize;
             let after = stock.projected.max(t.minimum as usize);
-            let rate = i128::from(t.monthly_cents);
             if let Some(count) = t.purchased {
                 let n = count as usize;
                 stock.purchased = Some(count);
@@ -152,24 +256,42 @@ impl Contract {
                 );
                 stock.reusable_after = Some(n.saturating_sub(stock.projected));
                 stock.additional_needed = after.saturating_sub(n);
-                current += n as i128 * rate;
-                next += n.max(after) as i128 * rate;
-            } else {
-                current += before as i128 * rate;
-                next += after as i128 * rate;
             }
-            renewal += after as i128 * rate;
+            current += t.subtotal(floor.max(stock.assigned));
+            next += t.subtotal(floor.max(stock.projected));
+            renewal += t.subtotal(after);
+            growth_before += t.subtotal(floor.max(stock.assigned + growth));
+            growth_after += t.subtotal(floor.max(stock.projected + growth));
         }
         let charge = |subtotal: i128| {
-            let cents = (subtotal * i128::from(10_000 - self.discount_bps) + 5_000) / 10_000
+            let seats = (subtotal * i128::from(10_000 - self.discount_bps) + 5_000) / 10_000;
+            let cents = seats.max(i128::from(self.minimum_monthly_cents))
                 + i128::from(self.fixed_monthly_cents);
             i64::try_from(cents).map_err(|_| "contract exceeds supported amount")
         };
         let current = charge(current)?;
+        let next = charge(next)?;
+        let avoidance = if self.tiers.values().any(|t| t.planned_additions > 0) {
+            Some((charge(growth_before)? - current) - (charge(growth_after)? - next))
+        } else {
+            None
+        };
+        let prorated = self
+            .proration
+            .as_ref()
+            .map(|p| {
+                let days = i128::from(p.period_days);
+                let amount = i128::from(next - current) * i128::from(p.remaining_days);
+                i64::try_from((amount + days / 2) / days)
+                    .map_err(|_| "proration exceeds supported amount")
+            })
+            .transpose()?;
         Ok(Projection {
             currency: self.currency.clone(),
             current_monthly_cents: current,
-            next_month_savings_cents: current - charge(next)?,
+            next_month_savings_cents: current - next,
+            cost_avoidance_monthly_cents: avoidance,
+            prorated_top_up_cents: prorated,
             renewal_annual_savings_cents: (current - charge(renewal)?)
                 .checked_mul(12)
                 .ok_or("annual estimate exceeds supported amount")?,

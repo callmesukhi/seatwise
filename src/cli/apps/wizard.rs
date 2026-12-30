@@ -170,6 +170,8 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
             key.clone(),
             Tier {
                 monthly_cents,
+                bands: vec![],
+                planned_additions: 0,
                 purchased,
                 minimum,
                 maximum,
@@ -182,6 +184,8 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
         model,
         discount_bps,
         fixed_monthly_cents,
+        minimum_monthly_cents: 0,
+        proration: None,
         tiers,
     })
 }

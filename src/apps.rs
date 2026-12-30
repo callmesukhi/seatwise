@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 mod capabilities;
 pub use capabilities::{Capabilities, Support};
-pub(crate) mod contracts;
+pub mod contracts;
 pub mod evidence;
 pub(crate) mod graph;
 pub(crate) mod usage;

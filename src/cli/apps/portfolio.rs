@@ -182,6 +182,8 @@ fn figma(p: &Profile, report: &Report) -> Result<Summary> {
             current_monthly_cents: b.current_monthly_cents.try_into()?,
             next_month_savings_cents: next.try_into()?,
             renewal_annual_savings_cents: renewal.try_into()?,
+            cost_avoidance_monthly_cents: None,
+            prorated_top_up_cents: None,
             inventory,
         })
     } else {

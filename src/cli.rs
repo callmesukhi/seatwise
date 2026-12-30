@@ -32,7 +32,7 @@ use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, 
 
 pub use activity::ActivityCommand;
 pub use apps::handoff::Handoff;
-pub use apps::{AppCommand, AppMenu};
+pub use apps::{AppCommand, AppMenu, ContractCommand};
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
 pub use managed::monthly::Monthly;
@@ -74,11 +74,11 @@ pub enum Command {
     App(AppMenu),
     /// Export selected manual instructions from a reviewed mapped audit. Never applies changes.
     Review(Handoff),
-    /// List local subscriptions and configured pricing.
+    /// List configured pricing or reconcile administrator-supplied invoice amounts.
     Contracts {
-        /// List all configured profiles.
-        #[arg(value_parser = ["list"],default_value = "list")]
-        operation: String,
+        /// Defaults to list.
+        #[command(subcommand)]
+        command: Option<ContractCommand>,
     },
     /// Show upcoming renewals and notice deadlines.
     Renewals {
@@ -422,6 +422,9 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             }
             apps::handoff::run(ui, options)
         }
+        Command::Contracts {
+            command: Some(ContractCommand::Reconcile { invoices, export }),
+        } => apps::invoices::reconcile(ui, invoices, export.as_deref()),
         Command::Contracts { .. } => apps::contracts(ui),
         Command::Renewals { within } => apps::renewals(ui, *within),
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),

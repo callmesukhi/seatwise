@@ -123,4 +123,34 @@ Use `seatwise contracts list` and `seatwise renewals --within 90` from the priva
 
 For Figma use [native billing](reports.md#estimate-billing-impact). For mapped applications see [the example](../examples/custom.toml). Each subscription has its own `[contract]`, currency and `tiers`, including zero-cost tiers. Supply negotiated monthly equivalents in hundredths, a per-tier `minimum` commitment and optional `maximum` allocation. Enter `purchased` for every prepaid tier and omit it for `per_assignment`. Apply `discount_bps` (100 basis points = 1%) to the total monthly seat amount before adding `fixed_monthly_cents`; rounding is to the nearest hundredth, ties up.
 
-The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. At renewal, keeping a minimum of three pro seats and buying three basic seats could reduce the annualized bill by USD 378.00, including previously unused capacity. These are alternatives, not additive or realized savings. Missing rates, impossible inventory or a cap violation withhold estimates. Removal of access, suspension and deactivation do not count as reclaimed unless a tier explicitly sets `access_loss_releases_license = true` after contract review. Neither model accounts for taxes, mid-cycle proration, usage-based charges, pooled bundles or tiered true-ups. Omit pricing if the model does not fit.
+The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. At renewal, keeping a minimum of three pro seats and buying three basic seats could reduce the annualized bill by USD 378.00, including previously unused capacity. These are alternatives, not additive or realized savings. Missing rates, impossible inventory or a cap violation withhold estimates. Removal of access, suspension and deactivation do not count as reclaimed unless a tier explicitly sets `access_loss_releases_license = true` after contract review.
+
+Optional mapped terms (edit the corresponding tables in the profile):
+
+```toml
+[contract]
+currency = "USD"
+model = "prepaid"
+minimum_monthly_cents = 8000
+proration = { remaining_days = 5, period_days = 30 }
+
+[contract.tiers.pro]
+monthly_cents = 2000
+purchased = 5
+bands = [{ after = 3, monthly_cents = 1500 }]
+planned_additions = 2
+```
+
+Include all other tiers, even free ones. The first three pro seats cost 20.00 each and only subsequent seats cost 15.00 each. Thresholds increase and rates decrease. The highest destination rate must be below the lowest source rate. The spend minimum applies after discounts and before fixed fees. Proration is optional: the extra recurring prepaid cost times remaining days divided by days in **this** monthly cycle, rounded half up. Update the day counts before each estimate. `planned_additions` models extra demand, not existing assignments. Cost avoidance is the incremental price of that same demand before proposals minus its incremental price after proposals. It can be negative. Do not add it to savings or assume demand will occur. These models exclude taxes, retroactive discounts, usage-based charges, pooled bundles and tiered true-ups. Omit pricing if the model does not fit.
+
+### Reconcile paid invoices
+
+`seatwise contracts reconcile --invoices paid.csv --export confirmed.json` is independent of projections. Supply one complete calendar month per configured subscription in its pricing currency. The application and workspace must match; the invoice file is trusted, not fetched or authenticated. For example:
+
+```csv
+application,workspace,month,currency,baseline_cents,paid_cents,confirmed
+custom,sample,2025-02,USD,12300,10500,true
+custom,sample,2025-03,USD,12300,10000,false
+```
+
+Use a like-for-like baseline for the same period adjusted for unrelated changes. Set `confirmed` only after independently matching the paid invoice, scope and reduction to the change. Realized savings are confirmed baseline minus paid amount, including increases. Pending amounts are excluded. Totals stay separate by month and currency. Do not combine overlapping contracts or use an audit estimate as an invoice.

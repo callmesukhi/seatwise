@@ -1288,6 +1288,77 @@ fn mapped_contract_separates_topups_renewal_floors_and_inconsistent_inventory() 
     assert!(text(&run_in(&dir.0, &args).stdout).contains("next-month savings 9.00"));
 }
 
+#[test]
+fn graduated_prices_respect_spend_floor_and_separate_growth_from_topups() {
+    let dir = mapped_workspace("bands");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let config = fs::read_to_string(&path).unwrap()
+        .replace("discount_bps = 1000", "discount_bps = 1000\nminimum_monthly_cents = 8000\nproration = { remaining_days = 5, period_days = 30 }")
+        .replace("purchased = 5", "purchased = 5, planned_additions = 2, bands = [{ after = 3, monthly_cents = 1500 }]");
+    fs::write(&path, &config).unwrap();
+    let result = run_in(
+        &dir.0,
+        &["audit", "--app", "training", "--export", "costs.json"],
+    );
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let data: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("costs.json")).unwrap()).unwrap();
+    let bill = &data["summary"]["billing"];
+    assert_eq!(bill["current_monthly_cents"], 10000);
+    assert_eq!(bill["next_month_savings_cents"], -450);
+    assert_eq!(bill["renewal_annual_savings_cents"], 12000);
+    assert_eq!(bill["prorated_top_up_cents"], 75);
+    assert_eq!(bill["cost_avoidance_monthly_cents"], 1350);
+    for bad in [
+        config.replace("after = 3", "after = 0"),
+        config.replace("1500", "2500"),
+        config.replace("remaining_days = 5", "remaining_days = 31"),
+    ] {
+        fs::write(&path, bad).unwrap();
+        assert!(!run_in(&dir.0, &["contracts", "list"]).status.success());
+    }
+}
+
+#[test]
+fn invoice_reconciliation_requires_closed_matched_periods_and_omits_pending_spend() {
+    let dir = mapped_workspace("invoices");
+    let csv = "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\ncustom,sample,2025-02,USD,12300,10500,true\ncustom,sample,2025-03,USD,55555,11111,false\n";
+    let reconcile = |data: &str| {
+        fs::write(dir.0.join("cost.csv"), data).unwrap();
+        run_in(
+            &dir.0,
+            &[
+                "contracts",
+                "reconcile",
+                "--invoices",
+                "cost.csv",
+                "--export",
+                "confirmed.json",
+            ],
+        )
+    };
+    for bad in [
+        csv.replace("2025-03", "2025-02"),
+        csv.replace("2025-02", "2099-02"),
+        csv.replace("USD", "CAD"),
+        csv.replace("sample", "other"),
+    ] {
+        let out = reconcile(&bad);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && !dir.0.join("confirmed.json").exists()
+        );
+    }
+    let out = reconcile(csv);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("realized savings 18.00"));
+    let data = fs::read_to_string(dir.0.join("confirmed.json")).unwrap();
+    assert!(!data.contains("55555") && !data.contains("11111"));
+    let saved: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(saved["months"]["2025-03"]["USD"]["pending"], 1);
+}
+
 const PREPAID: &str = r#"
     [billing]
     model = "prepaid"

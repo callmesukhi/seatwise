@@ -16,6 +16,8 @@ use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::{self, CATALOG, Profile};
 
 pub(super) mod handoff;
+pub(super) mod invoices;
+pub use invoices::ContractCommand;
 pub(super) mod portfolio;
 mod wizard;
 
@@ -629,6 +631,28 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                     t.purchased
                         .map_or("per assignment".into(), |n| n.to_string())
                 )?;
+                for band in t.bands {
+                    writeln!(
+                        ui.out,
+                        "    After {} units: {} cents/month per additional unit",
+                        band.after, band.monthly_cents
+                    )?;
+                }
+                if t.planned_additions > 0 {
+                    writeln!(ui.out, "    Planned additions: {}", t.planned_additions)?;
+                }
+            }
+            writeln!(
+                ui.out,
+                "  Discounted seat spend floor: {} cents/month",
+                c.minimum_monthly_cents
+            )?;
+            if let Some(p) = c.proration {
+                writeln!(
+                    ui.out,
+                    "  Top-up proration: {} of {} days",
+                    p.remaining_days, p.period_days
+                )?;
             }
         } else if let Some(path) = p.config {
             let config = load_config(&path)?;
@@ -811,6 +835,22 @@ pub(super) fn audit(
             super::export::decimal(b.next_month_savings_cents.into()),
             super::export::decimal(b.renewal_annual_savings_cents.into())
         )?;
+        if let Some(cents) = b.cost_avoidance_monthly_cents {
+            writeln!(
+                ui.out,
+                "Estimated monthly cost avoidance on planned additions: {} {}",
+                b.currency,
+                super::export::decimal(cents.into())
+            )?;
+        }
+        if let Some(cents) = b.prorated_top_up_cents {
+            writeln!(
+                ui.out,
+                "Current-cycle prorated top-up cost: {} {}",
+                b.currency,
+                super::export::decimal(cents.into())
+            )?;
+        }
     }
     if let Some(reason) = &summary.limitation {
         writeln!(ui.out, "No cost estimate: {reason}.")?;
