@@ -711,7 +711,7 @@ pub(crate) struct Profile {
     pub csv: Option<PathBuf>,
     pub as_of: Option<String>,
     pub inbox: Option<PathBuf>,
-    pub grants: Option<PathBuf>,
+    pub grants: Option<grants::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<PathBuf>,
     pub policy: Option<evidence::Policy>,

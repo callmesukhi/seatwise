@@ -75,9 +75,17 @@ pub(super) fn configure(
                 1..=u32::MAX,
             )?);
         }
-        let grants = ui.prompt("Complete assignment dependency CSV (Enter to skip):")?;
+        let grants = ui.prompt("Complete assignment or dependency CSV (Enter to skip):")?;
         if !grants.is_empty() {
-            profile.grants = Some(grants.into());
+            let members = ui.prompt("Membership CSV (Enter for already joined dependencies):")?;
+            profile.grants = Some(if members.is_empty() {
+                super::GrantSource::Flat(grants.into())
+            } else {
+                super::GrantSource::Directory {
+                    assignments: grants.into(),
+                    memberships: members.into(),
+                }
+            });
         }
         p.max_changes = number(ui, "Maximum records per worklist", Some(25), 1..=500)? as usize;
     }

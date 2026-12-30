@@ -13,6 +13,7 @@ use super::credential::Credential;
 use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, write_private_file};
 use super::{ReportDetails, Show};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
+use crate::apps::grants::{Grants, Source as GrantSource};
 use crate::apps::{self, CATALOG, Profile};
 
 pub(super) mod handoff;
@@ -131,8 +132,14 @@ pub enum AppCommand {
         #[arg(long)]
         owner: Option<String>,
         /// Dated organization-wide assignment dependencies for a mapped profile.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "assignments")]
         grants: Option<PathBuf>,
+        /// Complete directory grant-to-application mappings, paired with --memberships.
+        #[arg(long, requires = "memberships")]
+        assignments: Option<PathBuf>,
+        /// Complete effective directory memberships, paired with --assignments.
+        #[arg(long, requires = "assignments")]
+        memberships: Option<PathBuf>,
         /// Last-use date column, repeat for each qualifying signal.
         #[arg(long)]
         signal: Vec<String>,
@@ -505,6 +512,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             plan,
             owner,
             grants,
+            assignments,
+            memberships,
             signal,
             recommended,
             coverage_days,
@@ -516,6 +525,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     || owner.is_some()
                     || !signal.is_empty()
                     || grants.is_some()
+                    || assignments.is_some()
                     || *recommended
                     || coverage_days.is_some())
             {
@@ -564,7 +574,13 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     csv: csv.clone(),
                     as_of: as_of.map(|d| d.to_string()),
                     inbox: inbox.clone(),
-                    grants: grants.clone(),
+                    grants: match (assignments, memberships) {
+                        (Some(assignments), Some(memberships)) => Some(GrantSource::Directory {
+                            assignments: assignments.clone(),
+                            memberships: memberships.clone(),
+                        }),
+                        _ => grants.clone().map(GrantSource::Flat),
+                    },
                     usage: None,
                 },
             )
@@ -996,19 +1012,6 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<Evaluat
         .policy
         .as_ref()
         .ok_or("use the Figma review workflow for People exports")?;
-    let dependencies = profile
-        .grants
-        .as_deref()
-        .map(fs::read)
-        .transpose()
-        .map_err(|_| "cannot read assignment dependency export")?;
-    let grants = dependencies
-        .as_deref()
-        .map(|input| {
-            apps::grants::Grants::read(input, &profile.application, &profile.workspace, date)
-        })
-        .transpose()?;
-    let rows = evidence::evaluate_for(bytes, policy, date, Some(profile), grants.as_ref())?;
     let mut digest = Sha256::new();
     digest.update(serde_json::to_vec(&(
         env!("CARGO_PKG_VERSION"),
@@ -1016,9 +1019,31 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<Evaluat
         profile,
         date.to_string(),
     ))?);
-    if let Some(input) = dependencies {
-        digest.update(Sha256::digest(input));
-    }
+    let mut dependency = |path: &Path| {
+        let input = fs::read(path).map_err(|_| "cannot read assignment dependency export")?;
+        digest.update(Sha256::digest(&input));
+        Ok::<_, &'static str>(input)
+    };
+    let grants = match &profile.grants {
+        None => None,
+        Some(GrantSource::Flat(path)) => Some(Grants::read(
+            dependency(path)?.as_slice(),
+            &profile.application,
+            &profile.workspace,
+            date,
+        )?),
+        Some(GrantSource::Directory {
+            assignments,
+            memberships,
+        }) => Some(Grants::from_directory(
+            dependency(assignments)?.as_slice(),
+            dependency(memberships)?.as_slice(),
+            &profile.application,
+            &profile.workspace,
+            date,
+        )?),
+    };
+    let rows = evidence::evaluate_for(bytes, policy, date, Some(profile), grants.as_ref())?;
     let usage = profile
         .usage
         .as_deref()

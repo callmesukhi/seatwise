@@ -1658,6 +1658,113 @@ fn invoice_reconciliation_requires_closed_matched_periods_and_omits_pending_spen
 }
 
 #[test]
+fn directory_snapshots_bind_the_member_and_all_group_dependencies_to_review() {
+    let dir = Workspace::new("directory-routes");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let date = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let args = [
+        "app",
+        "add",
+        "zoom",
+        "--owner",
+        "hybrid",
+        "--recommended",
+        "--coverage-days",
+        "180",
+        "--csv",
+        "seats.csv",
+        "--as-of",
+        &date,
+        "--assignments",
+        "roles.csv",
+        "--memberships",
+        "members.csv",
+    ];
+    assert!(!run(&args[..args.len() - 2]).status.success());
+    assert!(run(&args).status.success());
+    let assignments = format!(
+        "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        {date},example-directory,g1,okta,group,zoom,zoom,licensed\n\
+        {date},example-directory,g1,okta,group,gong,west,paid\n\
+        {date},example-directory,g2,okta,group,zoom,zoom,licensed\n\
+        {date},example-directory,g3,okta,dynamic,zoom,zoom,licensed\n\
+        {date},example-directory,a1,okta,direct,zoom,zoom,licensed\n"
+    );
+    let members = format!(
+        "as_of,authority_id,grant_id,user_id,email,inherited\n\
+        {date},example-directory,g1,d1,one@example.com,false\n\
+        {date},example-directory,g2,d2,two@example.com,false\n\
+        {date},example-directory,g2,d3,three@example.com,true\n\
+        {date},example-directory,g3,d4,four@example.com,false\n\
+        {date},example-directory,a1,d5,five@example.com,false\n"
+    );
+    let mut roster = "email,authority_id,directory_user_id,license,protected,assigned_on,last_active,last_hosted,last_paid_feature\n".to_owned();
+    for (i, name) in ["one", "two", "three", "four", "five"].iter().enumerate() {
+        roster.push_str(&format!("{name}@example.com,example-directory,d{},licensed,false,2020-01-01,2020-02-01,2020-03-01,2020-04-01\n",i+1));
+    }
+    let roles = dir.0.join("roles.csv");
+    let users = dir.0.join("members.csv");
+    let seats = dir.0.join("seats.csv");
+    fs::write(&roles, &assignments).unwrap();
+    fs::write(&seats, &roster).unwrap();
+    let audit = ["audit", "--all", "--only", "zoom"];
+    for bad in [
+        members.replace("d2,", "d1,"),
+        members.replace("g2,", "g9,"),
+        members.replace(&date, "2020-01-01"),
+        members.lines().take(5).collect::<Vec<_>>().join("\n"),
+    ] {
+        fs::write(&users, bad).unwrap();
+        let result = run(&audit);
+        assert!(!result.status.success() && !text(&result.stderr).contains('@'));
+    }
+    fs::write(&users, &members).unwrap();
+    fs::write(&seats, roster.replace("d2,", "other,")).unwrap();
+    assert!(text(&run(&audit).stdout).contains("proposals: 1 | reviews: 4"));
+    fs::write(&seats, roster).unwrap();
+    let result = run(&[
+        "audit",
+        "--app",
+        "zoom",
+        "--report-details",
+        "records",
+        "--export",
+        "check.json",
+    ]);
+    assert!(
+        text(&result.stdout).contains("proposals: 2 | reviews: 3"),
+        "{}",
+        text(&result.stderr)
+    );
+    let review = [
+        "review",
+        "--app",
+        "zoom",
+        "--from",
+        "check.json",
+        "--record",
+        "3,6",
+        "--export",
+        "work.json",
+    ];
+    fs::write(&users, format!("{members}\n")).unwrap();
+    assert!(!run(&review).status.success());
+    fs::write(&users, &members).unwrap();
+    fs::write(&roles, assignments.replace("west", "east")).unwrap();
+    assert!(!run(&review).status.success());
+    fs::write(&roles, assignments).unwrap();
+    assert!(run(&review).status.success());
+    let queue = fs::read_to_string(dir.0.join("work.json")).unwrap();
+    assert!(!queue.contains('@') && !queue.contains("example-directory"));
+    let value: serde_json::Value = serde_json::from_str(&queue).unwrap();
+    assert_eq!(value["items"][0]["grant"], "group");
+    assert_eq!(value["items"][1]["grant"], "direct");
+}
+
+#[test]
 fn shared_group_blocks_even_a_scoped_audit_and_changed_grants_invalidate_portfolio_review() {
     let dir = mapped_workspace("authority");
     let today = jiff::tz::TimeZone::UTC

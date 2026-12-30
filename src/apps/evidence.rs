@@ -354,7 +354,16 @@ pub(crate) fn evaluate_for(
             return Err("duplicate email and license assignment");
         }
         *grant_counts.entry(email.clone()).or_insert(0usize) += 1;
-        let route = dependencies.and_then(|map| map.resolve(&email, license));
+        let route = dependencies
+            .filter(|map| {
+                map.matches_identity(
+                    &email,
+                    license,
+                    get("authority_id"),
+                    get("directory_user_id"),
+                )
+            })
+            .and_then(|map| map.resolve(&email, license));
         let declared = match policy.owner {
             Owner::Hybrid if !headers.contains_key("owner") => route.map(|(owner, _)| owner),
             Owner::Hybrid => get("owner")

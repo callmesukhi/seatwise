@@ -48,7 +48,26 @@ as_of,application,workspace,email,license,owner,kind,authority_id,grant_id
 
 Both grants require review because the group serves multiple entitlements. The snapshot must match the inventory date. `hybrid` can resolve owners from it when the inventory omits `owner`. Missing, duplicate, conflicting, shared, `dynamic` or `inherited` grants block proposals. A unique `direct`, `group`, `attribute` or `middleware` route must agree with the declared authority. This check cannot discover omitted dependencies. Without a snapshot the route is only a declaration. Recheck upstream before acting.
 
-Run `seatwise app` in a terminal to enter signals, rules, pricing and renewal terms. `app add` is the noninteractive starting point; edit the generated TOML to add your rules and contract. Use one `[policy]` owner: `direct`, `okta`, `entra`, `pingone`, `idp`, `middleware`, `manual` (resolve authority first), or `hybrid`. Hybrid requires exactly one concrete route in the `owner` column for each proposal. A conflicting owner column, short `coverage_days` relative to `days`, a second proposal to the same destination, or application access loss with other grants requires review. Set `coverage_days` to the shortest continuous period covered by all signals when retention is bounded. Leave missing data blank rather than supplying placeholder dates.
+**Separate directory exports.** Instead of repeating application assignments for every member, use `--assignments roles.csv --memberships members.csv` when adding a profile, or set `grants = { assignments = "roles.csv", memberships = "members.csv" }` above the profile tables. Use a complete pair of normalized, same-day exports. This is an offline join, not a live IdP scan.
+
+```csv
+as_of,authority_id,grant_id,owner,kind,application,workspace,license
+2026-12-20,example-directory,g1,okta,group,custom,sample,pro
+2026-12-20,example-directory,g1,okta,group,gong,sales,paid
+2026-12-20,example-directory,a1,okta,direct,custom,sample,pro
+```
+
+```csv
+as_of,authority_id,grant_id,user_id,email,inherited
+2026-12-20,example-directory,g1,d1,ada@example.com,false
+2026-12-20,example-directory,a1,d2,sam@example.com,false
+```
+
+Use the directory's stable group ID for `group` or `dynamic`, and a unique assignment ID for `direct` (one user). Include every application binding for populated grants, even outside `--only`. Use distinct authority IDs across directories. Include effective members, marking indirect membership `inherited=true`. Omit only independently verified empty groups from both exports. Unknown grants, uncovered assignments and ambiguous directory identities reject the join.
+
+Set `owner = "hybrid"` in `[policy]` to resolve the owner from the pair, or specify one matching owner (`okta`, `entra`, `pingone` or `idp`). Each inventory row must match the member's email, `authority_id` and `directory_user_id` (the membership's `user_id`, separate from an application `user_id`). Here `g1` blocks a proposal even when only `custom` is audited. Only `a1` could qualify. Preserve both files unchanged for review and verification.
+
+Run `seatwise app` in a terminal to enter signals, rules, pricing and renewal terms. `app add` is the noninteractive starting point; edit the generated TOML to add your rules and contract. Use one `[policy]` owner: `direct`, `okta`, `entra`, `pingone`, `idp`, `middleware`, `manual` (resolve authority first), or `hybrid`. Without a grant snapshot, hybrid requires exactly one concrete route in the `owner` column for each proposal. A conflicting owner column, short `coverage_days` relative to `days`, a second proposal to the same destination, or application access loss with other grants requires review. Set `coverage_days` to the shortest continuous period covered by all signals when retention is bounded. Leave missing data blank rather than supplying placeholder dates.
 
 ```sh
 seatwise audit --app sales --export reviewed.json --report-details records
