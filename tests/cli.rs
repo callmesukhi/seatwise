@@ -1537,6 +1537,82 @@ fn mapped_audit_separates_dormancy_from_feature_usage_and_keeps_exports_private(
 }
 
 #[test]
+fn a_dependent_addon_keeps_its_base_out_of_worklists_and_savings() {
+    let dir = mapped_workspace("bundle");
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let path = dir.0.join("seatwise.d/training.toml");
+    fs::write(&path,format!(
+        "version=1\napplication='custom'\nworkspace='sample'\ncsv='roster.csv'\nas_of='{today}'\n\
+        [policy.licenses]\nbase={{inactive='unassign', bundled_activity=['mail']}}\n\
+        extra={{inactive='remove_addon', requires='base'}}\n\
+        [contract]\nmodel='per_assignment'\ncurrency='USD'\n\
+        tiers.base={{monthly_cents=3000}}\ntiers.extra={{monthly_cents=500}}\n"
+    )).unwrap();
+    let header = "user_id,email,license,protected,assigned_on,last_active,mail\n";
+    let addon = "u1,lee@example.com,extra,false,2020-01-01,2020-02-01,\n";
+    let base = "u1,LEE@example.com,base,false,2020-01-01,2020-02-01,2020-03-01\n";
+    let audit = |data: &str| {
+        fs::write(dir.0.join("roster.csv"), data).unwrap();
+        run(&[
+            "audit",
+            "--app",
+            "training",
+            "--export",
+            "records.json",
+            "--report-details",
+            "records",
+        ])
+    };
+    for invalid in [
+        format!("{header}{addon}"),
+        format!("{header}{addon}{}", base.replace("u1", "u2")),
+    ] {
+        let result = audit(&invalid);
+        assert!(!result.status.success() && !text(&result.stderr).contains('@'));
+        assert!(!dir.0.join("records.json").exists());
+    }
+    let result = audit(&format!("{header}{addon}{base}"));
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("proposals: 1 | reviews: 1 | keeps: 0"));
+    let review = |selection: &str| {
+        run(&[
+            "review",
+            "--app",
+            "training",
+            "--from",
+            "records.json",
+            "--record",
+            selection,
+            "--export",
+            "work.json",
+        ])
+    };
+    assert!(!review("2,3").status.success());
+    assert!(!review("3").status.success());
+    let result = review("2");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let work: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("work.json")).unwrap()).unwrap();
+    assert_eq!(work["items"][0]["retain_base_license"], "base");
+    assert_eq!(
+        work["selected_scenario"]["billing"]["next_month_savings_cents"],
+        500
+    );
+    assert_eq!(
+        work["selected_scenario"]["billing"]["inventory"]["base"]["projected"],
+        1
+    );
+    assert!(!work.to_string().contains('@'));
+    fs::write(dir.0.join("roster.csv"), format!("{header}{base}")).unwrap();
+    let later = run(&["audit", "--app", "training"]);
+    assert!(text(&later.stdout).contains("estimated next-month savings 30.00"));
+}
+
+#[test]
 fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     let dir = mapped_workspace("handoff");
     let today = jiff::tz::TimeZone::UTC

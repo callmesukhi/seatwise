@@ -40,6 +40,29 @@ The export day is day zero. A date exactly `days` old is outside the window (def
 
 `inactive` can be `keep`, `downgrade` (requires a different `target` with a keep rule), `unassign`, `remove_addon`, `remove_access`, `suspend` or `deactivate`. All mapped actions are **manual recommendations only**. Never represent Figma with this schema. Use `app add figma --config seatwise.toml`; its typed seat changes, People CSV, protected users, per-product evidence and approvals stay separate.
 
+### Bundles and add-ons
+
+Use `seatwise app edit PROFILE` option **7** on existing rules, or set these fields in a mapped profile:
+
+```toml
+[policy.licenses.suite]
+inactive = "downgrade"
+target = "basic"
+premium_activity = "last_editor"
+bundled_activity = ["last_mail", "last_drive"]
+
+[policy.licenses.basic]
+inactive = "keep"
+
+[policy.licenses.analytics]
+inactive = "remove_addon"
+requires = "suite"
+```
+
+For an included service, add its last-use date to the suite row, **not** a separately priced assignment. Only list services lost in the proposed transition. Recent mail or drive use protects the suite even when editor use is old. A missing, invalid or future service date blocks a proposal. Supply these additional columns on the roster for native imports and API enrichment, or in the external collector template.
+
+For a separately licensed add-on, include **both** assignments, with the same `user_id` and email. If any add-on requires a base, every assignment in the inventory needs a stable ID. A missing base or conflicting identity rejects the inventory. The base stays assigned and priced even if the add-on is proposed for removal. Verify the add-on removal independently and audit an updated roster before reconsidering the base. A `keep` rule on an add-on also protects its base. Chains, cycles, dependent downgrade destinations and dependencies across profiles aren't supported. These rules cannot discover omitted assignments.
+
 ### Manual handoff and ownership
 
 Mapped proposals distinguish inactive assignments from active users without recent premium use. A priced downgrade is also counted as potentially overlicensed; this overlaps the first two counts. Unassigned capacity is separate (`unused_now` per prepaid tier). None of these is a confirmed reduction.
@@ -176,7 +199,7 @@ seatwise audit --app training joined.csv --as-of 2026-12-20
 
 Expect one downgrade proposal and one review. `period` is the shortest continuous coverage in days through `as_of`, not the age of the oldest event. A missing date means unknown, never a zero-usage claim. Don't invent a date for an empty log. Keep the template, report and joined file private. They contain identities and may contain spreadsheet formulas from your inputs. Use a CSV parser, not a spreadsheet.
 
-The `signals-v1` header has nine fixed columns in the order shown, followed by `policy.signals` in order, then distinct `premium_activity` names sorted alphabetically. Every assignment needs a stable `user_id` with a one-to-one email mapping. Repeat the ID for multiple licenses. Where configured, `account` must match the profile and roster exactly; otherwise leave it empty. Use one record per ID and license. Report order doesn't matter. Unknown, omitted, duplicated or conflicting assignments, insufficient periods and malformed dates reject the import. The joined file retains roster order, protections, ownership and assignment dates. Re-import after changing signal columns. These checks don't authenticate the collector or establish whether the roster is complete.
+The `signals-v1` header has nine fixed columns in the order shown, followed by `policy.signals` in order, then the distinct `premium_activity` and `bundled_activity` names sorted together alphabetically. Leave a tier-specific column blank where that rule doesn't apply. Every assignment needs a stable `user_id` with a one-to-one email mapping. Repeat the ID for multiple licenses. Where configured, `account` must match the profile and roster exactly; otherwise leave it empty. Use one record per ID and license. Report order doesn't matter. Unknown, omitted, duplicated or conflicting assignments, insufficient periods and malformed dates reject the import. The joined file retains roster order, protections, ownership and assignment dates. Re-import after changing signal columns. These checks don't authenticate the collector or establish whether the roster is complete.
 
 ### ChatGPT workspace analytics
 

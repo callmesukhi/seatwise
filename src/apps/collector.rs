@@ -38,12 +38,12 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 fn signals(policy: &Policy) -> Result<Vec<&str>> {
     let mut names: Vec<_> = policy.signals.iter().map(String::as_str).collect();
-    let premium: BTreeSet<_> = policy
+    let extra: BTreeSet<_> = policy
         .licenses
         .values()
-        .filter_map(|rule| rule.premium_activity.as_deref())
+        .flat_map(|rule| rule.extra_signals().map(String::as_str))
         .collect();
-    names.extend(premium);
+    names.extend(extra);
     if names.iter().any(|s| FIELDS.contains(s) || s.trim() != *s) {
         return Err(
             "collector signal names must be trimmed and distinct from identity and scope columns",

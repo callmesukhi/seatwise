@@ -250,6 +250,16 @@ fn worklist(
             );
         }
         let mut item = detail(row, options.emails);
+        let rule = policy
+            .licenses
+            .get(&row.license)
+            .ok_or("missing license rule")?;
+        if let Some(base) = &rule.requires {
+            item["retain_base_license"] = json!(base);
+        }
+        if !rule.bundled_activity.is_empty() {
+            item["bundled_activity"] = json!(rule.bundled_activity);
+        }
         item["route"] = if row.grant == Some(crate::apps::grants::GrantKind::Attribute) {
             json!(
                 "Review the upstream assignment attribute and all its consumers. Stop if shared or inherited. Never modify the directory identity to reclaim a license."
@@ -484,12 +494,7 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     ]
     .into_iter()
     .chain(&policy.signals)
-    .chain(
-        policy
-            .licenses
-            .values()
-            .filter_map(|r| r.premium_activity.as_ref()),
-    )
+    .chain(policy.licenses.values().flat_map(|r| r.extra_signals()))
     .any(|h| h == "user_id")
     {
         return Err("verification needs a dedicated user_id column".into());

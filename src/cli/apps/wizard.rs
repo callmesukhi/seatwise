@@ -209,6 +209,16 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         {
             writeln!(ui.out, "  6  Set or replace peak-seat true-up terms")?;
         }
+        if profile
+            .policy
+            .as_ref()
+            .is_some_and(|p| !p.licenses.is_empty())
+        {
+            writeln!(
+                ui.out,
+                "  7  Configure bundled services or add-on requirements"
+            )?;
+        }
     } else {
         writeln!(
             ui.out,
@@ -335,6 +345,37 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 tiers,
             });
         }
+        "7" if profile.policy.is_some() => {
+            let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
+            let key = ui.prompt("License key (Enter to cancel):")?;
+            if key.is_empty() {
+                return Ok(());
+            }
+            let rule = p.licenses.get_mut(&key).ok_or("unknown license key")?;
+            let columns = ui.prompt(&format!(
+                "Last-use columns for services lost with this tier, comma separated (none to clear) [{}]:",
+                rule.bundled_activity.join(", ")
+            ))?;
+            match columns.as_str() {
+                "" => {}
+                "none" => rule.bundled_activity.clear(),
+                _ => {
+                    rule.bundled_activity =
+                        columns.split(',').map(|s| s.trim().to_owned()).collect()
+                }
+            }
+            if matches!(rule.inactive, Action::Keep | Action::RemoveAddon) {
+                let base = ui.prompt(&format!(
+                    "Required base license for this add-on (- to clear) [{}]:",
+                    rule.requires.as_deref().unwrap_or("")
+                ))?;
+                match base.as_str() {
+                    "" => {}
+                    "-" => rule.requires = None,
+                    _ => rule.requires = Some(base),
+                }
+            }
+        }
         _ => return Err("choose an available subscription setting".into()),
     }
     profile.validate()?;
@@ -409,11 +450,7 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &str) -> Result<()> {
             serde_json::from_value(serde_json::Value::String(value))
                 .map_err(|_| "unknown proposal")?
         };
-        let mut rule = Rule {
-            inactive,
-            target: None,
-            premium_activity: None,
-        };
+        let mut rule = Rule::new(inactive);
         if inactive == Action::Downgrade {
             rule.target = Some(ui.prompt("Destination key (configure it separately with keep):")?);
             let premium = ui.prompt("Last premium use date column (Enter to skip):")?;
@@ -617,6 +654,14 @@ mod tests {
         assert!(replace(&path, original, "stale").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), updated);
         assert!(!path.with_extension("toml.tmp").exists());
+        assert!(edit("7\nbasic\n\npro\ny\n").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+        edit("7\npro\nmail, drive\ny\n").unwrap();
+        let profile: Profile = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            profile.policy.unwrap().licenses["pro"].bundled_activity,
+            ["mail", "drive"]
+        );
         for file in files() {
             fs::remove_file(file).unwrap();
         }

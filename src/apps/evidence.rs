@@ -81,6 +81,28 @@ pub struct Rule {
     pub target: Option<String>,
     /// If set, recent general use but stale use of this feature can justify downgrade.
     pub premium_activity: Option<String>,
+    /// Additional last-use columns for services lost on leaving this tier.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundled_activity: Vec<String>,
+    /// A separately assigned base license required by this add-on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires: Option<String>,
+}
+
+impl Rule {
+    pub(crate) fn new(inactive: Action) -> Self {
+        Self {
+            inactive,
+            target: None,
+            premium_activity: None,
+            bundled_activity: vec![],
+            requires: None,
+        }
+    }
+
+    pub(crate) fn extra_signals(&self) -> impl Iterator<Item = &String> {
+        self.premium_activity.iter().chain(&self.bundled_activity)
+    }
 }
 
 /// Header mappings and audit rules. Values are column names, not column positions.
@@ -170,19 +192,32 @@ impl Policy {
                     .target
                     .as_ref()
                     .and_then(|t| self.licenses.get(t))
-                    .is_some_and(|r| r.inactive == Action::Keep)
+                    .is_some_and(|r| r.inactive == Action::Keep && r.requires.is_none())
                 {
-                    return Err("downgrade requires a target with a keep rule");
+                    return Err("downgrade requires an independent target with a keep rule");
                 }
             } else if rule.target.is_some() || rule.premium_activity.is_some() {
                 return Err("target and premium_activity require a downgrade rule");
             }
-            if rule.premium_activity.as_ref().is_some_and(|h| {
-                h.trim().is_empty()
+            let mut extra = BTreeSet::new();
+            if rule.extra_signals().any(|h| {
+                h.is_empty()
+                    || h.trim() != h
                     || h.chars().any(char::is_control)
                     || headers.contains(h.as_str())
+                    || !extra.insert(h)
             }) {
-                return Err("premium activity requires a separate column");
+                return Err("premium and bundled activity require separate nonempty date columns");
+            }
+            if let Some(base) = &rule.requires {
+                if !matches!(rule.inactive, Action::RemoveAddon | Action::Keep)
+                    || !self
+                        .licenses
+                        .get(base)
+                        .is_some_and(|r| r.requires.is_none() && r.inactive != Action::RemoveAddon)
+                {
+                    return Err("an add-on requires a separate base rule and keep or remove_addon");
+                }
             }
         }
         Ok(())
@@ -333,6 +368,7 @@ pub(super) fn evaluate_for(
         None
     };
     let mut grants = BTreeSet::new();
+    let mut required_bases = BTreeSet::new();
     let mut grant_counts = BTreeMap::new();
     let mut id_counts = BTreeMap::new();
     let mut destinations = BTreeMap::new();
@@ -417,14 +453,24 @@ pub(super) fn evaluate_for(
         });
         let assigned = date(get(&policy.assigned), as_of);
         let rule = policy.licenses.get(license);
+        if let Some(base) = rule.and_then(|r| r.requires.as_ref()) {
+            required_bases.insert((email.clone(), base.clone()));
+        }
         let premium_column = rule.and_then(|r| r.premium_activity.as_deref());
         let premium = premium_column.and_then(|c| date(get(c), as_of));
-        let last_active = policy
-            .signals
-            .iter()
-            .map(|s| date(get(s), as_of))
-            .collect::<Option<Vec<_>>>()
-            .and_then(|days| days.into_iter().max());
+        let latest = |columns: &[String]| {
+            let mut days = columns.iter().map(|s| date(get(s), as_of));
+            let first = days.next()??;
+            days.try_fold(first, |latest, d| Some(latest.max(d?)))
+        };
+        let ordinary = latest(&policy.signals);
+        let bundle = rule.map_or(&[][..], |r| r.bundled_activity.as_slice());
+        let bundled = latest(bundle);
+        let last_active = if bundle.is_empty() {
+            ordinary
+        } else {
+            ordinary.zip(bundled).map(|(a, b)| a.max(b))
+        };
         let (outcome, reason) = match (get(&policy.protected), assigned, rule, last_active) {
             ("true", ..) => (Outcome::Keep, "protected assignment"),
             ("false", Some(day), _, _) if recent(day, as_of, policy.grace_days) => {
@@ -433,8 +479,14 @@ pub(super) fn evaluate_for(
             ("false", Some(_), Some(r), _) if r.inactive == Action::Keep => {
                 (Outcome::Keep, "retained tier")
             }
+            ("false", Some(_), Some(_), _) if !bundle.is_empty() && bundled.is_none() => (
+                Outcome::Review,
+                "missing or invalid bundled service activity",
+            ),
             ("false", Some(_), Some(r), Some(last)) => {
-                if premium_column.is_some() && premium.is_none() {
+                if bundled.is_some_and(|d| recent(d, as_of, policy.days)) {
+                    (Outcome::Keep, "recent bundled service activity")
+                } else if premium_column.is_some() && premium.is_none() {
                     (Outcome::Review, "missing or invalid premium evidence")
                 } else if premium.is_some_and(|d| recent(d, as_of, policy.days)) {
                     (Outcome::Keep, "recent premium activity")
@@ -495,12 +547,23 @@ pub(super) fn evaluate_for(
     if result.is_empty() {
         return Err("empty assignment inventory");
     }
-    if collector || (imported && profile.is_some_and(|p| p.application == "chatgpt-enterprise")) {
+    if !required_bases.is_subset(&grants) {
+        return Err("incomplete roster: an add-on is missing its required base license");
+    }
+    if !required_bases.is_empty()
+        || collector
+        || (imported && profile.is_some_and(|p| p.application == "chatgpt-enterprise"))
+    {
         super::collector::identities(&result)?;
     }
     for item in &mut result {
         if let Outcome::Propose(action) = item.outcome {
-            let conflict = if item.owner.is_none() && dependencies.is_some() {
+            // Never rely on another proposal being selected or successfully completed.
+            let conflict = if !required_bases.is_empty()
+                && required_bases.contains(&(item.email.clone(), item.license.clone()))
+            {
+                Some("assigned add-on requires this base license; re-audit after verified removal")
+            } else if item.owner.is_none() && dependencies.is_some() {
                 Some("missing, conflicting, shared or indirect assignment authority")
             } else if item.owner.is_none() {
                 Some("missing or ambiguous assignment owner")
@@ -560,6 +623,41 @@ pub(crate) fn access_review_fixture() -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_services_must_all_be_known_and_stale_before_downgrading() {
+        let policy: Policy = toml::from_str(
+            "licenses.pro = { inactive='downgrade', target='free', premium_activity='editor', bundled_activity=['drive','mail'] }\n\
+             licenses.free.inactive='keep'",
+        ).unwrap();
+        let csv = "email,license,assigned_on,protected,last_active,editor,drive,mail\n\
+            lee@example.com,pro,2024-01-01,false,2025-12-30,2025-01-01,2025-12-23,2025-01-01\n\
+            sam@example.com,pro,2024-01-01,false,2025-01-01,2025-01-01,,2025-01-01\n\
+            jo@example.com,pro,2024-01-01,false,2025-01-01,2025-01-01,2025-01-01,2026-01-02\n\
+            ali@example.com,pro,2024-01-01,false,2025-12-30,2025-01-01,2025-01-01,2025-01-01\n";
+        let rows = evaluate(csv.as_bytes(), &policy, jiff::civil::date(2026, 1, 1)).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert_eq!(rows[2].outcome, Outcome::Review);
+        assert_eq!(rows[3].outcome, Outcome::Propose(Action::Downgrade));
+        assert_eq!(rows[3].classification, Classification::Underutilized);
+    }
+
+    #[test]
+    fn reject_ambiguous_dependencies_and_reused_activity_columns() {
+        for rules in [
+            "licenses.addon = {inactive='remove_addon', requires='missing'}",
+            "licenses.base = {inactive='keep', requires='base'}",
+            "licenses.base = {inactive='keep', requires='addon'}\nlicenses.addon = {inactive='keep', requires='base'}",
+            "licenses.pro = {inactive='downgrade', target='extra'}\nlicenses.extra = {inactive='keep', requires='pro'}",
+            "licenses.pro = {inactive='unassign', bundled_activity=['last_active']}",
+            "licenses.pro = {inactive='unassign', bundled_activity=['mail','mail']}",
+            "licenses.pro = {inactive='unassign', bundled_activity=['user_id']}",
+        ] {
+            let policy: Policy = toml::from_str(rules).unwrap();
+            assert!(policy.validate().is_err(), "{rules}");
+        }
+    }
 
     #[test]
     fn conflicting_grants_and_short_retention_cannot_create_savings() {

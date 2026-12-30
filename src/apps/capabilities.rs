@@ -173,26 +173,23 @@ impl Application {
             signals: self.signals.iter().map(|s| s.to_string()).collect(),
             ..Policy::default()
         };
-        let rule = |inactive| Rule {
-            inactive,
-            target: None,
-            premium_activity: None,
-        };
         match self.id {
             "github-copilot" | "microsoft-365-copilot" => {
                 policy
                     .licenses
-                    .insert("copilot".into(), rule(Action::RemoveAddon));
+                    .insert("copilot".into(), Rule::new(Action::RemoveAddon));
             }
             "zoom" => {
                 policy.signals = vec!["last_active".into()];
-                policy.licenses.insert("basic".into(), rule(Action::Keep));
+                policy
+                    .licenses
+                    .insert("basic".into(), Rule::new(Action::Keep));
                 policy.licenses.insert(
                     "licensed".into(),
                     Rule {
-                        inactive: Action::Downgrade,
                         target: Some("basic".into()),
                         premium_activity: Some("last_paid_feature".into()),
+                        ..Rule::new(Action::Downgrade)
                     },
                 );
                 policy.signals.push("last_hosted".into());
