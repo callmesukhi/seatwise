@@ -101,9 +101,12 @@ pub enum AppCommand {
         /// UTC inventory date (today, a completed day for Gong, or the Microsoft Copilot refresh date).
         #[arg(long,value_parser=parse_date)]
         as_of: Date,
+        /// Check the roster offline. No credential access, vendor request or output file.
+        #[arg(long, conflicts_with = "out")]
+        check_only: bool,
         /// New private enriched CSV. Never overwrites input.
-        #[arg(long)]
-        out: PathBuf,
+        #[arg(long, required_unless_present = "check_only")]
+        out: Option<PathBuf>,
     },
     /// Create a local profile. Use --config to reference an existing Figma policy.
     Add(Box<AddProfile>),
@@ -699,9 +702,20 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             profile,
             roster,
             as_of,
+            check_only,
             out,
         }) => {
-            reader::Reader::new(profile, &reader_profile(profile)?)?.fetch(ui, roster, *as_of, out)
+            let destination = if *check_only {
+                None
+            } else {
+                Some(out.as_deref().ok_or("choose --out or --check-only")?)
+            };
+            reader::Reader::new(profile, &reader_profile(profile)?)?.fetch(
+                ui,
+                roster,
+                *as_of,
+                destination,
+            )
         }
         Some(AppCommand::Catalog { query, json, plan }) => catalog(
             ui,

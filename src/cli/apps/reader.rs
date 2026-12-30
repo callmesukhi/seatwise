@@ -67,16 +67,29 @@ impl<'a> Reader<'a> {
         ui: &mut Terminal<'_>,
         roster: &Path,
         as_of: Date,
-        out: &Path,
+        out: Option<&Path>,
     ) -> Result<()> {
         let adapter = self.adapter()?;
         check_date(&adapter, as_of)?;
-        if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
-            return Err("use a new .csv output path".into());
+        if let Some(out) = out {
+            if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
+                return Err("use a new .csv output path".into());
+            }
         }
         let input = fs::read(roster).map_err(|_| "cannot read the trusted roster")?;
+        let prepared = adapter.prepare(self.policy, &input, as_of)?;
+        prepared.require_columns(self.profile.ownership_columns())?;
+        let Some(out) = out else {
+            writeln!(
+                ui.out,
+                "{} assignments checked locally. Missing or invalid independent activity on {}.\nNo credential read or vendor contacted. Permissions and roster completeness not verified.",
+                prepared.assignments(),
+                prepared.missing_activity
+            )?;
+            return Ok(());
+        };
         let token = self.credential.read()?;
-        let csv = adapter.enrich(&crate::http::agent(), &token, self.policy, &input, as_of)?;
+        let csv = prepared.enrich(&crate::http::agent(), &token)?;
         write_private_file(out, "enriched roster", |mut f| {
             f.write_all(&csv)?;
             f.sync_all()?;
@@ -115,13 +128,16 @@ impl<'a> Reader<'a> {
             Err(reason) => writeln!(ui.out, "Reader unavailable: {reason}")?,
         }
         writeln!(ui.out, "3  Forget the local token")?;
+        if adapter.is_ok() {
+            writeln!(ui.out, "4  Check a roster offline without a token")?;
+        }
         match ui
             .prompt("Choose a reader operation (Enter to cancel):")?
             .as_str()
         {
             "" => Ok(()),
             "1" if adapter.is_ok() => self.login(ui),
-            "2" if adapter.is_ok() => {
+            choice @ ("2" | "4") if adapter.is_ok() => {
                 let adapter = adapter?;
                 let sources = self.profile.sources()?;
                 let source = sources
@@ -138,6 +154,9 @@ impl<'a> Reader<'a> {
                     EvidenceDate::Refresh => "UTC Graph refresh and inventory date (YYYY-MM-DD):",
                     _ => "Today's UTC inventory date (YYYY-MM-DD):",
                 })?)?;
+                if choice == "4" {
+                    return self.fetch(ui, Path::new(&roster), as_of, None);
+                }
                 check_date(&adapter, as_of)?;
                 let out = ui.prompt("New private CSV path (Enter to cancel):")?;
                 if out.is_empty() {
@@ -154,7 +173,7 @@ impl<'a> Reader<'a> {
                     writeln!(ui.out, "Cancelled. No credential read or vendor contacted.")?;
                     return Ok(());
                 }
-                self.fetch(ui, Path::new(&roster), as_of, Path::new(&out))
+                self.fetch(ui, Path::new(&roster), as_of, Some(Path::new(&out)))
             }
             "3" => self.forget(ui),
             _ => Err("choose an available reader operation".into()),

@@ -10,6 +10,7 @@ use ureq::{
 };
 
 use super::evidence::{self, Policy};
+use super::reports::column;
 use crate::config::ObjectId;
 use crate::{UserEmail, http};
 
@@ -38,6 +39,20 @@ struct Usage {
 }
 
 type Users = BTreeMap<String, Usage>;
+
+/// The exact roster checked offline, retained until the explicit read.
+pub(crate) struct Roster<'a> {
+    adapter: &'a Adapter<'a>,
+    as_of: Date,
+    headers: csv::StringRecord,
+    records: Vec<csv::StringRecord>,
+    ids: BTreeMap<String, UserEmail>,
+    id: usize,
+    protected: usize,
+    license: usize,
+    assigned: usize,
+    pub(crate) missing_activity: usize,
+}
 
 fn successful(response: Response<Body>) -> Result<Response<Body>> {
     match response.status().as_u16() {
@@ -360,7 +375,7 @@ fn microsoft_copilot(
     agent: &Agent,
     auth: &HeaderValue,
     account: &str,
-    roster: &BTreeMap<&str, &UserEmail>,
+    roster: &BTreeMap<String, UserEmail>,
     as_of: Date,
 ) -> Result<Users> {
     const BASE: &str = "https://graph.microsoft.com/v1.0";
@@ -408,7 +423,7 @@ fn microsoft_copilot(
         .read_to_vec()
         .map_err(|_| INVALID)?;
     let mut report = super::graph::parse("microsoft-365-copilot", &csv, as_of, 180)?;
-    if report.len() != roster.len() || !roster.values().all(|email| report.contains_key(*email)) {
+    if report.len() != roster.len() || !roster.values().all(|email| report.contains_key(email)) {
         return Err("licensed Copilot principals do not match the trusted roster");
     }
     // The usage CSV has no immutable ID. Check each UPN independently against the directory.
@@ -421,7 +436,7 @@ fn microsoft_copilot(
                 continue;
             };
             let email = UserEmail::parse(&user.principal).map_err(|_| INVALID)?;
-            if &email != *expected {
+            if &email != expected {
                 return Err("Entra object ID and roster principal do not match");
             }
             let usage = report.remove(&email).ok_or(INVALID)?;
@@ -532,10 +547,7 @@ impl<'a> Adapter<'a> {
         ["seatwise_app", "seatwise_as_of", self.signal()]
     }
 
-    fn identities<'r>(
-        &self,
-        rows: &'r [evidence::Finding],
-    ) -> Result<BTreeMap<&'r str, &'r UserEmail>> {
+    fn check_identities(&self, rows: &[evidence::Finding]) -> Result<()> {
         let ids = super::collector::identities(rows)?;
         if matches!(
             self,
@@ -558,7 +570,7 @@ impl<'a> Adapter<'a> {
         if matches!(self, Self::Miro(_)) && rows.iter().any(|r| !miro::valid_license(&r.license)) {
             return Err("use exact Miro API license keys with hyphens, or use a mapped CSV");
         }
-        Ok(ids)
+        Ok(())
     }
 
     pub(super) fn check_join(
@@ -578,32 +590,20 @@ impl<'a> Adapter<'a> {
         {
             return Err("reader columns do not match the profile; fetch again");
         }
-        self.identities(rows)?;
-        Ok(())
+        self.check_identities(rows)
     }
 
-    pub fn enrich(
-        &self,
-        agent: &Agent,
-        token: &str,
-        p: &Policy,
-        input: &[u8],
-        as_of: Date,
-    ) -> Result<Vec<u8>> {
+    pub(crate) fn prepare(&self, p: &Policy, input: &[u8], as_of: Date) -> Result<Roster<'_>> {
         let original = evidence::evaluate(input, p, as_of)?;
         let mut csv = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .from_reader(input);
         let headers = csv.headers().map_err(|_| "invalid roster")?.clone();
-        let index = |column: &str| {
-            headers
-                .iter()
-                .position(|h| h == column)
-                .ok_or("missing required roster column")
-        };
-        let id = index("user_id")?;
-        let tenant = index("account")?;
-        let protected = index(&p.protected)?;
+        let id = column(&headers, "user_id")?;
+        let tenant = column(&headers, "account")?;
+        let protected = column(&headers, &p.protected)?;
+        let license = column(&headers, &p.license)?;
+        let assigned = column(&headers, &p.assigned)?;
         let account = match self {
             Self::Google(a)
             | Self::Miro(a)
@@ -616,14 +616,25 @@ impl<'a> Adapter<'a> {
         if headers
             .iter()
             .any(|h| h == self.signal() || matches!(h, "seatwise_app" | "seatwise_as_of"))
-            || p.signals
-                .iter()
-                .any(|h| h != self.signal() && index(h).is_err())
+            || p.columns()
+                .any(|h| h != self.signal() && column(&headers, h).is_err())
         {
             return Err("omit the API column and include independent signals in the input roster");
         }
         let mut records = vec![];
-        let ids = self.identities(&original)?;
+        self.check_identities(&original)?;
+        let mut ids = BTreeMap::new();
+        let mut missing_activity = 0;
+        for person in original {
+            if person
+                .observations
+                .iter()
+                .any(|s| s.column != self.signal() && s.last.is_none())
+            {
+                missing_activity += 1;
+            }
+            ids.insert(person.user_id.ok_or("missing user ID")?, person.email);
+        }
         for row in csv.records() {
             let row = row.map_err(|_| "invalid roster")?;
             if &row[tenant] != account {
@@ -631,34 +642,85 @@ impl<'a> Adapter<'a> {
             }
             records.push(row);
         }
+        Ok(Roster {
+            adapter: self,
+            as_of,
+            headers,
+            records,
+            ids,
+            id,
+            protected,
+            license,
+            assigned,
+            missing_activity,
+        })
+    }
+
+    #[cfg(test)]
+    fn enrich(
+        &self,
+        agent: &Agent,
+        token: &str,
+        p: &Policy,
+        input: &[u8],
+        as_of: Date,
+    ) -> Result<Vec<u8>> {
+        self.prepare(p, input, as_of)?.enrich(agent, token)
+    }
+}
+
+impl Roster<'_> {
+    pub(crate) fn require_columns(&self, columns: &[&str]) -> Result<()> {
+        for name in columns {
+            column(&self.headers, name)
+                .map_err(|_| "missing ownership columns; see `seatwise app check PROFILE`")?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn assignments(&self) -> usize {
+        self.records.len()
+    }
+
+    pub(crate) fn enrich(self, agent: &Agent, token: &str) -> Result<Vec<u8>> {
+        let Self {
+            adapter,
+            as_of,
+            headers,
+            records,
+            ids,
+            id,
+            protected,
+            license,
+            assigned,
+            ..
+        } = self;
         let auth = http::authorization("Bearer", token).ok_or("invalid application credential")?;
-        let users = match self {
-            Self::Google(a) => google(agent, &auth, a, as_of)?,
-            Self::Slack(a) => slack(agent, &auth, a, as_of)?,
-            Self::Miro(a) => {
-                let license = index(&p.license)?;
-                let assigned = index(&p.assigned)?;
+        let users = match adapter {
+            Adapter::Google(a) => google(agent, &auth, a, as_of)?,
+            Adapter::Slack(a) => slack(agent, &auth, a, as_of)?,
+            Adapter::Miro(a) => {
                 let roster = records
                     .iter()
                     .map(|row| (&row[id], (&row[license], &row[assigned])))
                     .collect();
                 miro::fetch(agent, &auth, a, as_of, roster)?
             }
-            Self::Gong(a) => {
-                let emails = ids.iter().map(|(&id, &email)| (email, id)).collect();
+            Adapter::Gong(a) => {
+                let emails = ids.iter().map(|(id, email)| (email, id.as_str())).collect();
                 gong::fetch(agent, &auth, a, as_of, &emails)?
             }
-            Self::Gitlab(a) => {
+            Adapter::Gitlab(a) => {
                 let billed = gitlab(agent, &auth, a, as_of, ids.len())?;
-                if !ids.keys().copied().eq(billed.keys().map(String::as_str)) {
+                if !ids.keys().eq(billed.keys()) {
                     return Err("GitLab billable members do not match the trusted roster");
                 }
                 billed
             }
-            Self::MicrosoftCopilot(a) => microsoft_copilot(agent, &auth, a, &ids, as_of)?,
-            Self::Copilot(a) => {
+            Adapter::MicrosoftCopilot(a) => microsoft_copilot(agent, &auth, a, &ids, as_of)?,
+            Adapter::Copilot(a) => {
                 let seats = copilot(agent, &auth, a, as_of)?;
-                if !ids.keys().copied().eq(seats.keys().map(String::as_str)) {
+                if !ids.keys().eq(seats.keys()) {
                     return Err("Copilot assignments do not match the trusted roster");
                 }
                 seats
@@ -668,13 +730,13 @@ impl<'a> Adapter<'a> {
         let failed = "cannot encode activity CSV";
         let stamp = as_of.to_string();
         output
-            .write_record(headers.iter().chain(self.columns()))
+            .write_record(headers.iter().chain(adapter.columns()))
             .map_err(|_| failed)?;
-        for (row, source) in records.iter().zip(original) {
+        for row in &records {
             let usage = users.get(&row[id]);
             if usage
                 .and_then(|u| u.email.as_ref())
-                .is_some_and(|e| e != &source.email)
+                .is_some_and(|e| ids.get(&row[id]) != Some(e))
             {
                 return Err("vendor ID and email do not match");
             }
@@ -690,7 +752,7 @@ impl<'a> Adapter<'a> {
                 }
             });
             output
-                .write_record(fields.chain([self.application(), stamp.as_str(), date.as_str()]))
+                .write_record(fields.chain([adapter.application(), stamp.as_str(), date.as_str()]))
                 .map_err(|_| failed)?;
         }
         output.into_inner().map_err(|_| failed)

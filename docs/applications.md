@@ -362,11 +362,14 @@ In a terminal choose **13**, enter an account-bound profile, then choose **4** t
 
 ```sh
 seatwise app add google-workspace --name office --account C123 --plan business
+seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --check-only
 seatwise app login office
 seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --out enriched.csv
 seatwise audit --app office enriched.csv --as-of YYYY-MM-DD
 seatwise app logout office
 ```
+
+Use **Check a roster offline without a token** or `--check-only` instead of `--out` before login. This checks the inventory date, mapped headers, account and stable identity relationships. It reports the number of assignments missing independent activity, not names or dates. Missing activity values remain unknown. It neither opens the credential store nor writes a file. A live fetch repeats these checks before reading the token. Neither operation establishes that the roster is complete, grants are safe or the evidence covers the policy window.
 
 Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the normal required columns and `last_active`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
 

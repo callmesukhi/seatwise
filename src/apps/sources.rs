@@ -73,6 +73,20 @@ impl Adapter<'_> {
 }
 
 impl Profile {
+    pub(crate) fn ownership_columns(&self) -> &'static [&'static str] {
+        match self.grants {
+            Some(grants::Source::Directory { .. }) => &["authority_id", "directory_user_id"],
+            None if self
+                .policy
+                .as_ref()
+                .is_some_and(|p| p.owner == Owner::Hybrid) =>
+            {
+                &["owner"]
+            }
+            _ => &[],
+        }
+    }
+
     pub(crate) fn sources(&self) -> Result<Vec<Source<'_>>, &'static str> {
         let policy = self
             .policy
@@ -80,13 +94,7 @@ impl Profile {
             .ok_or("use the Figma People workflow")?;
         let mut sources = self.scope().sources(policy)?;
         for source in &mut sources {
-            match self.grants {
-                Some(grants::Source::Directory { .. }) => {
-                    source.roster.extend(["authority_id", "directory_user_id"]);
-                }
-                None if policy.owner == Owner::Hybrid => source.roster.push("owner"),
-                _ => {}
-            }
+            source.roster.extend(self.ownership_columns());
         }
         Ok(sources)
     }

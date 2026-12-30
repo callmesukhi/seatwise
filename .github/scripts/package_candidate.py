@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -91,6 +92,22 @@ def write_notices(bundle, metadata):
 
 
 def check_evidence(directory, run):
+    run("app", "add", "miro", "--plan", "enterprise-flp", "--account", "987654321",
+        "--recommended", "--coverage-days", "90")
+    guide = run("app", "check", "miro", "--json")
+    reader, = (s for s in json.loads(guide)["sources"] if s["kind"] == "api")
+    if ("987654321" in guide or reader["supplied"] != ["last_miro_activity"]
+            or reader["roster_activity"] != ["last_active"]):
+        raise SystemExit("Incorrect reader inputs or unexpected account disclosure")
+    (directory / "boards.csv").write_text(
+        "account,user_id,email,license,assigned_on,protected,last_active\n"
+        "987654321,111,jo@example.com,full,2025-01-01,false,\n", encoding="ascii"
+    )
+    check = run("app", "fetch", "miro", "--roster", "boards.csv", "--check-only",
+                "--as-of", datetime.now(timezone.utc).date().isoformat())
+    if "activity on 1." not in check or "@" in check or "987654321" in check:
+        raise SystemExit("Unexpected offline roster check or identity disclosure")
+
     (directory / "roster.csv").write_text(
         "user_id,email,license,assigned_on,protected\n"
         "u1,lee@example.com,pro,2025-01-01,false\n"

@@ -1077,6 +1077,100 @@ fn catalog_distinguishes_manual_from_live_and_suggests_product_signals() {
 }
 
 #[test]
+fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_counts() {
+    let dir = Workspace::new("reader-preflight");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "miro",
+            "--plan",
+            "enterprise-flp",
+            "--account",
+            "987654321",
+            "--recommended",
+            "--coverage-days",
+            "90",
+            "--owner",
+            "hybrid",
+        ])
+        .status
+        .success()
+    );
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let roster = "account,user_id,email,license,protected,assigned_on,last_active,owner\n\
+        987654321,111,lee@example.com,full,false,2025-01-01,2025-02-01,okta\n\
+        987654321,222,jo@example.com,full,false,2025-01-01,,direct\n";
+    let path = dir.0.join("roster.csv");
+    fs::write(&path, roster).unwrap();
+    let fetch = |extra: &[&str]| {
+        let mut args = vec![
+            "app",
+            "fetch",
+            "miro",
+            "--as-of",
+            &today,
+            "--roster",
+            "roster.csv",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    };
+    let valid = fetch(&["--check-only"]);
+    assert!(valid.status.success(), "{}", text(&valid.stderr));
+    let summary = text(&valid.stdout);
+    assert!(
+        summary.contains("2 assignments checked locally") && summary.contains("activity on 1.")
+    );
+    assert!(!summary.contains('@') && !summary.contains("987654321") && !summary.contains("2025"));
+    assert!(valid.stderr.is_empty());
+    assert_eq!(fetch(&[]).status.code(), Some(2));
+    assert_eq!(
+        fetch(&["--check-only", "--out", "joined.csv"])
+            .status
+            .code(),
+        Some(2)
+    );
+    for (invalid, expected) in [
+        (
+            roster.replace("987654321,222", "123,222"),
+            "account does not match",
+        ),
+        (
+            roster.replace(",222,", ",111,"),
+            "ambiguous original user_id",
+        ),
+        (
+            roster.replace("last_active", "last_miro_activity"),
+            "omit the API column",
+        ),
+        (
+            roster.replace(",owner", ",unrelated"),
+            "missing ownership columns",
+        ),
+        (
+            roster.replace(",full,", ",collaborate,"),
+            "exact Miro API license",
+        ),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        let failed = fetch(&["--check-only"]);
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        assert!(
+            text(&failed.stderr).contains(expected),
+            "{}",
+            text(&failed.stderr)
+        );
+    }
+    assert!(!dir.0.join("joined.csv").exists());
+}
+
+#[test]
 fn gong_reader_needs_corroboration_and_a_completed_day_before_reading_credentials() {
     let dir = Workspace::new("gong");
     let run = |args: &[&str]| run_in(&dir.0, args);
