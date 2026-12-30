@@ -165,7 +165,7 @@ pub struct AddProfile {
     #[arg(long)]
     plan: Option<String>,
     /// Declared administrator or identity route. Never enables writes.
-    #[arg(long)]
+    #[arg(long, long_help = crate::apps::evidence::Owner::CHOICES)]
     owner: Option<String>,
     /// Dated organization-wide assignment dependencies for a mapped profile.
     #[arg(long, conflicts_with = "assignments")]
@@ -425,6 +425,20 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
         )?;
         for (column, days) in &p.signal_days {
             writeln!(ui.out, "  {column}: {days} days")?;
+        }
+        let source = match profile.grants {
+            Some(GrantSource::Flat(_)) => "joined grant export",
+            Some(GrantSource::Directory { .. }) => "directory assignments and memberships",
+            None => "declaration only (no independent grant export)",
+        };
+        writeln!(ui.out, "Ownership evidence: {source}")?;
+        if p.licenses.values().any(|r| r.inactive.access_risk())
+            && (profile.access_checks.is_none() || p.coverage_days.is_none())
+        {
+            writeln!(
+                ui.out,
+                "Access loss stays review-only without coverage and dated grant and impact evidence."
+            )?;
         }
         if p.coverage_days.is_some_and(|days| days < p.required_days()) {
             writeln!(

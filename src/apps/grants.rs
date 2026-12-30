@@ -183,10 +183,7 @@ impl Grants {
         let mut assignments = BTreeMap::new();
         for (assignment, key, owner, kind) in selected {
             let compatible = match kind {
-                GrantKind::Group | GrantKind::Attribute => matches!(
-                    owner,
-                    Owner::Okta | Owner::Entra | Owner::PingOne | Owner::Idp
-                ),
+                GrantKind::Group | GrantKind::Attribute => owner.is_idp(),
                 GrantKind::Middleware => owner == Owner::Middleware,
                 GrantKind::Direct => {
                     !matches!(owner, Owner::Hybrid | Owner::Manual | Owner::Middleware)
@@ -232,10 +229,7 @@ impl Grants {
                     a.kind,
                     GrantKind::Direct | GrantKind::Group | GrantKind::Dynamic
                 )
-                || !matches!(
-                    a.owner,
-                    Owner::Okta | Owner::Entra | Owner::PingOne | Owner::Idp
-                )
+                || !a.owner.is_idp()
                 || owners
                     .insert(
                         a.authority_id.to_ascii_lowercase(),

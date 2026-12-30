@@ -49,12 +49,23 @@ pub enum Owner {
     Manual,
     /// Managed within the application.
     Direct,
+    /// Managed by an independent, application-specific SCIM provisioning client.
+    #[serde(rename = "direct_scim")]
+    DirectScim,
     /// Okta app or dedicated group.
     Okta,
     /// Microsoft Entra enterprise application or dedicated group.
     Entra,
     /// PingOne assignment.
     PingOne,
+    /// Google Workspace assignment.
+    Google,
+    /// OneLogin assignment.
+    OneLogin,
+    /// JumpCloud assignment.
+    JumpCloud,
+    /// Keycloak assignment.
+    Keycloak,
     /// Other identity provider.
     Idp,
     /// Existing script or provisioning workflow.
@@ -63,11 +74,29 @@ pub enum Owner {
     Hybrid,
 }
 
+impl Owner {
+    pub(crate) const CHOICES: &str = "Choose one owner: manual, direct, direct_scim, okta, entra, pingone, google, onelogin, jumpcloud, keycloak, idp, middleware, hybrid";
+
+    pub(crate) fn is_idp(self) -> bool {
+        matches!(
+            self,
+            Self::Okta
+                | Self::Entra
+                | Self::PingOne
+                | Self::Google
+                | Self::OneLogin
+                | Self::JumpCloud
+                | Self::Keycloak
+                | Self::Idp
+        )
+    }
+}
+
 impl std::str::FromStr for Owner {
     type Err = &'static str;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
-            .map_err(|_| "expected manual, direct, okta, entra, pingone, idp, middleware or hybrid")
+            .map_err(|_| Self::CHOICES)
     }
 }
 

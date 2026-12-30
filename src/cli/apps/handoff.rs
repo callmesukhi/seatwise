@@ -82,7 +82,17 @@ fn instructions(owner: Owner) -> Result<&'static str> {
         Owner::Direct => {
             "Confirm no upstream authority. Review the assignment in the application admin console."
         }
-        Owner::Okta | Owner::Entra | Owner::PingOne | Owner::Idp => {
+        Owner::DirectScim => {
+            "Confirm the SCIM client is authoritative and supports this entitlement. Review the provisioning mapping and verify the effective license after sync. Never disable the identity or remove the user to change a seat."
+        }
+        Owner::Okta
+        | Owner::Entra
+        | Owner::PingOne
+        | Owner::Google
+        | Owner::OneLogin
+        | Owner::JumpCloud
+        | Owner::Keycloak
+        | Owner::Idp => {
             "Confirm the direct app grant or dedicated group by immutable ID in the named IdP. Stop on inherited, dynamic, shared or conflicting grants. Check app assignment, role priority and SCIM sync. Never disable the directory identity."
         }
         Owner::Middleware => {

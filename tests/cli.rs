@@ -2511,6 +2511,23 @@ fn directory_snapshots_bind_the_member_and_all_group_dependencies_to_review() {
     let value: serde_json::Value = serde_json::from_str(&queue).unwrap();
     assert_eq!(value["items"][0]["grant"], "group");
     assert_eq!(value["items"][1]["grant"], "direct");
+    let assignments = fs::read_to_string(&roles).unwrap();
+    let mut stale_review = review;
+    *stale_review.last_mut().unwrap() = "stale.json";
+    for owner in ["google", "onelogin", "jumpcloud", "keycloak"] {
+        fs::write(&roles, assignments.replace("okta", owner)).unwrap();
+        let output = run(&["audit", "--app", "zoom", "--show", "changes"]);
+        assert!(text(&output.stdout).contains("proposals: 2 | reviews: 3"));
+        assert!(
+            text(&output.stdout)
+                .to_lowercase()
+                .contains(&format!("owner: {owner}"))
+        );
+        let stale = run(&stale_review);
+        assert!(!stale.status.success() && text(&stale.stderr).contains("review mismatch"));
+    }
+    fs::write(&roles, assignments.replace("okta", "direct_scim")).unwrap();
+    assert!(!run(&audit).status.success());
 }
 
 #[test]
@@ -2539,7 +2556,7 @@ fn shared_group_blocks_even_a_scoped_audit_and_changed_grants_invalidate_portfol
         {today},custom,sample,ada@example.com,pro,okta,group,tenant,A\n\
         {today},custom,sample,sam@example.com,pro,entra,attribute,other,B\n\
         {today},gong,west,ada@example.com,pro,okta,group,tenant,A\n\
-        {today},gong,west,sam@example.com,pro,okta,direct,tenant,C\n"
+        {today},gong,west,sam@example.com,pro,direct_scim,direct,scim-tenant,C\n"
     );
     fs::write(dir.0.join("grants.csv"), &grants).unwrap();
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -2589,7 +2606,9 @@ fn shared_group_blocks_even_a_scoped_audit_and_changed_grants_invalidate_portfol
     let file = fs::read_to_string(dir.0.join("bundle.json")).unwrap();
     assert!(!file.contains('@') && !file.contains("tenant,C"));
     let saved: serde_json::Value = serde_json::from_str(&file).unwrap();
-    assert_eq!(saved["worklists"]["sales"]["items"][0]["owner"], "okta");
+    let item = &saved["worklists"]["sales"]["items"][0];
+    assert_eq!(item["owner"], "direct_scim");
+    assert!(item["route"].as_str().unwrap().contains("SCIM client"));
     assert_eq!(
         saved["worklists"]["training"]["items"][0]["grant"],
         "attribute"

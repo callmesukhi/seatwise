@@ -3,11 +3,11 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{Policy, Profile, Result, Terminal, setup::number, write_private_file};
+use super::{GrantSource, Policy, Profile, Result, Terminal, setup::number, write_private_file};
 use crate::apps::contracts::{
     Band, Basis, Contract, Frequency, Meter, PeakRate, Proration, Renewal, Tier, TrueUp,
 };
-use crate::apps::evidence::{Action, Rule};
+use crate::apps::evidence::{Action, Owner, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
@@ -42,11 +42,7 @@ pub(super) fn configure(
         Policy::default()
     };
     p.plan = plan;
-    let owner =
-        ui.prompt("Owner (direct, okta, entra, pingone, idp, middleware, hybrid) [manual]:")?;
-    if !owner.is_empty() {
-        p.owner = owner.parse()?;
-    }
+    p.owner = choose_owner(ui, p.owner)?;
     if recommended {
         writeln!(ui.out, "Required activity dates: {}", p.signals.join(", "))?;
         p.coverage_days = Some(number(
@@ -88,15 +84,7 @@ pub(super) fn configure(
         }
         let grants = ui.prompt("Complete assignment or dependency CSV (Enter to skip):")?;
         if !grants.is_empty() {
-            let members = ui.prompt("Membership CSV (Enter for already joined dependencies):")?;
-            profile.grants = Some(if members.is_empty() {
-                super::GrantSource::Flat(grants.into())
-            } else {
-                super::GrantSource::Directory {
-                    assignments: grants.into(),
-                    memberships: members.into(),
-                }
-            });
+            profile.grants = Some(grant_source(ui, grants)?);
         }
         p.max_changes = number(ui, "Maximum records per worklist", Some(25), 1..=500)? as usize;
     }
@@ -155,6 +143,68 @@ pub(super) fn configure(
     renewal(ui, profile)?;
     source(ui, profile)?;
     profile.policy = Some(p);
+    Ok(())
+}
+
+fn choose_owner(ui: &mut Terminal<'_>, current: Owner) -> Result<Owner> {
+    let owner = ui.prompt(&format!("{} [{current:?}]:", Owner::CHOICES))?;
+    if owner.is_empty() {
+        Ok(current)
+    } else {
+        Ok(owner.parse()?)
+    }
+}
+
+fn grant_source(ui: &mut Terminal<'_>, grants: String) -> Result<GrantSource> {
+    let members = ui.prompt("Membership CSV (Enter for already joined dependencies):")?;
+    Ok(if members.is_empty() {
+        GrantSource::Flat(grants.into())
+    } else {
+        GrantSource::Directory {
+            assignments: grants.into(),
+            memberships: members.into(),
+        }
+    })
+}
+
+fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
+    let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
+    ui.step("Choose one authority per entitlement. These settings route manual reviews only.")?;
+    let owner = choose_owner(ui, p.owner)?;
+    let grants =
+        ui.prompt("Complete assignment or dependency CSV (Enter to keep current source):")?;
+    let changed = owner != p.owner || !grants.is_empty();
+    p.owner = owner;
+    if !grants.is_empty() {
+        profile.grants = Some(grant_source(ui, grants)?);
+    }
+    if changed && profile.access_checks.is_some() {
+        profile.access_checks = None;
+        writeln!(
+            ui.out,
+            "Previous impact checks will not carry over to a new authority or export."
+        )?;
+    }
+    if profile.grants.is_none() {
+        writeln!(
+            ui.out,
+            "No independent assignment evidence. Shared grants cannot be checked."
+        )?;
+    } else if p.licenses.values().any(|r| r.inactive.access_risk()) {
+        let impact =
+            ui.prompt("Same-day access impact CSV (Enter to keep current setting, - to clear):")?;
+        match impact.as_str() {
+            "" => {}
+            "-" => profile.access_checks = None,
+            _ => profile.access_checks = Some(impact.into()),
+        }
+        if p.coverage_days.is_none() || profile.access_checks.is_none() {
+            writeln!(
+                ui.out,
+                "Access loss requires verified coverage and same-day impact checks. Otherwise review only."
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -255,7 +305,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         writeln!(
             ui.out,
-            "  8  Adjust individual activity windows and coverage\n  9  Map roster and activity columns\n 10  Add or revise license rules"
+            "  8  Adjust individual activity windows and coverage\n  9  Map roster and activity columns\n 10  Add or revise license rules\n 11  Update ownership, grant exports and impact checks"
         )?;
     } else {
         writeln!(
@@ -482,6 +532,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 )?;
             }
         }
+        "11" if profile.policy.is_some() => edit_authority(ui, &mut profile)?,
         _ => return Err("choose an available subscription setting".into()),
     }
     let app = profile.validate()?;
@@ -839,6 +890,51 @@ mod tests {
             fs::remove_file(file).unwrap();
         }
         fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn changing_authority_requires_fresh_impact_evidence() {
+        let mut profile = super::super::parse_profile(
+            "west",
+            "version=1\napplication='custom'\nworkspace='west'\n\
+             grants='old.csv'\naccess_checks='old-impact.csv'\n\
+             [policy]\nowner='okta'\ncoverage_days=90\nlicenses.pro.inactive='remove_access'",
+        )
+        .unwrap();
+        let edit = |profile: &mut Profile, answers: &str| {
+            edit_authority(
+                &mut Terminal {
+                    input: Some(&mut answers.as_bytes()),
+                    out: &mut Vec::new(),
+                    color: false,
+                },
+                profile,
+            )
+            .unwrap();
+            profile.validate().unwrap();
+        };
+        edit(&mut profile, "\n\n\n");
+        assert_eq!(
+            profile.access_checks.as_deref(),
+            Some(Path::new("old-impact.csv"))
+        );
+        edit(&mut profile, "jumpcloud\n\n\n");
+        assert!(profile.access_checks.is_none());
+        assert!(matches!(profile.grants, Some(GrantSource::Flat(_))));
+        edit(
+            &mut profile,
+            "\nassignments.csv\nmembers.csv\nnew-impact.csv\n",
+        );
+        assert_eq!(
+            profile.access_checks.as_deref(),
+            Some(Path::new("new-impact.csv"))
+        );
+        assert!(matches!(
+            profile.grants,
+            Some(GrantSource::Directory { .. })
+        ));
+        edit(&mut profile, "\njoined.csv\n\n\n");
+        assert!(profile.access_checks.is_none());
     }
 
     #[test]
