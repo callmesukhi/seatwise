@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{Policy, Profile, Result, Terminal, setup::number};
-use crate::apps::contracts::{Contract, Renewal, Tier};
+use crate::apps::contracts::{Band, Contract, Proration, Renewal, Tier};
 use crate::apps::evidence::{Action, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
@@ -63,6 +63,24 @@ pub(super) fn configure(
     }
     p.days = number(ui, "Inactivity days", Some(90), 30..=730)?;
     p.grace_days = number(ui, "Assignment grace days", Some(30), 0..=365)?;
+    if ui.confirm(
+        "Configure evidence coverage, grant checks or a handoff limit?",
+        false,
+    )? {
+        if !recommended && ui.confirm("Is the continuous evidence window known?", false)? {
+            p.coverage_days = Some(number(
+                ui,
+                "Verified days covered by all signals",
+                None,
+                1..=u32::MAX,
+            )?);
+        }
+        let grants = ui.prompt("Complete assignment dependency CSV (Enter to skip):")?;
+        if !grants.is_empty() {
+            profile.grants = Some(grants.into());
+        }
+        p.max_changes = number(ui, "Maximum records per worklist", Some(25), 1..=500)? as usize;
+    }
     if capabilities.activity_api == Support::Conditional {
         let account =
             ui.prompt("Vendor account ID for optional activity reads (Enter for offline only):")?;
@@ -184,7 +202,7 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
             },
         );
     }
-    Ok(Contract {
+    let mut contract = Contract {
         currency,
         model,
         discount_bps,
@@ -192,5 +210,92 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
         minimum_monthly_cents: 0,
         proration: None,
         tiers,
-    })
+    };
+    if ui.confirm(
+        "Configure spend floor, proration, volume bands or forecast growth?",
+        false,
+    )? {
+        advanced(ui, &mut contract)?;
+    }
+    contract.validate()?;
+    Ok(contract)
+}
+
+fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
+    contract.minimum_monthly_cents = number(
+        ui,
+        "Minimum monthly seat charge after discount in hundredths",
+        Some(0),
+        0..=u32::MAX,
+    )?;
+    if contract.model == BillingModel::Prepaid
+        && ui.confirm("Prorate this cycle's top-ups?", false)?
+    {
+        let period_days = number(ui, "Days in the billing cycle", None, 1..=31)?;
+        contract.proration = Some(Proration {
+            period_days,
+            remaining_days: number(ui, "Billable days remaining", None, 0..=period_days)?,
+        });
+    }
+    for (key, tier) in &mut contract.tiers {
+        ui.step(&format!("Forecast and marginal rates / {key}"))?;
+        tier.planned_additions = number(
+            ui,
+            "Planned additional seats",
+            Some(0),
+            0..=tier.maximum.unwrap_or(u32::MAX),
+        )?;
+        let mut start = 0;
+        let mut price = tier.monthly_cents;
+        while price > 0
+            && start < u32::MAX
+            && ui.confirm("Add a lower rate for additional units?", false)?
+        {
+            start = number(
+                ui,
+                "Apply after this many units",
+                None,
+                start + 1..=u32::MAX,
+            )?;
+            price = number(
+                ui,
+                "New rate in hundredths per additional unit",
+                None,
+                0..=price - 1,
+            )?;
+            tier.bands.push(Band {
+                after: start,
+                monthly_cents: price,
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guided_pricing_saves_marginal_bands_and_checks_cycle_bounds() {
+        let p: Policy = toml::from_str("licenses.pro.inactive = 'unassign'").unwrap();
+        let mut answers = &b"usd\nprepaid\n500\n200\n900\n15\n5\ny\n20\ny\n3000\ny\n30\n31\n10\n2\ny\n10\n800\ny\n20\n700\nn\n"[..];
+        let mut screen = Vec::new();
+        let contract = pricing(
+            &mut Terminal {
+                input: Some(&mut answers),
+                out: &mut screen,
+                color: false,
+            },
+            &p,
+        )
+        .unwrap();
+        let restored: Contract = toml::from_str(&toml::to_string(&contract).unwrap()).unwrap();
+        restored.validate().unwrap();
+        let tier = &restored.tiers["pro"];
+        assert_eq!(tier.planned_additions, 2);
+        assert_eq!(tier.bands[1].monthly_cents, 700);
+        assert_eq!(restored.minimum_monthly_cents, 3000);
+        assert_eq!(restored.proration.unwrap().remaining_days, 10);
+    }
 }

@@ -647,6 +647,13 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 } else {
                     None
                 };
+                if let Some(file) = export.as_deref() {
+                    let profile = load(&key)?;
+                    if profile.policy.is_some() {
+                        handoff::guided(ui, &key, &profile, file)?;
+                        continue;
+                    }
+                }
                 audit_profile(ui, key, export)?;
             }
         }

@@ -1,7 +1,7 @@
 //! Export a manual review queue, never a provider plan or a source of authorization.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
@@ -166,22 +166,7 @@ fn prepare(
     let profile = load(key)?;
     let (csv, date, inbox) = source(Some(&profile), options.csv.as_deref(), options.as_of, None)?;
     let (path, date) = export_source(ui, csv, date, inbox)?;
-    if !fresh_export(date, today()) {
-        return Err("review requires today's or yesterday's UTC inventory".into());
-    }
-    let bytes = std::fs::read(&path).map_err(|_| "cannot open assignment CSV")?;
-    coverage.check(&profile, profile.account.as_deref(), &bytes)?;
-    let (mut rows, id) = evaluate_bytes(&profile, &bytes, date)?;
-    let original_emails = previous["detail_level"] == "emails";
-    if previous["version"] != 1
-        || previous["review_id"] != id
-        || previous["summary"] != serde_json::to_value(summarize(&profile, date, &rows))?
-        || (!original_emails && previous["detail_level"] != "records")
-        || previous["records"]
-            != Value::Array(rows.iter().map(|r| detail(r, original_emails)).collect())
-    {
-        return Err("review mismatch; audit the current profile and CSV again with --report-details records".into());
-    }
+    let (mut rows, id) = reviewed(&profile, &path, date, previous, coverage)?;
     worklist(
         key,
         &profile,
@@ -194,6 +179,32 @@ fn prepare(
             include_access_loss: options.include_access_loss,
         },
     )
+}
+
+fn reviewed(
+    profile: &Profile,
+    path: &Path,
+    date: Date,
+    previous: &Value,
+    coverage: &mut Coverage,
+) -> Result<(Vec<Finding>, String)> {
+    if !fresh_export(date, today()) {
+        return Err("review requires today's or yesterday's UTC inventory".into());
+    }
+    let bytes = std::fs::read(path).map_err(|_| "cannot open assignment CSV")?;
+    coverage.check(profile, profile.account.as_deref(), &bytes)?;
+    let (rows, id) = evaluate_bytes(profile, &bytes, date)?;
+    let original_emails = previous["detail_level"] == "emails";
+    if previous["version"] != 1
+        || previous["review_id"] != id
+        || previous["summary"] != serde_json::to_value(summarize(profile, date, &rows))?
+        || (!original_emails && previous["detail_level"] != "records")
+        || previous["records"]
+            != Value::Array(rows.iter().map(|r| detail(r, original_emails)).collect())
+    {
+        return Err("review mismatch; audit the current profile and CSV again with --report-details records".into());
+    }
+    Ok((rows, id))
 }
 
 struct Selection<'a> {
@@ -261,6 +272,138 @@ fn worklist(
             "Verify effective access and billing after synchronization. Record the outcome; reconcile before retrying."
         ]
     }))
+}
+
+pub(super) fn guided(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    profile: &Profile,
+    report: &Path,
+) -> Result<()> {
+    let (csv, date, inbox) = source(Some(profile), None, None, None)?;
+    let (path, date) = export_source(ui, csv, date, inbox)?;
+    if date > today() {
+        return Err("inventory cannot be from the future".into());
+    }
+    super::audit(
+        ui,
+        profile,
+        &path,
+        date,
+        None,
+        Some(report),
+        super::ReportDetails::Records,
+    )?;
+    writeln!(ui.out, "Private audit saved. No changes authorized.")?;
+    if !fresh_export(date, today()) {
+        writeln!(
+            ui.out,
+            "For a worklist, audit today's or yesterday's UTC inventory."
+        )?;
+        return Ok(());
+    }
+    if !ui.confirm(
+        "Review proposals by record number for a manual worklist?",
+        false,
+    )? {
+        return Ok(());
+    }
+    let saved: Value = serde_json::from_slice(&read_artifact(report, "reviewed report", 64)?)
+        .map_err(|_| "cannot read the reviewed application report")?;
+    let profile = load(key)?;
+    let (mut rows, id) = reviewed(&profile, &path, date, &saved, &mut Coverage::default())?;
+    let limit = profile
+        .policy
+        .as_ref()
+        .ok_or("expected a mapped profile")?
+        .max_changes;
+    let Some((records, include_access_loss)) = select(ui, &rows, limit)? else {
+        return Ok(());
+    };
+    let work = worklist(
+        key,
+        &profile,
+        date,
+        &mut rows,
+        &id,
+        Selection {
+            records: &records,
+            emails: false,
+            include_access_loss,
+        },
+    )?;
+    writeln!(
+        ui.out,
+        "Selected proposals: {}. Manual review only.",
+        records.len()
+    )?;
+    super::display_estimate(ui, &summarize(&profile, date, &rows))?;
+    let dest = ui.prompt("New private worklist without emails (.json, Enter to cancel):")?;
+    if !dest.is_empty() {
+        reviewed(&load(key)?, &path, date, &saved, &mut Coverage::default())?;
+        export_json(Path::new(&dest), &work)?;
+        writeln!(ui.out, "Worklist saved. No changes authorized or applied.")?;
+    }
+
+    Ok(())
+}
+
+fn select(
+    ui: &mut Terminal<'_>,
+    rows: &[Finding],
+    limit: usize,
+) -> Result<Option<(Vec<usize>, bool)>> {
+    let mut proposals = BTreeMap::new();
+    for row in rows {
+        if let Outcome::Propose(action) = row.outcome {
+            proposals.insert(row.record, action);
+            write!(
+                ui.out,
+                "  Record {}: {} | {action:?}",
+                row.record, row.license
+            )?;
+            if let Some(target) = &row.target {
+                write!(ui.out, " -> {target}")?;
+            }
+            writeln!(ui.out, " | {}", row.reason)?;
+        }
+    }
+    if proposals.is_empty() {
+        writeln!(ui.out, "No eligible proposals.")?;
+        return Ok(None);
+    }
+    loop {
+        let answer = ui.prompt(&format!(
+            "Proposal numbers, separated by commas (maximum {limit}, Enter to cancel):"
+        ))?;
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        let mut records = BTreeSet::new();
+        if !answer.split(',').all(|s| {
+            s.trim()
+                .parse::<usize>()
+                .is_ok_and(|n| proposals.contains_key(&n) && records.insert(n))
+        }) || records.len() > limit
+        {
+            writeln!(
+                ui.out,
+                "Choose distinct proposal numbers from the list, up to {limit}."
+            )?;
+            continue;
+        }
+        let risk = records.iter().any(|n| proposals[n].access_risk());
+        if risk
+            && !ui.confirm(
+                "Include potential access loss for separate human review?",
+                false,
+            )?
+        {
+            writeln!(ui.out, "Selection cancelled. No worklist created.")?;
+            return Ok(None);
+        }
+        return Ok(Some((records.into_iter().collect(), risk)));
+    }
 }
 
 pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<ExitCode> {
@@ -364,4 +507,31 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     } else {
         ExitCode::from(3)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apps::evidence::{Policy, evaluate};
+
+    #[test]
+    fn guided_selection_rejects_duplicates_and_defaults_to_no_access_loss() {
+        let policy: Policy = toml::from_str("licenses.pro.inactive = 'deactivate'").unwrap();
+        let roster = b"email,license,protected,assigned_on,last_active\n\
+            sample@example.com,pro,false,2022-01-01,2022-04-01\n\
+            protected@example.com,pro,true,2022-01-01,2022-04-01\n";
+        let rows = evaluate(&roster[..], &policy, jiff::civil::date(2026, 1, 1)).unwrap();
+        let mut input = &b"3\n2,2\n2\n\n2\ny\n"[..];
+        let mut out = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut input),
+            out: &mut out,
+            color: false,
+        };
+        assert_eq!(select(&mut ui, &rows, 1).unwrap(), None);
+        assert_eq!(select(&mut ui, &rows, 1).unwrap(), Some((vec![2], true)));
+        let screen = String::from_utf8(out).unwrap();
+        assert_eq!(screen.matches("Choose distinct").count(), 2);
+        assert!(!screen.contains('@') && !screen.contains("2022-"));
+    }
 }
