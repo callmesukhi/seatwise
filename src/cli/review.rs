@@ -78,6 +78,22 @@ fn summary(ui: &mut Terminal<'_>, s: &Summary) -> io::Result<()> {
     }
     writeln!(ui.out, "{warn}{:>5}{warn:#}  Manual reviews", s.reviews)?;
     writeln!(ui.out, "{ok}{:>5}{ok:#}  Keep current seat", s.keeps)?;
+    for group in s.usage.iter().take(2) {
+        writeln!(
+            ui.out,
+            "  {}: {} of {} paid seats with recent activity (including views)",
+            group.population,
+            group.paid_active,
+            group.paid()
+        )?;
+    }
+    if s.changes > 0 {
+        writeln!(
+            ui.out,
+            "  {} proposals without confirmed SCIM provisioning. Projections include all proposals, not just automated changes.",
+            s.non_scim_changes
+        )?;
+    }
     if let Some(reason) = &s.limitation {
         writeln!(ui.out, "\n{warn}{reason}{warn:#}")?;
     }

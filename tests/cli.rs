@@ -695,6 +695,71 @@ fn workbook(bytes: &[u8]) -> BTreeMap<String, String> {
 }
 
 #[test]
+fn departments_are_dated_opt_in_aggregates_not_terminal_or_scheduled_output() {
+    let dir = report_workspace("departments");
+    let header = "as_of,email,figma_user_id,email_verified,department,groups\n";
+    let csv = format!(
+        "{header}2026-12-20,casey@example.com,42,true,Engineering,Staff\n2026-12-19,emery@example.com,43,true,Private,-\n"
+    );
+    fs::write(dir.0.join("directory.csv"), &csv).unwrap();
+    let args = ["--directory", "directory.csv", "--departments"];
+    for ext in ["json", "csv", "html", "md", "xlsx"] {
+        let file = format!("private.{ext}");
+        let output = export(&dir, &file, &args);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(!text(&output.stdout).contains("engineering"));
+        let data = fs::read(dir.0.join(file)).unwrap();
+        let saved = if ext == "xlsx" {
+            workbook(&data).into_values().collect::<String>()
+        } else {
+            text(&data)
+        };
+        assert!(
+            saved.contains("Department: engineering") && saved.contains("No department evidence")
+        );
+        assert!(
+            !saved.contains("@example.") && !saved.contains("private") && !saved.contains("staff"),
+            "{ext}"
+        );
+        if ext == "json" {
+            let summary: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            let dept = &summary["usage"][3];
+            assert_eq!(dept["seats"]["Full"]["assigned"], 1);
+            assert_eq!(dept["seats"]["Dev"]["projected"], 1);
+            assert_eq!(dept["paid_active"], 1);
+            assert_eq!(summary["non_scim_changes"], 2);
+        }
+    }
+    assert!(export(&dir, "public.json", &args[..2]).status.success());
+    assert!(
+        !fs::read_to_string(dir.0.join("public.json"))
+            .unwrap()
+            .contains("engineering")
+    );
+    assert!(
+        !export(
+            &dir,
+            "scheduled.json",
+            &[
+                "--scheduled",
+                "--departments",
+                "--directory",
+                "directory.csv"
+            ]
+        )
+        .status
+        .success()
+    );
+    fs::write(
+        dir.0.join("directory.csv"),
+        format!("{csv}2026-12-20,other@example.com,42,true,Private,-\n"),
+    )
+    .unwrap();
+    let bad = export(&dir, "bad.json", &args);
+    assert!(!bad.status.success() && !text(&bad.stderr).contains('@'));
+}
+
+#[test]
 fn every_format_separates_terminal_and_file_consent() {
     let dir = report_workspace("privacy");
     for ext in ["json", "csv", "html", "md", "xlsx"] {

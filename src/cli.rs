@@ -71,6 +71,9 @@ pub enum Command {
         /// File contents, independent of --show. Defaults to summary (no personal details).
         #[arg(long, value_enum, requires = "export")]
         report_details: Option<ReportDetails>,
+        /// Include named department totals from the dated directory in the private report.
+        #[arg(long, requires_all = ["directory", "export"], conflicts_with = "scheduled")]
+        departments: bool,
         /// Run once offline for a scheduler. Save totals only; use today's or yesterday's UTC export.
         /// Exit 3 for findings or incomplete evidence, 0 for a clear audit.
         #[arg(long, requires_all = ["csv", "as_of", "export"], conflicts_with_all = ["show", "report_details"])]
@@ -239,12 +242,13 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             show,
             export,
             report_details,
+            departments,
             scheduled,
         } => {
             if *scheduled {
                 ui.input = None;
                 ui.color = false;
-                if export.is_none() || show.is_some() || report_details.is_some() {
+                if export.is_none() || show.is_some() || report_details.is_some() || *departments {
                     return Err("--scheduled requires --export and only supports totals".into());
                 }
                 if !as_of.is_some_and(|date| fresh_export(date, today())) {
@@ -285,7 +289,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 },
             };
             ui.step("[3/3] Evaluate seat usage\n")?;
-            let report = Report::audit(&people, &config, date);
+            let report = Report::audit(&people, &config, date, *departments);
             review::display(
                 ui,
                 &report,

@@ -49,7 +49,7 @@ pub(crate) fn audit_records<'a>(
         .map(move |person| (person, evaluate(person, people.header(), config, as_of)))
 }
 
-fn recent(day: Date, as_of: Date, days: u32) -> bool {
+pub(crate) fn recent(day: Date, as_of: Date, days: u32) -> bool {
     (0..i64::from(days)).contains(&i64::from((as_of - day).get_days()))
 }
 

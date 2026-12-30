@@ -243,8 +243,28 @@ fn overview(out: &mut dyn Write, s: &Summary) -> Result<()> {
             &[Text(s.limitation.as_deref().unwrap_or(NO_PRICES))],
         )?;
     }
+    write_row(
+        out,
+        29,
+        24,
+        &[
+            Text("Proposals without confirmed SCIM"),
+            Input(s.non_scim_changes),
+        ],
+    )?;
+    write_row(out, 30, 36, &[Text(super::USAGE_NOTE)])?;
+    headings(out, 31, &super::USAGE_HEADERS)?;
+    for (i, (name, state, counts, active)) in super::usage_rows(s).enumerate() {
+        if i + 32 > 1_048_576 {
+            return Err("too many departments for Excel; export CSV or JSON instead".into());
+        }
+        let mut cells = vec![Text(name), Text(state)];
+        cells.extend(counts.map(Input));
+        cells.extend(active.map(Input));
+        write_row(out, i + 32, 24, &cells)?;
+    }
     write!(out, "</sheetData><mergeCells>")?;
-    for n in [1, 2, 3, 6, 19, 26, 27] {
+    for n in [1, 2, 3, 6, 19, 26, 27, 30] {
         write!(out, r#"<mergeCell ref="A{n}:H{n}"/>"#)?;
     }
     write!(out, "</mergeCells></worksheet>")?;

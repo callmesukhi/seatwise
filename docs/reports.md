@@ -28,6 +28,12 @@ Record 1 is the header. A multiline CSV record counts once; excluded and quarant
 | `.csv` | Filter the `section` column for `audit`, `transition`, `seat`, `billing` or `recommendation`. Formula-like emails get a leading apostrophe. |
 | `.xlsx` | Open the workbook in a spreadsheet application that recalculates formulas. Emails are text. For data beyond Excel's precision or size limits, use CSV or JSON. |
 
+## License utilization
+
+Every report counts assignments and projections per tier for all accepted people and separately for guests, even those excluded by policy. **Active paid** is the number of paid assignees with at least one dated use or edit in that product's configured window. Views count as use, not proof that a paid license is required. Missing dates don't prove inactivity. `non_scim_changes` counts proposals without affirmative CSV provisioning, not the total blocked by a live provider.
+
+For named department totals, add `--directory directory.csv --departments` to an audit with `--export`. Only matching export-day department evidence is used; missing evidence has a separate row. Department names and small groups can be sensitive, so they are opt-in, never printed in the summary or included in scheduled reports. JSON uses `usage` (absent tiers have zero assignments); CSV uses section `usage` with the population in `target`.
+
 ## Estimate billing impact
 
 Without `[billing]` there are no price estimates. Use a complete export for the population covered by the contract. The starting inventory counts **all accepted rows**, even excluded guests. The projection assumes every proposed move and leaves all other seats unchanged. If any records are quarantined or assignments exceed purchases in any tier, Seatwise withholds capacity and cost estimates but still makes recommendations.
