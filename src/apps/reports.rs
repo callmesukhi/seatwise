@@ -11,6 +11,7 @@ use super::evidence::{self, Finding, Policy};
 use super::{find, graph};
 use crate::UserEmail;
 
+mod atlassian;
 mod chatgpt;
 mod notion;
 
@@ -33,6 +34,8 @@ pub enum NativeReport {
     Chatgpt,
     /// Notion Enterprise Admin API user activity CSV.
     Notion,
+    /// Atlassian Cloud directory export for a specific Jira or Confluence site.
+    Atlassian,
 }
 
 pub(super) struct Usage {
@@ -113,7 +116,10 @@ pub(super) fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result
         NativeReport::Chatgpt if scope.account.is_none() => {
             return Err("configure the ChatGPT workspace account ID before import");
         }
-        NativeReport::Chatgpt | NativeReport::Notion => {}
+        NativeReport::Atlassian if scope.account.is_none() => {
+            return Err("configure the exact Atlassian site label as the account before import");
+        }
+        NativeReport::Chatgpt | NativeReport::Notion | NativeReport::Atlassian => {}
     }
     Ok(format)
 }
@@ -124,13 +130,14 @@ impl NativeReport {
             Self::Graph => "graph",
             Self::Chatgpt => "chatgpt",
             Self::Notion => "notion",
+            Self::Atlassian => "atlassian",
         }
     }
 
     pub(crate) fn available(self, scope: Scope<'_>, policy: &Policy) -> bool {
         let period = match self {
             Self::Graph => 180,
-            Self::Chatgpt => self.required_days(policy),
+            Self::Chatgpt | Self::Atlassian => self.required_days(policy),
             Self::Notion => 365,
         };
         validate(scope, policy, period) == Ok(self)
@@ -144,8 +151,7 @@ impl NativeReport {
                 .map(|s| policy.window_for(s))
                 .max()
                 .unwrap_or(policy.days),
-            Self::Chatgpt => policy.window_for("last_message"),
-            Self::Notion => policy.window_for("last_page_activity"),
+            Self::Chatgpt | Self::Notion | Self::Atlassian => policy.window_for(&policy.signals[0]),
         }
     }
 
@@ -163,7 +169,7 @@ impl NativeReport {
                 }
                 Ok(&policy.signals)
             }
-            Self::Chatgpt | Self::Notion => {
+            Self::Chatgpt | Self::Notion | Self::Atlassian => {
                 column(fields, "last_active")?;
                 let ids = identities(people)?;
                 let license = if self == Self::Notion {
@@ -171,6 +177,8 @@ impl NativeReport {
                         return Err("expected lowercase Notion user UUIDs");
                     }
                     "member"
+                } else if self == Self::Atlassian {
+                    "user"
                 } else {
                     "chatgpt"
                 };
@@ -239,6 +247,12 @@ impl NativeReport {
                 date,
                 period,
             )?,
+            Self::Atlassian => atlassian::parse(
+                report,
+                scope.application,
+                scope.account.ok_or("missing Atlassian site label")?,
+                date,
+            )?,
         };
         if matches!(self, Self::Chatgpt | Self::Notion) && users.len() != people.len() {
             return Err("roster must match all workspace members in the report");
@@ -269,7 +283,7 @@ impl NativeReport {
             if let Some(id) = &usage.id {
                 let matches = person.user_id.as_ref().is_some_and(|stable| match self {
                     Self::Graph => id.eq_ignore_ascii_case(stable),
-                    Self::Chatgpt | Self::Notion => stable == id,
+                    Self::Chatgpt | Self::Notion | Self::Atlassian => stable == id,
                 });
                 if !matches {
                     return Err("report user ID and roster principal do not match");

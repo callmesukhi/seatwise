@@ -167,7 +167,7 @@ Use today's or yesterday's UTC observation date, not earlier than the original i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v8 contains 60 named products and `custom`. **41 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v9 contains 60 named products and `custom`. **41 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 For explicit, suggested Seatwise policies use `seatwise app add zoom --recommended --coverage-days 120` or the guided menu. These are not vendor inactivity definitions. Enter the actual continuous coverage of **all** signals. Short coverage blocks proposals. The Zoom policy expects `licensed` and `basic`, with `last_active`, `last_hosted` and a separately validated `last_paid_feature` date. Recent hosting alone does not establish paid feature use. Check recordings, scheduled meetings and the destination's limits before any downgrade. `github-copilot` and `microsoft-365-copilot` offer `copilot` add-on removal only, with the catalog signals; never remove membership or the base suite. Without opt-in, no license rules are inferred. Unknown tiers need review.
 
@@ -189,7 +189,7 @@ For explicit, suggested Seatwise policies use `seatwise app add zoom --recommend
 | `github` | [Enterprise dormancy](https://docs.github.com/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is not a dated signal. Obtain qualifying activity dates before using a different window. |
 | `github-copilot` | [Organization seats API](https://docs.github.com/en/rest/copilot/copilot-user-management) is in preview. IDE activity depends on telemetry. |
 | `gitlab` | [Billable group members](https://docs.gitlab.com/api/group_members/#list-all-billable-group-members) include subgroup and project access. Check every role: [Guest is normally billable on Premium, but not on Ultimate if it is the only role](https://docs.gitlab.com/subscriptions/manage_seats/). Verify custom permissions separately. |
-| `jira`, `confluence` | [Per-product last active](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag. Map one product at a time, not the organization-wide date. |
+| `jira`, `confluence` | [Cloud directory CSV](#atlassian-cloud-directory) per product and site, plus independent evidence. Never substitute the organization-wide date. |
 | `chatgpt-enterprise` | [Workspace user reports](#chatgpt-workspace-analytics) measure messages, not every use of a seat. Check the actual workspace and plan. |
 | `notion` | [Enterprise user activity](#notion-member-activity) measures page views and edits. Other plans use mapped evidence. |
 | `claude` | [Usage analytics](https://support.claude.com/en/articles/12883420-view-usage-analytics-for-team-and-enterprise-plans) are available to Team and Enterprise owners and to Enterprise admins (except Spend). Map the latest dated use across relevant products to `last_active`. Neither zero spend nor a weekly total establishes a last-use date. |
@@ -227,7 +227,7 @@ Expect one downgrade proposal and one review. `period` is the shortest continuou
 
 The `signals-v1` header has nine fixed columns in the order shown, followed by `policy.signals` in order, then the distinct `premium_activity` and `bundled_activity` names sorted together alphabetically. Leave a tier-specific column blank where that rule doesn't apply. Every assignment needs a stable `user_id` with a one-to-one email mapping. Repeat the ID for multiple licenses. Where configured, `account` must match the profile and roster exactly; otherwise leave it empty. Use one record per ID and license. Report order doesn't matter. Unknown, omitted, duplicated or conflicting assignments, insufficient periods and malformed dates reject the import. The joined file retains roster order, protections, ownership and assignment dates. Re-import after changing signal columns. These checks don't authenticate the collector or establish whether the roster is complete.
 
-Keep the joined CSV intact. During an audit Seatwise rechecks the scope markers and appended signal order against the selected format. For native reports it also rechecks Teams identities and the standard ChatGPT seat and independent date column. These checks catch accidental edits, not forged evidence. Re-import from trusted sources after a schema change.
+Keep the joined CSV intact. During an audit Seatwise rechecks the scope markers and appended signal order against the selected format. It also rechecks required IDs, license types and independent signal headers for applicable native reports. These checks catch accidental edits, not forged evidence. Re-import from trusted sources after a schema change.
 
 ### ChatGPT workspace analytics
 
@@ -258,6 +258,34 @@ The importer accepts one `Date Range`, counting both endpoints, with one matchin
 Only a consistent positive message count, `is_active=true` and ordered in-range activity dates for `user_role=Member` and `user_status=Active` supply `last_message`. These values are matched case-insensitively; other encodings stay unknown. The onboarding `role` is ignored. Zero messages, missing evidence and other roles or statuses cannot establish inactivity. Only the date is appended alongside the scope markers. Protect administrators separately in the roster.
 
 New profiles have no rules, so this example needs review. For `chatgpt`, only `keep` and separately guarded `remove_access` are allowed. Switching to [Codex-only](https://help.openai.com/en/articles/8266401-managing-members-workspace-roles-and-seats-in-chatgpt-enterprise-and-edu) removes ChatGPT access. Verify retention, project and GPT ownership and [SCIM scope](https://help.openai.com/en/articles/10011769-scim-provisioning-and-management) before considering loss of access. Tenant assignment changes can affect other workspaces and products. Message counts are not credits or invoice savings.
+
+### Atlassian Cloud directory
+
+Use a separate profile for each [Jira](https://www.atlassian.com/software/jira/pricing) or [Confluence](https://www.atlassian.com/software/confluence/pricing) Cloud subscription (`free`, `standard`, `premium` or `enterprise`). In Atlassian Administration, [export all users](https://support.atlassian.com/security-and-access-policies/docs/export-users-from-a-site/) for the site, including **App access and role** and without pivoting groups. Set `--account` to the exact site label after ` - ` in both column headers. Labels must be alphanumeric or hyphenated. Confirm the organization, site, UTC export date and continuous coverage independently: **the CSV does not prove these**. Use mapped input for other headers, timezones or deployment types.
+
+```sh
+seatwise app add jira --plan standard --account sample
+seatwise app import jira --format atlassian --roster seats.csv --report directory.csv --period 120 --as-of 2026-12-20 --out jira.csv
+seatwise audit --app jira jira.csv --as-of 2026-12-20
+```
+
+Example `seats.csv`: use a complete, independently verified roster for this product with one `user` assignment per person. Protect administrators, service accounts and anyone whose other access is unclear.
+
+```csv
+account,user_id,email,license,protected,assigned_on,last_active
+sample,acct:1,lee@example.com,user,false,2025-01-01,2026-07-01
+```
+
+Example `directory.csv`:
+
+```csv
+User id,email,User status,Org role,Jira - sample,Last seen in Jira - sample,Confluence - sample,Last seen in Confluence - sample
+acct:1,lee@example.com,Active,None,User,9 Jul 2026,User,19 Dec 2026
+```
+
+The Jira import adds `last_jira=2026-07-09`, not the Confluence date. A Confluence profile uses `last_confluence` instead. All export IDs and normalized emails must be unique, and every roster user must match both. Extra directory users do not create assignments. Only `Active` users with `Org role=None` and exactly the app role `User` contribute dates. Accept English `D Mon YYYY`, `DD Mon YYYY` or ISO `YYYY-MM-DD`. `Never accessed`, ambiguous or future dates and other roles leave the signal blank.
+
+[Last seen](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag 24 hours and miss API, email and automation use. Supply an independent `last_active` for the same product and verify coverage. Only `keep` and guarded paid `user` app access reviews (`remove_access`) are supported. Check [all groups that grant access](https://support.atlassian.com/user-management/docs/remove-product-access-for-users/): removing app access can change several memberships. Do not suspend the organization account or assume a subscription reduction. Without rules the example needs review.
 
 ### Notion member activity
 

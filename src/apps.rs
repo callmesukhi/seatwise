@@ -41,7 +41,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 8;
+pub const CATALOG_VERSION: u32 = 9;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -384,20 +384,20 @@ pub const CATALOG: &[Application] = &[
         category: PROJECTS,
         name: "Atlassian Jira",
         collection: Collection::Mapped,
-        activity: "Mapped CSV. Cloud administration export: last active in Jira, not the organization rollup.",
-        actions: "Manual only. Check project ownership and other products assigned through shared groups.",
-        source: "https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/",
-        signals: &["last_jira"],
+        activity: "Cloud directory CSV: Last seen in Jira for one site, plus independent use. Shared Jira navigation can count; API and email use can be missed.",
+        actions: "Manual only. Check project ownership and all groups granting Jira. Never suspend the Atlassian account.",
+        source: "https://support.atlassian.com/security-and-access-policies/docs/export-users-from-a-site/",
+        signals: &["last_jira", "last_active"],
     },
     Application {
         id: "confluence",
         category: PROJECTS,
         name: "Atlassian Confluence",
         collection: Collection::Mapped,
-        activity: "Mapped CSV. Cloud administration export: last active in Confluence, not Jira activity.",
-        actions: "Manual only. Check space ownership, guest access and shared groups.",
-        source: "https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/",
-        signals: &["last_confluence"],
+        activity: "Cloud directory CSV: Last seen in Confluence for one site, plus independent use. Guest views can count; API and email use can be missed.",
+        actions: "Manual only. Check space ownership, guest access and all groups granting Confluence. Never suspend the Atlassian account.",
+        source: "https://support.atlassian.com/security-and-access-policies/docs/export-users-from-a-site/",
+        signals: &["last_confluence", "last_active"],
     },
     template(
         DESIGN,

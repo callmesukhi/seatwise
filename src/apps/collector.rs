@@ -123,6 +123,19 @@ impl Scope<'_> {
                 "gitlab" if matches!(rule.inactive, Action::Deactivate | Action::Suspend) => {
                     return Err("GitLab group reviews must not suspend or deactivate an account");
                 }
+                "jira" | "confluence"
+                    if rule.inactive != Action::Keep
+                        && !(rule.inactive == Action::RemoveAccess
+                            && license == "user"
+                            && matches!(
+                                policy.plan.as_str(),
+                                "standard" | "premium" | "enterprise"
+                            )) =>
+                {
+                    return Err(
+                        "Jira and Confluence only support keep or guarded app access review for paid users",
+                    );
+                }
                 "notion"
                     if rule.inactive != Action::Keep
                         && !(rule.inactive == Action::RemoveAccess

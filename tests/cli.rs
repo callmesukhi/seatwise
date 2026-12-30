@@ -1425,6 +1425,159 @@ fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() 
 }
 
 #[test]
+fn atlassian_import_uses_only_the_selected_product_site_and_ordinary_active_users() {
+    let dir = Workspace::new("atlassian");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let roster = "account,user_id,email,license,protected,assigned_on,last_active\n\
+        sample,acct:1,lee@example.com,user,false,2025-01-01,2026-07-01\n";
+    let directory = "User id,email,User status,Org role,Jira - sample,Last seen in Jira - sample,Confluence - sample,Last seen in Confluence - sample,Last seen in Jira - other,Group membership\n\
+        acct:2,jo@example.com,Active,None,None,Never accessed,Guest,1 Jul 2026,19 Dec 2026,private\n\
+        acct:1,LEE@example.com,Active,None,User,9 Jul 2026,User,19 Dec 2026,20 Dec 2026,private\n";
+    let joined = dir.0.join("joined.csv");
+    let import = |app: &str, report: &str, seats: &str| {
+        fs::write(dir.0.join("users.csv"), report).unwrap();
+        fs::write(dir.0.join("seats.csv"), seats).unwrap();
+        run(&[
+            "app",
+            "import",
+            app,
+            "--format",
+            "atlassian",
+            "--roster",
+            "seats.csv",
+            "--report",
+            "users.csv",
+            "--period",
+            "120",
+            "--as-of",
+            "2026-12-20",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    for (app, expected) in [("jira", "2026-07-09"), ("confluence", "2026-12-19")] {
+        assert!(
+            run(&[
+                "app",
+                "add",
+                app,
+                "--account",
+                "sample",
+                "--plan",
+                "standard"
+            ])
+            .status
+            .success()
+        );
+        let profile = dir.0.join(format!("seatwise.d/{app}.toml"));
+        let config = format!(
+            "{}\n[policy.licenses.user]\ninactive = \"remove_access\"\n",
+            fs::read_to_string(&profile).unwrap()
+        );
+        for bad in [
+            config.replace("remove_access", "deactivate"),
+            config.replace("standard", "free"),
+        ] {
+            fs::write(&profile, bad).unwrap();
+            assert!(!run(&["app", "check", app]).status.success());
+        }
+        fs::write(&profile, &config).unwrap();
+        assert!(text(&run(&["app", "check", app]).stdout).contains("--format atlassian"));
+        let result = import(app, directory, roster);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let data = fs::read_to_string(&joined).unwrap();
+        assert!(data.trim_end().ends_with(expected), "{data}");
+        assert!(!data.contains("private") && !data.contains("jo@"));
+        let audit = || run(&["audit", "--app", app, "joined.csv", "--as-of", "2026-12-20"]);
+        let result = audit();
+        let counts = if app == "jira" {
+            "reviews: 1 | keeps: 0"
+        } else {
+            "reviews: 0 | keeps: 1"
+        };
+        assert!(text(&result.stdout).contains(counts) && !text(&result.stdout).contains('@'));
+        fs::write(&joined, data.replace("last_active", "other")).unwrap();
+        assert!(!audit().status.success());
+        fs::remove_file(&joined).unwrap();
+    }
+    for bad in [
+        directory.replace("Jira - sample", "Jira - different"),
+        directory.replace("Last seen in Jira - sample", "Last seen"),
+        directory.replace("Group membership", "Group name"),
+        directory.replace("acct:1", "acct:2"),
+        directory.replace("acct:1", "acct:3"),
+        directory.replace("LEE@", "jo@"),
+        directory.replace("LEE@", "other@"),
+        directory.replace("User status", "Org role"),
+    ] {
+        let result = import("jira", &bad, roster);
+        assert!(!result.status.success() && !joined.exists());
+        assert!(!text(&result.stderr).contains('@'));
+    }
+    for bad in [
+        roster.replace("sample", "different"),
+        roster.replace("last_active", "last_jira"),
+        roster.replace(",user,", ",admin,"),
+    ] {
+        assert!(!import("jira", directory, &bad).status.success() && !joined.exists());
+    }
+    for unclear in [
+        directory.replace(",Active,", ",Suspended,"),
+        directory.replace(",None,User,", ",Site Admin,User,"),
+        directory.replace(",User,", ",\"User, Admin\","),
+        directory.replace(",User,", ",Guest,"),
+        directory.replace("9 Jul 2026", "Never accessed"),
+        directory.replace("9 Jul 2026", "31 Feb 2026"),
+        directory.replace("9 Jul 2026", "21 Dec 2026"),
+        directory.replace("9 Jul 2026", "07/09/2026"),
+    ] {
+        assert!(import("jira", &unclear, roster).status.success());
+        assert!(
+            fs::read_to_string(&joined)
+                .unwrap()
+                .trim_end()
+                .ends_with("120,")
+        );
+        fs::remove_file(&joined).unwrap();
+    }
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "jira",
+            "--name",
+            "legacy",
+            "--signal",
+            "last_jira",
+            "--account",
+            "sample",
+            "--plan",
+            "standard",
+        ])
+        .status
+        .success()
+    );
+    assert!(!import("legacy", directory, roster).status.success() && !joined.exists());
+    fs::write(
+        dir.0.join("legacy.csv"),
+        roster.replace("last_active", "last_jira"),
+    )
+    .unwrap();
+    assert!(
+        run(&[
+            "audit",
+            "--app",
+            "legacy",
+            "legacy.csv",
+            "--as-of",
+            "2026-12-20"
+        ])
+        .status
+        .success()
+    );
+}
+
+#[test]
 fn notion_member_activity_is_scoped_and_never_infers_inactivity_from_missing_views() {
     let dir = Workspace::new("notion");
     let run = |args: &[&str]| run_in(&dir.0, args);

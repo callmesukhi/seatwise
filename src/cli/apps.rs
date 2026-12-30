@@ -117,6 +117,8 @@ pub enum ImportFormat {
     Chatgpt,
     /// Notion Enterprise user activity report for a completed UTC range.
     Notion,
+    /// Atlassian Cloud directory export with app access and role.
+    Atlassian,
     /// External activity dates with exact account, user and entitlement matching.
     SignalsV1,
 }
@@ -127,6 +129,7 @@ impl ImportFormat {
             Self::Graph => Some(NativeReport::Graph),
             Self::Chatgpt => Some(NativeReport::Chatgpt),
             Self::Notion => Some(NativeReport::Notion),
+            Self::Atlassian => Some(NativeReport::Atlassian),
             Self::SignalsV1 => None,
         }
     }
@@ -399,6 +402,7 @@ fn native_import(app: &apps::Application, p: &Policy, profile: &Profile) -> Opti
         NativeReport::Graph => ImportFormat::Graph,
         NativeReport::Chatgpt => ImportFormat::Chatgpt,
         NativeReport::Notion => ImportFormat::Notion,
+        NativeReport::Atlassian => ImportFormat::Atlassian,
     })
 }
 
@@ -477,6 +481,12 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
                 }
                 Some(ImportFormat::Notion) => {
                     "Offline Notion user report via `seatwise app import --format notion`. Include independent last_active on the member roster."
+                }
+                Some(ImportFormat::Atlassian) => {
+                    "Offline Cloud directory via `seatwise app import --format atlassian`. Confirm site, UTC date and coverage separately. Include independent last_active."
+                }
+                _ if matches!(app.id, "jira" | "confluence") => {
+                    "Atlassian import requires a known Cloud edition, site label as account and catalog signals. Otherwise use mapped CSV."
                 }
                 _ if app.id == "notion" => {
                     "Notion import requires Enterprise, a lowercase workspace UUID, catalog signals and at most 365 days of page activity. Otherwise use mapped CSV."
@@ -914,6 +924,10 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         Some(ImportFormat::Notion) => writeln!(
             ui.out,
             "3  Import a Notion user activity CSV (completed UTC days, member roster with independent last_active)"
+        )?,
+        Some(ImportFormat::Atlassian) => writeln!(
+            ui.out,
+            "3  Import an Atlassian Cloud directory CSV (verify site, export date and coverage; include independent last_active)"
         )?,
         _ => {}
     }

@@ -70,6 +70,7 @@ impl Application {
             "gitlab" => &["free", "premium", "ultimate"],
             "chatgpt-enterprise" => &["enterprise", "edu"],
             "notion" => &["free", "plus", "business", "enterprise"],
+            "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["business", "education", "enterprise"],
             "salesforce" => &[
@@ -138,6 +139,12 @@ impl Application {
                     "Offline Enterprise report: organization owner, user-analytics:read, analytics beta enabled, non-HIPAA workspace",
                 ),
             ),
+            Collection::Mapped if matches!(self.id, "jira" | "confluence") => (
+                Unsupported,
+                Some(
+                    "Cloud directory export: organization, unit, site or user access admin; include app access and role, no group pivot",
+                ),
+            ),
             Collection::Mapped | Collection::Template => (Unsupported, None),
         };
         let native_format = match self.id {
@@ -148,6 +155,7 @@ impl Application {
                 Some(NativeReport::Chatgpt)
             }
             "notion" if plan == "enterprise" => Some(NativeReport::Notion),
+            "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
         };
         Capabilities {
@@ -161,7 +169,11 @@ impl Application {
             },
             activity_import: if native_format.is_some() {
                 Supported
-            } else if matches!(self.id, "chatgpt-enterprise" | "notion") && plan == "unknown" {
+            } else if matches!(
+                self.id,
+                "chatgpt-enterprise" | "notion" | "jira" | "confluence"
+            ) && plan == "unknown"
+            {
                 Unknown
             } else {
                 Unsupported
