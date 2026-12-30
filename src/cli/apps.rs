@@ -74,25 +74,19 @@ pub enum AppCommand {
         /// Local profile key.
         profile: String,
     },
-    /// Join a local Microsoft Graph usage CSV to a trusted assignment inventory.
+    /// Create a private, blank signals-v1 CSV from a trusted assignment roster.
+    Template(ImportSource),
+    /// Join offline activity to a trusted assignment inventory.
     Import {
-        /// Microsoft 365, Teams or Microsoft 365 Copilot profile.
-        profile: String,
-        /// Authoritative roster, using exact user principal names.
-        #[arg(long)]
-        roster: PathBuf,
-        /// Graph v1.0 active user, Teams activity or licensed Copilot usage detail CSV.
+        /// Profile, roster, date, reporting period and destination.
+        #[command(flatten)]
+        source: ImportSource,
+        /// Native Microsoft usage report or a completed external collector template.
+        #[arg(long, value_enum, default_value = "graph")]
+        format: ImportFormat,
+        /// Activity CSV corresponding to this roster and date.
         #[arg(long)]
         report: PathBuf,
-        /// UTC report refresh date and roster date.
-        #[arg(long, value_parser = parse_date)]
-        as_of: Date,
-        /// Actual period covering the policy (30, 90 or 180 days; Copilot: 90 or 180).
-        #[arg(long)]
-        period: u32,
-        /// New private enriched CSV.
-        #[arg(long)]
-        out: PathBuf,
     },
     /// Read live activity and add a dated signal to a trusted assignment CSV.
     Fetch {
@@ -114,6 +108,34 @@ pub enum AppCommand {
     List,
 }
 
+/// Input contract for a local activity report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ImportFormat {
+    /// Microsoft 365, Teams or licensed Microsoft 365 Copilot usage detail.
+    Graph,
+    /// External activity dates with exact account, user and entitlement matching.
+    SignalsV1,
+}
+
+/// Source and period shared by offline collectors and their templates.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ImportSource {
+    /// Mapped application profile key.
+    profile: String,
+    /// Trusted roster without the activity columns supplied by the report.
+    #[arg(long)]
+    roster: PathBuf,
+    /// UTC report refresh date and roster date.
+    #[arg(long, value_parser = parse_date)]
+    as_of: Date,
+    /// Actual coverage in days (Graph: 30, 90 or 180; Copilot: 90 or 180).
+    #[arg(long)]
+    period: u32,
+    /// New private output CSV.
+    #[arg(long)]
+    out: PathBuf,
+}
+
 /// Inputs for a new local subscription.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct AddProfile {
@@ -125,7 +147,7 @@ pub struct AddProfile {
     /// Non-secret workspace key. Defaults to the profile key.
     #[arg(long)]
     workspace: Option<String>,
-    /// Optional vendor tenant ID for explicitly requested activity reads.
+    /// Tenant ID for binding activity files or explicitly requested API reads.
     #[arg(long)]
     account: Option<String>,
     /// Default export. Provide a new file and date together to override it at audit time.
@@ -316,6 +338,12 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
     if !c.plan_keys.is_empty() {
         writeln!(ui.out, "  Known plan keys: {}", c.plan_keys.join(", "))?;
     }
+    if let Some(format) = c.collector_format {
+        writeln!(
+            ui.out,
+            "  External activity: {format} via `app template` and `app import`"
+        )?;
+    }
     if let Some(access) = c.read_access {
         writeln!(ui.out, "  Reader prerequisites: {access}")?;
     }
@@ -357,7 +385,7 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
                 "No license rules. Unmapped assignments need review."
             )?;
         }
-        if let Some(account) = &profile.account {
+        if let Some(account) = profile.account.as_deref().filter(|_| app.has_reader()) {
             apps::usage::Adapter::for_policy(app.id, account, p)?;
             writeln!(
                 ui.out,
@@ -376,7 +404,10 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
                 )?;
             }
         } else {
-            writeln!(ui.out, "Mapped CSV only. No reader configured.")?;
+            writeln!(
+                ui.out,
+                "Mapped CSV or external collector. No live reader configured."
+            )?;
         }
     }
     if profile.csv.is_none() && profile.inbox.is_none() {
@@ -425,36 +456,12 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         }
         Some(AppCommand::Check { profile }) => check(ui, profile),
         Some(AppCommand::Edit { profile }) => wizard::edit(ui, profile),
+        Some(AppCommand::Template(source)) => import(ui, source, None),
         Some(AppCommand::Import {
-            profile,
-            roster,
+            source,
+            format,
             report,
-            as_of,
-            period,
-            out,
-        }) => {
-            if *as_of > crate::people::today() || !out.extension().is_some_and(|e| e == "csv") {
-                return Err("use a non-future refresh date and a new .csv output".into());
-            }
-            let p = load(profile)?;
-            let csv = apps::graph::import(
-                &p,
-                &fs::read(roster).map_err(|_| "cannot read trusted roster")?,
-                &fs::read(report).map_err(|_| "cannot read Graph report")?,
-                *as_of,
-                *period,
-            )?;
-            write_private_file(out, "imported roster", |mut f| {
-                f.write_all(&csv)?;
-                f.sync_all()?;
-                Ok(())
-            })?;
-            writeln!(
-                ui.out,
-                "Private CSV saved. Run `seatwise audit --app {profile} <CSV> --as-of {as_of}`. No licenses changed."
-            )?;
-            Ok(())
-        }
+        }) => import(ui, source, Some((*format, report))),
         Some(
             op @ (AppCommand::Login { profile }
             | AppCommand::Logout { profile }
@@ -611,6 +618,61 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
     }
 }
 
+fn import(
+    ui: &mut Terminal<'_>,
+    source: &ImportSource,
+    input: Option<(ImportFormat, &Path)>,
+) -> Result<()> {
+    let ImportSource {
+        profile,
+        roster,
+        as_of,
+        period,
+        out,
+    } = source;
+    if *as_of > crate::people::today()
+        || !out.extension().is_some_and(|e| e == "csv")
+        || out.try_exists()?
+    {
+        return Err("use a non-future refresh date and a new .csv output".into());
+    }
+    let p = load(profile)?;
+    let policy = p
+        .policy
+        .as_ref()
+        .ok_or("use the native Figma People workflow")?;
+    let roster = fs::read(roster).map_err(|_| "cannot read trusted roster")?;
+    let csv = match input {
+        None => p.scope().template(policy, &roster, *as_of, *period)?,
+        Some((format, file)) => {
+            let report = fs::read(file).map_err(|_| "cannot read activity report")?;
+            match format {
+                ImportFormat::Graph => apps::graph::import(&p, &roster, &report, *as_of, *period)?,
+                ImportFormat::SignalsV1 => p
+                    .scope()
+                    .import(policy, &roster, &report, *as_of, *period)?,
+            }
+        }
+    };
+    write_private_file(out, "activity CSV", |mut f| {
+        f.write_all(&csv)?;
+        f.sync_all()?;
+        Ok(())
+    })?;
+    if input.is_none() {
+        writeln!(
+            ui.out,
+            "Private template saved. Fill only the activity dates, then use `seatwise app import {profile} --format signals-v1`."
+        )?;
+    } else {
+        writeln!(
+            ui.out,
+            "Private CSV saved. Run `seatwise audit --app {profile} <CSV> --as-of {as_of}`. No licenses changed."
+        )?;
+    }
+    Ok(())
+}
+
 fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
     ui.step("Seatwise / Applications")?;
     let entries = profiles()?;
@@ -640,7 +702,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare or import activity evidence\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -700,6 +762,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 }
             }
             "11" => handoff::guided_verify(ui)?,
+            "13" => guided_import(ui)?,
             "12" => {
                 let key = ui.prompt("Prepaid profile key (Enter to cancel):")?;
                 if !key.is_empty() {
@@ -739,6 +802,66 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
         }
     }
+}
+
+fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
+    let profile = ui.prompt("Profile key (Enter to cancel):")?;
+    if profile.is_empty() {
+        return Ok(());
+    }
+    let p = load(&profile)?;
+    let app = p.validate()?;
+    let Some(policy) = &p.policy else {
+        writeln!(
+            ui.out,
+            "Use Audit one profile with your Figma People export."
+        )?;
+        return Ok(());
+    };
+    writeln!(
+        ui.out,
+        "1  Create a blank signals-v1 template\n2  Import a completed signals-v1 file"
+    )?;
+    let graph = app.capabilities(&policy.plan).activity_import == apps::Support::Supported
+        && policy.signals == app.signals
+        && policy.days <= 180;
+    if graph {
+        writeln!(ui.out, "3  Import a native Microsoft Graph usage CSV")?;
+    }
+    let format = match ui.prompt("Choose a number (Enter to cancel):")?.as_str() {
+        "" => return Ok(()),
+        "1" => None,
+        "2" => Some(ImportFormat::SignalsV1),
+        "3" if graph => Some(ImportFormat::Graph),
+        _ => return Err("choose an available activity source".into()),
+    };
+    let roster = ui
+        .prompt("Trusted roster CSV without the supplied activity columns:")?
+        .into();
+    let report = if let Some(format) = format {
+        Some((format, PathBuf::from(ui.prompt("Activity report CSV:")?)))
+    } else {
+        None
+    };
+    let as_of = parse_date(&ui.prompt("UTC export date (YYYY-MM-DD):")?)?;
+    let period = ui
+        .prompt("Continuous coverage in days:")?
+        .parse::<u32>()
+        .map_err(|_| "expected a whole number of days")?;
+    let out = ui.prompt("New private CSV path:")?.into();
+    import(
+        ui,
+        &ImportSource {
+            profile,
+            roster,
+            as_of,
+            period,
+            out,
+        },
+        report
+            .as_ref()
+            .map(|(format, path)| (*format, path.as_path())),
+    )
 }
 
 fn connect(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
@@ -1111,7 +1234,9 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<Evaluat
     } else {
         grants
     };
-    let rows = evidence::evaluate_for(bytes, policy, date, Some(profile), grants.as_ref())?;
+    let rows = profile
+        .scope()
+        .evaluate(bytes, policy, date, grants.as_ref())?;
     let usage = profile
         .usage
         .as_deref()

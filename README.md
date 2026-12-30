@@ -33,6 +33,8 @@ seatwise renewals --within 90
 
 After the catalog search these commands assume a configured `sales` profile and saved inputs. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
 
+If your organization already collects usage separately, use [`app template` and `app import --format signals-v1`](docs/applications.md#external-activity-collectors) to match those dates to a trusted assignment roster.
+
 For prepaid agreements, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods. Keep these charges separate from projected savings and [reconcile paid invoices](docs/applications.md#reconcile-paid-invoices) independently.
 
 ## Quick start

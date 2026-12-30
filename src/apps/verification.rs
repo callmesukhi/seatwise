@@ -62,24 +62,13 @@ pub fn compare(
     if application == "figma" || find(application).is_none() || !valid_key(workspace) {
         return Err("expected a mapped application and workspace");
     }
-    let mut identities = BTreeMap::new();
-    let mut ids = BTreeMap::new();
+    let identities = super::collector::identities(rows)?;
     let mut scenarios = BTreeMap::<_, Scenario>::new();
     for row in rows {
         let id = row
             .user_id
             .as_deref()
             .ok_or("original inventory needs stable user_id values")?;
-        if !super::grants::valid_user_id(id)
-            || identities
-                .insert(id, &row.email)
-                .is_some_and(|e| e != &row.email)
-            || ids
-                .insert(&row.email, id)
-                .is_some_and(|previous| previous != id)
-        {
-            return Err("missing or ambiguous original user_id");
-        }
         let scenario = scenarios.entry(id).or_default();
         let selected = matches!(row.outcome, Outcome::Propose(_));
         if scenario.expected.insert(&row.license, !selected).is_some() {

@@ -25,7 +25,7 @@ To integrate another directory, see the [provider SDK](docs/providers.md#custom-
 
 ### Extend the application catalog
 
-Start with `seatwise::apps::find` and `seatwise::apps::evidence::evaluate` for normalized inventories. The latter takes a reader, a `Policy` and an explicit UTC date and returns per-assignment `Finding`s, never write handles. An independent collector can emit [mapped data](docs/applications.md#evidence-contract) without loading a plugin or passing credentials to Seatwise. Use `app catalog --json` for versioned discovery. A new built-in entry needs an official source, explicit plan limits or unknowns, synthetic coverage and a catalog version bump. Keep application reads explicit, fixed-host and separate from Figma identity providers. Do not turn a mapped proposal into an executable command.
+Start with `seatwise::apps::find` and `seatwise::apps::collector::Scope` for mapped applications. Use `Scope::template` and `Scope::import` with the [signals-v1 format](docs/applications.md#external-activity-collectors), then `Scope::evaluate` with the inventory, policy, UTC date and optional scoped grants. It returns per-assignment `Finding`s, never write handles. The unscoped `evidence::evaluate` is for plain normalized input only. Keep the v1 columns and unknown-date semantics compatible; give breaking formats a new name. Use `app catalog --json` for versioned discovery. A new built-in entry needs an official source, explicit plan limits or unknowns, synthetic coverage and a catalog version bump. Keep application reads explicit, fixed-host and separate from Figma identity providers. Do not turn a mapped proposal into an executable command.
 
 ## Ground rules
 

@@ -20,7 +20,7 @@ Pass a new CSV and `--as-of YYYY-MM-DD` together or configure `inbox` for truste
 
 ### Update a subscription
 
-Choose **Edit subscription settings** or run `seatwise app edit training` in an interactive terminal. Update one setting at a time: the inventory and its UTC export date, renewal terms, mapped inactivity and handoff limits, or pricing. Updating one tier keeps other rates and terms. Replacing pricing rebuilds the entire contract from the policy's license keys, including any meters, and resets access-loss release assumptions. Figma pricing and policy remain in the separate Figma configuration.
+Choose **Edit subscription settings** or run `seatwise app edit training` in an interactive terminal. Update one setting at a time: the inventory and its UTC export date, renewal terms, mapped inactivity and handoff limits, pricing or prepaid peak terms. Updating one tier keeps other rates and terms. Replacing pricing rebuilds the entire contract from the policy's license keys, including any meters, and resets peak terms and access-loss release assumptions. Figma pricing and policy remain in the separate Figma configuration.
 
 Saving defaults to **no**. Confirming creates a private `.bak` copy of the original alongside the profile and replaces the TOML with validated settings. Only the backup retains comments and formatting. Avoid simultaneous edits. Keep backups private, and restore the original profile plus its matching evidence in an isolated working directory to compare older worklists. Re-audit after changing settings.
 
@@ -119,7 +119,7 @@ Use today's or yesterday's UTC observation date, not earlier than the original i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v4 contains 60 named products and `custom`. **44 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. This is separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v5 contains 60 named products and `custom`. **44 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. This is separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 For explicit, suggested Seatwise policies use `seatwise app add zoom --recommended --coverage-days 120` or the guided menu. These are not vendor inactivity definitions. Enter the actual continuous coverage of **all** signals. Short coverage blocks proposals. The Zoom policy expects `licensed` and `basic`, with `last_active`, `last_hosted` and a separately validated `last_paid_feature` date. Recent hosting alone does not establish paid feature use. Check recordings, scheduled meetings and the destination's limits before any downgrade. `github-copilot` and `microsoft-365-copilot` offer `copilot` add-on removal only, with the catalog signals; never remove membership or the base suite. Without opt-in, no license rules are inferred. Unknown tiers need review.
 
@@ -142,6 +142,37 @@ For explicit, suggested Seatwise policies use `seatwise app add zoom --recommend
 | `github-copilot` | [Organization seats API](https://docs.github.com/en/rest/copilot/copilot-user-management) is in preview. IDE activity depends on telemetry. |
 | `gitlab` | [Billable group members](https://docs.gitlab.com/api/group_members/#list-all-billable-group-members) include subgroup and project access. Check every role: [Guest is normally billable on Premium, but not on Ultimate if it is the only role](https://docs.gitlab.com/subscriptions/manage_seats/). Verify custom permissions separately. |
 | `jira`, `confluence` | [Per-product last active](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag. Map one product at a time, not the organization-wide date. |
+
+### External activity collectors
+
+Use this when a separate script or administrator supplies dated evidence for any mapped application. Seatwise doesn't run the script, transfer credentials or contact a service. Choose **Prepare or import activity evidence** in the terminal or start with the `training` profile above. Save this independent roster as `roster.csv`, without the activity columns:
+
+```csv
+user_id,email,license,assigned_on,protected
+u1,lee@example.com,pro,2025-01-01,false
+u2,jo@example.com,pro,2025-01-01,false
+```
+
+```sh
+seatwise app template training --roster roster.csv --period 120 --as-of 2026-12-20 --out blank.csv
+```
+
+Have the trusted collector fill **only the date fields** in a copy called `activity.csv`. For example:
+
+```csv
+format,application,workspace,account,as_of,period,user_id,email,license,last_login,last_use,last_premium
+signals-v1,custom,sample,,2026-12-20,120,u1,lee@example.com,pro,2026-12-19,2026-12-15,2026-09-01
+signals-v1,custom,sample,,2026-12-20,120,u2,jo@example.com,pro,2026-09-01,,2026-09-01
+```
+
+```sh
+seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --out joined.csv
+seatwise audit --app training joined.csv --as-of 2026-12-20
+```
+
+Expect one downgrade proposal and one review. `period` is the shortest continuous coverage in days through `as_of`, not the age of the oldest event. A missing date means unknown, never a zero-usage claim. Don't invent a date for an empty log. Keep the template, report and joined file private. They contain identities and may contain spreadsheet formulas from your inputs. Use a CSV parser, not a spreadsheet.
+
+The `signals-v1` header has nine fixed columns in the order shown, followed by `policy.signals` in order, then distinct `premium_activity` names sorted alphabetically. Every assignment needs a stable `user_id` with a one-to-one email mapping. Repeat the ID for multiple licenses. Where configured, `account` must match the profile and roster exactly; otherwise leave it empty. Use one record per ID and license. Report order doesn't matter. Unknown, omitted, duplicated or conflicting assignments, insufficient periods and malformed dates reject the import. The joined file retains roster order, protections, ownership and assignment dates. Re-import after changing signal columns. These checks don't authenticate the collector or establish whether the roster is complete.
 
 ### Offline Microsoft Graph reports
 
@@ -281,7 +312,7 @@ custom,sample,USD,2024-10-01,2025-01-01,pro,9
 
 Run `seatwise contracts true-up --app training --peaks peaks.csv --export overage.json` or choose **Estimate peak-seat overages**. In this quarterly model each new high above the opening commitment is charged only for the remaining quarters. The first two extra seats cost USD 324 for nine months. The drop to six does not undo that charge. The eighth seat costs USD 54 for three months. The ninth has no remaining months. Total: **USD 378**. For `frequency = "annual"` supply one peak for the entire closed year instead. A peak of nine costs **USD 864** at the full annual rate.
 
-Use this only for matching twelve-month agreements with constant net overage rates and no separate mid-term purchases, credits or resets. Seatwise rounds each tier's period charge to the nearest hundredth, ties up. This is a cumulative estimate, not the outstanding balance. It does not change the profile, current capacity, projections or paid invoice totals.
+Use this only for matching twelve-month agreements with constant net overage rates and no separate mid-term purchases, credits or resets. [GitLab's reconciliation guide](https://docs.gitlab.com/subscriptions/quarterly_reconciliation/) illustrates the distinction; use the signed agreement for actual terms. Seatwise rounds each tier's period charge to the nearest hundredth, ties up. This is a cumulative estimate, not the outstanding balance. It does not change the profile, current capacity, projections or paid invoice totals.
 
 ### Reconcile paid invoices
 

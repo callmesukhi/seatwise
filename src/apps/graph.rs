@@ -22,9 +22,8 @@ const SUITE: &[(&str, Option<&str>)] = &[
 const TEAMS: &[(&str, Option<&str>)] = &[("Last Activity Date", Some("Is Licensed"))];
 const COPILOT: &[(&str, Option<&str>)] = &[("Last Activity Date", None)];
 
-pub(super) fn validate(profile: &Profile, period: u32) -> Result<()> {
-    let app = find(&profile.application).ok_or("unknown application")?;
-    let policy = profile.policy.as_ref().ok_or("expected a mapped profile")?;
+pub(super) fn validate(application: &str, policy: &evidence::Policy, period: u32) -> Result<()> {
+    let app = find(application).ok_or("unknown application")?;
     let supported = match app.id {
         "microsoft-365" | "microsoft-teams" => matches!(period, 7 | 30 | 90 | 180),
         "microsoft-365-copilot" => matches!(period, 7 | 28 | 90 | 180),
@@ -163,8 +162,8 @@ pub(crate) fn import(
     date: Date,
     period: u32,
 ) -> Result<Vec<u8>> {
-    validate(profile, period)?;
     let policy = profile.policy.as_ref().ok_or("missing policy")?;
+    validate(&profile.application, policy, period)?;
     let people = evidence::evaluate(roster, policy, date)?;
     let users = parse(&profile.application, report, date, period)?;
     let stamp = date.to_string();
@@ -173,6 +172,11 @@ pub(crate) fn import(
         .trim(csv::Trim::All)
         .from_reader(roster);
     let fields = input.headers().map_err(|_| "invalid roster")?;
+    let account = profile
+        .account
+        .as_deref()
+        .map(|id| column(fields, "account").map(|index| (index, id)))
+        .transpose()?;
     let roster_id = (profile.application == "microsoft-teams")
         .then(|| column(fields, "user_id"))
         .transpose()?;
@@ -196,6 +200,9 @@ pub(crate) fn import(
         .map_err(|_| failed)?;
     for (row, person) in input.records().zip(people) {
         let row = row.map_err(|_| "invalid inventory")?;
+        if account.is_some_and(|(i, expected)| &row[i] != expected) {
+            return Err("inventory account does not match the configured account");
+        }
         let usage = users
             .get(&person.email)
             .ok_or("roster principal missing from Graph report")?;

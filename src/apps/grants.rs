@@ -121,6 +121,14 @@ pub struct Grants {
 }
 
 impl Grants {
+    pub(super) fn scope(&self) -> super::collector::Scope<'_> {
+        super::collector::Scope {
+            application: &self.application,
+            workspace: &self.workspace,
+            account: None,
+        }
+    }
+
     fn empty(application: &str, workspace: &str, date: Date) -> Self {
         Self {
             date,

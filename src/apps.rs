@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 mod capabilities;
 pub use capabilities::{Capabilities, Support};
+pub mod collector;
 pub mod contracts;
 pub mod evidence;
 pub mod grants;
@@ -36,7 +37,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 4;
+pub const CATALOG_VERSION: u32 = 5;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -736,19 +737,21 @@ pub(crate) struct Profile {
 }
 
 impl Profile {
+    pub(crate) fn scope(&self) -> collector::Scope<'_> {
+        collector::Scope {
+            application: &self.application,
+            workspace: &self.workspace,
+            account: self.account.as_deref(),
+        }
+    }
+
     pub fn validate(&self) -> Result<&'static Application, &'static str> {
         let app =
             find(&self.application).ok_or("unknown application; see `seatwise app catalog`")?;
         if self.version != 1 || !valid_key(&self.workspace) {
             return Err("expected profile version 1 and a lowercase workspace key");
         }
-        if self.account.as_ref().is_some_and(|id| {
-            id.is_empty()
-                || id.len() > 100
-                || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        }) {
-            return Err("invalid vendor account identifier");
-        }
+        self.scope().validate()?;
         if self.csv.is_some() != self.as_of.is_some()
             || (self.inbox.is_some() && self.csv.is_some())
         {
@@ -770,27 +773,7 @@ impl Profile {
             ("figma", Some(_), None) if self.contract.is_none() && self.grants.is_none() => {}
             ("figma", _, _) => return Err("a Figma profile requires only a Figma policy file"),
             (_, None, Some(policy)) => {
-                policy.validate()?;
-                if matches!(app.id, "github-copilot" | "microsoft-365-copilot")
-                    && policy.licenses.values().any(|rule| {
-                        !matches!(
-                            rule.inactive,
-                            evidence::Action::Keep | evidence::Action::RemoveAddon
-                        )
-                    })
-                {
-                    return Err("Copilot profiles can only keep or propose removing the add-on");
-                }
-                if app.id == "gitlab"
-                    && policy.licenses.values().any(|rule| {
-                        matches!(
-                            rule.inactive,
-                            evidence::Action::Deactivate | evidence::Action::Suspend
-                        )
-                    })
-                {
-                    return Err("GitLab group reviews must not suspend or deactivate an account");
-                }
+                self.scope().validate_policy(policy)?;
                 if let Some(contract) = &self.contract {
                     contract.validate()?;
                 }

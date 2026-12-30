@@ -28,6 +28,8 @@ pub struct Capabilities {
     pub inventory: Support,
     /// Offline import of a separate, vendor-format usage report.
     pub activity_import: Support,
+    /// Versioned, operator-supplied evidence format, not a native vendor export.
+    pub collector_format: Option<&'static str>,
     /// Optional network activity collection.
     pub activity_api: Support,
     /// Required read permissions, when known.
@@ -43,6 +45,13 @@ pub struct Capabilities {
 }
 
 impl Application {
+    pub(crate) fn has_reader(&self) -> bool {
+        !matches!(
+            self.collection,
+            Collection::People | Collection::Mapped | Collection::Template
+        )
+    }
+
     /// Return the local capabilities for a declared plan key.
     pub fn capabilities(&self, plan: &str) -> Capabilities {
         use Support::*;
@@ -103,6 +112,8 @@ impl Application {
             Collection::Mapped | Collection::Template => (Unsupported, None),
         };
         Capabilities {
+            collector_format: (self.collection != Collection::People)
+                .then_some(super::collector::FORMAT),
             inventory: if self.collection == Collection::People {
                 Supported
             } else {

@@ -921,6 +921,10 @@ fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
     for app in catalog["applications"].as_array().unwrap() {
         let id = app["id"].as_str().unwrap();
         assert!(keys.insert(id));
+        assert_eq!(
+            app["capabilities"]["collector_format"].as_str(),
+            (id != "figma").then_some("signals-v1")
+        );
         if app["collection"] == "template" {
             assert_eq!(app["provisioning"]["status"], "unknown");
             assert_eq!(app["capabilities"]["activity_api"], "unsupported");
@@ -1214,6 +1218,114 @@ fn mapped_workspace(label: &str) -> Workspace {
     )
     .unwrap();
     dir
+}
+
+#[test]
+fn external_collector_requires_exact_coverage_and_preserves_roster_protections() {
+    let dir = mapped_workspace("signals");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let roster = "user_id,email,license,assigned_on,protected,private_note\n\
+        u1,lee@example.com,pro,2025-01-01,false,private\n\
+        u2,jo@example.com,pro,2025-01-01,false,private\n\
+        u3,sam@example.com,pro,2025-01-01,true,private\n";
+    fs::write(dir.0.join("roster.csv"), roster).unwrap();
+    let template = |period: &str| {
+        run(&[
+            "app",
+            "template",
+            "training",
+            "--roster",
+            "roster.csv",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            period,
+            "--out",
+            "blank.csv",
+        ])
+    };
+    assert!(!template("89").status.success());
+    let result = template("120");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(!text(&result.stdout).contains('@'));
+    assert!(!template("120").status.success());
+    let file = fs::read_to_string(dir.0.join("blank.csv")).unwrap();
+    let header = "format,application,workspace,account,as_of,period,user_id,email,license,last_login,last_use,last_premium";
+    let scope = "signals-v1,custom,sample,,2026-12-20,120";
+    assert_eq!(
+        file,
+        format!(
+            "{header}\n{scope},u1,lee@example.com,pro,,,\n{scope},u2,jo@example.com,pro,,,\n{scope},u3,sam@example.com,pro,,,\n"
+        )
+    );
+    let last = "2026-01-01";
+    let report = format!(
+        "{header}\n{scope},u3,sam@example.com,pro,{last},{last},{last}\n\
+        {scope},u1,LEE@example.com,pro,2026-12-19,{last},{last}\n\
+        {scope},u2,jo@example.com,pro,{last},,{last}\n"
+    );
+    let import = |data: &str| {
+        fs::write(dir.0.join("activity.csv"), data).unwrap();
+        run(&[
+            "app",
+            "import",
+            "training",
+            "--format",
+            "signals-v1",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "activity.csv",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "120",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    for invalid in [
+        report.replace("signals-v1", "signals-v2"),
+        report.replace("custom", "gong"),
+        report.replace("sample,", "other,"),
+        report.replace("sample,,", "sample,T1,"),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace(",120,", ",90,"),
+        report.replace("u1,", "u2,"),
+        report.replace("u1,", "u4,"),
+        report.replace("LEE@", "someone@"),
+        report.replace("pro,", "basic,"),
+        report.replace("last_use", "last_other"),
+        report.replace("2026-12-19", "2026-12-21"),
+        report.lines().take(3).collect::<Vec<_>>().join("\n"),
+        format!("{report}{scope},u4,kim@example.com,pro,,,\n"),
+    ] {
+        let output = import(&invalid);
+        assert!(!output.status.success() && !text(&output.stderr).contains('@'));
+        assert!(!dir.0.join("joined.csv").exists());
+    }
+    let result = import(&report);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(!import(&report).status.success());
+    let joined = fs::read_to_string(dir.0.join("joined.csv")).unwrap();
+    assert!(
+        joined
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("u1,lee@example.com,pro,2025-01-01,false,private,signals-v1,")
+    );
+    let audit = run(&[
+        "audit",
+        "--app",
+        "training",
+        "joined.csv",
+        "--as-of",
+        "2026-12-20",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    assert!(text(&audit.stdout).contains("proposals: 1 | reviews: 1 | keeps: 1"));
+    assert!(!text(&audit.stdout).contains('@'));
 }
 
 #[test]

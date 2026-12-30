@@ -7,6 +7,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    collector::Scope,
     grants::{GrantKind, Grants},
     valid_key,
 };
@@ -149,6 +150,7 @@ impl Policy {
             "seatwise_as_of",
             "seatwise_workspace",
             "seatwise_period",
+            "seatwise_collector",
         ]);
         for h in [&self.email, &self.license, &self.protected, &self.assigned]
             .into_iter()
@@ -268,17 +270,27 @@ pub fn evaluate_with_grants(
     as_of: Date,
     grants: &Grants,
 ) -> Result<Vec<Finding>, &'static str> {
-    evaluate_for(reader, policy, as_of, None, Some(grants))
+    grants.scope().evaluate(reader, policy, as_of, Some(grants))
 }
 
-pub(crate) fn evaluate_for(
+pub(super) fn evaluate_for(
     reader: impl Read,
     policy: &Policy,
     as_of: Date,
-    profile: Option<&super::Profile>,
+    profile: Option<Scope<'_>>,
     dependencies: Option<&Grants>,
 ) -> Result<Vec<Finding>, &'static str> {
-    policy.validate()?;
+    if let Some(scope) = profile {
+        scope.validate_policy(policy)?;
+        if dependencies.is_some_and(|g| {
+            let other = g.scope();
+            other.application != scope.application || other.workspace != scope.workspace
+        }) {
+            return Err("grant evidence belongs to a different subscription");
+        }
+    } else {
+        policy.validate()?;
+    }
     if dependencies.is_some_and(|map| map.date != as_of) {
         return Err("assignment authority export date does not match inventory");
     }
@@ -299,8 +311,13 @@ pub(crate) fn evaluate_for(
     if !headers.contains_key(&policy.email) || !headers.contains_key(&policy.license) {
         return Err("missing mapped identity or license column");
     }
-    let imported =
-        headers.contains_key("seatwise_period") || headers.contains_key("seatwise_workspace");
+    let collector = headers.contains_key("seatwise_collector");
+    if collector {
+        super::collector::check_columns(csv.headers().map_err(|_| "invalid inventory")?, policy)?;
+    }
+    let imported = collector
+        || headers.contains_key("seatwise_period")
+        || headers.contains_key("seatwise_workspace");
     let enriched =
         imported || headers.contains_key("seatwise_app") || headers.contains_key("seatwise_as_of");
     let binding = if enriched {
@@ -308,9 +325,8 @@ pub(crate) fn evaluate_for(
         if !imported {
             let account = profile
                 .account
-                .as_deref()
                 .ok_or("enriched data requires a vendor account")?;
-            super::usage::Adapter::for_policy(&profile.application, account, policy)?;
+            super::usage::Adapter::for_policy(profile.application, account, policy)?;
         }
         Some((profile, as_of.to_string()))
     } else {
@@ -321,7 +337,8 @@ pub(crate) fn evaluate_for(
     let mut id_counts = BTreeMap::new();
     let mut destinations = BTreeMap::new();
     let mut result = Vec::new();
-    let account = profile.and_then(|p| p.account.as_deref());
+    let mut report_period = None;
+    let account = profile.and_then(|p| p.account);
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
@@ -331,7 +348,7 @@ pub(crate) fn evaluate_for(
         if let Some((profile, stamp)) = &binding {
             if get("seatwise_app") != profile.application
                 || get("seatwise_as_of") != stamp
-                || (!imported && Some(get("account")) != profile.account.as_deref())
+                || (!imported && Some(get("account")) != profile.account)
             {
                 return Err(
                     "enriched inventory does not match application, account or export date",
@@ -341,7 +358,22 @@ pub(crate) fn evaluate_for(
                 let period = get("seatwise_period")
                     .parse()
                     .map_err(|_| "missing report period")?;
-                super::graph::validate(profile, period)?;
+                if report_period
+                    .replace(period)
+                    .is_some_and(|previous| previous != period)
+                {
+                    return Err("inconsistent activity report periods");
+                }
+                if collector {
+                    if get("seatwise_collector") != super::collector::FORMAT
+                        || period < policy.days
+                        || get("account") != profile.account.unwrap_or_default()
+                    {
+                        return Err("invalid collector format, identity, account or coverage");
+                    }
+                } else {
+                    super::graph::validate(profile.application, policy, period)?;
+                }
                 if get("seatwise_workspace") != profile.workspace {
                     return Err("activity report belongs to another workspace");
                 }
@@ -462,6 +494,9 @@ pub(crate) fn evaluate_for(
     }
     if result.is_empty() {
         return Err("empty assignment inventory");
+    }
+    if collector {
+        super::collector::identities(&result)?;
     }
     for item in &mut result {
         if let Outcome::Propose(action) = item.outcome {
