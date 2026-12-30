@@ -15,7 +15,7 @@ fn main() -> ExitCode {
         Err(error)
             if error.use_stderr()
                 && std::env::args_os()
-                    .skip_while(|arg| arg != "figma" && arg != "okta")
+                    .skip_while(|arg| arg != "figma" && arg != "okta" && arg != "entra")
                     .any(|arg| arg == "login") =>
         {
             eprintln!(

@@ -7,13 +7,12 @@ pub(crate) mod mock;
 #[cfg(test)]
 mod tests;
 
-use std::time::Duration;
-
 use jiff::civil::Date;
 use thiserror::Error;
 
 use crate::config::{Okta, OktaGroups};
 use crate::figma::{self, Candidate, Outcome, Preview, Reader, today};
+use crate::http::{READ_ATTEMPTS, pause};
 use crate::{ChangeDirection, Config, FigmaPlan, ManagementMode, People, Seat};
 
 pub(crate) use api::Api;
@@ -158,7 +157,7 @@ impl<'a> Client<'a> {
     fn figma_seat(&self, candidate: &Change) -> Result<Seat, Error> {
         Ok(self
             .figma
-            .current_seat(candidate.change.user(), candidate.user_id())?)
+            .current_seat(candidate.change.user(), candidate.user_id(), None)?)
     }
 
     fn preflight(&self, candidate: &Change) -> Result<Seat, Error> {
@@ -295,13 +294,5 @@ fn write_outcome(error: &api::Error) -> &'static str {
         "outcome unknown"
     } else {
         "rejected"
-    }
-}
-
-const READ_ATTEMPTS: usize = 4;
-
-fn pause(attempt: usize) {
-    if attempt > 0 && !cfg!(test) {
-        std::thread::sleep(Duration::from_secs(2));
     }
 }

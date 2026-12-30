@@ -22,13 +22,14 @@ Seatwise can change real people's access to Figma, so contributions must keep th
 - **Seat changes only.** Code must never deactivate people, remove them from an organization, or change admin roles. A `SeatChange` can only move someone between Full, Dev, Collab and View. Keep it that way.
 - **No guessing.** When evidence is missing or ambiguous, produce a review, not a change.
 - **Approval is always required.** Don't add options that skip it.
-- **One owner per seat.** Preserve the Figma Direct ID allowlist and keep Figma read-only in Okta mode. Never remove an original membership before verifying the destination assignment and priority. Both paths require a fresh export, snapshot, preflight and independent verification.
+- **One owner per seat.** Preserve the Figma Direct ID allowlist and keep Figma read-only in Okta and Entra modes. All writes require a fresh export, snapshot, preflight and independent verification.
+- **Keep the destination assigned.** Verify Okta priority or both Entra memberships and app role grants before removing the source. Entra membership mutations must use `/$ref`; omitting it from DELETE can delete a directory user. Snapshot verification must never write.
 - **Local-first.** No telemetry, and no network calls outside an explicitly configured integration.
 - **No secrets in files or logs.** Credentials belong in the operating system's credential manager.
 - **Synthetic data only.** Tests, examples and issues must use fictional people with reserved domains such as `example.com`. Never commit or attach a real People CSV export. `.gitignore` excludes CSV files outside `examples/` and `tests/fixtures/` to help with this.
 - **Your own work.** Only contribute code and content you have the right to release under the MIT license.
 
-Provider tests use synthetic responses intercepted by `src/figma/scim/mock.rs` and scripted Okta assignments in `src/okta/mock.rs`. Never require tenant credentials, contact Figma or Okta, or change the developer's credential store in tests. Keep real provider responses, memberships and snapshots out of issues and commits.
+Provider tests use synthetic responses intercepted by `src/figma/scim/mock.rs` and scripted assignments in `src/okta/mock.rs` and `src/entra/mock.rs`. Never require tenant credentials, contact live providers or change the developer's credential store in tests. Keep real provider responses, memberships and snapshots out of issues and commits.
 
 ## Dependencies
 

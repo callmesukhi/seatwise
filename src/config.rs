@@ -8,6 +8,7 @@
 //! Approval of changes is always required. There is deliberately no setting to
 //! turn it off.
 
+mod entra;
 mod okta;
 
 use std::collections::BTreeSet;
@@ -23,6 +24,8 @@ use crate::product::Product;
 use crate::seat::Seat;
 use crate::user::{InvalidEmail, UserEmail};
 
+pub(crate) use entra::ObjectId;
+pub use entra::{Entra, EntraGroups};
 pub(crate) use okta::valid_okta_id;
 pub use okta::{Okta, OktaAuth, OktaGroups};
 
@@ -363,6 +366,7 @@ pub struct Config {
     figma_plan: Option<FigmaPlan>,
     figma_direct: Option<FigmaDirect>,
     okta: Option<Okta>,
+    entra: Option<Entra>,
     safety: Safety,
     inactivity_days: InactivityDays,
     policies: Policies,
@@ -419,6 +423,12 @@ impl Config {
     #[must_use]
     pub const fn okta(&self) -> Option<&Okta> {
         self.okta.as_ref()
+    }
+
+    /// Optional Microsoft Entra ID settings. Local audits do not use them.
+    #[must_use]
+    pub const fn entra(&self) -> Option<&Entra> {
+        self.entra.as_ref()
     }
 
     /// Safety limits.
@@ -536,11 +546,14 @@ pub enum ConfigIssue {
     )]
     InvalidAllowedUserIds,
     /// Two providers would claim seat ownership in the same policy.
-    #[error("configure only one seat owner: [okta] or [figma_direct], never both")]
+    #[error("configure only one seat owner: [figma_direct], [okta] or [entra]")]
     ConflictingProviders,
     /// Invalid non-secret Okta connection or assignment settings.
     #[error("okta.{0}")]
     InvalidOkta(&'static str),
+    /// Invalid non-secret Microsoft Entra ID connection or assignment settings.
+    #[error("entra.{0}")]
+    InvalidEntra(&'static str),
     /// An entry in `protected_users` is not an email address.
     #[error("policies.protected_users: {0}")]
     InvalidProtectedUser(InvalidEmail),
@@ -567,6 +580,7 @@ struct RawConfig {
     figma_plan: Option<FigmaPlan>,
     figma_direct: Option<RawFigmaDirect>,
     okta: Option<Okta>,
+    entra: Option<Entra>,
     #[serde(default)]
     safety: RawSafety,
     #[serde(default)]
@@ -721,11 +735,24 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
         }
     });
 
+    let providers = [
+        figma_direct.is_some(),
+        raw.okta.is_some(),
+        raw.entra.is_some(),
+    ];
+    if providers
+        .into_iter()
+        .filter(|&configured| configured)
+        .count()
+        > 1
+    {
+        issues.push(ConfigIssue::ConflictingProviders);
+    }
     if let Some(okta) = &raw.okta {
-        if figma_direct.is_some() {
-            issues.push(ConfigIssue::ConflictingProviders);
-        }
         okta.validate(&mut issues);
+    }
+    if let Some(entra) = &raw.entra {
+        entra.validate(&mut issues);
     }
 
     if mode == Some(ManagementMode::AuditOnly) && !raw.safety.dry_run {
@@ -800,6 +827,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
             figma_plan: raw.figma_plan,
             figma_direct,
             okta: raw.okta,
+            entra: raw.entra,
             safety: Safety {
                 dry_run: raw.safety.dry_run,
                 max_changes_per_run: raw.safety.max_changes_per_run,

@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
-use ureq::Agent;
-use ureq::http::HeaderValue;
+use serde::de::DeserializeOwned;
+use ureq::http::{HeaderValue, Response};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::{Agent, Body};
 use zeroize::Zeroizing;
 
 pub(crate) fn agent() -> Agent {
@@ -35,4 +36,27 @@ pub(crate) fn authorization(scheme: &str, token: &str) -> Option<HeaderValue> {
     let mut header = HeaderValue::from_bytes(value.as_bytes()).ok()?;
     header.set_sensitive(true);
     Some(header)
+}
+
+// A provider's raw transport or JSON errors can contain credentials or personal data.
+pub(crate) struct InvalidResponse;
+
+pub(crate) fn read_json<T: DeserializeOwned>(
+    mut response: Response<Body>,
+) -> Result<T, InvalidResponse> {
+    let data = response
+        .body_mut()
+        .with_config()
+        .limit(10 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|_| InvalidResponse)?;
+    serde_json::from_slice(&data).map_err(|_| InvalidResponse)
+}
+
+pub(crate) const READ_ATTEMPTS: usize = 4;
+
+pub(crate) fn pause(attempt: usize) {
+    if attempt > 0 && !cfg!(test) {
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }

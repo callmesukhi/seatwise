@@ -56,6 +56,7 @@ pub(crate) type Inventory = BTreeMap<UserEmail, Account>;
 
 pub(crate) struct Account {
     pub(crate) id: String,
+    pub(crate) external_id: Option<String>,
     pub(crate) seat: Option<Seat>,
     blocked: Option<Block>,
 }
@@ -85,6 +86,9 @@ struct Page {
 struct Resource {
     schemas: Vec<String>,
     id: String,
+    // Only the provider that owns this external identifier should interpret it.
+    #[serde(default)]
+    external_id: serde_json::Value,
     user_name: String,
     emails: Option<Emails>,
     roles: Option<Vec<Role>>,
@@ -173,6 +177,7 @@ impl Resource {
             email,
             Account {
                 id: self.id,
+                external_id: self.external_id.as_str().map(str::to_owned),
                 seat,
                 blocked,
             },
@@ -230,8 +235,8 @@ impl Reader {
         Err(Error::Incomplete)
     }
 
-    fn page(&self, start: usize, email: Option<&UserEmail>) -> Result<Page> {
-        let count = if email.is_some() { 2 } else { PAGE_SIZE };
+    fn page(&self, start: usize, filter: Option<(&str, &str)>) -> Result<Page> {
+        let count = if filter.is_some() { 2 } else { PAGE_SIZE };
         let mut request = self
             .agent
             .get(&self.users)
@@ -240,22 +245,16 @@ impl Reader {
             .header("Cache-Control", "no-cache, no-store")
             .query("count", count.to_string())
             .query("startIndex", start.to_string());
-        if let Some(email) = email {
+        if let Some((attribute, value)) = filter {
             // A SCIM comparison value is a JSON string; encode it before
             // letting the HTTP client encode the query parameter.
-            request = request.query("filter", format!("userName eq {}", json!(email.as_str())));
+            request = request.query("filter", format!("{attribute} eq {}", json!(value)));
         }
-        let mut response = checked(request.call())?;
+        let response = checked(request.call())?;
         if response.status() != 200 {
             return Err(Error::Status(response.status().as_u16()));
         }
-        let data = response
-            .body_mut()
-            .with_config()
-            .limit(10 * 1024 * 1024)
-            .read_to_vec()
-            .map_err(|_| Error::Invalid)?;
-        let page: Page = serde_json::from_slice(&data).map_err(|_| Error::Invalid)?;
+        let page: Page = http::read_json(response).map_err(|_| Error::Invalid)?;
         let len = page.resources.len();
         if !page.schemas.iter().any(|s| s == LIST)
             || page.start_index.is_some_and(|index| index != start)
@@ -269,8 +268,17 @@ impl Reader {
         Ok(page)
     }
 
-    pub(crate) fn current_seat(&self, expected: &UserEmail, id: &str) -> Result<Seat> {
-        let page = self.page(1, Some(expected))?;
+    pub(crate) fn current_seat(
+        &self,
+        expected: &UserEmail,
+        id: &str,
+        external_id: Option<&str>,
+    ) -> Result<Seat> {
+        let filter = match external_id {
+            Some(link) => ("externalId", link),
+            None => ("userName", expected.as_str()),
+        };
+        let page = self.page(1, Some(filter))?;
         if page.total_results != 1 || page.resources.len() != 1 {
             return Err(Error::Changed);
         }
@@ -282,6 +290,12 @@ impl Reader {
             .account()?;
         if &email != expected || account.id != id {
             return Err(Error::Changed);
+        }
+        if let Some(link) = external_id {
+            let actual = account.external_id.as_deref().ok_or(Error::Changed)?;
+            if !actual.eq_ignore_ascii_case(link) {
+                return Err(Error::Changed);
+            }
         }
         account.checked_seat().map_err(|_| Error::Changed)
     }
@@ -301,7 +315,7 @@ impl<'a> Client<'a> {
 
     pub(super) fn current_seat(&self, candidate: &Candidate) -> Result<Seat> {
         self.reader
-            .current_seat(candidate.change.user(), candidate.user_id())
+            .current_seat(candidate.change.user(), candidate.user_id(), None)
     }
 
     pub(super) fn replace_seat(&self, candidate: &Candidate) -> Result<()> {

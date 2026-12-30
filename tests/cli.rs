@@ -48,21 +48,48 @@ fn help_lists_every_subcommand() {
     let output = seatwise(&["--help"]);
     assert!(output.status.success());
     let stdout = text(&output.stdout);
-    for subcommand in ["audit", "init", "doctor", "figma", "okta"] {
+    for subcommand in ["audit", "init", "doctor", "figma", "okta", "entra"] {
         assert!(
             stdout.contains(subcommand),
             "help is missing {subcommand}:\n{stdout}"
         );
     }
     assert!(stdout.contains("never deactivates"), "{stdout}");
-    for (provider, discover) in [("figma", "inventory"), ("okta", "groups")] {
+    for (provider, discover) in [
+        ("figma", "inventory"),
+        ("okta", "groups"),
+        ("entra", "groups"),
+    ] {
         let help = seatwise(&[provider, "--help"]);
         assert!(help.status.success());
         for command in ["login", "logout", discover, "preview", "apply"] {
             assert!(text(&help.stdout).contains(command));
         }
     }
+    let verify = seatwise(&["entra", "verify", "--help"]);
+    let text = text(&verify.stdout);
+    assert!(
+        verify.status.success() && text.contains("--snapshot") && text.contains("--show-records")
+    );
 }
+
+const ENTRA: &str = r#"
+    mode = "identity_provider"
+    figma_plan = "enterprise"
+    [safety]
+    dry_run = false
+    [policies]
+    apply_downgrades = true
+    [entra]
+    tenant_id = "11111111-1111-1111-1111-111111111111"
+    service_principal_id = "22222222-2222-2222-2222-222222222222"
+    figma_tenant_id = "123"
+    [entra.groups]
+    full = "33333333-3333-3333-3333-333333333333"
+    dev = "44444444-4444-4444-4444-444444444444"
+    collab = "55555555-5555-5555-5555-555555555555"
+    view = "66666666-6666-6666-6666-666666666666"
+"#;
 
 const OKTA: &str = r#"
     mode = "identity_provider"
@@ -195,6 +222,60 @@ fn okta_rejects_incomplete_or_wrong_provider_policies_locally_and_keeps_audits_o
 }
 
 #[test]
+fn entra_checks_configuration_and_snapshot_locally_without_reading_credentials() {
+    let dir = Workspace::new("entra");
+    let path = dir.0.join("seatwise.toml");
+    for (config, hint) in [
+        (DIRECT.to_owned(), "identity_provider"),
+        (OKTA.to_owned(), "configure [entra]"),
+        (
+            ENTRA.replace("enterprise", "education_k12"),
+            "commercial Figma Enterprise",
+        ),
+        (
+            ENTRA.replace("[entra]", "[entra]\ntoken = 'do-not-print'"),
+            "line",
+        ),
+        (
+            ENTRA.split("[entra.groups]").next().unwrap().to_owned(),
+            "configure [entra.groups]",
+        ),
+    ] {
+        fs::write(&path, config).unwrap();
+        let output = run_in(
+            &dir.0,
+            &["entra", "preview", "people.csv", "--as-of", "2026-12-20"],
+        );
+        let error = text(&output.stderr);
+        assert!(!output.status.success() && error.contains(hint), "{error}");
+        assert!(!error.contains("do-not-print"));
+    }
+    fs::write(&path, ENTRA).unwrap();
+    fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
+    assert!(run_in(&dir.0, &["doctor", "people.csv"]).status.success());
+    let audit = run_in(&dir.0, &["audit", "people.csv", "--as-of", "2026-12-20"]);
+    assert!(audit.status.success() && text(&audit.stdout).contains("3  Proposed changes"));
+    assert!(!text(&audit.stdout).contains('@'));
+    assert!(text(&run_in(&dir.0, &["okta", "groups"]).stderr).contains("configure [okta]"));
+    let args = ["entra", "verify", "--snapshot", "before.json"];
+    let snapshot = dir.0.join("before.json");
+    let data = r#"{"provider":"okta","changes":["do-not-print"]}"#;
+    fs::write(&snapshot, data).unwrap();
+    let output = run_in(&dir.0, &args);
+    assert!(!output.status.success() && text(&output.stderr).contains("invalid Entra snapshot"));
+    assert!(!text(&output.stderr).contains("do-not-print"));
+    assert_eq!(fs::read_to_string(&snapshot).unwrap(), data);
+    fs::write(&snapshot, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    let output = run_in(&dir.0, &args);
+    assert!(!output.status.success() && text(&output.stderr).contains("1 MiB"));
+    for flag in ["--apply", "--resume", "--yes"] {
+        let mut invalid = args.to_vec();
+        invalid.push(flag);
+        assert_eq!(run_in(&dir.0, &invalid).status.code(), Some(2));
+    }
+}
+
+#[test]
 fn credentials_and_approval_cannot_be_supplied_on_the_command_line_or_piped() {
     let dir = Workspace::new("interactive");
     let path = dir.0.join("seatwise.toml");
@@ -203,6 +284,15 @@ fn credentials_and_approval_cannot_be_supplied_on_the_command_line_or_piped() {
         vec!["figma", "login", "--token", "do-not-print"],
         vec!["okta", "login", "do-not-print"],
         vec!["okta", "login", "--figma", "do-not-print"],
+        vec!["entra", "login", "--token=do-not-print"],
+        vec![
+            "entra",
+            "--config",
+            "seatwise.toml",
+            "login",
+            "--figma",
+            "do-not-print",
+        ],
         vec![
             "okta",
             "--config",
@@ -227,12 +317,12 @@ fn credentials_and_approval_cannot_be_supplied_on_the_command_line_or_piped() {
         .to_datetime(jiff::Timestamp::now())
         .date()
         .to_string();
-    for (provider, policy) in [("figma", DIRECT), ("okta", OKTA)] {
+    for (provider, policy) in [("figma", DIRECT), ("okta", OKTA), ("entra", ENTRA)] {
         fs::write(&path, policy).unwrap();
         for command in ["login", "logout"] {
             let output = run_in(&dir.0, &[provider, command]);
             assert!(!output.status.success() && text(&output.stderr).contains("terminal"));
-            if provider == "okta" {
+            if provider != "figma" {
                 let output = run_in(&dir.0, &[provider, command, "--figma"]);
                 assert!(!output.status.success() && text(&output.stderr).contains("terminal"));
             }

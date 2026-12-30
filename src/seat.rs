@@ -10,7 +10,7 @@ use thiserror::Error;
 /// These are exactly the four seat types Figma offers. There is deliberately no
 /// variant for "no seat", "deactivated" or "removed": Seatwise only ever moves a
 /// person between seats and never takes their access away.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Seat {
     /// Every Figma product, including editing Figma Design files.
     Full,

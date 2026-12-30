@@ -2,10 +2,10 @@
 
 Open-source, local-first Figma seat auditing and license optimization.
 
-Seatwise analyzes Figma's admin People CSV export on your machine, explains which seat each person needs and flags missing evidence for human review. Make changes manually or use [Figma Direct](#figma-direct) or [Okta](#okta) to apply and verify selected changes.
+Seatwise analyzes Figma's admin People CSV export on your machine, explains which seat each person needs and flags missing evidence for human review. Make changes manually or use [Figma Direct](#figma-direct), [Okta](#okta) or [Microsoft Entra ID](#microsoft-entra-id) to apply and verify selected changes.
 
 > [!IMPORTANT]
-> **Early development.** Setup, diagnostics, CSV audits and reports work offline. Both integrations are experimental, opt-in and limited to commercial Figma Enterprise. Only `seatwise figma apply` and `seatwise okta apply` can change assignments. Both have been tested with synthetic responses, not live tenants.
+> **Early development.** Setup, diagnostics, CSV audits and reports work offline. Integrations are experimental, opt-in and limited to commercial Figma Enterprise. Only `seatwise figma apply`, `seatwise okta apply` and `seatwise entra apply` can change assignments. These paths have been tested with synthetic responses, not live tenants.
 
 Seatwise is a working name. It is an independent project and is not affiliated with or endorsed by Figma.
 
@@ -25,7 +25,7 @@ The audit engine does not know or care which identity provider you use. It only 
 |---|---|---|
 | Audit only | `audit_only` | Seatwise reports. Administrators make changes manually. This is the default. |
 | Figma Direct | `figma_direct` | Seatwise updates seats through Figma's SCIM API for explicitly listed members whose seats no identity provider controls. |
-| Identity provider | `identity_provider` | Seatwise changes Okta assignment group memberships. Your existing SCIM sync updates Figma. Microsoft Entra ID is planned. |
+| Identity provider | `identity_provider` | Seatwise changes Okta or Microsoft Entra ID assignment group memberships. Your existing SCIM sync updates Figma. |
 | Hybrid (planned) | – | Some people are managed through an identity provider and others directly, for example contractors or guests. |
 
 Whatever the mode, one person's seat is only ever managed by one system.
@@ -39,7 +39,7 @@ The configuration validator checks the declared `figma_plan`. It doesn't connect
 | Not specified | Allowed | Plan required | Not supported |
 | `professional` | No People CSV | Not supported | Not supported |
 | `organization` | Allowed | No SCIM seat management | Not supported |
-| `enterprise` | Allowed | Allowed | Figma Direct or Okta |
+| `enterprise` | Allowed | Allowed | Figma Direct, Okta or Microsoft Entra ID |
 | `government`, `education_k12` | Allowed | Allowed | Not supported |
 
 Audits require a [People CSV export](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). SCIM provisioning alone is not enough for [SCIM seat management](https://help.figma.com/hc/en-us/articles/360048787534). Figma's [SCIM schema](https://developers.figma.com/docs/rest-api/scim-supported-schemas/) marks seat roles as Enterprise-only, and Figma for Government uses a different host. Don't use Government credentials with this client.
@@ -67,12 +67,12 @@ The audit engine and integrations follow these rules:
 - **Downgrading never deprovisions.** A seat change can only move someone between Full, Dev, Collab and View. Seatwise cannot express deactivating someone (in Figma's SCIM API, `active=false` removes the person from the organization), removing them, or changing an admin role.
 - **Dry run by default, approval always.** Nothing changes without explicit approval, and approval cannot be switched off.
 - **Change limits.** A run that would make more changes than `max_changes_per_run` stops for additional review.
-- **Snapshot before changes.** Record selected members' IDs, previous seats and targets, including the relevant group IDs for Okta.
+- **Snapshot before changes.** Record selected members' IDs, previous seats and targets, including assignment group IDs for Okta and Entra and app role IDs for Entra.
 - **Idempotent changes.** Skip an already effective target. Stop for review rather than replaying an incomplete group change.
 - **Verify the effective seat.** An accepted API request is not the same as a changed seat; Seatwise checks what Figma actually shows.
 - **Missing evidence goes to a human.** Ambiguous or missing data is flagged for review, never guessed.
 - **Protected people.** Admins are protected by default, and new hires and newly assigned seats get grace periods.
-- **Local-first, no telemetry.** Seatwise never uploads the CSV or reports. Only explicit `figma` and `okta` commands contact providers.
+- **Local-first, no telemetry.** Seatwise never uploads the CSV or reports. Only explicit `figma`, `okta` and `entra` commands contact providers.
 - **Credentials in the OS keychain.** Tokens never go in configuration files.
 
 ### Freed capacity is not the same as savings
@@ -271,7 +271,7 @@ Verify that the app provisions the intended Figma tenant and that no other workf
 
 ### Connect and map IDs
 
-Set the top-level `mode` and `figma_plan` before the first table in `seatwise.toml`. Add `[okta]` **instead of** `[figma_direct]`. Replace these fictional values before logging in. Use the lowercase org hostname under `okta.com`, `okta-emea.com` or `oktapreview.com`, not a URL, custom domain or `-admin` host. Use the Okta app instance ID and the downstream Figma tenant ID from **SAML SSO**.
+Set the top-level `mode` and `figma_plan` before the first table in `seatwise.toml`. Configure only `[okta]`, not `[figma_direct]` or `[entra]`. Replace these fictional values before logging in. Use the lowercase org hostname under `okta.com`, `okta-emea.com` or `oktapreview.com`, not a URL, custom domain or `-admin` host. Use the Okta app instance ID and the downstream Figma tenant ID from **SAML SSO**.
 
 ```toml
 mode = "identity_provider"
@@ -331,6 +331,91 @@ mkdir -p snapshots
 
 **If interrupted or stopped:** keep the private snapshot. It's a recovery reference, not a receipt. Check the actual memberships, assignment and provisioning status in Okta and the effective seat in Figma. Both groups may still be present. Reconcile any partial move before previewing again; Seatwise never automatically retries a write, resumes an overlap or rolls back. Return to dry run when finished.
 
+## Microsoft Entra ID
+
+Use this integration only when **Entra alone controls the seats** through an existing Figma Enterprise SAML app in the Microsoft commercial cloud. Seatwise reads Microsoft Graph v1.0 and Figma SCIM. It changes only Entra group memberships, never roles, users, provisioning settings or Figma directly.
+
+### Check the app and groups
+
+Follow [Figma's Entra setup guide](https://help.figma.com/hc/en-us/articles/22766770509591-Manage-seats-via-SCIM-using-Microsoft-Entra-ID) first. Test all four assignments, including View and overlapping memberships, with a test user in an isolated tenant. The first version supports a deliberately narrow setup:
+
+- Require assignment on the enabled SAML enterprise app. Assign exactly four cloud-only security groups, each to one enabled user app role with value `Full`, `Dev`, `Collab` or `View`. **View must grant access.** No direct user assignments or other app grants to these groups.
+- Use dedicated static groups. Seatwise checks for dynamic membership and references to group IDs in dynamic rules, directory synchronization history, role-assignable or restricted groups, nesting, parent memberships and assigned licenses. Don't use mail-enabled groups or groups shared with other resources.
+- Use one active provisioning job with a successful last cycle. Sync **only assigned users and groups**, with user updates enabled, no scoping filters and no group provisioning. Map `objectId` to `externalId` and `AppRoleAssignmentsComplex([appRoleAssignments])` to the multivalued string `roles`, applied **Always**. Don't map `figmaAdmin`. If mapping `active`, use `Not([IsSoftDeleted])`. Leave fallback values for these attributes blank.
+
+Confirm the downstream tenant and provisioning scope yourself. Requiring sign-in assignment is **not** proof of provisioning scope. Graph cannot establish every group dependency. Check access packages, privileged access, Conditional Access, outside automation and any other use of these groups. If membership could affect anything else, stay in `audit_only`.
+
+Microsoft documents that [AppRoleAssignmentsComplex](https://learn.microsoft.com/entra/identity/app-provisioning/customize-application-attributes#provisioning-a-role-to-a-scim-app) sends a SCIM **add**, not a replace. Don't assume that removing a group removes an old role in Figma. Verify the effective seat on your test user before using this workflow. Multiple seat roles or an unexpected seat stop the move for review.
+
+### Connect and review the mapping
+
+Set `mode` and `figma_plan` at the top of `seatwise.toml`. Configure only `[entra]`, not `[okta]` or `[figma_direct]`. Replace the fictional directory tenant ID, enterprise application's **object ID** (not the application/client ID), and Figma tenant ID from **SAML SSO**.
+
+```toml
+mode = "identity_provider"
+figma_plan = "enterprise"
+
+[entra]
+tenant_id = "11111111-1111-1111-1111-111111111111"
+service_principal_id = "22222222-2222-2222-2222-222222222222"
+figma_tenant_id = "123"
+```
+
+Use a short-lived **Microsoft Graph access token** from your organization's approved sign-in process. For delegated access, use `Directory.Read.All` for [assignments](https://learn.microsoft.com/graph/api/group-list-approleassignments?view=graph-rest-1.0) and directory reads, and `Synchronization.Read.All` for [provisioning](https://learn.microsoft.com/graph/api/synchronization-synchronizationschema-get?view=graph-rest-1.0). Only `apply` needs `GroupMember.ReadWrite.All` for [membership changes](https://learn.microsoft.com/graph/api/group-post-members?view=graph-rest-1.0). The signed-in account also needs appropriate directory roles and access to the groups. Restrict its write authority to those four groups. Don't grant user, directory, application role or provisioning write permissions. Incomplete evidence blocks changes.
+
+```sh
+./target/release/seatwise entra login
+./target/release/seatwise entra groups
+```
+
+`groups` contacts only Graph. Compare the printed group and role IDs with **Users and groups** on the enterprise app. Copy the reviewed `[entra.groups]` table into your policy. No renaming is needed. Seatwise stops on a mapping mismatch instead of editing your file.
+
+```toml
+[entra.groups]
+full = "33333333-3333-3333-3333-333333333333"
+dev = "44444444-4444-4444-4444-444444444444"
+collab = "55555555-5555-5555-5555-555555555555"
+view = "66666666-6666-6666-6666-666666666666"
+```
+
+Use `login --figma` for a separate authorized [Figma SCIM token](https://developers.figma.com/docs/rest-api/scim/#scim-prerequisites). Don't rotate a working synchronization token just for Seatwise. Both logins use hidden terminal prompts and separate OS credential entries, not files, flags or environment variables. Login stores but doesn't test or refresh credentials. Repeat it when a token expires. `seatwise entra logout` and `seatwise entra logout --figma` forget the respective local entries without revoking the tokens.
+
+### Preview and approve
+
+Keep `dry_run = true` for preview. Enable only the intended directions in `[policies]` (`apply_downgrades` or `apply_upgrades`, both off by default). Replace `YYYY-MM-DD` with the actual UTC export date.
+
+```sh
+./target/release/seatwise entra login --figma
+./target/release/seatwise entra preview people.csv --as-of YYYY-MM-DD
+./target/release/seatwise entra preview people.csv --as-of YYYY-MM-DD --show-changes
+```
+
+Preview shows totals unless you request `--show-changes`, which reveals emails, IDs and evidence. Preview, apply and verify use Figma [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint), which can bind SCIM accounts. Use `audit` for offline results.
+
+Only actionable proposals for provisioned, non-admin members qualify. The normalized CSV email must match Figma's username and primary email, Entra `mail` and the user principal name. Figma `externalId` **must equal the Entra user object ID**. There is no email-only fallback. The enabled member must have exactly one mapped direct membership and matching [group-derived app role](https://learn.microsoft.com/graph/api/user-list-approleassignments?view=graph-rest-1.0), consistent with Figma and the export.
+
+Use an export from **today or yesterday UTC**, check `max_changes_per_run`, avoid concurrent changes and set `dry_run = false` only when ready. Choose a new JSON file in a private directory.
+
+```sh
+mkdir -p snapshots
+./target/release/seatwise entra apply people.csv --as-of YYYY-MM-DD --snapshot snapshots/entra-before.json
+```
+
+1. **Select and confirm.** Use Space to select people, Enter to review the evidence, IDs and group moves, and the exact displayed `APPLY N` to confirm ownership and approve. Nothing is preselected. Oversized batches stop. Seatwise saves a private snapshot of the selection, including tenant, app, user, group and role IDs, not emails or tokens.
+2. **Add before removing.** Seatwise rechecks each assignment and skips a verified target. It adds the destination, then verifies both direct memberships and both app role grants. Entra has no documented seat priority during overlap. Figma must report one unambiguous source or target seat. Seatwise rechecks ownership and both grants before [removing only the original membership reference](https://learn.microsoft.com/graph/api/group-delete-members?view=graph-rest-1.0). If it can't confirm the destination, it doesn't send the removal.
+3. **Verify the effective seat.** Success requires destination-only membership and app role plus the target seat in Figma. Seatwise makes up to four observations per stage, two seconds apart. A failed check, uncertain write or pending sync stops the batch with a nonzero exit. No automatic write retries, rollbacks or resumption.
+
+### Recheck after synchronization
+
+Return to dry run. [Provisioning cycles](https://learn.microsoft.com/entra/identity/app-provisioning/how-provisioning-works) can outlast the CLI wait. Use the original snapshot to check current state later, even after the export expires. This command sends **GET requests only**. It never finishes a partial move or approves another change.
+
+```sh
+./target/release/seatwise entra verify --snapshot snapshots/entra-before.json
+./target/release/seatwise entra verify --snapshot snapshots/entra-before.json --show-records
+```
+
+The snapshot includes everyone selected, **not** just users reached before a stop. Verification reports totals for confirmed targets, pending sync, unchanged sources (possibly unattempted), overlapping memberships and manual review. `--show-records` adds CSV record numbers. Anything short of all targets verified exits nonzero. Review both systems and the provisioning logs before acting on any partial move. Never remove the last assignment to grant View.
+
 ## Configuration
 
 `init` creates `seatwise.toml` in the current directory. `doctor` and `audit` require that file. Use `--config <PATH>` with any command to choose a different location. Edit the file to customize individual product windows or protect specific users. [`examples/seatwise.toml`](examples/seatwise.toml) documents the settings and defaults. Unknown keys are rejected, and credentials never belong in the file.
@@ -344,7 +429,7 @@ mkdir -p snapshots
 | 0. Feasibility | Confirm API capabilities, licensing, release approval and test environments. |
 | 1. Audit engine | CSV audits, configurable policies, interactive CLI, local reports and billing estimates available. |
 | 2. Figma Direct | Experimental Enterprise SCIM inventory, interactive approval, seat-only updates and verification available. |
-| 3. Identity providers | Experimental Okta assignment groups and sync verification available. Microsoft Entra ID is next. |
+| 3. Identity providers | Experimental Okta and Microsoft Entra ID group moves with independent Figma verification available. |
 | 4. Automation | Scheduled audits, notifications, approval workflows and recovery. |
 | 5. Community | Provider SDK, additional identity providers and an optional self-hosted dashboard. |
 

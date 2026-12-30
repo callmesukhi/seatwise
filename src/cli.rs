@@ -1,6 +1,7 @@
 //! Local setup, read-only seat audits and opt-in provider commands.
 
 mod credential;
+mod entra;
 mod export;
 mod figma;
 mod managed;
@@ -23,6 +24,7 @@ use crate::people::HeaderError;
 use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
+pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
 pub use okta::OktaCommand;
 
@@ -34,7 +36,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     name = "seatwise",
     version,
     arg_required_else_help = true,
-    long_about = "Audit a Figma People CSV locally. Only `figma` and `okta` commands can contact providers.\n\
+    long_about = "Audit a Figma People CSV locally. Only `figma`, `okta` and `entra` commands can contact providers.\n\
                   Seatwise never deactivates people or removes them from your organization.",
     after_help = "Start with `seatwise init`, then run `seatwise audit` for a guided audit."
 )]
@@ -84,6 +86,9 @@ pub enum Command {
     /// Check Okta assignment groups, preview changes or approve a batch.
     #[command(subcommand)]
     Okta(OktaCommand),
+    /// Check Microsoft Entra ID groups, preview, approve or verify changes.
+    #[command(subcommand)]
+    Entra(EntraCommand),
 }
 
 /// What to display after an audit.
@@ -124,6 +129,7 @@ impl Command {
             Command::Doctor { .. } => "doctor",
             Command::Figma(_) => "figma",
             Command::Okta(_) => "okta",
+            Command::Entra(_) => "entra",
         }
     }
 }
@@ -207,6 +213,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<()> {
         Command::Doctor { csv } => doctor(ui, &cli.config, csv.as_deref()),
         Command::Figma(command) => figma::run(ui, &load_config(&cli.config)?, command),
         Command::Okta(command) => okta::run(ui, &load_config(&cli.config)?, command),
+        Command::Entra(command) => entra::run(ui, &load_config(&cli.config)?, command),
         Command::Audit {
             csv,
             as_of,
