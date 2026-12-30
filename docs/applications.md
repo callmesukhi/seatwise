@@ -59,6 +59,24 @@ For several mapped profiles, run `seatwise audit --all --report-details records 
 
 Inspect the report and choose only actual proposal record numbers. Use a saved CSV/date or inbox, or repeat the audit input with `--csv file.csv --as-of YYYY-MM-DD` on `review`. The handoff re-evaluates fresh inputs (today or yesterday UTC), compares the profile, date, inventory and detailed records, and recalculates costs for just the selection against the full roster. `max_changes` defaults to 25 per handoff (1–500). `--emails` explicitly includes addresses. Keep both files private. `--include-access-loss` is required to queue removal of app access, suspension or deactivation for additional review. A worklist is **not approval** and is never executable. Obtain separate approval, recheck the live grant, snapshot and verify manually. Never disable a directory identity. Use the existing [Figma approval flow](approvals.md) for Figma.
 
+### Compare the outcome of manual work
+
+Keep a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the profile and any grant evidence unchanged. After separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log. Prepare one CSV per profile, with a row for each original and destination entitlement for each selected person. Example for a `pro` to `basic` move:
+
+```csv
+application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin
+custom,sample,,2026-12-20,u1,lee@example.com,pro,false,true,false
+custom,sample,,2026-12-20,u1,lee@example.com,basic,true,true,false
+```
+
+```sh
+seatwise verify --app training --worklist queue.json --before original.csv --observed effective.csv --as-of YYYY-MM-DD --export comparison.json
+```
+
+Use today's or yesterday's UTC observation date, not earlier than the original inventory. Confirm ordering independently for same-day changes. Supply `account` exactly as configured, otherwise leave it blank. A portfolio worklist is checked one profile at a time. Seatwise rebuilds the selection from the original inputs and requires matching IDs and emails. Include only original principals. Do not infer `assigned=false` from a missing row.
+
+`matches` requires explicit release of the old entitlement, any destination present, other known licenses intact, and active non-admin access. `incomplete` means a state is missing; `differs` means conflicting evidence. Access loss always requires human review (`access_review`). Exit 3 means unresolved records, 1 means invalid inputs or another failure. The private receipt identifies records by original row number and binds the compared files by digest. It is not proof of approval, operator identity, causation, complete data, recovery or invoice reductions. A mismatch is a reason to investigate, never to retry a change automatically.
+
 ## Where to get evidence
 
 Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v2 contains 60 named products and `custom`. **45 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. This is separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.

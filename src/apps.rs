@@ -11,6 +11,7 @@ pub mod evidence;
 pub mod grants;
 pub(crate) mod graph;
 pub(crate) mod usage;
+pub mod verification;
 
 /// Supported application evidence paths, not vendor write permissions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

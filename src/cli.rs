@@ -31,7 +31,7 @@ use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
 pub use activity::ActivityCommand;
-pub use apps::handoff::Handoff;
+pub use apps::handoff::{Handoff, Verify};
 pub use apps::{AppCommand, AppMenu, ContractCommand};
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
@@ -74,6 +74,8 @@ pub enum Command {
     App(AppMenu),
     /// Review a profile or export selected manual instructions. Never applies changes.
     Review(Handoff),
+    /// Compare a mapped worklist with independent application evidence offline.
+    Verify(Verify),
     /// List configured pricing or reconcile administrator-supplied invoice amounts.
     Contracts {
         /// Defaults to list.
@@ -272,6 +274,7 @@ impl Command {
         match self {
             Command::App(_) => "app",
             Command::Review(_) => "review",
+            Command::Verify(_) => "verify",
             Command::Contracts { .. } => "contracts",
             Command::Renewals { .. } => "renewals",
             Command::Report { .. } => "report",
@@ -447,6 +450,12 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 return Err("review uses the named profile, not --config".into());
             }
             apps::handoff::run(ui, options)
+        }
+        Command::Verify(options) => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("verify uses the named profile, not --config".into());
+            }
+            return apps::handoff::verify(ui, options);
         }
         Command::Contracts {
             command: Some(ContractCommand::Reconcile { invoices, export }),

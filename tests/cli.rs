@@ -1255,6 +1255,139 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
 }
 
 #[test]
+fn manual_verification_requires_explicit_source_destination_identity_and_retained_access() {
+    let dir = mapped_workspace("verify");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let date = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let before = "user_id,email,license,protected,assigned_on,last_login,last_use,last_premium\n\
+        sample-id,lee@example.com,pro,false,2020-01-01,2020-03-02,2020-04-01,2020-02-01\n\
+        sample-id,lee@example.com,other,true,2020-01-01,,,\n";
+    fs::write(dir.0.join("before.csv"), before).unwrap();
+    let audit = run(&[
+        "audit",
+        "--app",
+        "training",
+        "before.csv",
+        "--as-of",
+        &date,
+        "--export",
+        "audit.json",
+        "--report-details",
+        "records",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let review = run(&[
+        "review",
+        "--app",
+        "training",
+        "--from",
+        "audit.json",
+        "--csv",
+        "before.csv",
+        "--as-of",
+        &date,
+        "--record",
+        "2",
+        "--export",
+        "queue.json",
+    ]);
+    assert!(review.status.success(), "{}", text(&review.stderr));
+    let observed = format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,sample,,{date},sample-id,lee@example.com,pro,false,true,false\n\
+        custom,sample,,{date},sample-id,lee@example.com,basic,true,true,false\n\
+        custom,sample,,{date},sample-id,lee@example.com,other,true,true,false\n"
+    );
+    let verify = |data: &str, path: &str| {
+        fs::write(dir.0.join("effective.csv"), data).unwrap();
+        run(&[
+            "verify",
+            "--app",
+            "training",
+            "--worklist",
+            "queue.json",
+            "--before",
+            "before.csv",
+            "--observed",
+            "effective.csv",
+            "--as-of",
+            &date,
+            "--export",
+            path,
+        ])
+    };
+    for invalid in [
+        observed.replace("sample-id", "other-id"),
+        observed.replace("lee@", "sam@"),
+        observed.replace(",sample,", ",east,"),
+        observed.replace(&date, "2020-01-01"),
+        observed.replace(",pro,", ",basic,"),
+    ] {
+        assert_eq!(verify(&invalid, "bad.json").status.code(), Some(1));
+        assert!(!dir.0.join("bad.json").exists());
+    }
+    let missing = observed
+        .lines()
+        .filter(|l| !l.contains(",pro,"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (data, status, path) in [
+        (missing, "incomplete", "missing.json"),
+        (
+            observed.replace("basic,true", "basic,false"),
+            "differs",
+            "absent.json",
+        ),
+        (
+            observed.replace("other,true", "other,false"),
+            "differs",
+            "collateral.json",
+        ),
+        (
+            observed.replace("pro,false,true,false", "pro,false,false,false"),
+            "differs",
+            "blocked.json",
+        ),
+        (
+            observed.replace("pro,false,true,false", "pro,false,true,true"),
+            "differs",
+            "admin.json",
+        ),
+        (observed.clone(), "matches", "good.json"),
+    ] {
+        let output = verify(&data, path);
+        assert_eq!(
+            output.status.code(),
+            Some(if status == "matches" { 0 } else { 3 }),
+            "{}",
+            text(&output.stderr)
+        );
+        let raw = fs::read_to_string(dir.0.join(path)).unwrap();
+        assert!(
+            !raw.contains('@') && !raw.contains("sample-id") && !text(&output.stdout).contains('@')
+        );
+        let receipt: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(receipt["records"]["2"], status);
+    }
+    assert!(!verify(&observed, "good.json").status.success());
+    let queue = dir.0.join("queue.json");
+    let saved = fs::read_to_string(&queue).unwrap();
+    fs::write(&queue, saved.replace("\"basic\"", "\"different\"")).unwrap();
+    assert!(!verify(&observed, "bad.json").status.success());
+    fs::write(&queue, saved).unwrap();
+    fs::write(
+        dir.0.join("before.csv"),
+        before.replace("2020-03-02", "2020-03-03"),
+    )
+    .unwrap();
+    assert!(!verify(&observed, "bad.json").status.success());
+    assert!(!dir.0.join("bad.json").exists());
+}
+
+#[test]
 fn mapped_contract_separates_topups_renewal_floors_and_inconsistent_inventory() {
     let dir = mapped_workspace("contracts");
     let args = ["audit", "--app", "training"];

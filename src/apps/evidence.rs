@@ -201,6 +201,8 @@ pub struct Finding {
     pub record: usize,
     /// Normalized identity, not sufficient for live operations.
     pub email: UserEmail,
+    /// Optional stable application identifier. Never included in audit reports.
+    pub user_id: Option<String>,
     /// Source entitlement.
     pub license: String,
     /// Resolved authority, absent for missing or inconsistent ownership.
@@ -416,6 +418,7 @@ pub(crate) fn evaluate_for(
         result.push(Finding {
             record: i + 2,
             email,
+            user_id: headers.get("user_id").map(|&idx| row[idx].to_owned()),
             license: license.to_owned(),
             owner,
             grant: route.filter(|_| owner.is_some()).map(|(_, kind)| kind),

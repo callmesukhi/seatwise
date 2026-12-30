@@ -2,17 +2,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::Args;
 use jiff::civil::Date;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{
-    Result, Terminal, detail, evaluate_bytes, export_json, load, parse_date, portfolio::Coverage,
-    source, summarize,
+    Profile, Result, Terminal, detail, evaluate_bytes, export_json, load, parse_date,
+    portfolio::Coverage, source, summarize,
 };
-use crate::apps::evidence::{Outcome, Owner};
+use crate::apps::evidence::{Finding, Outcome, Owner};
+use crate::apps::verification::{self, Status};
 use crate::cli::export_source;
+use crate::cli::managed::{hex_digest, read_artifact};
 use crate::people::{fresh_export, today};
 
 /// Review selected proposals without connecting to an application.
@@ -50,6 +54,29 @@ pub struct Handoff {
     as_of: Option<Date>,
 }
 
+/// Offline comparison of a manual selection, not approval or execution.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct Verify {
+    /// Original mapped profile key, including for a portfolio worklist.
+    #[arg(long)]
+    app: String,
+    /// Manual JSON worklist saved by review.
+    #[arg(long)]
+    worklist: PathBuf,
+    /// Unmodified original assignment CSV, including stable user_id values.
+    #[arg(long)]
+    before: PathBuf,
+    /// Fresh independent application entitlement observations.
+    #[arg(long)]
+    observed: PathBuf,
+    /// UTC date of the observations.
+    #[arg(long, value_parser = parse_date)]
+    as_of: Date,
+    /// New private JSON comparison receipt without identities.
+    #[arg(long)]
+    export: PathBuf,
+}
+
 fn instructions(owner: Owner) -> Result<&'static str> {
     Ok(match owner {
         Owner::Direct => {
@@ -80,12 +107,8 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         .export
         .as_deref()
         .ok_or("choose a worklist path with --export")?;
-    let saved: Value = serde_json::from_slice(&crate::cli::managed::read_artifact(
-        path,
-        "reviewed report",
-        64,
-    )?)
-    .map_err(|_| "cannot read the reviewed application report")?;
+    let saved: Value = serde_json::from_slice(&read_artifact(path, "reviewed report", 64)?)
+        .map_err(|_| "cannot read the reviewed application report")?;
     let portfolio = saved["kind"] == "portfolio" && saved["version"] == 1;
     let mut coverage = Coverage::default();
     let (work, count) = if let Some(key) = options.app.as_deref() {
@@ -141,15 +164,6 @@ fn prepare(
     coverage: &mut Coverage,
 ) -> Result<Value> {
     let profile = load(key)?;
-    let policy = profile
-        .policy
-        .as_ref()
-        .ok_or("use the Figma review workflow for People exports")?;
-    let selected: BTreeSet<_> = records.iter().copied().collect();
-    if selected.is_empty() || selected.len() != records.len() || selected.len() > policy.max_changes
-    {
-        return Err("duplicate records or selection exceeds the handoff limit".into());
-    }
     let (csv, date, inbox) = source(Some(&profile), options.csv.as_deref(), options.as_of, None)?;
     let (path, date) = export_source(ui, csv, date, inbox)?;
     if !fresh_export(date, today()) {
@@ -168,8 +182,44 @@ fn prepare(
     {
         return Err("review mismatch; audit the current profile and CSV again with --report-details records".into());
     }
+    worklist(
+        key,
+        &profile,
+        date,
+        &mut rows,
+        &id,
+        Selection {
+            records,
+            emails: options.emails,
+            include_access_loss: options.include_access_loss,
+        },
+    )
+}
+
+struct Selection<'a> {
+    records: &'a [usize],
+    emails: bool,
+    include_access_loss: bool,
+}
+
+fn worklist(
+    key: &str,
+    profile: &Profile,
+    date: Date,
+    rows: &mut [Finding],
+    id: &str,
+    options: Selection<'_>,
+) -> Result<Value> {
+    let policy = profile.policy.as_ref().ok_or("expected a mapped profile")?;
+    let selected: BTreeSet<_> = options.records.iter().copied().collect();
+    if selected.is_empty()
+        || selected.len() != options.records.len()
+        || selected.len() > policy.max_changes
+    {
+        return Err("duplicate records or selection exceeds the handoff limit".into());
+    }
     let mut items = Vec::new();
-    for row in &mut rows {
+    for row in rows.iter_mut() {
         if !selected.contains(&row.record) {
             if matches!(row.outcome, Outcome::Propose(_)) {
                 row.outcome = Outcome::Keep;
@@ -199,7 +249,7 @@ fn prepare(
         return Err("record not present in reviewed inventory".into());
     }
     let application = profile.validate()?;
-    let scenario = summarize(&profile, date, &rows);
+    let scenario = summarize(profile, date, rows);
     Ok(json!({
         "version":1, "kind":"manual_review_only", "review_id":id, "profile":key,
         "plan":policy.plan, "inactivity_days":policy.days, "signals":policy.signals,
@@ -211,4 +261,107 @@ fn prepare(
             "Verify effective access and billing after synchronization. Record the outcome; reconcile before retrying."
         ]
     }))
+}
+
+pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<ExitCode> {
+    let original = read_artifact(&options.worklist, "manual worklist", 64)?;
+    let saved: Value = serde_json::from_slice(&original).map_err(|_| "invalid manual worklist")?;
+    let key = options.app.as_str();
+    let work = if saved["kind"] == "manual_portfolio_review_only" && saved["version"] == 1 {
+        &saved["worklists"][key]
+    } else {
+        &saved
+    };
+    if work["kind"] != "manual_review_only" || work["version"] != 1 || work["profile"] != key {
+        return Err("expected a manual worklist for this mapped profile".into());
+    }
+    let date = parse_date(
+        work["selected_scenario"]["as_of"]
+            .as_str()
+            .ok_or("missing original date")?,
+    )?;
+    if options.as_of < date || !fresh_export(options.as_of, today()) {
+        return Err(
+            "observations must be from today or yesterday UTC and not predate the inventory".into(),
+        );
+    }
+    let items = work["items"].as_array().ok_or("missing selection")?;
+    let records = items
+        .iter()
+        .map(|item| {
+            item["record"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("invalid record number")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let profile = load(key)?;
+    let policy = profile
+        .policy
+        .as_ref()
+        .ok_or("use provider verification for Figma")?;
+    if [
+        &policy.email,
+        &policy.license,
+        &policy.assigned,
+        &policy.protected,
+    ]
+    .into_iter()
+    .chain(&policy.signals)
+    .chain(
+        policy
+            .licenses
+            .values()
+            .filter_map(|r| r.premium_activity.as_ref()),
+    )
+    .any(|h| h == "user_id")
+    {
+        return Err("verification needs a dedicated user_id column".into());
+    }
+    let before = std::fs::read(&options.before).map_err(|_| "cannot open original roster")?;
+    let (mut rows, id) = evaluate_bytes(&profile, &before, date)?;
+    let rebuilt = worklist(
+        key,
+        &profile,
+        date,
+        &mut rows,
+        &id,
+        Selection {
+            records: &records,
+            emails: items.iter().any(|item| item.get("email").is_some()),
+            include_access_loss: true,
+        },
+    )?;
+    if &rebuilt != work {
+        return Err("worklist does not match the original profile, evidence and selection".into());
+    }
+    let observed =
+        std::fs::read(&options.observed).map_err(|_| "cannot open effective-access CSV")?;
+    let results = verification::compare(
+        &rows,
+        observed.as_slice(),
+        &profile.application,
+        &profile.workspace,
+        profile.account.as_deref(),
+        options.as_of,
+    )?;
+    let matched = results.values().filter(|s| **s == Status::Matches).count();
+    let pending = results.len() - matched;
+    let receipt = json!({
+        "version":1, "kind":"manual_evidence_comparison", "profile":key, "review_id":id,
+        "worklist_sha256":hex_digest(Sha256::digest(original)),
+        "observations_sha256":hex_digest(Sha256::digest(observed)),
+        "inventory_date":date.to_string(), "observed_date":options.as_of.to_string(),
+        "matched":matched, "needs_review":pending, "records":results
+    });
+    export_json(&options.export, &receipt)?;
+    writeln!(
+        ui.out,
+        "{matched} matched | {pending} need review. Evidence comparison only, not proof of execution or savings."
+    )?;
+    Ok(if pending == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    })
 }
