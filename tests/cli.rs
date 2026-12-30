@@ -1953,6 +1953,19 @@ fn graduated_prices_respect_spend_floor_and_separate_growth_from_topups() {
     assert_eq!(bill["renewal_annual_savings_cents"], 12000);
     assert_eq!(bill["prorated_top_up_cents"], 75);
     assert_eq!(bill["cost_avoidance_monthly_cents"], 1350);
+    let portfolio = run_in(&dir.0, &["report", "--all", "--export", "portfolio.json"]);
+    assert!(portfolio.status.success(), "{}", text(&portfolio.stderr));
+    assert!(text(&portfolio.stdout).contains("monthly cost avoidance USD 13.50"));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("portfolio.json")).unwrap()).unwrap();
+    let costs = &saved["totals"]["currencies"]["USD"];
+    assert_eq!(costs["growth"]["cost_avoidance_monthly_cents"], 1350);
+    assert_eq!(costs["next_month_savings_cents"], -450);
+    assert!(
+        run_in(&dir.0, &["app", "history", "portfolio.json"])
+            .status
+            .success()
+    );
     for bad in [
         config.replace("after = 3", "after = 0"),
         config.replace("1500", "2500"),
@@ -2378,11 +2391,14 @@ fn executive_exports_and_history_remain_local_and_aggregate_only() {
     }
     let table = fs::read_to_string(dir.0.join("summary.csv")).unwrap();
     assert!(table.contains("USD,109.00,-4.50,378.00"));
+    assert!(table.lines().nth(1).unwrap().ends_with(",7,2,2,1,3,1"));
     let html = fs::read_to_string(dir.0.join("summary.html")).unwrap();
     assert!(
         html.contains("default-src 'none'")
             && !html.contains("<script")
             && html.contains("USD -4.50")
+            && html.contains("<dt>Reclaimable</dt><dd>2</dd>")
+            && html.contains("<dt>Extra needed</dt><dd>1</dd>")
             && html.contains("Capacity / training")
     );
     assert!(
@@ -2402,6 +2418,37 @@ fn executive_exports_and_history_remain_local_and_aggregate_only() {
     );
     let mut tampered: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.0.join("summary.json")).unwrap()).unwrap();
+    let costs = &tampered["totals"]["currencies"]["USD"];
+    assert_eq!(
+        costs["prepaid"],
+        serde_json::json!({
+            "subscriptions":1, "purchased":7, "unused_now":2, "reclaimable":2,
+            "spares_used":1, "reusable_after":3, "additional_needed":1
+        })
+    );
+    assert!(costs.get("growth").is_none());
+    let mut legacy = tampered.clone();
+    legacy["totals"]["currencies"]["USD"]
+        .as_object_mut()
+        .unwrap()
+        .remove("prepaid");
+    fs::write(dir.0.join("incomplete.json"), legacy.to_string()).unwrap();
+    assert!(!run(&["app", "history", "incomplete.json"]).status.success());
+    legacy["version"] = serde_json::json!(1);
+    fs::write(dir.0.join("legacy.json"), legacy.to_string()).unwrap();
+    let old = run(&[
+        "app",
+        "history",
+        "legacy.json",
+        "--dashboard",
+        "legacy.html",
+    ]);
+    assert!(old.status.success(), "{}", text(&old.stderr));
+    assert_eq!(html, fs::read_to_string(dir.0.join("legacy.html")).unwrap());
+    legacy["reports"]["training"]["summary"]["billing"]["inventory"]["pro"]["unused_now"] =
+        serde_json::json!(5);
+    fs::write(dir.0.join("conflict.json"), legacy.to_string()).unwrap();
+    assert!(!run(&["app", "history", "conflict.json"]).status.success());
     tampered["reports"]["training"]["notice_deadline"] = serde_json::json!("not a date");
     fs::write(dir.0.join("bad.json"), tampered.to_string()).unwrap();
     assert!(
@@ -2485,6 +2532,14 @@ fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() 
         33500
     );
     assert_eq!(
+        saved["totals"]["currencies"]["USD"]["prepaid"]["purchased"],
+        19
+    );
+    assert_eq!(
+        saved["totals"]["currencies"]["USD"]["prepaid"]["subscriptions"],
+        2
+    );
+    assert_eq!(
         saved["reports"]["training"]["summary"]["billing"]["inventory"]["basic"]["additional_needed"],
         1
     );
@@ -2509,6 +2564,14 @@ fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() 
     ]);
     assert!(separate.status.success(), "{}", text(&separate.stderr));
     let split = read("split.json");
+    assert_eq!(
+        split["totals"]["currencies"]["CAD"]["prepaid"]["purchased"],
+        7
+    );
+    assert_eq!(
+        split["totals"]["currencies"]["USD"]["prepaid"]["purchased"],
+        12
+    );
     assert_eq!(
         split["totals"]["currencies"]["CAD"]["current_monthly_cents"],
         10900

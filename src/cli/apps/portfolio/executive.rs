@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::{Portfolio, Result, decimal};
+use super::{Portfolio, Prepaid, Result, decimal};
 use crate::cli::write_private_file;
 
 pub(super) fn dashboard<'a>(
@@ -51,6 +51,32 @@ pub(super) fn dashboard<'a>(
                     )?;
                 }
                 write!(out, "</dl>")?;
+                if let Some(g) = &c.growth {
+                    write!(
+                        out,
+                        "<p>Monthly cost avoidance on planned growth ({} subscriptions): {code} {}. Not an invoice reduction.</p>",
+                        g.subscriptions,
+                        decimal(g.cost_avoidance_monthly_cents)
+                    )?;
+                }
+                if let Some(p) = &c.prepaid {
+                    write!(
+                        out,
+                        "<p>Prepaid capacity ({} subscriptions). Seats are not interchangeable across tiers or subscriptions.</p><dl>",
+                        p.subscriptions
+                    )?;
+                    for (label, value) in [
+                        ("Purchased", p.purchased),
+                        ("Unused now", p.unused_now),
+                        ("Reclaimable", p.reclaimable),
+                        ("Spares used", p.spares_used),
+                        ("Reusable after", p.reusable_after),
+                        ("Extra needed", p.additional_needed),
+                    ] {
+                        write!(out, "<div><dt>{label}</dt><dd>{value}</dd></div>")?;
+                    }
+                    write!(out, "</dl>")?;
+                }
             }
             write!(
                 out,
@@ -124,9 +150,6 @@ pub(super) fn dashboard<'a>(
                 }
                 write!(out, "</tr></thead><tbody>")?;
                 for (name, stock) in &b.inventory {
-                    if !crate::apps::valid_key(&name.to_ascii_lowercase()) {
-                        return Err("invalid inventory tier in dashboard".into());
-                    }
                     let count =
                         |n: Option<usize>| n.map_or_else(|| "N/A".into(), |n| n.to_string());
                     write!(
@@ -205,11 +228,28 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
             "usage_month",
             "included_active_user_charge",
             "included_consumption_charge",
+            "prepaid_purchased",
+            "prepaid_unused_now",
+            "prepaid_reclaimable",
+            "prepaid_spares_used",
+            "prepaid_reusable_after",
+            "prepaid_extra_needed",
         ])?;
         for (key, e) in &p.reports {
             let s = &e.summary;
             let b = s.billing.as_ref();
             let usage = b.and_then(|b| b.usage.as_ref());
+            let mut capacity = Prepaid::default();
+            if let Some(b) = b {
+                capacity.include(b);
+            }
+            let count = |n: u128| {
+                if capacity.subscriptions == 0 {
+                    String::new()
+                } else {
+                    n.to_string()
+                }
+            };
             let amount = |v: Option<i64>| v.map(|n| decimal(n.into())).unwrap_or_default();
             out.write_record([
                 key.as_str(),
@@ -233,6 +273,12 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
                 usage.map_or("", |u| u.month.as_str()),
                 &amount(usage.map(|u| u.active_user_cents)),
                 &amount(usage.map(|u| u.consumption_cents)),
+                &count(capacity.purchased),
+                &count(capacity.unused_now),
+                &count(capacity.reclaimable),
+                &count(capacity.spares_used),
+                &count(capacity.reusable_after),
+                &count(capacity.additional_needed),
             ])?;
         }
         out.flush()?;

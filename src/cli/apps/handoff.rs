@@ -109,7 +109,8 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         .ok_or("choose a worklist path with --export")?;
     let saved: Value = serde_json::from_slice(&read_artifact(path, "reviewed report", 64)?)
         .map_err(|_| "cannot read the reviewed application report")?;
-    let portfolio = saved["kind"] == "portfolio" && saved["version"] == 1;
+    let portfolio = saved["kind"] == "portfolio"
+        && (saved["version"] == 1 || saved["version"] == super::portfolio::VERSION);
     let mut coverage = Coverage::default();
     let (work, count) = if let Some(key) = options.app.as_deref() {
         if options.record.is_empty() {

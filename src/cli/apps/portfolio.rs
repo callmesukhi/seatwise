@@ -49,6 +49,52 @@ struct Costs {
     current_monthly_cents: i128,
     next_month_savings_cents: i128,
     renewal_annual_savings_cents: i128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prepaid: Option<Prepaid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    growth: Option<Growth>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Growth {
+    subscriptions: usize,
+    cost_avoidance_monthly_cents: i128,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Prepaid {
+    subscriptions: usize,
+    purchased: u128,
+    unused_now: u128,
+    reclaimable: u128,
+    spares_used: u128,
+    reusable_after: u128,
+    additional_needed: u128,
+}
+
+impl Prepaid {
+    fn include(&mut self, bill: &Projection) {
+        let mut prepaid = false;
+        for stock in bill.inventory.values() {
+            let (Some(n), Some(before), Some(after)) =
+                (stock.purchased, stock.unused_now, stock.reusable_after)
+            else {
+                continue;
+            };
+            prepaid = true;
+            // Count increases and decreases per tier. Spare seats cannot pay
+            // for purchases on a different tier or subscription.
+            self.purchased += u128::from(n);
+            self.unused_now += before as u128;
+            self.reclaimable += after.saturating_sub(before) as u128;
+            self.spares_used += before.saturating_sub(after) as u128;
+            self.reusable_after += after as u128;
+            self.additional_needed += stock.additional_needed as u128;
+        }
+        self.subscriptions += usize::from(prepaid);
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, PartialEq)]
@@ -76,6 +122,40 @@ struct Portfolio {
 }
 
 const INVALID: &str = "expected consistent aggregate-only portfolio reports";
+pub(super) const VERSION: u8 = 2;
+
+fn check_inventory(s: &Summary, bill: &Projection) -> Result<()> {
+    let mut assigned = 0usize;
+    let mut released = 0usize;
+    let mut destinations = 0usize;
+    for (key, stock) in &bill.inventory {
+        if !valid_key(&key.to_ascii_lowercase()) {
+            return Err(INVALID.into());
+        }
+        assigned = assigned.checked_add(stock.assigned).ok_or(INVALID)?;
+        released = released
+            .checked_add(stock.assigned.saturating_sub(stock.projected))
+            .ok_or(INVALID)?;
+        destinations = destinations
+            .checked_add(stock.projected.saturating_sub(stock.assigned))
+            .ok_or(INVALID)?;
+        let purchased = stock.purchased.map(|n| n as usize);
+        if purchased.is_some_and(|n| n < stock.assigned)
+            || stock.unused_now != purchased.map(|n| n - stock.assigned)
+            || stock.reusable_after != purchased.map(|n| n.saturating_sub(stock.projected))
+            || stock.additional_needed != purchased.map_or(0, |n| stock.projected.saturating_sub(n))
+        {
+            return Err(INVALID.into());
+        }
+    }
+    if s.audited.checked_add(s.excluded) != Some(assigned)
+        || released > s.changes
+        || destinations > released
+    {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
 
 fn totals(reports: &BTreeMap<String, Entry>) -> Result<Totals> {
     let mut total = Totals::default();
@@ -118,11 +198,20 @@ fn totals(reports: &BTreeMap<String, Entry>) -> Result<Totals> {
             {
                 return Err(INVALID.into());
             }
+            check_inventory(s, b)?;
             let c = total.currencies.entry(b.currency.clone()).or_default();
             c.subscriptions += 1;
             c.current_monthly_cents += i128::from(b.current_monthly_cents);
             c.next_month_savings_cents += i128::from(b.next_month_savings_cents);
             c.renewal_annual_savings_cents += i128::from(b.renewal_annual_savings_cents);
+            if b.inventory.values().any(|stock| stock.purchased.is_some()) {
+                c.prepaid.get_or_insert_default().include(b);
+            }
+            if let Some(avoidance) = b.cost_avoidance_monthly_cents {
+                let growth = c.growth.get_or_insert_default();
+                growth.subscriptions += 1;
+                growth.cost_avoidance_monthly_cents += i128::from(avoidance);
+            }
         } else {
             total.without_estimate += 1;
         }
@@ -151,6 +240,27 @@ fn display(ui: &mut Terminal<'_>, portfolio: &Portfolio) -> Result<()> {
             decimal(c.next_month_savings_cents),
             decimal(c.renewal_annual_savings_cents)
         )?;
+        if let Some(p) = &c.prepaid {
+            writeln!(
+                ui.out,
+                "  Prepaid ({} subscriptions) | {} purchased | {} unused now | {} reclaimable | {} spares used | {} reusable after | {} extra needed",
+                p.subscriptions,
+                p.purchased,
+                p.unused_now,
+                p.reclaimable,
+                p.spares_used,
+                p.reusable_after,
+                p.additional_needed
+            )?;
+        }
+        if let Some(g) = &c.growth {
+            writeln!(
+                ui.out,
+                "  Planned growth ({} subscriptions) | monthly cost avoidance {currency} {} (not invoice savings)",
+                g.subscriptions,
+                decimal(g.cost_avoidance_monthly_cents)
+            )?;
+        }
     }
     if t.without_estimate > 0 {
         writeln!(
@@ -386,7 +496,7 @@ pub(in crate::cli) fn run(
         reports.insert(key, entry);
     }
     let portfolio = Portfolio {
-        version: 1,
+        version: VERSION,
         kind: "portfolio".into(),
         run_date: date.to_string(),
         detail_level: level,
@@ -423,16 +533,31 @@ pub(super) fn history(
     let mut series = BTreeMap::new();
     let mut scope = None;
     for path in files {
-        let p: Portfolio = serde_json::from_slice(&read_artifact(path, "portfolio summary", 16)?)
-            .map_err(|_| INVALID)?;
+        let mut p: Portfolio =
+            serde_json::from_slice(&read_artifact(path, "portfolio summary", 16)?)
+                .map_err(|_| INVALID)?;
         let date = parse_date(&p.run_date)?;
-        if p.version != 1
+        if !matches!(p.version, 1 | VERSION)
             || p.kind != "portfolio"
             || p.detail_level != ReportDetails::Summary
             || p.reports.is_empty()
             || date > today()
-            || p.totals != totals(&p.reports)?
         {
+            return Err(INVALID.into());
+        }
+        let computed = totals(&p.reports)?;
+        if p.version == 1 {
+            // Legacy portfolios kept these scenarios only in each subscription.
+            for (code, old) in &mut p.totals.currencies {
+                if old.prepaid.is_some() || old.growth.is_some() {
+                    return Err(INVALID.into());
+                }
+                let current = computed.currencies.get(code).ok_or(INVALID)?;
+                old.prepaid = current.prepaid;
+                old.growth = current.growth;
+            }
+        }
+        if p.totals != computed {
             return Err(INVALID.into());
         }
         let mut subscriptions = BTreeSet::new();
