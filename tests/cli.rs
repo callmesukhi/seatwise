@@ -2500,6 +2500,66 @@ fn manual_verification_requires_explicit_source_destination_identity_and_retaine
 }
 
 #[test]
+fn renewal_alerts_use_notice_dates_without_reading_inventory_or_exposing_accounts() {
+    let dir = Workspace::new("renewal-alerts");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let scheduled = |path: &str| run(&["renewals", "--scheduled", "--export", path]);
+    assert!(!scheduled("empty.json").status.success());
+    assert!(!dir.0.join("empty.json").exists());
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let profiles = dir.0.join("seatwise.d");
+    fs::create_dir(&profiles).unwrap();
+    let write = |key: &str, days: Option<i64>| {
+        let mut config = format!(
+            "version=1\napplication='custom'\nworkspace='{key}'\n\
+            account='private-{key}'\ninbox='unavailable'\n[policy]\n"
+        );
+        if let Some(days) = days {
+            let renewal = today
+                .checked_add(jiff::Span::new().days(days + 30))
+                .unwrap();
+            config.push_str(&format!("[renewal]\ndate='{renewal}'\nnotice_days=30\n"));
+        }
+        fs::write(profiles.join(format!("{key}.toml")), config).unwrap();
+    };
+    write("later", Some(91));
+    assert!(scheduled("clear.json").status.success());
+    write("missing", None);
+    assert_eq!(scheduled("gap.json").status.code(), Some(3));
+    write("boundary", Some(90));
+    write("expired", Some(-5));
+    write("now", Some(0));
+    let output = scheduled("due.json");
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
+    let screen = text(&output.stdout);
+    assert!(screen.contains("5 profiles | 3 matching | 1 without terms"));
+    assert!(!screen.contains("boundary"));
+    let file = dir.0.join("due.json");
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(!saved.contains("private-") && !saved.contains("unavailable"));
+    let report: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(report["within_days"], 90);
+    assert_eq!(report["missing"], serde_json::json!(["missing"]));
+    let notices = &report["notices"];
+    assert_eq!(notices[0]["days_remaining"], -5);
+    assert_eq!(notices[1]["notice_deadline"], today.to_string());
+    assert_eq!(notices[2]["profile"], "boundary");
+    assert_eq!(scheduled("due.json").status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+    let on_day = run(&["renewals", "--within", "0"]);
+    assert!(on_day.status.success());
+    let text = text(&on_day.stdout);
+    assert!(
+        text.contains("deadline passed")
+            && text.contains("due today")
+            && !text.contains("boundary")
+    );
+    assert!(!run(&["renewals", "--scheduled"]).status.success());
+}
+
+#[test]
 fn mapped_contract_separates_topups_renewal_floors_and_inconsistent_inventory() {
     let dir = mapped_workspace("contracts");
     let args = ["audit", "--app", "training"];

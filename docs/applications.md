@@ -410,6 +410,16 @@ For [one-shot scheduling](reports.md#schedule-an-offline-audit) use a new summar
 
 Use `seatwise contracts list` and `seatwise renewals --within 90` from the private directory. An optional `[renewal]` table on any profile records a quoted `date` and `notice_days` (0–730). Deadlines are calendar days, not business days. Passed deadlines stay visible; renewals are never assumed.
 
+Check renewal notices independently of an audit, even before a roster arrives:
+
+```sh
+seatwise renewals --scheduled --within 30 --export reports/deadlines.json
+```
+
+Run this from your scheduler with a new file each time. It reads profile settings only. No inbox, credential, vendor or notification service is accessed. The scheduled default is 90 days. Exit **3** means at least one deadline has passed, falls today or is within the inclusive window, or a profile has no renewal terms. Exit **0** means every profile has terms and all deadlines are later. An empty workspace, invalid profile or failed export is an error, not an all-clear. Scheduled output shows only counts and the UTC run date.
+
+The private `renewal_notices` JSON (v1) lists matching `notices` in deadline order with signed `days_remaining` and lists profile keys without terms in `missing`. Negative days mean a missed notice date, not a confirmed renewal. Without `--scheduled`, `--export` is optional, all dates are shown unless filtered, and findings do not change the exit code.
+
 For Figma use [native billing](reports.md#estimate-billing-impact). For mapped applications see [the example](../examples/custom.toml). Each subscription has its own `[contract]`, currency and `tiers`, including zero-cost tiers. Supply negotiated monthly equivalents in hundredths, a per-tier `minimum` commitment and optional `maximum` allocation. Enter `purchased` for every prepaid tier and omit it for `per_assignment`. Apply `discount_bps` (100 basis points = 1%) to the total monthly seat amount before adding `fixed_monthly_cents`; rounding is to the nearest hundredth, ties up.
 
 The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. At renewal, keeping a minimum of three pro seats and buying three basic seats could reduce the annualized bill by USD 378.00, including previously unused capacity. These are alternatives, not additive or realized savings. Missing rates, impossible inventory or a cap violation withhold estimates. Removal of access, suspension and deactivation do not count as reclaimed unless a tier explicitly sets `access_loss_releases_license = true` after contract review.

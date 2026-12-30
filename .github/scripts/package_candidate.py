@@ -241,6 +241,11 @@ def smoke_test(directory, binary, version):
     shutil.copyfile(directory / "examples/custom.toml", directory / "seatwise.d/demo.toml")
     run("app", "add", "figma", "--config", "examples/seatwise.toml", "--csv",
         "examples/people.sample.csv", "--as-of", "2026-12-20")
+    run("renewals", "--export", "deadlines.json")
+    notices = json.loads((directory / "deadlines.json").read_bytes())
+    if (notices["missing"] != ["figma"] or len(notices["notices"]) != 1
+            or notices["notices"][0]["notice_deadline"] != "2027-11-02"):
+        raise SystemExit("Unexpected renewal date coverage")
     portfolio = run("audit", "--all", "--export", "portfolio.json")
     data = (directory / "portfolio.json").read_text(encoding="utf-8")
     summary = json.loads(data)

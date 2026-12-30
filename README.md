@@ -32,6 +32,7 @@ seatwise audit --app sales --export reviewed.json --report-details records
 seatwise audit --all --export portfolio.json
 seatwise report --all --export overview.html
 seatwise renewals --within 90
+seatwise renewals --scheduled --export deadlines.json
 ```
 
 After the catalog search these commands assume a configured `sales` profile and saved inputs. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).

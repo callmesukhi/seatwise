@@ -494,7 +494,7 @@ pub(in crate::cli) fn run(
         attention |=
             s.activity_gaps || s.limitation.is_some() || s.changes + s.reviews + s.quarantined > 0;
         if let Some(deadline) = &entry.notice_deadline {
-            if (parse_date(deadline)? - date).get_days() <= 90 {
+            if (parse_date(deadline)? - date).get_days() <= i32::from(super::NOTICE_WINDOW) {
                 writeln!(screen.out, "Renewal notice due by {deadline}.")?;
                 attention = true;
             }

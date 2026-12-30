@@ -87,6 +87,12 @@ pub enum Command {
         /// Include deadlines within this many days, plus overdue entries.
         #[arg(long)]
         within: Option<u16>,
+        /// Write a new private JSON report without reading inventories.
+        #[arg(long)]
+        export: Option<PathBuf>,
+        /// Check the next 90 days by default. Exit 3 for a due or missing deadline.
+        #[arg(long, requires = "export")]
+        scheduled: bool,
     },
     /// Summarize the portfolio offline without saving any personal records.
     Report {
@@ -464,7 +470,13 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             command: Some(ContractCommand::TrueUp { app, peaks, export }),
         } => apps::invoices::true_up(ui, app, peaks, export.as_deref()),
         Command::Contracts { .. } => apps::contracts(ui),
-        Command::Renewals { within } => apps::renewals(ui, *within),
+        Command::Renewals {
+            within,
+            export,
+            scheduled,
+        } => {
+            return apps::renewals(ui, *within, export.as_deref(), *scheduled);
+        }
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv, as_of } => doctor::run(ui, &config()?, csv.as_deref(), *as_of),
         Command::Monthly(options) => managed::monthly::run(ui, &config()?, options),

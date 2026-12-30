@@ -856,7 +856,9 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 }
             }
             "5" => contracts(ui)?,
-            "6" => renewals(ui, None)?,
+            "6" => {
+                let _ = renewals(ui, None, None, false)?;
+            }
             "8" => {
                 let mut files = vec![PathBuf::from(ui.prompt("Portfolio summary JSON path:")?)];
                 loop {
@@ -1189,31 +1191,92 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn renewals(ui: &mut Terminal<'_>, within: Option<u16>) -> Result<()> {
-    let mut entries = vec![];
-    for (key, p) in profiles()? {
-        if let Some(r) = p.renewal {
-            entries.push((r.deadline()?, key, r.date));
-        }
+const NOTICE_WINDOW: u16 = 90;
+
+#[derive(Serialize)]
+struct Notice {
+    profile: String,
+    application: String,
+    workspace: String,
+    renewal: String,
+    notice_deadline: String,
+    days_remaining: i32,
+}
+
+pub(super) fn renewals(
+    ui: &mut Terminal<'_>,
+    within: Option<u16>,
+    export: Option<&Path>,
+    scheduled: bool,
+) -> Result<ExitCode> {
+    let subscriptions = profiles()?;
+    if subscriptions.is_empty() && export.is_some() {
+        return Err("no application profiles; run `seatwise app` first".into());
     }
-    entries.sort();
     let today = crate::people::today();
-    writeln!(ui.out, "Notice deadlines (UTC, as of {today})")?;
-    for (deadline, key, date) in entries {
+    let within = within.or(scheduled.then_some(NOTICE_WINDOW));
+    let count = subscriptions.len();
+    let mut entries = Vec::new();
+    let mut missing = Vec::new();
+    for (key, p) in subscriptions {
+        let Some(r) = p.renewal else {
+            missing.push(key);
+            continue;
+        };
+        let deadline = r.deadline()?;
         let days = (deadline - today).get_days();
-        if within.is_none_or(|n| days <= i32::from(n)) {
-            writeln!(
-                ui.out,
-                "{key} | renewal {date} | give notice by {deadline} | {}",
-                if days < 0 {
-                    "deadline passed".to_string()
-                } else {
-                    format!("{days} days left")
-                }
-            )?;
+        if within.is_some_and(|n| days > i32::from(n)) {
+            continue;
         }
+        entries.push(Notice {
+            profile: key,
+            application: p.application,
+            workspace: p.workspace,
+            renewal: r.date,
+            notice_deadline: deadline.to_string(),
+            days_remaining: days,
+        });
     }
-    Ok(())
+    entries.sort_by_key(|n| n.days_remaining);
+    if let Some(path) = export {
+        export_json(
+            path,
+            &json!({
+                "kind": "renewal_notices", "version": 1, "as_of": today.to_string(),
+                "within_days": within, "profiles": count, "notices": entries, "missing": missing
+            }),
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Notice deadlines (UTC, as of {today}) | {count} profiles | {} matching | {} without terms",
+        entries.len(),
+        missing.len()
+    )?;
+    if scheduled {
+        return Ok(if entries.is_empty() && missing.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(3)
+        });
+    }
+    for notice in entries {
+        let remaining = match notice.days_remaining {
+            n if n < 0 => "deadline passed".to_string(),
+            0 => "due today".to_string(),
+            1 => "1 day left".to_string(),
+            n => format!("{n} days left"),
+        };
+        writeln!(
+            ui.out,
+            "{} | renewal {} | give notice by {} | {remaining}",
+            notice.profile, notice.renewal, notice.notice_deadline
+        )?;
+    }
+    for key in missing {
+        writeln!(ui.out, "{key} | no renewal terms configured")?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
