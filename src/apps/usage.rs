@@ -457,7 +457,9 @@ impl<'a> Adapter<'a> {
             Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
             Collection::GongDaily => {
-                if !gong::valid_account(account) || p.days > gong::MAX_DAYS {
+                if !gong::valid_account(account)
+                    || p.window_for("last_gong_activity") > gong::MAX_DAYS
+                {
                     return Err(
                         "use the Gong us-<digits> company API label and at most 118 inactivity days, or use mapped CSV",
                     );
@@ -465,7 +467,9 @@ impl<'a> Adapter<'a> {
                 Self::Gong(account)
             }
             Collection::CopilotReport => {
-                if ObjectId::try_from(account.to_owned())?.as_str() != account || p.days > 180 {
+                if ObjectId::try_from(account.to_owned())?.as_str() != account
+                    || p.window_for("last_copilot_activity") > 180
+                {
                     return Err(
                         "use a lowercase Entra tenant GUID and at most 180 days for Copilot activity",
                     );

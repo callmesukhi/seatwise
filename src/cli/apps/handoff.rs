@@ -276,7 +276,7 @@ fn worklist(
     }
     let application = profile.validate()?;
     let scenario = summarize(profile, date, evaluation);
-    Ok(json!({
+    let mut work = json!({
         "version":1, "kind":"manual_review_only", "review_id":evaluation.id, "profile":key,
         "plan":policy.plan, "inactivity_days":policy.days, "signals":policy.signals,
         "selected_scenario":scenario, "items":items, "application_guidance":application.actions,
@@ -286,7 +286,11 @@ fn worklist(
             "For a downgrade establish and verify the destination first. Never delete accounts or disable an organization identity.",
             "Verify effective access and billing after synchronization. Record the outcome; reconcile before retrying."
         ]
-    }))
+    });
+    if !policy.signal_days.is_empty() {
+        work["signal_days"] = json!(policy.signal_days);
+    }
+    Ok(work)
 }
 
 pub(super) fn guided(
@@ -494,8 +498,7 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
         &policy.protected,
     ]
     .into_iter()
-    .chain(&policy.signals)
-    .chain(policy.licenses.values().flat_map(|r| r.extra_signals()))
+    .chain(policy.columns())
     .any(|h| h == "user_id")
     {
         return Err("verification needs a dedicated user_id column".into());

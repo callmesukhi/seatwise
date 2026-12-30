@@ -1070,6 +1070,87 @@ fn recommended_policy_requires_corroboration_and_exact_license_keys() {
 }
 
 #[test]
+fn custom_signal_windows_affect_proposals_without_breaking_reader_limits() {
+    let dir = Workspace::new("windows");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    for invalid in [
+        "other=100",
+        "last_hosted=0",
+        "last_hosted=731",
+        "last_hosted",
+    ] {
+        assert!(
+            !run(&["app", "add", "zoom", "--signal-days", invalid])
+                .status
+                .success()
+        );
+    }
+    assert!(
+        !run(&[
+            "app",
+            "add",
+            "zoom",
+            "--signal-days",
+            "last_hosted=60",
+            "--signal-days",
+            "last_hosted=100"
+        ])
+        .status
+        .success()
+    );
+    let added = run(&[
+        "app",
+        "add",
+        "zoom",
+        "--recommended",
+        "--coverage-days",
+        "180",
+        "--days",
+        "60",
+        "--signal-days",
+        "last_paid_feature=180",
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    fs::write(
+        dir.0.join("meetings.csv"),
+        "email,license,protected,assigned_on,last_active,last_hosted,last_paid_feature\n\
+        lee@example.com,licensed,false,2025-01-01,2026-12-01,2026-08-01,2026-08-01\n",
+    )
+    .unwrap();
+    let audit = run(&[
+        "audit",
+        "--app",
+        "zoom",
+        "meetings.csv",
+        "--as-of",
+        "2026-12-20",
+    ]);
+    assert!(text(&audit.stdout).contains("proposals: 0 | reviews: 0 | keeps: 1"));
+    let gong = |name: &str, column: &str| {
+        assert!(
+            run(&[
+                "app",
+                "add",
+                "gong",
+                "--account",
+                "us-12345",
+                "--name",
+                name,
+                "--days",
+                "180",
+                "--signal-days",
+                column
+            ])
+            .status
+            .success()
+        );
+        run(&["app", "check", name])
+    };
+    assert!(gong("sales", "last_gong_activity=118").status.success());
+    assert!(!gong("calls", "last_active=118").status.success());
+}
+
+#[test]
 fn licensed_copilot_report_is_not_suite_evidence_and_conflicts_go_to_review() {
     let dir = Workspace::new("licensed-copilot");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -1636,7 +1717,7 @@ fn a_dependent_addon_keeps_its_base_out_of_worklists_and_savings() {
     let path = dir.0.join("seatwise.d/training.toml");
     fs::write(&path,format!(
         "version=1\napplication='custom'\nworkspace='sample'\ncsv='roster.csv'\nas_of='{today}'\n\
-        [policy.licenses]\nbase={{inactive='unassign', bundled_activity=['mail']}}\n\
+        [policy.signal_days]\nmail=180\n[policy.licenses]\nbase={{inactive='unassign', bundled_activity=['mail']}}\n\
         extra={{inactive='remove_addon', requires='base'}}\n\
         [contract]\nmodel='per_assignment'\ncurrency='USD'\n\
         tiers.base={{monthly_cents=3000}}\ntiers.extra={{monthly_cents=500}}\n"
@@ -1687,6 +1768,7 @@ fn a_dependent_addon_keeps_its_base_out_of_worklists_and_savings() {
     let work: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.0.join("work.json")).unwrap()).unwrap();
     assert_eq!(work["items"][0]["retain_base_license"], "base");
+    assert_eq!(work["signal_days"]["mail"], 180);
     assert_eq!(
         work["selected_scenario"]["billing"]["next_month_savings_cents"],
         500

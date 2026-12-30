@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -225,13 +225,18 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 "  7  Configure bundled services or add-on requirements"
             )?;
         }
+        writeln!(
+            ui.out,
+            "  8  Adjust individual activity windows and coverage"
+        )?;
     } else {
         writeln!(
             ui.out,
             "Figma pricing and policies stay in the separate Figma configuration."
         )?;
     }
-    match ui.prompt("Choose a setting (Enter to cancel):")?.as_str() {
+    let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
+    match setting.as_str() {
         "" => return Ok(()),
         "1" => {
             let csv = ui.prompt("New CSV path, replacing any saved inbox (Enter to cancel):")?;
@@ -257,11 +262,6 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 Some(p.max_changes as u32),
                 1..=500,
             )? as usize;
-            if let Some(account) = profile.account.as_deref().filter(|_| {
-                crate::apps::find(&profile.application).is_some_and(|app| app.reader_configured(p))
-            }) {
-                Adapter::for_policy(&profile.application, account, p)?;
-            }
         }
         "4" if profile.policy.is_some() => {
             let policy = profile.policy.as_ref().ok_or("missing mapped policy")?;
@@ -351,6 +351,43 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 tiers,
             });
         }
+        "8" if profile.policy.is_some() => {
+            let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
+            for column in p.columns().cloned().collect::<BTreeSet<_>>() {
+                let value = ui.prompt(&format!(
+                    "{column} inactivity days (30-730, - to use default {}) [{}]:",
+                    p.days,
+                    p.window_for(&column)
+                ))?;
+                match value.as_str() {
+                    "" => {}
+                    "-" => {
+                        p.signal_days.remove(&column);
+                    }
+                    _ => {
+                        let days = value.parse().map_err(|_| "expected whole days or -")?;
+                        p.signal_days.insert(column, days);
+                    }
+                }
+            }
+            let coverage = ui.prompt(&format!(
+                "Shortest verified coverage in days (- for unknown) [{}]:",
+                p.coverage_days.map_or("unknown".into(), |n| n.to_string())
+            ))?;
+            match coverage.as_str() {
+                "" => {}
+                "-" => p.coverage_days = None,
+                _ => {
+                    p.coverage_days = Some(
+                        coverage
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or("expected positive coverage or -")?,
+                    )
+                }
+            }
+        }
         "7" if profile.policy.is_some() => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
             let key = ui.prompt("License key (Enter to cancel):")?;
@@ -384,7 +421,12 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         _ => return Err("choose an available subscription setting".into()),
     }
-    profile.validate()?;
+    let app = profile.validate()?;
+    if let (Some(p), Some(account)) = (&profile.policy, profile.account.as_deref()) {
+        if matches!(setting.as_str(), "3" | "8") && app.reader_configured(p) {
+            Adapter::for_policy(app.id, account, p)?;
+        }
+    }
     let updated = toml::to_string_pretty(&profile)?;
     if updated == before {
         writeln!(ui.out, "No settings changed.")?;
@@ -668,6 +710,17 @@ mod tests {
             profile.policy.unwrap().licenses["pro"].bundled_activity,
             ["mail", "drive"]
         );
+        edit("8\n120\n\n180\n\n\n180\ny\n").unwrap();
+        let profile: Profile = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let p = profile.policy.unwrap();
+        assert_eq!(p.window_for("drive"), 120);
+        assert_eq!(p.window_for("last_premium"), 180);
+        assert_eq!(p.coverage_days, Some(180));
+        edit("8\n-\n\n-\n\n\n-\ny\n").unwrap();
+        let profile: Profile = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let p = profile.policy.unwrap();
+        assert_eq!(p.required_days(), 90);
+        assert_eq!(p.coverage_days, None);
         for file in files() {
             fs::remove_file(file).unwrap();
         }

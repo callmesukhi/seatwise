@@ -182,6 +182,12 @@ pub struct AddProfile {
     /// Last-use date column, repeat for each qualifying signal.
     #[arg(long)]
     signal: Vec<String>,
+    /// Default inactivity window in days for a mapped application (default: 90).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(30..=730))]
+    days: Option<u32>,
+    /// Override a configured activity window, e.g. last_hosted=120. Repeat per column.
+    #[arg(long, value_name = "COLUMN=DAYS")]
+    signal_days: Vec<String>,
     /// Use the catalog's suggested manual rules and exact normalized headers.
     #[arg(long, conflicts_with = "signal", requires = "coverage_days")]
     recommended: bool,
@@ -371,7 +377,9 @@ fn native_import(
         return None;
     }
     match app.capabilities(&p.plan).native_format? {
-        NativeReport::Graph if p.days <= 180 => Some(ImportFormat::Graph),
+        NativeReport::Graph if NativeReport::Graph.required_days(p) <= 180 => {
+            Some(ImportFormat::Graph)
+        }
         NativeReport::Chatgpt if account.is_some() => Some(ImportFormat::Chatgpt),
         _ => None,
     }
@@ -403,6 +411,15 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
             p.days,
             p.max_changes
         )?;
+        for (column, days) in &p.signal_days {
+            writeln!(ui.out, "  {column}: {days} days")?;
+        }
+        if p.coverage_days.is_some_and(|days| days < p.required_days()) {
+            writeln!(
+                ui.out,
+                "Incomplete activity coverage. Affected proposals need review."
+            )?;
+        }
         if p.licenses.is_empty() {
             writeln!(
                 ui.out,
@@ -574,6 +591,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 memberships,
                 access_checks,
                 signal,
+                days,
+                signal_days,
                 recommended,
                 coverage_days,
             } = options.as_ref();
@@ -583,6 +602,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 && (plan.is_some()
                     || owner.is_some()
                     || !signal.is_empty()
+                    || days.is_some()
+                    || !signal_days.is_empty()
                     || grants.is_some()
                     || assignments.is_some()
                     || access_checks.is_some()
@@ -604,6 +625,18 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 }
             };
             policy.coverage_days = *coverage_days;
+            if let Some(days) = days {
+                policy.days = *days;
+            }
+            for pair in signal_days {
+                let (column, value) = pair.rsplit_once('=').ok_or("expected COLUMN=DAYS")?;
+                let days = value
+                    .parse()
+                    .map_err(|_| "expected a whole number of days")?;
+                if policy.signal_days.insert(column.to_owned(), days).is_some() {
+                    return Err("duplicate activity window override".into());
+                }
+            }
             if let Some(p) = plan {
                 policy.plan.clone_from(p);
             }
@@ -1200,7 +1233,7 @@ fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary 
         activity_gaps: profile
             .policy
             .as_ref()
-            .is_some_and(|p| p.coverage_days.is_some_and(|n| n < p.days)),
+            .is_some_and(|p| p.coverage_days.is_some_and(|n| n < p.required_days())),
         billing,
         limitation,
         opportunities: Some(Opportunities {

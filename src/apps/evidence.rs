@@ -129,6 +129,9 @@ pub struct Policy {
     pub signals: Vec<String>,
     /// Number of days to consider recent, including the export day.
     pub days: u32,
+    /// Optional window overrides keyed by ordinary, premium or bundled date column.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub signal_days: BTreeMap<String, u32>,
     /// Minimum time to hold a new license.
     pub grace_days: u32,
     /// Exact entitlement keys, not a universal ordering of tiers.
@@ -148,6 +151,7 @@ impl Default for Policy {
             assigned: "assigned_on".into(),
             signals: vec!["last_active".into()],
             days: 90,
+            signal_days: BTreeMap::new(),
             grace_days: 30,
             licenses: BTreeMap::new(),
         }
@@ -155,6 +159,39 @@ impl Default for Policy {
 }
 
 impl Policy {
+    /// Effective inactivity window for a date column, including the inventory day.
+    pub fn window_for(&self, column: &str) -> u32 {
+        self.signal_days.get(column).copied().unwrap_or(self.days)
+    }
+
+    pub(crate) fn columns(&self) -> impl Iterator<Item = &String> {
+        self.signals
+            .iter()
+            .chain(self.licenses.values().flat_map(Rule::extra_signals))
+    }
+
+    /// Minimum continuous coverage for a collector supplying every configured date.
+    pub fn required_days(&self) -> u32 {
+        self.columns()
+            .map(|s| self.window_for(s))
+            .max()
+            .unwrap_or(self.days)
+    }
+
+    fn short_coverage(&self, license: &str) -> bool {
+        self.coverage_days.is_some_and(|coverage| {
+            self.signals
+                .iter()
+                .chain(
+                    self.licenses
+                        .get(license)
+                        .into_iter()
+                        .flat_map(Rule::extra_signals),
+                )
+                .any(|s| coverage < self.window_for(s))
+        })
+    }
+
     pub(super) fn validate(&self) -> Result<(), &'static str> {
         if !valid_key(&self.plan) || !(1..=500).contains(&self.max_changes) {
             return Err("use a lowercase plan key and a handoff limit of 1-500");
@@ -218,6 +255,18 @@ impl Policy {
                 {
                     return Err("an add-on requires a separate base rule and keep or remove_addon");
                 }
+            }
+        }
+        if !self.signal_days.is_empty() {
+            let columns = self.columns().collect::<BTreeSet<_>>();
+            if self
+                .signal_days
+                .iter()
+                .any(|(name, days)| !columns.contains(name) || !(30..=730).contains(days))
+            {
+                return Err(
+                    "signal_days must name configured activity columns with windows of 30-730 days",
+                );
             }
         }
         Ok(())
@@ -379,6 +428,7 @@ pub(super) fn evaluate_for(
     let mut destinations = BTreeMap::new();
     let mut result = Vec::new();
     let mut report_period = None;
+    let required_days = policy.required_days();
     let account = profile.and_then(|p| p.account);
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
@@ -407,7 +457,7 @@ pub(super) fn evaluate_for(
                 }
                 if collector
                     && (get("seatwise_collector") != super::collector::FORMAT
-                        || period < policy.days
+                        || period < required_days
                         || get("account") != profile.account.unwrap_or_default())
                 {
                     return Err("invalid collector format, identity, account or coverage");
@@ -460,19 +510,25 @@ pub(super) fn evaluate_for(
         }
         let premium_column = rule.and_then(|r| r.premium_activity.as_deref());
         let premium = premium_column.and_then(|c| date(get(c), as_of));
-        let latest = |columns: &[String]| {
-            let mut days = columns.iter().map(|s| date(get(s), as_of));
-            let first = days.next()??;
-            days.try_fold(first, |latest, d| Some(latest.max(d?)))
+        let activity = |columns: &[String]| {
+            let mut latest = None::<Date>;
+            let mut active = false;
+            for column in columns {
+                let day = date(get(column), as_of)?;
+                latest = Some(latest.map_or(day, |d| d.max(day)));
+                active |= recent(day, as_of, policy.window_for(column));
+            }
+            latest.map(|day| (day, active))
         };
-        let ordinary = latest(&policy.signals);
+        let ordinary = activity(&policy.signals);
         let bundle = rule.map_or(&[][..], |r| r.bundled_activity.as_slice());
-        let bundled = latest(bundle);
+        let bundled = activity(bundle);
         let last_active = if bundle.is_empty() {
-            ordinary
+            ordinary.map(|(day, _)| day)
         } else {
-            ordinary.zip(bundled).map(|(a, b)| a.max(b))
+            ordinary.zip(bundled).map(|((a, _), (b, _))| a.max(b))
         };
+        let active = ordinary.is_some_and(|(_, active)| active);
         let (outcome, reason) = match (get(&policy.protected), assigned, rule, last_active) {
             ("true", ..) => (Outcome::Keep, "protected assignment"),
             ("false", Some(day), _, _) if recent(day, as_of, policy.grace_days) => {
@@ -485,14 +541,17 @@ pub(super) fn evaluate_for(
                 Outcome::Review,
                 "missing or invalid bundled service activity",
             ),
-            ("false", Some(_), Some(r), Some(last)) => {
-                if bundled.is_some_and(|d| recent(d, as_of, policy.days)) {
+            ("false", Some(_), Some(r), Some(_)) => {
+                if bundled.is_some_and(|(_, active)| active) {
                     (Outcome::Keep, "recent bundled service activity")
                 } else if premium_column.is_some() && premium.is_none() {
                     (Outcome::Review, "missing or invalid premium evidence")
-                } else if premium.is_some_and(|d| recent(d, as_of, policy.days)) {
+                } else if premium
+                    .zip(premium_column)
+                    .is_some_and(|(day, column)| recent(day, as_of, policy.window_for(column)))
+                {
                     (Outcome::Keep, "recent premium activity")
-                } else if !recent(last, as_of, policy.days) {
+                } else if !active {
                     (
                         Outcome::Propose(r.inactive),
                         "all configured activity outside window",
@@ -532,11 +591,7 @@ pub(super) fn evaluate_for(
             classification: match outcome {
                 Outcome::Keep => Classification::Retained,
                 Outcome::Review => Classification::InsufficientEvidence,
-                Outcome::Propose(_)
-                    if last_active.is_some_and(|day| recent(day, as_of, policy.days)) =>
-                {
-                    Classification::Underutilized
-                }
+                Outcome::Propose(_) if active => Classification::Underutilized,
                 Outcome::Propose(_) => Classification::Inactive,
             },
             target: rule.and_then(|r| r.target.clone()),
@@ -580,7 +635,7 @@ pub(super) fn evaluate_for(
                 Some("missing, conflicting, shared or indirect assignment authority")
             } else if item.owner.is_none() {
                 Some("missing or ambiguous assignment owner")
-            } else if policy.coverage_days.is_some_and(|days| days < policy.days) {
+            } else if policy.short_coverage(&item.license) {
                 Some("activity coverage shorter than policy window")
             } else if action.access_risk() && grant_counts[&item.email] > 1 {
                 Some("other assignments may depend on application access")
@@ -638,6 +693,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_signal_has_its_own_boundary_and_only_relevant_gaps_block_a_tier() {
+        let mut policy: Policy = toml::from_str(
+            "signals=['login','meeting']\nsignal_days={login=30,meeting=120,editor=60,mail=180}\n\
+             licenses.pro={inactive='downgrade',target='free',premium_activity='editor',bundled_activity=['mail']}\n\
+             licenses.free.inactive='keep'\nlicenses.extra.inactive='remove_addon'",
+        ).unwrap();
+        let day = jiff::civil::date(2026, 7, 1);
+        let ago = |age: i64| day.checked_sub(jiff::Span::new().days(age)).unwrap();
+        let row = |id, tier, login, meeting, editor, mail| {
+            format!(
+                "u{id}@example.com,{tier},2025-01-01,false,{},{},{},{}\n",
+                ago(login),
+                ago(meeting),
+                ago(editor),
+                ago(mail)
+            )
+        };
+        let csv = String::from("email,license,assigned_on,protected,login,meeting,editor,mail\n")
+            + &row(1, "pro", 30, 120, 60, 180)
+            + &row(2, "pro", 31, 119, 60, 180)
+            + &row(3, "pro", 30, 120, 59, 180)
+            + &row(4, "pro", 30, 120, 60, 179)
+            + &row(5, "extra", 30, 120, 0, 0);
+        let rows = evaluate(csv.as_bytes(), &policy, day).unwrap();
+        assert_eq!(rows[0].classification, Classification::Inactive);
+        assert_eq!(rows[1].classification, Classification::Underutilized);
+        assert_eq!(rows[1].last_active, Some(ago(31)));
+        assert_eq!(rows[2].outcome, Outcome::Keep);
+        assert_eq!(rows[3].outcome, Outcome::Keep);
+        policy.coverage_days = Some(120);
+        let rows = evaluate(csv.as_bytes(), &policy, day).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Review);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert_eq!(rows[4].outcome, Outcome::Propose(Action::RemoveAddon));
+    }
+
+    #[test]
     fn bundled_services_must_all_be_known_and_stale_before_downgrading() {
         let policy: Policy = toml::from_str(
             "licenses.pro = { inactive='downgrade', target='free', premium_activity='editor', bundled_activity=['drive','mail'] }\n\
@@ -659,6 +751,10 @@ mod tests {
     #[test]
     fn reject_ambiguous_dependencies_and_reused_activity_columns() {
         for rules in [
+            "signal_days.last_active=29",
+            "signal_days.last_active=731",
+            "signal_days.unmapped=90",
+            "signal_days.email=120",
             "licenses.addon = {inactive='remove_addon', requires='missing'}",
             "licenses.base = {inactive='keep', requires='base'}",
             "licenses.base = {inactive='keep', requires='addon'}\nlicenses.addon = {inactive='keep', requires='base'}",

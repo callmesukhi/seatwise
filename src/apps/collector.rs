@@ -178,7 +178,7 @@ impl Scope<'_> {
         period: u32,
     ) -> Result<Vec<u8>> {
         self.validate_policy(policy)?;
-        if period < policy.days {
+        if period < policy.required_days() {
             return Err("collector coverage must span the activity policy window");
         }
         let rows = evidence::evaluate(roster, policy, date)?;
@@ -388,6 +388,10 @@ mod tests {
         policy.days = 121;
         assert!(scope.evaluate(&joined[..], &policy, day, None).is_err());
         policy.days = 90;
+        policy.signal_days.insert("last_active".into(), 121);
+        assert!(scope.evaluate(&joined[..], &policy, day, None).is_err());
+        assert!(scope.template(&policy, roster, day, 120).is_err());
+        policy.signal_days.clear();
         policy.signals = vec!["other_date".into()];
         assert!(scope.evaluate(&joined[..], &policy, day, None).is_err());
     }

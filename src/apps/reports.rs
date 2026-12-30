@@ -47,7 +47,7 @@ pub(super) fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result
         .capabilities(&policy.plan)
         .native_format
         .ok_or("no native activity import for this application and plan")?;
-    if policy.signals != app.signals || period < policy.days {
+    if policy.signals != app.signals || period < format.required_days(policy) {
         return Err("use the exact catalog signals and a period covering the policy window");
     }
     match format {
@@ -70,6 +70,18 @@ pub(super) fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result
 }
 
 impl NativeReport {
+    pub(crate) fn required_days(self, policy: &Policy) -> u32 {
+        match self {
+            Self::Graph => policy
+                .signals
+                .iter()
+                .map(|s| policy.window_for(s))
+                .max()
+                .unwrap_or(policy.days),
+            Self::Chatgpt => policy.window_for("last_message"),
+        }
+    }
+
     fn supplied<'a>(
         self,
         scope: Scope<'_>,
