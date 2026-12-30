@@ -502,7 +502,7 @@ impl<'a> Adapter<'a> {
         Ok(adapter)
     }
 
-    fn signal(&self) -> &'static str {
+    pub(crate) fn signal(&self) -> &'static str {
         match self {
             Self::Google(_) => "last_login",
             Self::Slack(_) => "last_access",

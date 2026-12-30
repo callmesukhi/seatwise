@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::credential::Credential;
 use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, write_private_file};
 use super::{ReportDetails, Show};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
@@ -20,6 +19,7 @@ pub(super) mod handoff;
 pub(super) mod invoices;
 pub use invoices::ContractCommand;
 pub(super) mod portfolio;
+mod reader;
 mod wizard;
 
 const ROOT: &str = "seatwise.d";
@@ -507,6 +507,9 @@ fn list(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<()> {
 }
 
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Result<()> {
+    let reader_profile = |key: &str| {
+        load(key).map_err(|_| "cannot load application profile; check `seatwise app list`")
+    };
     match &menu.command {
         Some(AppCommand::History { files, dashboard }) => {
             portfolio::history(ui, files, dashboard.as_deref())
@@ -519,66 +522,19 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             format,
             report,
         }) => import(ui, source, Some((*format, report))),
-        Some(
-            op @ (AppCommand::Login { profile }
-            | AppCommand::Logout { profile }
-            | AppCommand::Fetch { profile, .. }),
-        ) => {
-            let p = load(profile)
-                .map_err(|_| "cannot load application profile; check `seatwise app list`")?;
-            let account = p
-                .account
-                .as_deref()
-                .ok_or("set account in the application profile first")?;
-            let policy = p
-                .policy
-                .as_ref()
-                .ok_or("use the Figma connection commands instead")?;
-            let credential = Credential {
-                service: "seatwise.app.activity",
-                account: format!("{}:{}:{}", p.application, p.workspace, account),
-                label: "application activity",
-                login: "app login <profile>",
-            };
-            if matches!(op, AppCommand::Logout { .. }) {
-                return credential.forget(ui);
-            }
-            let adapter = apps::usage::Adapter::for_policy(&p.application, account, policy)?;
-            if let AppCommand::Fetch {
-                roster, as_of, out, ..
-            } = op
-            {
-                let today = crate::people::today();
-                match adapter {
-                    apps::usage::Adapter::Gong(_) if *as_of >= today => {
-                        return Err("use a completed UTC inventory day for Gong".into());
-                    }
-                    apps::usage::Adapter::Gong(_) => {}
-                    apps::usage::Adapter::MicrosoftCopilot(_) if *as_of <= today => {}
-                    _ if *as_of != today => {
-                        return Err("use today's UTC inventory date or the actual Microsoft 365 Copilot refresh date".into());
-                    }
-                    _ => {}
-                }
-                if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
-                    return Err("use a new .csv output path".into());
-                }
-                let input = fs::read(roster).map_err(|_| "cannot read the trusted roster")?;
-                let token = credential.read()?;
-                let csv = adapter.enrich(&crate::http::agent(), &token, policy, &input, *as_of)?;
-                write_private_file(out, "enriched roster", |mut f| {
-                    f.write_all(&csv)?;
-                    f.sync_all()?;
-                    Ok(())
-                })?;
-                writeln!(
-                    ui.out,
-                    "Private CSV saved. Run `seatwise audit --app {profile} <CSV> --as-of {as_of}`. No licenses changed."
-                )?;
-                Ok(())
-            } else {
-                credential.save(ui, "Token stored, not verified. Only `app fetch` connects.")
-            }
+        Some(AppCommand::Login { profile }) => {
+            reader::Reader::new(profile, &reader_profile(profile)?)?.login(ui)
+        }
+        Some(AppCommand::Logout { profile }) => {
+            reader::Reader::new(profile, &reader_profile(profile)?)?.forget(ui)
+        }
+        Some(AppCommand::Fetch {
+            profile,
+            roster,
+            as_of,
+            out,
+        }) => {
+            reader::Reader::new(profile, &reader_profile(profile)?)?.fetch(ui, roster, *as_of, out)
         }
         Some(AppCommand::Catalog { query, json, plan }) => catalog(
             ui,
@@ -816,7 +772,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare or import activity evidence\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -947,11 +903,19 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         )?,
         _ => {}
     }
+    let reader = p.account.is_some() && app.has_reader();
+    if reader {
+        writeln!(
+            ui.out,
+            "4  Review optional API reader and local credential options"
+        )?;
+    }
     let format = match ui.prompt("Choose a number (Enter to cancel):")?.as_str() {
         "" => return Ok(()),
         "1" => None,
         "2" => Some(ImportFormat::SignalsV1),
         "3" if native.is_some() => native,
+        "4" if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
         _ => return Err("choose an available activity source".into()),
     };
     let roster = ui

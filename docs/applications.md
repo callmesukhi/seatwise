@@ -278,7 +278,9 @@ Use one Graph v1.0 CSV period (90 or 180 days; D7 and D28 cannot cover the minim
 
 ### Explicit read-only activity enrichment (experimental)
 
-Use only after authorizing the integration. No background reads. `app login` uses a hidden prompt and the native credential manager. Only `app fetch` sends a token to the vendor; no local roster is uploaded. `app logout` forgets the local credential; separately revoke it with the vendor.
+Use only after authorizing the integration. No background reads. `app login` uses a hidden prompt and the native credential manager. Only an explicit fetch sends a token to the vendor; no local roster is uploaded. `app logout` forgets the local credential; separately revoke it with the vendor.
+
+In a terminal choose **13**, enter an account-bound profile, then choose **4** to see the reader's scope and permissions. Storing a token and fetching activity are separate operations. Check the account, independent signals and UTC date before confirming a fetch (default **no**). The reader may retrieve data for the whole account, not just the people in the roster. The output is a new file; audit it with the matching date or set it as the saved source in `app edit`. Use the equivalent commands for scripted collection:
 
 ```sh
 seatwise app add google-workspace --name office --account C123 --plan business
