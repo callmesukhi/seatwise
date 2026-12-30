@@ -94,14 +94,17 @@ pub(super) fn credential(settings: &Okta, figma: bool) -> Credential {
     }
 }
 
+pub(super) fn connect(policy: Policy<'_>) -> Result<Client<'_>> {
+    policy.groups()?;
+    let okta = credential(policy.settings, false).read()?;
+    let figma = credential(policy.settings, true).read()?;
+    Ok(Client::new(policy, &okta, &figma)?)
+}
+
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &OktaCommand) -> Result<()> {
     let policy = Policy::new(config)?;
     let settings = policy.settings;
-    let connect = || -> Result<Client<'_>> {
-        let okta = credential(settings, false).read()?;
-        let figma = credential(settings, true).read()?;
-        Ok(Client::new(policy, &okta, &figma)?)
-    };
+    let connect = || connect(policy);
     match command {
         OktaCommand::Login { figma } => {
             let check = if *figma {

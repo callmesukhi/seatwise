@@ -31,6 +31,7 @@ use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, 
 pub use activity::ActivityCommand;
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
+pub use managed::monthly::Monthly;
 pub use notify::NotifyCommand;
 pub use okta::OktaCommand;
 pub use provider::ProviderCommand;
@@ -94,6 +95,8 @@ pub enum Command {
         #[arg(long, requires_all = ["source", "dated", "export"], conflicts_with_all = ["show", "report_details"])]
         scheduled: bool,
     },
+    /// Review a fresh export in a terminal. Offline unless you specify --live.
+    Monthly(Monthly),
     /// Collect supplemental file activity using your Enterprise internal OAuth app.
     #[command(subcommand)]
     Activity(ActivityCommand),
@@ -222,6 +225,7 @@ impl Command {
     pub const fn name(&self) -> &'static str {
         match self {
             Command::Audit { .. } => "audit",
+            Command::Monthly(_) => "monthly",
             Command::Activity(_) => "activity",
             Command::Notify(_) => "notify",
             Command::History { .. } => "history",
@@ -339,6 +343,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     match &cli.command {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv } => doctor(ui, &config()?, csv.as_deref()),
+        Command::Monthly(options) => managed::monthly::run(ui, &config()?, options),
         Command::Activity(command) => activity::run(ui, &config()?, command),
         Command::Notify(command) => notify::run(ui, &config()?, command),
         Command::History {
@@ -369,26 +374,14 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             departments,
             scheduled,
         } => {
-            let (csv, as_of) = match inbox {
-                Some(dir) => {
-                    let (path, date) = activity::pickup(dir, today())?;
-                    (Some(path), Some(date))
-                }
-                None => (csv.clone(), *as_of),
-            };
             if *scheduled {
                 ui.input = None;
                 ui.color = false;
                 if export.is_none() || show.is_some() || report_details.is_some() || *departments {
                     return Err("--scheduled requires --export and only supports totals".into());
                 }
-                if !as_of.is_some_and(|date| fresh_export(date, today())) {
-                    return Err(
-                        "scheduled audits require an export from today or yesterday (UTC)".into(),
-                    );
-                }
             }
-            if ui.input.is_none() && (csv.is_none() || as_of.is_none()) {
+            if ui.input.is_none() && inbox.is_none() && (csv.is_none() || as_of.is_none()) {
                 return Err(
                     "without a terminal, use `seatwise audit <CSV> --as-of YYYY-MM-DD`".into(),
                 );
@@ -399,28 +392,24 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             ))?;
             let config = config()?;
             ui.step("[2/3] Import Figma People")?;
-            let path = match csv {
-                Some(path) => path,
-                None => {
-                    let answer = ui.prompt("People CSV path:")?;
-                    if answer.is_empty() {
-                        return Err("a People CSV path is required".into());
-                    }
-                    PathBuf::from(answer)
-                }
-            };
-            let people = load_audit_people(&path, open_csv(&path)?)?;
-            let date = match as_of {
-                Some(date) => date,
-                None => loop {
-                    match parse_date(&ui.prompt("UTC export date (YYYY-MM-DD):")?) {
-                        Ok(date) => break date,
-                        Err(message) => writeln!(ui.out, "  {message}")?,
-                    }
-                },
-            };
+            let (path, date) = export_source(ui, csv.as_deref(), *as_of, inbox.as_deref())?;
+            if *scheduled && !fresh_export(date, today()) {
+                return Err(
+                    "scheduled audits require an export from today or yesterday (UTC)".into(),
+                );
+            }
             activity::check_date(&config, date)?;
+            let people = load_audit_people(&path, open_csv(&path)?)?;
             ui.step("[3/3] Evaluate seat usage\n")?;
+            if ui.input.is_some() && show.is_none() && export.is_none() {
+                let review = review::Review {
+                    people: &people,
+                    config: &config,
+                    date,
+                };
+                review.menu(ui, false, None)?;
+                return Ok(ExitCode::SUCCESS);
+            }
             let report = Report::audit(&people, &config, date, *departments);
             review::display(
                 ui,
@@ -443,6 +432,37 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         }
     }?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn export_source(
+    ui: &mut Terminal<'_>,
+    csv: Option<&Path>,
+    as_of: Option<Date>,
+    inbox: Option<&Path>,
+) -> Result<(PathBuf, Date)> {
+    if let Some(dir) = inbox {
+        return activity::pickup(dir, today());
+    }
+    let path = match csv {
+        Some(path) => path.to_owned(),
+        None => {
+            let answer = ui.prompt("People CSV path:")?;
+            if answer.is_empty() {
+                return Err("a People CSV path is required".into());
+            }
+            PathBuf::from(answer)
+        }
+    };
+    let date = match as_of {
+        Some(date) => date,
+        None => loop {
+            match parse_date(&ui.prompt("UTC export date (YYYY-MM-DD):")?) {
+                Ok(date) => break date,
+                Err(message) => writeln!(ui.out, "  {message}")?,
+            }
+        },
+    };
+    Ok((path, date))
 }
 
 fn load_config(path: &Path) -> Result<Config> {
@@ -662,5 +682,41 @@ mod tests {
         assert!(screen.contains("casey@example.com"));
         assert!(screen.contains("No report written") && screen.contains("Choose s, r or e"));
         assert!(!saved.contains('@') && !saved.contains("recommendations"));
+    }
+
+    #[test]
+    fn a_temporary_exclusion_omits_the_decision_but_keeps_the_paid_seat_in_a_detailed_export() {
+        let cli = Cli::try_parse_from([
+            "seatwise",
+            "--config",
+            "examples/seatwise.toml",
+            "audit",
+            "examples/people.sample.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+        .unwrap();
+        let path = env::temp_dir().join(format!("seatwise-{}-exclude.json", std::process::id()));
+        let answers = format!("x\n4\ni\n4\ne\n{}\ne\nq\n", path.display());
+        let mut out = Vec::new();
+        let code = execute(
+            &cli,
+            &mut Terminal {
+                input: Some(&mut answers.as_bytes()),
+                out: &mut out,
+                color: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        let saved = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains('@'));
+        assert!(!saved.contains("casey@example.com") && saved.contains("emery@example.com"));
+        let report: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(report["seats"][0]["assigned"], 7);
+        assert_eq!(report["seats"][0]["projected"], 6);
+        assert_eq!(report["seats"][1]["projected"], 2);
+        assert_eq!(report["recommendations"][2]["record"], 5);
     }
 }

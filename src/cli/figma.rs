@@ -78,10 +78,14 @@ pub(super) fn credential(direct: Direct<'_>) -> Credential {
     }
 }
 
+pub(super) fn connect(direct: Direct<'_>) -> Result<Client<'_>> {
+    Ok(Client::new(direct, &credential(direct).read()?)?)
+}
+
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &FigmaCommand) -> Result<()> {
     let direct = Direct::new(config)?;
     let credential = credential(direct);
-    let connect = || -> Result<Client<'_>> { Ok(Client::new(direct, &credential.read()?)?) };
+    let connect = || connect(direct);
     match command {
         FigmaCommand::Login => {
             credential.save(ui, "Run `seatwise figma inventory` to check access.")

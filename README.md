@@ -39,6 +39,7 @@ The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group
 |---|---|
 | Understand recommendations and missing evidence | [First audit and seat requirements](docs/first-audit.md) |
 | Adjust activity windows, grace periods or protected users | [Policy settings](docs/first-audit.md#adjust-the-policy) and [commented example](examples/seatwise.toml) |
+| Review a fresh export, explain one record or exclude people for this run | [Monthly review](docs/first-audit.md#monthly-review) |
 | Save HTML, CSV, JSON, Markdown or Excel | [Reports and privacy controls](docs/reports.md) |
 | Compare prepaid and pay-per-assignment costs | [Billing estimates](docs/reports.md#estimate-billing-impact) |
 | Run a one-shot job from an OS scheduler | [Scheduled audits and exit codes](docs/reports.md#schedule-an-offline-audit) |
@@ -61,7 +62,7 @@ For mixed populations, [hybrid management](docs/approvals.md#hybrid-ownership) r
 ## Safety principles
 
 - **A seat change isn't account removal.** Only Full, Dev, Collab and View are valid. In Figma SCIM, `active=false` removes a person from the organization. Seatwise never sends it or changes `figmaAdmin`. View must retain access.
-- **Review before writing.** Dry run and admin protection are on by default. Both change directions start disabled. Only `figma apply`, `okta apply` and `entra apply` can change assignments. Each requires fresh data, terminal selection and exact confirmation, even with a saved plan. The default limit is 25 changes per run.
+- **Review before writing.** Dry run and admin protection are on by default. Both change directions start disabled. Only `figma`, `okta` and `entra` can change assignments, through `apply` or [monthly selection](docs/approvals.md#monthly-selection). Both paths require fresh data, terminal selection and exact confirmation, even with a saved plan. The default limit is 25 changes per run.
 - **Record and verify.** Seatwise saves a private snapshot and execution receipt, rechecks assignments, skips verified targets and stops on uncertainty. An accepted request isn't proof that a seat changed. [Recheck the snapshot](docs/approvals.md#recheck-a-snapshot) without replaying writes.
 - **Keep credentials local.** Tokens belong in the OS credential manager, never the policy file. Only explicit provider commands can contact remote services.
 

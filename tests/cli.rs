@@ -50,7 +50,7 @@ fn help_lists_every_subcommand() {
     let stdout = text(&output.stdout);
     for subcommand in [
         "audit", "init", "doctor", "figma", "okta", "entra", "activity", "notify", "history",
-        "provider",
+        "provider", "monthly",
     ] {
         assert!(
             stdout.contains(subcommand),
@@ -77,6 +77,22 @@ fn help_lists_every_subcommand() {
         );
         assert!(help.contains("GET only") && help.contains("bind SCIM accounts"));
     }
+}
+
+#[test]
+fn monthly_requires_a_terminal_one_source_and_an_explicit_owner_for_approval() {
+    for args in [
+        vec!["monthly", SAMPLE, "--inbox", "."],
+        vec!["monthly", "--as-of", "2026-12-20", "--inbox", "."],
+        vec!["monthly", "--snapshot", "batch.json"],
+        vec!["monthly", "--live", "figma", "--plan", "review.json"],
+        vec!["monthly", "--live", "okta", "--live", "entra"],
+        vec!["monthly", "--live", "google", "--yes"],
+    ] {
+        assert_eq!(seatwise(&args).status.code(), Some(2), "{args:?}");
+    }
+    let result = seatwise(&["--config", POLICY, "monthly", "--live", "figma"]);
+    assert!(!result.status.success() && text(&result.stderr).contains("interactive terminal"));
 }
 
 #[test]

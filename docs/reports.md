@@ -1,6 +1,6 @@
 # Reports, billing and scheduled audits
 
-Start with a [local audit](first-audit.md). Reports use the CSV and policy only. They don't query live assignments or tell you which changes a provider would accept.
+Start with a [local audit](first-audit.md). Reports use the People CSV, policy and any explicitly supplied local evidence. They don't query live assignments or tell you which changes a provider would accept.
 
 ## Choose what to save
 
@@ -56,6 +56,8 @@ For the [sample](first-audit.md#try-the-sample), Full assignments fall from 7 to
 - **Per assignment:** set `model = "per_assignment"` and remove `purchased`. Use this only if the next full month is billed on actual assignments. At the same rates, the projected monthly cost falls from USD 201.50 to USD 157.50.
 
 The estimates assume unchanged prices and exclude taxes and proration. Prices never change a recommendation.
+
+[Monthly review](first-audit.md#monthly-review) recalculates projections after temporary exclusions. With Figma Direct, Okta or Entra live checks and valid billing terms, the terminal compares **all remaining proposals** with **only those passing individual provider checks**, before the batch limit. The latter is a scenario, not approval or a guarantee that writes will succeed. Before confirmation you see the cost of just the selected subset. The exported report always uses all remaining proposals, not the live subset. Use snapshots and receipts to track actual outcomes.
 
 ## Private history and dashboard
 

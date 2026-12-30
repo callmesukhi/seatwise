@@ -96,14 +96,17 @@ pub(super) fn credential(settings: &Entra, figma: bool) -> Credential {
     }
 }
 
+pub(super) fn connect(policy: Policy<'_>) -> Result<Client<'_>> {
+    policy.groups()?;
+    let graph = credential(policy.settings, false).read()?;
+    let figma = credential(policy.settings, true).read()?;
+    Ok(Client::new(policy, &graph, &figma)?)
+}
+
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Config, command: &EntraCommand) -> Result<()> {
     let policy = Policy::new(config)?;
     let settings = policy.settings;
-    let connect = || -> Result<Client<'_>> {
-        let graph = credential(settings, false).read()?;
-        let figma = credential(settings, true).read()?;
-        Ok(Client::new(policy, &graph, &figma)?)
-    };
+    let connect = || connect(policy);
     match command {
         EntraCommand::Login { figma } => {
             let check = if *figma {

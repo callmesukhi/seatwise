@@ -1,10 +1,10 @@
 # Review plans, approval and recovery
 
-Use this guide only after configuring **one** experimental provider for a commercial Figma Enterprise tenant: [Figma Direct](figma-direct.md), [Okta](okta.md) or [Microsoft Entra ID](entra.md). Each guide explains the required access, ownership checks and credential prompts. If you only want recommendations, use an [offline audit](first-audit.md).
+Choose **one seat owner per batch** for a commercial Figma Enterprise tenant: [Figma Direct](figma-direct.md), [Okta](okta.md) or [Microsoft Entra ID](entra.md). Each guide explains the required access, ownership checks and credential prompts. All live integrations are experimental. If you only want recommendations, use an [offline audit](first-audit.md).
 
 The examples use `figma`. **For an identity provider, replace `figma` with `okta` or `entra` throughout.** Don't switch to Direct to work around a blocked group change. Preview, apply and verify read live assignments. Figma [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind accounts to its SCIM table.
 
-Enter tokens only through the hidden `login` prompt, never in flags, environment variables or files. Seatwise uses macOS Keychain, Windows Credential Manager or the Linux kernel keyring. Linux entries can expire and don't survive reboot. There's no plaintext fallback. `logout` asks before removing a local entry; revoke access separately at the provider.
+Enter tokens only through the hidden `login` or [setup](first-audit.md#guided-setup) prompts, never in flags, environment variables or files. Seatwise uses macOS Keychain, Windows Credential Manager or the Linux kernel keyring. Linux entries can expire and don't survive reboot. There's no plaintext fallback. `logout` asks before removing a local entry; revoke access separately at the provider.
 
 ## Check eligibility
 
@@ -38,9 +38,26 @@ Create private `plans` and `snapshots` directories. Use `umask 077` on Unix or r
 seatwise figma preview people.csv --as-of YYYY-MM-DD --save-plan plans/review.plan.json
 ```
 
-The new JSON file contains **all eligible proposals**, including CSV record numbers, immutable IDs, assignments, previous and target seats, reasons and confidence. It records the export date, mapping version and SHA-256 fingerprints of the CSV bytes and effective policy. These are comparisons, not signatures. `--show-changes` affects the screen only.
+The new JSON file contains **all eligible proposals**, including CSV record numbers, immutable IDs, assignments, previous and target seats, reasons and confidence. It records the export date, mapping version and SHA-256 fingerprints of the CSV bytes and effective policy, including hybrid routes and any directory and Activity Logs evidence. Use the same evidence flags throughout. These are comparisons, not signatures. `--show-changes` affects the screen only.
 
 **A plan is not authorization.** `apply --plan` reads the original CSV and rebuilds proposals from live assignments. The regenerated plan must match byte for byte. Even reformatting the JSON, editing an unused CSV column, changing a limit or changing the set of eligible users stops approval. Changing `dry_run` or report-only billing terms doesn't invalidate the plan. Never edit a plan to select a subset; preview again if anything has changed.
+
+## Monthly selection
+
+You can start with a [monthly review](first-audit.md#monthly-review) instead of going directly to `apply`. For example, preview with dry run on:
+
+```sh
+seatwise --directory directory.csv monthly people.csv --as-of YYYY-MM-DD --live figma
+```
+
+For approval, use the same safety settings, original inputs and **new** snapshot path required [below](#approve-a-batch). `--plan` is optional; if supplied, the full live comparison must match **before** you can exclude anyone.
+
+```sh
+seatwise --directory directory.csv monthly people.csv --as-of YYYY-MM-DD \
+  --live figma --snapshot snapshots/before.json --plan plans/review.plan.json
+```
+
+Use `i` to inspect a record and its live checks, `x` to temporarily exclude records and `a` to start selection from the eligible remainder. This option appears only if at least one change is eligible. Without approval, quit with `q` or Enter. A comparison-only directory never offers selection or accepts a snapshot. From selection onward, `monthly` and `apply` follow the same steps.
 
 ## Approve a batch
 

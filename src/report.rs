@@ -112,7 +112,19 @@ pub(crate) enum Impact {
 
 impl Report {
     pub fn audit(people: &People, config: &Config, as_of: Date, departments: bool) -> Self {
+        Self::for_records(people, config, as_of, departments, |_| true)
+    }
+
+    // Filter decisions, not the underlying roster: excluded people still use seats.
+    pub fn for_records(
+        people: &People,
+        config: &Config,
+        as_of: Date,
+        departments: bool,
+        include: impl Fn(usize) -> bool,
+    ) -> Self {
         let records: Vec<_> = audit_records(people, config, as_of)
+            .filter(|(person, _)| include(person.record))
             .map(|(person, rec)| (person.record, rec))
             .collect();
         let targets: BTreeMap<_, _> = records

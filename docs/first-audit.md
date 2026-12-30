@@ -23,6 +23,9 @@ Seat audit  |  2026-12-20 UTC  |  Read-only
           1  Full -> View
     4  Manual reviews
     5  Keep current seat
+  All: 7 of 11 paid seats with recent activity (including views)
+  Guests: 0 of 0 paid seats with recent activity (including views)
+  2 proposals without confirmed SCIM provisioning. Projections include all proposals, not just automated changes.
 
 No seats changed.
 ```
@@ -34,10 +37,13 @@ Remove `--show summary` to browse in a terminal. Type a letter and press Enter. 
 | `c` | Casey used Dev Mode recently but last edited a Design file outside the window. Seatwise proposes Full to Dev. Emery has dated but old activity, so Full to View is a medium-confidence proposal. |
 | `r` | Jules has no activity dates. That's missing evidence, not proof of inactivity. Devon edited Slides, but the export can't tell us which editing mode. |
 | `k` | Avery is a protected administrator. Gray is still in the new-hire grace period. |
+| `i` | Explain one CSV record. Try `4` for Casey. The header is record 1; multiline records count once. |
+| `x` | Exclude records for this review only. For example, enter `4,6` to remove both proposals. All numbers must be in the current review. |
+| `u` | Undo temporary exclusions. Policy exclusions remain in effect. |
 | `e` | Save a [report](reports.md). Press Enter at the detail prompt for totals only. |
 | `q` or Enter | Leave without making changes. Browsing is never approval. |
 
-For groups larger than five, use `n` and `p` to page through results and Enter to return to the menu.
+For groups larger than five, use `n` and `p` to page through results and Enter to return to the menu. Excluded people still occupy their current seats, but their decisions disappear from subsequent exports and selection. Totals and projections update immediately. Nothing edits the CSV, the policy or a report you already saved.
 
 ## Use your own export
 
@@ -65,9 +71,17 @@ Confirm file creation. Every new policy starts with dry run and administrator pr
 
 At the audit prompts enter `people.csv` and the actual export date, not today's date or the last activity date. You can audit historical data. [Scheduled audits](reports.md#schedule-an-offline-audit), saving live review plans and applying changes require an export from today or yesterday UTC.
 
+### Monthly review
+
+Run `seatwise monthly` in a terminal with **today's or yesterday's UTC export**. You can also supply `people.csv --as-of YYYY-MM-DD` or use `--inbox incoming` for [delivered exports](reports.md#delivered-exports). Use `audit` instead for the historical sample.
+
+The six steps check freshness, reconcile identities, evaluate activity, show financial impact, let you review or export decisions and finish with the outcome. **The default is offline**, even with a live provider configured. `--directory directory.csv` shows how many imported people have verified IDs on the export date. This is not live verification.
+
+For an optional live comparison, add `--live figma`, `--live okta`, `--live entra` or one [comparison-only directory](providers.md) such as `--live google`. For `--live custom`, also supply `--inventory private.inventory.json`. Review the prompt before allowing reads: Figma can bind accounts to SCIM. Without `--snapshot`, even an eligible change cannot be applied. See [how to enable selection](approvals.md#monthly-selection).
+
 ### Without prompts
 
-For a **new** policy use `seatwise init --defaults`. With either input or output redirected, `init` requires `--defaults` and `audit` needs both a path and `--as-of`. Replace `YYYY-MM-DD` below.
+For a **new** policy use `seatwise init --defaults`. With either input or output redirected, `init` requires `--defaults` and `audit` needs both a path and `--as-of` or a trusted `--inbox`. Replace `YYYY-MM-DD` below.
 
 ```sh
 seatwise audit people.csv --as-of YYYY-MM-DD --show summary

@@ -244,13 +244,28 @@ fn compare<S: Source + ?Sized>(
 }
 
 impl Checks {
-    pub(super) fn show(&self, ui: &mut Terminal<'_>, report: &Report, details: bool) -> Result<()> {
-        let mut totals = BTreeMap::new();
-        for outcome in self.0.values() {
+    fn labels(&self) -> impl Iterator<Item = (usize, String)> + '_ {
+        self.0.iter().map(|(&record, outcome)| {
             let label = match outcome {
                 Ok(status) => status.to_string(),
                 Err(reason) => reason.to_string(),
             };
+            (record, label)
+        })
+    }
+
+    pub(super) fn review(&self, ui: &mut Terminal<'_>) -> Result<review::Live> {
+        self.summary(ui)?;
+        Ok(review::Live {
+            notes: self.labels().collect(),
+            eligible: None,
+            approval_enabled: false,
+        })
+    }
+
+    fn summary(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        let mut totals = BTreeMap::new();
+        for (_, label) in self.labels() {
             *totals.entry(label).or_insert(0) += 1;
         }
         writeln!(
@@ -265,6 +280,11 @@ impl Checks {
             ui.out,
             "Manual only: seat ownership, priority and continued app access cannot be proven. No automatic changes."
         )?;
+        Ok(())
+    }
+
+    fn show(&self, ui: &mut Terminal<'_>, report: &Report, details: bool) -> Result<()> {
+        self.summary(ui)?;
         if details {
             for (record, rec) in &report.records {
                 if let Some(change) = rec.proposed_change() {
