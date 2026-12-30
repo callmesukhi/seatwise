@@ -12,6 +12,13 @@ use crate::config::valid_figma_id;
 use crate::people::fresh_export;
 use crate::{Config, UserEmail};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileActivity {
+    pub(crate) latest: BTreeMap<String, Date>,
+    pub(crate) digest: String,
+    pub(crate) through: Date,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Directory(Arc<Index>);
 
@@ -136,6 +143,13 @@ impl Config {
 }
 
 impl Directory {
+    pub(crate) fn verified_id(&self, email: &UserEmail, date: Date) -> Option<&str> {
+        self.entry(email, date)
+            .filter(|e| e.verified)?
+            .id
+            .as_deref()
+    }
+
     pub(crate) fn entry(&self, email: &UserEmail, date: Date) -> Option<&Entry> {
         self.0.entries.get(email).filter(|e| e.date == date)
     }

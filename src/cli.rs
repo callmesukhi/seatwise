@@ -1,5 +1,6 @@
 //! Local setup, read-only seat audits and opt-in provider commands.
 
+mod activity;
 mod credential;
 mod entra;
 mod export;
@@ -24,6 +25,7 @@ use crate::people::{HeaderError, fresh_export, today};
 use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
+pub use activity::ActivityCommand;
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
 pub use okta::OktaCommand;
@@ -36,7 +38,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     name = "seatwise",
     version,
     arg_required_else_help = true,
-    long_about = "Audit a Figma People CSV locally. Only `figma`, `okta` and `entra` commands can contact providers.\n\
+    long_about = "Audit a Figma People CSV locally. Live integrations require explicit commands.\n\
                   Seatwise never deactivates people or removes them from your organization.",
     after_help = "Start with `seatwise init`, then run `seatwise audit` for a guided audit."
 )]
@@ -47,6 +49,9 @@ pub struct Cli {
     /// Trusted local directory CSV for protected groups, departments and verified Figma IDs.
     #[arg(long, global = true, value_name = "CSV")]
     pub directory: Option<PathBuf>,
+    /// Supplement the People CSV with a local Activity Logs file and dated directory IDs.
+    #[arg(long, global = true, value_name = "JSON", requires = "directory")]
+    pub activity: Option<PathBuf>,
     /// What to do.
     #[command(subcommand)]
     pub command: Command,
@@ -56,9 +61,14 @@ pub struct Cli {
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
     /// Audit a People CSV and review recommendations without changing seats.
+    #[command(group(clap::ArgGroup::new("source").args(["csv","inbox"])),
+              group(clap::ArgGroup::new("dated").args(["as_of","inbox"])))]
     Audit {
         /// Figma People CSV. Prompted for in a terminal if omitted.
         csv: Option<PathBuf>,
+        /// Pick up the newest fresh people-YYYY-MM-DD.csv in this trusted delivery directory.
+        #[arg(long, value_name = "DIR")]
+        inbox: Option<PathBuf>,
         /// UTC date the CSV was exported. Prompted for in a terminal if omitted.
         #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
         as_of: Option<Date>,
@@ -76,9 +86,12 @@ pub enum Command {
         departments: bool,
         /// Run once offline for a scheduler. Save totals only; use today's or yesterday's UTC export.
         /// Exit 3 for findings or incomplete evidence, 0 for a clear audit.
-        #[arg(long, requires_all = ["csv", "as_of", "export"], conflicts_with_all = ["show", "report_details"])]
+        #[arg(long, requires_all = ["source", "dated", "export"], conflicts_with_all = ["show", "report_details"])]
         scheduled: bool,
     },
+    /// Collect supplemental file activity using your Enterprise internal OAuth app.
+    #[command(subcommand)]
+    Activity(ActivityCommand),
     /// Create a new audit-only policy file. Never overwrites an existing file.
     Init {
         /// Write safe defaults without prompting.
@@ -135,6 +148,7 @@ impl Command {
     pub const fn name(&self) -> &'static str {
         match self {
             Command::Audit { .. } => "audit",
+            Command::Activity(_) => "activity",
             Command::Init { .. } => "init",
             Command::Doctor { .. } => "doctor",
             Command::Figma(_) => "figma",
@@ -222,22 +236,27 @@ impl Terminal<'_> {
 
 fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     let config = || -> Result<Config> {
-        let policy = load_config(&cli.config)?;
-        match &cli.directory {
-            None => Ok(policy),
-            Some(path) => Ok(policy.with_directory(
+        let mut policy = load_config(&cli.config)?;
+        if let Some(path) = &cli.directory {
+            policy = policy.with_directory(
                 File::open(path).map_err(|_| "cannot open trusted directory CSV")?,
-            )?),
+            )?;
         }
+        if let Some(path) = &cli.activity {
+            policy.activity = Some(activity::load(&policy, path)?);
+        }
+        Ok(policy)
     };
     match &cli.command {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv } => doctor(ui, &config()?, csv.as_deref()),
+        Command::Activity(command) => activity::run(ui, &config()?, command),
         Command::Figma(command) => figma::run(ui, &config()?, command),
         Command::Okta(command) => okta::run(ui, &config()?, command),
         Command::Entra(command) => entra::run(ui, &config()?, command),
         Command::Audit {
             csv,
+            inbox,
             as_of,
             show,
             export,
@@ -245,6 +264,13 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             departments,
             scheduled,
         } => {
+            let (csv, as_of) = match inbox {
+                Some(dir) => {
+                    let (path, date) = activity::pickup(dir, today())?;
+                    (Some(path), Some(date))
+                }
+                None => (csv.clone(), *as_of),
+            };
             if *scheduled {
                 ui.input = None;
                 ui.color = false;
@@ -269,7 +295,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             let config = config()?;
             ui.step("[2/3] Import Figma People")?;
             let path = match csv {
-                Some(path) => path.clone(),
+                Some(path) => path,
                 None => {
                     let answer = ui.prompt("People CSV path:")?;
                     if answer.is_empty() {
@@ -280,7 +306,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             };
             let people = load_audit_people(&path, open_csv(&path)?)?;
             let date = match as_of {
-                Some(date) => *date,
+                Some(date) => date,
                 None => loop {
                     match parse_date(&ui.prompt("UTC export date (YYYY-MM-DD):")?) {
                         Ok(date) => break date,
@@ -288,6 +314,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                     }
                 },
             };
+            activity::check_date(&config, date)?;
             ui.step("[3/3] Evaluate seat usage\n")?;
             let report = Report::audit(&people, &config, date, *departments);
             review::display(

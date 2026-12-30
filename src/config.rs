@@ -379,6 +379,8 @@ impl Billing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub(crate) directory: Directory,
+    pub(crate) activity_org_id: Option<String>,
+    pub(crate) activity: Option<crate::directory::FileActivity>,
     pub(crate) ownership: BTreeMap<String, String>,
     mode: ManagementMode,
     figma_plan: Option<FigmaPlan>,
@@ -568,6 +570,11 @@ pub enum ConfigIssue {
     /// The tenant cannot be used as a Figma SCIM path segment.
     #[error("figma_direct.tenant_id must be a positive decimal ID (1-20 digits, no leading zero)")]
     InvalidTenantId,
+    /// Activity Logs require a separate Enterprise organization identifier.
+    #[error(
+        "activity_org_id requires a positive decimal Figma organization ID and figma_plan = \"enterprise\""
+    )]
+    InvalidActivityOrg,
     /// The ownership allowlist contains invalid or repeated IDs.
     #[error(
         "figma_direct.allowed_user_ids must contain unique positive decimal IDs (1-20 digits, no leading zeros)"
@@ -606,6 +613,7 @@ pub enum ConfigIssue {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     version: Option<u32>,
+    activity_org_id: Option<String>,
     #[serde(default)]
     mode: RawMode,
     figma_plan: Option<FigmaPlan>,
@@ -741,6 +749,13 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
 
     if let Some(plan) = raw.figma_plan.filter(|plan| !plan.has_people_csv_export()) {
         issues.push(ConfigIssue::NoPeopleCsvExport(plan));
+    }
+    if raw
+        .activity_org_id
+        .as_ref()
+        .is_some_and(|id| !valid_figma_id(id) || raw.figma_plan != Some(FigmaPlan::Enterprise))
+    {
+        issues.push(ConfigIssue::InvalidActivityOrg);
     }
     if mode.can_apply_changes() {
         match raw.figma_plan {
@@ -890,6 +905,8 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
     if issues.is_empty() {
         Ok(Config {
             directory: Directory::default(),
+            activity_org_id: raw.activity_org_id,
+            activity: None,
             ownership,
             mode,
             figma_plan: raw.figma_plan,

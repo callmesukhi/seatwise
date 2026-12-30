@@ -24,7 +24,7 @@ pub(super) use receipt::Status;
 #[cfg(test)]
 pub(super) use receipt::take_receipt;
 
-fn hex_digest(hash: sha2::digest::Output<Sha256>) -> String {
+pub(super) fn hex_digest(hash: sha2::digest::Output<Sha256>) -> String {
     let mut hex = String::with_capacity(hash.len() * 2);
     for byte in hash {
         write!(hex, "{byte:02x}").expect("writing to String is infallible");
@@ -84,6 +84,7 @@ pub(super) fn run<P: Provider>(
             return Err("receipt already exists. Choose a new snapshot path.".into());
         }
     }
+    super::activity::check_date(config, as_of)?;
     let (people, plan) = plan::prepare(action, config, csv, as_of)?;
     let client = connect()?;
     ui.step(&format!(
@@ -142,7 +143,7 @@ fn check_new_json(path: &Path, flag: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_artifact(path: &Path, kind: &str, max_mib: u64) -> Result<Vec<u8>> {
+pub(super) fn read_artifact(path: &Path, kind: &str, max_mib: u64) -> Result<Vec<u8>> {
     let limit = max_mib * 1024 * 1024;
     let info = fs::metadata(path).map_err(|_| format!("cannot open {kind}"))?;
     if !info.is_file() || info.len() > limit {

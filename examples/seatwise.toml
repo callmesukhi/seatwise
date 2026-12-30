@@ -26,6 +26,8 @@ mode = "audit_only"
 # SCIM seat management (Enterprise, Government and Education K-12 plans).
 # One of: "professional", "organization", "enterprise", "government", "education_k12".
 # figma_plan = "enterprise"
+# Optional Enterprise Activity Logs organization ID (not the SCIM tenant ID).
+# activity_org_id = "123"
 
 # Optional Figma Direct connection. Live commands require mode = "figma_direct"
 # and figma_plan = "enterprise" (commercial Figma only). These IDs are fictional.

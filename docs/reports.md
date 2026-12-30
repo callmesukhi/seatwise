@@ -83,3 +83,20 @@ Supply the CSV and date together before the job starts. Never substitute the sch
 | `2` | Invalid command-line arguments. |
 
 Treat `3` as a request to review the report, **not** a failed job to retry. Ordinary `audit` still succeeds with findings. Never schedule provider changes: [approval requires a terminal](approvals.md).
+
+### Delivered exports
+
+An administrator or trusted delivery job can finish writing a complete export outside a private inbox, then atomically rename it to `people-YYYY-MM-DD.csv` using the **actual UTC export date**. Run `seatwise audit --scheduled --inbox incoming --export reports/new.json` with a new output name each time. Seatwise chooses today's file over yesterday's, refuses future, malformed or non-regular deliveries, and never substitutes an older file for a broken new one. It cannot authenticate filenames; restrict write access. This does not scrape Figma or download a People CSV.
+
+### Supplemental Activity Logs
+
+Only Enterprise organization admins using their own [internal OAuth application](https://developers.figma.com/docs/rest-api/activity-logs/) with `org:activity_log_read` should use this integration. At the **top** of the policy set `figma_plan = "enterprise"` and `activity_org_id = "123"` with the real organization ID, not the SAML tenant. Keep the extract restricted to authorized admins.
+
+```sh
+seatwise activity login
+seatwise activity fetch --from 2026-09-01 --through 2026-12-20 --out reports/dec.activity.json
+seatwise --directory directory.csv --activity reports/dec.activity.json audit people.csv --as-of 2026-12-20
+seatwise activity logout
+```
+
+`fetch` alone makes [paginated GETs](https://developers.figma.com/docs/rest-api/activity-logs-endpoints/) for `fig_file_create` and `fig_file_duplicate`. It keeps just the latest UTC day per identified, non-support actor, not names, emails, IP addresses or file data. A current-day extract stops at collection time. The through date must match the CSV. Use the same flags on preview and apply; review plans bind the evidence. Recent [creation or duplication](https://developers.figma.com/docs/rest-api/activity-logs-action-types/) within either the Design or FigJam window, or missing verified directory IDs, prompts review for unprotected users. These events don't distinguish products, cover edits or prove paid usage. No event is never evidence of inactivity. The People CSV remains required.

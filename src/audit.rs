@@ -101,6 +101,20 @@ fn evaluate(
     }
 
     let mut gaps = person.gaps.clone();
+    if let Some(activity) = &config.activity {
+        let windows = config.inactivity_days();
+        let days = windows
+            .for_product(Product::Design)
+            .max(windows.for_product(Product::FigJam));
+        match config.directory.verified_id(&person.email, as_of) {
+            None => gaps.push(EvidenceGap::ActivityIdentity),
+            Some(id) => {
+                if let Some(&date) = activity.latest.get(id).filter(|d| recent(**d, as_of, days)) {
+                    gaps.push(EvidenceGap::FileActivity { date });
+                }
+            }
+        }
+    }
     let department = profile.and_then(|entry| entry.department.as_ref());
     if (!policies.protected_groups().is_empty() && groups.is_none())
         || (!policies.minimum_seat_by_department().is_empty() && department.is_none())

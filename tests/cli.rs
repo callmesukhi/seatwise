@@ -642,6 +642,94 @@ fn scheduled_audits_are_offline_private_and_distinguish_findings_from_errors() {
 }
 
 #[test]
+fn delivered_people_csv_uses_the_export_stamp_not_mtime_or_an_older_fallback() {
+    let dir = report_workspace("inbox");
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let args = [
+        "audit",
+        "--scheduled",
+        "--inbox",
+        ".",
+        "--export",
+        "summary.json",
+    ];
+    assert!(!run_in(&dir.0, &args).status.success());
+    let file = |d| dir.0.join(format!("people-{d}.csv"));
+    fs::copy(SAMPLE, file(today.yesterday().unwrap())).unwrap();
+    fs::write(file(today), "truncated").unwrap();
+    assert_eq!(run_in(&dir.0, &args).status.code(), Some(1));
+    fs::copy(SAMPLE, file(today)).unwrap();
+    let result = run_in(&dir.0, &args);
+    assert_eq!(result.status.code(), Some(3), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains(&today.to_string()));
+    let mut invalid = args.to_vec();
+    invalid.extend(["--as-of", "2026-12-20"]);
+    assert_eq!(run_in(&dir.0, &invalid).status.code(), Some(2));
+}
+
+#[test]
+fn recent_file_activity_only_adds_review_and_never_fills_blank_evidence() {
+    let dir = report_workspace("activity");
+    let date = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    fs::write(
+        dir.0.join("seatwise.toml"),
+        "figma_plan='enterprise'\nactivity_org_id='12'\n",
+    )
+    .unwrap();
+    let people = crate::text(&fs::read(dir.0.join("people.csv")).unwrap());
+    let rows = people
+        .lines()
+        .filter(|r| r.starts_with("name,") || r.contains("jules@") || r.contains("casey@"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("2026-12-16", "2000-01-01")
+        .replace("2025-09-12", "2000-01-01")
+        .replace("2024-06-02", "1999-01-01");
+    fs::write(dir.0.join("people.csv"), rows).unwrap();
+    fs::write(dir.0.join("directory.csv"),format!("as_of,email,figma_user_id,email_verified,department,groups\n{date},casey@example.com,42,true,Design,-\n{date},jules@example.com,43,true,Design,-\n")).unwrap();
+    let path = dir.0.join("activity.json");
+    let day = date.to_string();
+    let run = || {
+        run_in(
+            &dir.0,
+            &[
+                "--directory",
+                "directory.csv",
+                "--activity",
+                "activity.json",
+                "audit",
+                "people.csv",
+                "--as-of",
+                &day,
+                "--show",
+                "all",
+            ],
+        )
+    };
+    let mut data =
+        serde_json::json!({"version":1,"org_id":"12","from":day,"through":day,"file_activity":[]});
+    fs::write(&path, data.to_string()).unwrap();
+    let empty = run();
+    assert!(
+        text(&empty.stdout).contains("Full -> View")
+            && text(&empty.stdout).contains("no dated product activity"),
+        "{}",
+        text(&empty.stderr)
+    );
+    data["file_activity"] = serde_json::json!([["42", day]]);
+    fs::write(&path, data.to_string()).unwrap();
+    let signal = text(&run().stdout);
+    assert!(signal.contains("file created or duplicated") && !signal.contains("Full -> View"));
+    data["org_id"] = serde_json::json!("13");
+    fs::write(&path, data.to_string()).unwrap();
+    assert!(!run().status.success());
+}
+
+#[test]
 fn scheduling_requires_explicit_inputs_and_cannot_expose_personal_details() {
     let dir = report_workspace("scheduled-arguments");
     let args = [

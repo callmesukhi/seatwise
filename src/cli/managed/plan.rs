@@ -58,6 +58,7 @@ fn policy_hash(config: &Config) -> Result<String> {
         "protected_groups": p.protected_groups(),
         "department_floors": p.minimum_seat_by_department(),
         "directory": config.directory.evidence().collect::<Vec<_>>(),
+        "activity_sha256": config.activity.as_ref().map(|a| &a.digest),
         "apply_upgrades": p.may_apply(ChangeDirection::Upgrade),
         "apply_downgrades": p.may_apply(ChangeDirection::Downgrade),
     });
