@@ -34,6 +34,38 @@ The export day is day zero. A date exactly `days` old is outside the window (def
 
 `inactive` can be `keep`, `downgrade` (requires a different `target` with a keep rule), `unassign`, `remove_addon`, `remove_access`, `suspend` or `deactivate`. All mapped actions are **manual recommendations only**. Never represent Figma with this schema. Use `app add figma --config seatwise.toml`; its typed seat changes, People CSV, protected users, per-product evidence and approvals stay separate.
 
+## Where to get evidence
+
+`app catalog` lists sources and suggested **normalized** columns. These are not raw-file parsers or vendor inactivity definitions. Choose a threshold and signals that your subscription actually covers. The plan is operator-declared; confirm APIs, role permissions and availability in your tenant. Unknown capabilities are not enabled.
+
+| Key | Source or limitation |
+|---|---|
+| `gong` | [Stats API or export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a period end for a call date. |
+| `outreach` | [User CSV and activity](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities). Supply `last_outreach_activity` from dated events; the admin summary alone is insufficient. |
+| `zoominfo` | No verified native usage adapter. Supply your own authoritative `last_active` dates or leave blank for review. |
+| `zoom` | [Active Host reports](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) span at most one month. Combine periods and normalize `last_hosted`. Check paid-feature requirements separately. |
+| `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
+| `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
+
+### Explicit read-only activity enrichment (experimental)
+
+Use only after authorizing the integration. No background reads. `app login` uses a hidden prompt and the native credential manager. Only `app fetch` sends a token to the vendor; no local roster is uploaded. `app logout` forgets the local credential; separately revoke it with the vendor.
+
+```sh
+seatwise app add google-workspace --name office --account C123 --plan business
+seatwise app login office
+seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --out enriched.csv
+seatwise audit --app office enriched.csv --as-of YYYY-MM-DD
+seatwise app logout office
+```
+
+Replace the fictional account and dates. Use today's UTC inventory, including stable `user_id` and `account` columns from an independently verified directory join, plus the normal required columns and `last_active`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
+
+- Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
+- Slack: `--account T... --plan pro` or `business-plus`, workspace user token with the broad `admin` scope. Use offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
+
+No matching activity leaves the field blank, never proof of inactivity. Readers require an independent signal alongside the API column. Inconsistent tenant or identity, rate limiting, malformed responses or exceeding the pagination limit fail without saving a partial roster. Use a mapped export if the endpoint isn't available. Neither adapter grants access to change licenses.
+
 ## Contracts and deadlines
 
 Use `seatwise contracts list` and `seatwise renewals --within 90` from the private directory. An optional `[renewal]` table on any profile records a quoted `date` and `notice_days` (0–730). Deadlines are calendar days, not business days. Passed deadlines stay visible; renewals are never assumed.

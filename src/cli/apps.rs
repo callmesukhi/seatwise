@@ -8,6 +8,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::credential::Credential;
 use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, write_private_file};
 use super::{ReportDetails, Show};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
@@ -30,6 +31,30 @@ pub enum AppCommand {
         /// Search text or product key.
         query: Option<String>,
     },
+    /// Store a read-only application token using the OS credential manager.
+    Login {
+        /// Local profile key.
+        profile: String,
+    },
+    /// Forget a local application credential.
+    Logout {
+        /// Local profile key.
+        profile: String,
+    },
+    /// Read live activity and add a dated signal to a trusted assignment CSV.
+    Fetch {
+        /// Local profile key.
+        profile: String,
+        /// Today's trusted assignment inventory including stable user_id values.
+        #[arg(long)]
+        roster: PathBuf,
+        /// UTC inventory date (must be today).
+        #[arg(long,value_parser=parse_date)]
+        as_of: Date,
+        /// New private enriched CSV. Never overwrites input.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Create a local profile. Use --config to reference an existing Figma policy.
     Add {
         /// Application catalog key.
@@ -40,6 +65,9 @@ pub enum AppCommand {
         /// Non-secret workspace key. Defaults to the profile key.
         #[arg(long)]
         workspace: Option<String>,
+        /// Optional vendor tenant ID for explicitly requested activity reads.
+        #[arg(long)]
+        account: Option<String>,
         /// Default export. Provide a new file and date together to override it at audit time.
         #[arg(long, requires = "as_of", conflicts_with = "inbox")]
         csv: Option<PathBuf>,
@@ -160,6 +188,13 @@ fn catalog(ui: &mut Terminal<'_>, query: &str) -> Result<()> {
             "{} ({})\n  {}\n  {}\n  {}",
             app.name, app.id, app.activity, app.actions, app.source
         )?;
+        if !app.signals.is_empty() {
+            writeln!(
+                ui.out,
+                "  Suggested date columns: {}",
+                app.signals.join(", ")
+            )?;
+        }
     }
     if !found {
         return Err("no matching application".into());
@@ -199,12 +234,64 @@ fn list(ui: &mut Terminal<'_>) -> Result<()> {
 
 pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Result<()> {
     match &menu.command {
+        Some(
+            op @ (AppCommand::Login { profile }
+            | AppCommand::Logout { profile }
+            | AppCommand::Fetch { profile, .. }),
+        ) => {
+            let p = load(profile)?;
+            let account = p
+                .account
+                .as_deref()
+                .ok_or("set account in the application profile first")?;
+            let policy = p
+                .policy
+                .as_ref()
+                .ok_or("use the Figma connection commands instead")?;
+            let credential = Credential {
+                service: "seatwise.app.activity",
+                account: format!("{}:{}:{}", p.application, p.workspace, account),
+                label: "application activity",
+                login: "app login <profile>",
+            };
+            if matches!(op, AppCommand::Logout { .. }) {
+                return credential.forget(ui);
+            }
+            let adapter = apps::usage::Adapter::for_policy(&p.application, account, policy)?;
+            if let AppCommand::Fetch {
+                roster, as_of, out, ..
+            } = op
+            {
+                if *as_of != crate::people::today()
+                    || !out.extension().is_some_and(|s| s == "csv")
+                    || out.try_exists()?
+                {
+                    return Err("use today's UTC inventory date and a new .csv output path".into());
+                }
+                let input = fs::read(roster).map_err(|_| "cannot read the trusted roster")?;
+                let token = credential.read()?;
+                let csv = adapter.enrich(&crate::http::agent(), &token, policy, &input, *as_of)?;
+                write_private_file(out, "enriched roster", |mut f| {
+                    f.write_all(&csv)?;
+                    f.sync_all()?;
+                    Ok(())
+                })?;
+                writeln!(
+                    ui.out,
+                    "Private CSV saved. Run `seatwise audit --app {profile} <CSV> --as-of {as_of}`. No licenses changed."
+                )?;
+                Ok(())
+            } else {
+                credential.save(ui, "Token stored, not verified. Only `app fetch` connects.")
+            }
+        }
         Some(AppCommand::Catalog { query }) => catalog(ui, query.as_deref().unwrap_or_default()),
         Some(AppCommand::List) => list(ui),
         Some(AppCommand::Add {
             application,
             name,
             workspace,
+            account,
             csv,
             as_of,
             inbox,
@@ -220,7 +307,11 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             if !figma && config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                 return Err("--config is only for Figma".into());
             }
-            let mut policy = Policy::default();
+            let app = apps::find(application).ok_or("unknown application")?;
+            let mut policy = Policy {
+                signals: app.signals.iter().map(|s| s.to_string()).collect(),
+                ..Policy::default()
+            };
             if let Some(p) = plan {
                 policy.plan.clone_from(p);
             }
@@ -237,6 +328,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     version: 1,
                     application: application.clone(),
                     workspace: workspace.clone().unwrap_or_else(|| key.to_owned()),
+                    account: account.clone(),
                     config: figma.then(|| config.to_owned()),
                     policy: (!figma).then_some(policy),
                     renewal: None,
@@ -259,7 +351,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     let query = ui.prompt("Search applications (Enter for all):")?;
                     catalog(ui, &query)?;
                     let id = ui.prompt("Application key:")?;
-                    apps::find(&id).ok_or("unknown application")?;
+                    let app = apps::find(&id).ok_or("unknown application")?;
                     let key = ui.prompt("Profile key (Enter for application key):")?;
                     let key = if key.is_empty() { &id } else { &key };
                     if path(key)?.try_exists()? {
@@ -286,8 +378,11 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                         if !owner.is_empty() {
                             p.owner = owner;
                         }
-                        let signals =
-                            ui.prompt("Last-use date columns, comma separated [last_active]:")?;
+                        p.signals = app.signals.iter().map(|s| s.to_string()).collect();
+                        let signals = ui.prompt(&format!(
+                            "Last-use date columns, comma separated [{}]:",
+                            app.signals.join(", ")
+                        ))?;
                         if !signals.is_empty() {
                             p.signals = signals.split(',').map(|v| v.trim().to_owned()).collect();
                         }
@@ -305,6 +400,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                             version: 1,
                             application: id.clone(),
                             workspace: key.to_owned(),
+                            account: None,
                             config: figma.then(|| config.to_owned()),
                             policy,
                             renewal: None,

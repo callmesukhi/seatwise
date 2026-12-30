@@ -25,7 +25,15 @@ fn main() -> ExitCode {
                     .skip_while(|arg| {
                         !matches!(
                             arg.to_str(),
-                            Some("figma" | "okta" | "entra" | "provider" | "activity" | "notify")
+                            Some(
+                                "figma"
+                                    | "okta"
+                                    | "entra"
+                                    | "provider"
+                                    | "activity"
+                                    | "notify"
+                                    | "app"
+                            )
                         )
                     })
                     .any(|arg| arg == "login") =>
