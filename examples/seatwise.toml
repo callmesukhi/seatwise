@@ -28,6 +28,8 @@ mode = "audit_only"
 # figma_plan = "enterprise"
 # Optional Enterprise Activity Logs organization ID (not the SCIM tenant ID).
 # activity_org_id = "123"
+# Optional non-secret URL for explicit aggregate-only `notify send`.
+# webhook_url = "https://notify.example.com/hooks/seatwise"
 
 # Optional Figma Direct connection. Live commands require mode = "figma_direct"
 # and figma_plan = "enterprise" (commercial Figma only). These IDs are fictional.

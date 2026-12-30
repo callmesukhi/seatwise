@@ -379,6 +379,7 @@ impl Billing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub(crate) directory: Directory,
+    pub(crate) webhook_url: Option<String>,
     pub(crate) activity_org_id: Option<String>,
     pub(crate) activity: Option<crate::directory::FileActivity>,
     pub(crate) ownership: BTreeMap<String, String>,
@@ -575,6 +576,11 @@ pub enum ConfigIssue {
         "activity_org_id requires a positive decimal Figma organization ID and figma_plan = \"enterprise\""
     )]
     InvalidActivityOrg,
+    /// An aggregate notification endpoint must not include credentials.
+    #[error(
+        "webhook_url must use https://, a lowercase DNS name and a simple non-secret path; no credentials, query or fragment"
+    )]
+    InvalidWebhook,
     /// The ownership allowlist contains invalid or repeated IDs.
     #[error(
         "figma_direct.allowed_user_ids must contain unique positive decimal IDs (1-20 digits, no leading zeros)"
@@ -613,6 +619,7 @@ pub enum ConfigIssue {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     version: Option<u32>,
+    webhook_url: Option<String>,
     activity_org_id: Option<String>,
     #[serde(default)]
     mode: RawMode,
@@ -733,6 +740,41 @@ fn check_range(issues: &mut Vec<ConfigIssue>, key: String, value: u32, min: u32,
     }
 }
 
+pub(crate) fn valid_host(host: &str) -> bool {
+    host.len() <= 253
+        && host.contains('.')
+        && host
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_lowercase()))
+        && host.split('.').all(|part| {
+            (1..=63).contains(&part.len())
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+fn valid_webhook(url: &str) -> bool {
+    url.len() <= 200
+        && url
+            .strip_prefix("https://")
+            .and_then(|s| s.split_once('/'))
+            .is_some_and(|(host, path)| {
+                valid_host(host)
+                    && path.split('/').all(|p| {
+                        !p.is_empty()
+                            && p.bytes().all(|b| {
+                                b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || matches!(b, b'-' | b'_')
+                            })
+                    })
+            })
+}
+
 fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
     let mut issues = Vec::new();
 
@@ -749,6 +791,13 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
 
     if let Some(plan) = raw.figma_plan.filter(|plan| !plan.has_people_csv_export()) {
         issues.push(ConfigIssue::NoPeopleCsvExport(plan));
+    }
+    if raw
+        .webhook_url
+        .as_ref()
+        .is_some_and(|url| !valid_webhook(url))
+    {
+        issues.push(ConfigIssue::InvalidWebhook);
     }
     if raw
         .activity_org_id
@@ -905,6 +954,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
     if issues.is_empty() {
         Ok(Config {
             directory: Directory::default(),
+            webhook_url: raw.webhook_url,
             activity_org_id: raw.activity_org_id,
             activity: None,
             ownership,

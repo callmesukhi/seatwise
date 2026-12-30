@@ -1,6 +1,6 @@
 //! Operator-selected, local history. Never embed raw reports in HTML or notifications.
 
-mod batches;
+pub(super) mod batches;
 mod dashboard;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -82,11 +82,11 @@ enum Event {
     },
 }
 
-pub(super) struct Batch {
+pub(in crate::cli) struct Batch {
     pub digest: String,
     pub at: Timestamp,
     pub provider: String,
-    pub changes: Vec<Change>,
+    pub(super) changes: Vec<Change>,
     finished: bool,
 }
 
@@ -98,12 +98,25 @@ pub(super) struct Change {
 }
 
 impl Batch {
-    pub fn summary(&self) -> String {
+    fn counts(&self) -> BTreeMap<&'static str, usize> {
         let mut counts = BTreeMap::new();
         for c in &self.changes {
             *counts.entry(c.status).or_insert(0) += 1;
         }
-        let mut text = counts
+        counts
+    }
+
+    pub(in crate::cli) fn notification(&self) -> serde_json::Value {
+        serde_json::json!({
+            "version": 1, "event": "seatwise.batch",
+            "date": jiff::tz::TimeZone::UTC.to_datetime(self.at).date().to_string(),
+            "interrupted": !self.finished, "counts": self.counts(),
+        })
+    }
+
+    pub fn summary(&self) -> String {
+        let mut text = self
+            .counts()
             .into_iter()
             .map(|(k, v)| format!("{v} {k}"))
             .collect::<Vec<_>>()
@@ -115,7 +128,7 @@ impl Batch {
     }
 }
 
-pub(super) fn load(path: &Path) -> Result<Batch> {
+pub(in crate::cli) fn load(path: &Path) -> Result<Batch> {
     let snapshot = read_snapshot(path)?;
     let receipt = read_artifact(&receipt::path(path), "receipt", 2)?;
     parse(&snapshot, &receipt).ok_or_else(|| INVALID.into())
@@ -289,6 +302,11 @@ mod tests {
         assert_eq!(
             parse(&bytes, full.as_bytes()).unwrap().summary(),
             "1 verified"
+        );
+        assert_eq!(
+            parse(&bytes, open.as_bytes()).unwrap().notification(),
+            json!({"version":1,"event":"seatwise.batch","date":"2026-12-20",
+                   "interrupted":true,"counts":{"unknown":1}})
         );
         assert_eq!(
             parse(&bytes, format!("{open}{stopped}").as_bytes())

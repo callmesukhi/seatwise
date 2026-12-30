@@ -103,6 +103,22 @@ Treat `3` as a request to review the report, **not** a failed job to retry. Ordi
 
 An administrator or trusted delivery job can finish writing a complete export outside a private inbox, then atomically rename it to `people-YYYY-MM-DD.csv` using the **actual UTC export date**. Run `seatwise audit --scheduled --inbox incoming --export reports/new.json` with a new output name each time. Seatwise chooses today's file over yesterday's, refuses future, malformed or non-regular deliveries, and never substitutes an older file for a broken new one. It cannot authenticate filenames; restrict write access. This does not scrape Figma or download a People CSV.
 
+### Optional aggregate notifications
+
+Set `webhook_url = "https://notify.example.com/hooks/seatwise"` at the top of the policy, replacing the example with a trusted receiver. Use a lowercase DNS name and a non-secret path of lowercase letters, digits, underscores, hyphens and slashes, with no query, fragment, embedded credentials or custom port. Use a **dedicated** bearer token for that exact URL, not a provider credential. Forget it before changing the URL.
+
+```sh
+seatwise notify send --report reports/dec.json --preview
+seatwise notify login
+seatwise notify send --report reports/dec.json
+seatwise notify send --snapshot snapshots/batch.json --preview
+seatwise notify logout
+```
+
+Only `notify send` without `--preview` makes a request. It POSTs one JSON object with `version: 1`, the UTC date and either `event: "seatwise.audit"` with totals (audited, excluded, quarantined, changes, reviews, keeps, activity gaps) and a `limited` flag, or `event: "seatwise.batch"` with recorded outcome counts and an `interrupted` flag. No raw reports, identifiers, organization labels, prices or reasons are sent. Counts can still be sensitive for small groups. A 2xx response indicates acceptance, not delivery to a person. No redirects or automatic retries.
+
+For automation, explicitly invoke `notify send --report` only after the scheduled audit returns 0 or 3, with that run's new JSON path and the same OS credential store. `--preview` prints only the payload and never reads credentials. Scheduled audits themselves stay offline.
+
 ### Supplemental Activity Logs
 
 Only Enterprise organization admins using their own [internal OAuth application](https://developers.figma.com/docs/rest-api/activity-logs/) with `org:activity_log_read` should use this integration. At the **top** of the policy set `figma_plan = "enterprise"` and `activity_org_id = "123"` with the real organization ID, not the SAML tenant. Keep the extract restricted to authorized admins.

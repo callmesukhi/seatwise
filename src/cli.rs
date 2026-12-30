@@ -7,6 +7,7 @@ mod export;
 mod figma;
 mod history;
 mod managed;
+mod notify;
 mod okta;
 mod review;
 mod setup;
@@ -29,6 +30,7 @@ use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, 
 pub use activity::ActivityCommand;
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
+pub use notify::NotifyCommand;
 pub use okta::OktaCommand;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -93,6 +95,9 @@ pub enum Command {
     /// Collect supplemental file activity using your Enterprise internal OAuth app.
     #[command(subcommand)]
     Activity(ActivityCommand),
+    /// Explicitly notify a private HTTPS webhook with aggregate counts only.
+    #[command(subcommand)]
+    Notify(NotifyCommand),
     /// Compare selected local audit summaries and change receipts. Never connects to providers.
     History {
         /// Summary JSON (repeat for each month).
@@ -168,6 +173,7 @@ impl Command {
         match self {
             Command::Audit { .. } => "audit",
             Command::Activity(_) => "activity",
+            Command::Notify(_) => "notify",
             Command::History { .. } => "history",
             Command::Init { .. } => "init",
             Command::Doctor { .. } => "doctor",
@@ -271,6 +277,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv } => doctor(ui, &config()?, csv.as_deref()),
         Command::Activity(command) => activity::run(ui, &config()?, command),
+        Command::Notify(command) => notify::run(ui, &config()?, command),
         Command::History {
             report,
             snapshot,
