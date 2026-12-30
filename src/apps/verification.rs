@@ -75,7 +75,9 @@ pub fn compare(
             return Err("conflicting original assignments");
         }
         if let Outcome::Propose(action) = row.outcome {
-            if action == Action::Keep || (action == Action::Downgrade) != row.target.is_some() {
+            if matches!(action, Action::Keep | Action::Review)
+                || (action == Action::Downgrade) != row.target.is_some()
+            {
                 return Err("invalid proposed transition");
             }
             scenario.selected.push(row.record);

@@ -5,6 +5,7 @@
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 40 are unverified CSV templates, not integrations.
+- Catalog v12 adds `inactive = "review"` to operator-defined policies. With sufficient coverage it flags inactivity without releasing capacity, forecasting a change or offering a handoff.
 - `app check PROFILE --json` and the guided activity menu show [which dates to collect](docs/applications.md#choose-a-source-for-a-saved-profile), which columns to omit and which report periods fit the saved policy, without reading an inventory or contacting a vendor.
 - `app fetch --check-only` validates the reader roster offline without a token. Fetches now require the mapped assignment, independent activity and applicable ownership headers before opening the credential store.
 - Catalog v11 adds [Miro Enterprise](docs/applications.md#miro-enterprise) organization reads and a manual Free Restricted preset for confirmed flexible licensing. Review earlier Miro template rules: regular Enterprise and unknown plans allow only `keep`. Recreate detailed reports before selection.

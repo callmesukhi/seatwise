@@ -1504,7 +1504,7 @@ fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary 
             inactive: rows
                 .iter()
                 .filter(|r| {
-                    matches!(r.outcome, Outcome::Propose(_))
+                    r.outcome != Outcome::Keep
                         && r.classification == evidence::Classification::Inactive
                 })
                 .count(),

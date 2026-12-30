@@ -619,7 +619,10 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                         columns.split(',').map(|s| s.trim().to_owned()).collect()
                 }
             }
-            if matches!(rule.inactive, Action::Keep | Action::RemoveAddon) {
+            if matches!(
+                rule.inactive,
+                Action::Keep | Action::Review | Action::RemoveAddon
+            ) {
                 let base = ui.prompt(&format!(
                     "Required base license for this add-on (- to clear) [{}]:",
                     rule.requires.as_deref().unwrap_or("")

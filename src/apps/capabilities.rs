@@ -93,12 +93,14 @@ pub struct Capabilities {
 impl Application {
     pub(crate) fn manual_policy(&self, plan: &str) -> Option<ManualPolicy> {
         const KEEP: ManualOption = ManualOption::new(Action::Keep);
+        const REVIEW: ManualOption = ManualOption::new(Action::Review);
         const DOWNGRADE: ManualOption = ManualOption::new(Action::Downgrade);
         const UNASSIGN: ManualOption = ManualOption::new(Action::Unassign);
         const ADDON: ManualOption = ManualOption::new(Action::RemoveAddon);
         const ACCESS: ManualOption = ManualOption::new(Action::RemoveAccess);
         const GENERIC: &[ManualOption] = &[
             KEEP,
+            REVIEW,
             DOWNGRADE,
             UNASSIGN,
             ADDON,

@@ -67,7 +67,9 @@ Here, paid feature use 100 days ago protects the license even if the latest logi
 
 Use `--show keeps` (or another detail group) to see each relevant column, its date and how it compares with its own cutoff. Detailed mapped audit JSON (`--report-details records` or `emails`) includes the same `activity` observations. `recent` is `true` inside the window, `false` at or beyond it, and `null` for blank, invalid or future dates. Check the decision reason too: a valid old date does not prove continuous coverage. Summaries and manual worklists omit this per-column breakdown.
 
-`inactive` can be `keep`, `downgrade` (requires a different `target` with a keep rule), `unassign`, `remove_addon`, `remove_access`, `suspend` or `deactivate`. All mapped actions are **manual recommendations only**. Never represent Figma with this schema. Use `app add figma --config seatwise.toml`; its typed seat changes, People CSV, protected users, per-product evidence and approvals stay separate.
+`inactive` can be `keep`, `review`, `downgrade` (requires a different `target` with a keep rule), `unassign`, `remove_addon`, `remove_access`, `suspend` or `deactivate`, subject to the application's policy. All mapped actions are **manual recommendations only**. Never represent Figma with this schema. Use `app add figma --config seatwise.toml`; its typed seat changes, People CSV, protected users, per-product evidence and approvals stay separate.
+
+Use `review` to investigate inactivity without proposing any change. The assignment counts as inactive only when every relevant date is old and `coverage_days` covers each window. Missing dates or insufficient coverage need review as insufficient evidence. Neither kind of review is selectable for a worklist or frees any projected capacity.
 
 ### Bundles and add-ons
 

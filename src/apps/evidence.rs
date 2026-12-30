@@ -14,12 +14,14 @@ use super::{
 use crate::UserEmail;
 use crate::audit::recent;
 
-/// A proposed manual operation. None of these values authorizes execution.
+/// A policy response to inactivity. None of these values authorizes execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     /// Explicitly retain a tier, e.g. a free license.
     Keep,
+    /// Flag inactivity for investigation without proposing a license change.
+    Review,
     /// Move to a configured lower tier.
     Downgrade,
     /// Reclaim a license while retaining the account.
@@ -38,6 +40,7 @@ impl Action {
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Keep => "keep",
+            Self::Review => "review",
             Self::Downgrade => "downgrade",
             Self::Unassign => "unassign",
             Self::RemoveAddon => "remove_addon",
@@ -293,13 +296,17 @@ impl Policy {
                 return Err("premium and bundled activity require separate nonempty date columns");
             }
             if let Some(base) = &rule.requires {
-                if !matches!(rule.inactive, Action::RemoveAddon | Action::Keep)
-                    || !self
-                        .licenses
-                        .get(base)
-                        .is_some_and(|r| r.requires.is_none() && r.inactive != Action::RemoveAddon)
+                if !matches!(
+                    rule.inactive,
+                    Action::RemoveAddon | Action::Keep | Action::Review
+                ) || !self
+                    .licenses
+                    .get(base)
+                    .is_some_and(|r| r.requires.is_none() && r.inactive != Action::RemoveAddon)
                 {
-                    return Err("an add-on requires a separate base rule and keep or remove_addon");
+                    return Err(
+                        "an add-on requires a separate base rule and keep, review or remove_addon",
+                    );
                 }
             }
         }
@@ -325,7 +332,7 @@ impl Policy {
 pub enum Outcome {
     /// No license change.
     Keep,
-    /// Evidence is insufficient.
+    /// Evidence is insufficient or the policy calls for investigation only.
     Review,
     /// An administrator must review the action and its effects.
     Propose(Action),
@@ -723,6 +730,16 @@ pub(super) fn evaluate_for(
     }
     for item in &mut result {
         if let Outcome::Propose(action) = item.outcome {
+            if action == Action::Review {
+                item.outcome = Outcome::Review;
+                if policy.coverage_days.is_none() || policy.short_coverage(&item.license) {
+                    item.classification = Classification::InsufficientEvidence;
+                    item.reason = "inactivity review requires coverage for every activity window";
+                } else {
+                    item.reason = "inactive by policy; investigate without changing the license";
+                }
+                continue;
+            }
             // Never rely on another proposal being selected or successfully completed.
             let conflict = if !required_bases.is_empty()
                 && required_bases.contains(&(item.email.clone(), item.license.clone()))
@@ -788,6 +805,35 @@ pub(crate) fn access_review_fixture() -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_only_requires_coverage_and_never_proposes_recovery() {
+        let mut policy: Policy = toml::from_str(
+            "licenses.pro = { inactive='review', bundled_activity=['files'] }\nsignal_days.files=120",
+        )
+        .unwrap();
+        let input = b"email,license,assigned_on,protected,last_active,files\n\
+            old@example.com,pro,2024-01-01,false,2025-01-01,2025-02-01\n\
+            recent@example.com,pro,2024-01-01,false,2025-01-01,2025-12-25\n\
+            missing@example.com,pro,2024-01-01,false,,2025-02-01\n\
+            protected@example.com,pro,2024-01-01,true,2025-01-01,2025-02-01\n";
+        for coverage in [None, Some(119), Some(120)] {
+            policy.coverage_days = coverage;
+            let rows = evaluate(&input[..], &policy, jiff::civil::date(2026, 1, 1)).unwrap();
+            assert_eq!(rows[0].outcome, Outcome::Review);
+            assert_eq!(
+                rows[0].classification,
+                if coverage == Some(120) {
+                    Classification::Inactive
+                } else {
+                    Classification::InsufficientEvidence
+                }
+            );
+            assert_eq!(rows[1].outcome, Outcome::Keep);
+            assert_eq!(rows[2].classification, Classification::InsufficientEvidence);
+            assert_eq!(rows[3].outcome, Outcome::Keep);
+        }
+    }
 
     #[test]
     fn each_signal_has_its_own_boundary_and_only_relevant_gaps_block_a_tier() {
