@@ -239,6 +239,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     workspace: workspace.clone().unwrap_or_else(|| key.to_owned()),
                     config: figma.then(|| config.to_owned()),
                     policy: (!figma).then_some(policy),
+                    renewal: None,
+                    contract: None,
                     csv: csv.clone(),
                     as_of: as_of.map(|d| d.to_string()),
                     inbox: inbox.clone(),
@@ -305,6 +307,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                             workspace: key.to_owned(),
                             config: figma.then(|| config.to_owned()),
                             policy,
+                            renewal: None,
+                            contract: None,
                             csv: None,
                             as_of: None,
                             inbox: None,
@@ -342,6 +346,78 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
     }
 }
 
+pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
+    for (key, p) in profiles()? {
+        if let Some(c) = p.contract {
+            writeln!(
+                ui.out,
+                "{key} | {} | {:?} | {} bps discount | fixed {} cents/month",
+                c.currency, c.model, c.discount_bps, c.fixed_monthly_cents
+            )?;
+            for (tier, t) in c.tiers {
+                writeln!(
+                    ui.out,
+                    "  {tier}: {} cents/month | minimum {} | maximum {} | purchased {}",
+                    t.monthly_cents,
+                    t.minimum,
+                    t.maximum.map_or("uncapped".into(), |n| n.to_string()),
+                    t.purchased
+                        .map_or("per assignment".into(), |n| n.to_string())
+                )?;
+            }
+        } else if let Some(path) = p.config {
+            let config = load_config(&path)?;
+            if let Some(billing) = config.billing() {
+                writeln!(
+                    ui.out,
+                    "{key} | {} | {:?}",
+                    billing.currency(),
+                    billing.model()
+                )?;
+                for seat in crate::Seat::ALL {
+                    writeln!(
+                        ui.out,
+                        "  {seat}: {} cents/month",
+                        billing.monthly_price_cents(seat)
+                    )?;
+                }
+            } else {
+                writeln!(ui.out, "{key} | no Figma billing configured")?;
+            }
+        } else {
+            writeln!(ui.out, "{key} | no pricing configured")?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn renewals(ui: &mut Terminal<'_>, within: Option<u16>) -> Result<()> {
+    let mut entries = vec![];
+    for (key, p) in profiles()? {
+        if let Some(r) = p.renewal {
+            entries.push((r.deadline()?, key, r.date));
+        }
+    }
+    entries.sort();
+    let today = crate::people::today();
+    writeln!(ui.out, "Notice deadlines (UTC, as of {today})")?;
+    for (deadline, key, date) in entries {
+        let days = (deadline - today).get_days();
+        if within.is_none_or(|n| days <= i32::from(n)) {
+            writeln!(
+                ui.out,
+                "{key} | renewal {date} | give notice by {deadline} | {}",
+                if days < 0 {
+                    "deadline passed".to_string()
+                } else {
+                    format!("{days} days left")
+                }
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Summary {
     pub application: String,
@@ -351,6 +427,8 @@ pub(super) struct Summary {
     pub changes: usize,
     pub reviews: usize,
     pub keeps: usize,
+    pub billing: Option<crate::apps::contracts::Projection>,
+    pub limitation: Option<String>,
 }
 
 fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
@@ -359,6 +437,15 @@ fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
         .filter(|r| matches!(r.outcome, Outcome::Propose(_)))
         .count();
     let reviews = rows.iter().filter(|r| r.outcome == Outcome::Review).count();
+    let (billing, limitation) = match profile
+        .contract
+        .as_ref()
+        .map(|c| c.project(rows))
+        .transpose()
+    {
+        Ok(billing) => (billing, None),
+        Err(message) => (None, Some(message.to_string())),
+    };
     Summary {
         application: profile.application.clone(),
         workspace: profile.workspace.clone(),
@@ -367,6 +454,8 @@ fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
         changes,
         reviews,
         keeps: rows.len() - changes - reviews,
+        billing,
+        limitation,
     }
 }
 
@@ -419,6 +508,19 @@ pub(super) fn audit(
         summary.reviews,
         summary.keeps
     )?;
+    if let Some(b) = &summary.billing {
+        writeln!(
+            ui.out,
+            "{} | current monthly {} | estimated next-month savings {} | potential annual renewal savings {}",
+            b.currency,
+            super::export::decimal(b.current_monthly_cents.into()),
+            super::export::decimal(b.next_month_savings_cents.into()),
+            super::export::decimal(b.renewal_annual_savings_cents.into())
+        )?;
+    }
+    if let Some(reason) = &summary.limitation {
+        writeln!(ui.out, "No cost estimate: {reason}.")?;
+    }
     if let Some(file) = export {
         let mut report = json!({"version":1,"summary":summary, "detail_level":level});
         if level != ReportDetails::Summary {
@@ -448,5 +550,5 @@ pub(super) fn audit(
         writeln!(ui.out, "{}", detail(row, true))?;
     }
     writeln!(ui.out, "No licenses changed.")?;
-    Ok(summary.changes + summary.reviews > 0)
+    Ok(summary.changes + summary.reviews > 0 || summary.limitation.is_some())
 }

@@ -18,3 +18,16 @@ premium_activity = "last_premium"
 
 [policy.licenses.basic]
 inactive = "keep"
+
+[renewal]
+date = "2028-01-01"
+notice_days = 60
+
+# Fictional monthly equivalents, in hundredths of USD.
+[contract]
+currency = "USD"
+model = "prepaid"
+discount_bps = 1000
+fixed_monthly_cents = 1000
+tiers.pro = { monthly_cents = 2000, purchased = 5, minimum = 3, maximum = 10 }
+tiers.basic = { monthly_cents = 500, purchased = 2, maximum = 5 }

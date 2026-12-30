@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod contracts;
 pub mod evidence;
 
 /// A catalog entry describes the connector, not the permissions of a tenant.
@@ -67,6 +68,8 @@ pub(crate) struct Profile {
     pub as_of: Option<String>,
     pub inbox: Option<PathBuf>,
     pub policy: Option<evidence::Policy>,
+    pub contract: Option<contracts::Contract>,
+    pub renewal: Option<contracts::Renewal>,
 }
 
 impl Profile {
@@ -88,10 +91,18 @@ impl Profile {
             return Err("invalid profile export date; use YYYY-MM-DD");
         }
         match (app.id, &self.config, &self.policy) {
-            ("figma", Some(_), None) => {}
+            ("figma", Some(_), None) if self.contract.is_none() => {}
             ("figma", _, _) => return Err("a Figma profile requires only a Figma policy file"),
-            (_, None, Some(policy)) => policy.validate()?,
+            (_, None, Some(policy)) => {
+                policy.validate()?;
+                if let Some(contract) = &self.contract {
+                    contract.validate()?;
+                }
+            }
             _ => return Err("mapped applications require [policy], not a Figma config"),
+        }
+        if let Some(renewal) = &self.renewal {
+            renewal.deadline()?;
         }
         Ok(app)
     }

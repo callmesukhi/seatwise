@@ -312,7 +312,7 @@ impl Policies {
 }
 
 /// Contract terms for estimating the effect of proposed changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BillingModel {
     /// Unassigned licenses can be reused, not refunded.

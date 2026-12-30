@@ -71,6 +71,18 @@ pub struct Cli {
 pub enum Command {
     /// Choose an application, browse capabilities or configure a local workspace.
     App(AppMenu),
+    /// List local subscriptions and configured pricing.
+    Contracts {
+        /// List all configured profiles.
+        #[arg(value_parser = ["list"],default_value = "list")]
+        operation: String,
+    },
+    /// Show upcoming renewals and notice deadlines.
+    Renewals {
+        /// Include deadlines within this many days, plus overdue entries.
+        #[arg(long)]
+        within: Option<u16>,
+    },
     /// Audit a named application, or a standalone Figma People CSV, without changing seats.
     #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app"]).multiple(true)),
               group(clap::ArgGroup::new("dated").args(["as_of","inbox","app"]).multiple(true)))]
@@ -236,6 +248,8 @@ impl Command {
     pub const fn name(&self) -> &'static str {
         match self {
             Command::App(_) => "app",
+            Command::Contracts { .. } => "contracts",
+            Command::Renewals { .. } => "renewals",
             Command::Audit { .. } => "audit",
             Command::Monthly(_) => "monthly",
             Command::Activity(_) => "activity",
@@ -390,6 +404,8 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     let config = || config_at(&cli.config);
     match &cli.command {
         Command::App(menu) => apps::run(ui, &cli.config, menu),
+        Command::Contracts { .. } => apps::contracts(ui),
+        Command::Renewals { within } => apps::renewals(ui, *within),
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv, as_of } => doctor::run(ui, &config()?, csv.as_deref(), *as_of),
         Command::Monthly(options) => managed::monthly::run(ui, &config()?, options),

@@ -890,6 +890,41 @@ fn mapped_audit_separates_dormancy_from_feature_usage_and_keeps_exports_private(
     assert!(!duplicate.status.success() && !text(&duplicate.stderr).contains('@'));
 }
 
+#[test]
+fn mapped_contract_separates_topups_renewal_floors_and_inconsistent_inventory() {
+    let dir = mapped_workspace("contracts");
+    let args = ["audit", "--app", "training"];
+    let normal = run_in(&dir.0, &args);
+    let screen = text(&normal.stdout);
+    assert!(
+        screen.contains("current monthly 109.00")
+            && screen.contains("next-month savings -4.50")
+            && screen.contains("renewal savings 378.00"),
+        "{screen}"
+    );
+    let deadline = run_in(&dir.0, &["renewals"]);
+    assert!(text(&deadline.stdout).contains("2027-11-02"));
+    let path = dir.0.join("seatwise.d/training.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    for edited in [
+        config.replace("maximum = 5", "maximum = 2"),
+        config.replace("purchased = 5", "purchased = 3"),
+    ] {
+        fs::write(&path, edited).unwrap();
+        let out = run_in(&dir.0, &args);
+        assert!(out.status.success() && text(&out.stdout).contains("No cost estimate"));
+    }
+    fs::write(
+        &path,
+        config
+            .replace("prepaid", "per_assignment")
+            .replace("purchased = 5, ", "")
+            .replace("purchased = 2, ", ""),
+    )
+    .unwrap();
+    assert!(text(&run_in(&dir.0, &args).stdout).contains("next-month savings 9.00"));
+}
+
 const PREPAID: &str = r#"
     [billing]
     model = "prepaid"
