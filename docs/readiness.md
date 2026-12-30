@@ -10,6 +10,8 @@ Exercise [manual outcome comparison](applications.md#compare-the-outcome-of-manu
 
 Before **separately authorized** live read certification, use an isolated test subscription with fake users. Confirm the exact edition, credential permissions, immutable IDs and independent signal coverage. Compare all pages against the admin view. Check that Google admin and suspended accounts stay protected, Slack API traffic isn't mistaken for human activity, and absent Copilot telemetry never triggers removal. Confirm that wrong accounts, partial reads, rate limits and mismatched Copilot rosters produce no enriched file. Inspect the output in a text editor for unintended fields and verify no token, IP address or device data was added. Forget the credential and revoke the test grant. Record the tested revision and limitations privately. Reader approval is not write approval.
 
+For Microsoft 365 Copilot, compare **licensed add-ons only**, not unlicensed Chat activity or the base suite. Check the Graph refresh date rather than the download date. Try concealed or reassigned principals, a different tenant, mismatched object IDs, missing directory pages and delayed reports. Never substitute today's date or treat an unknown signal as inactivity.
+
 ## Check local inputs
 
 Use a private directory, a complete People CSV and its actual UTC export date. These commands don't read credentials or contact any service:

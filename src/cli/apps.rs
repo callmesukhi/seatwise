@@ -565,6 +565,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     as_of: as_of.map(|d| d.to_string()),
                     inbox: inbox.clone(),
                     grants: grants.clone(),
+                    usage: None,
                 },
             )
         }
@@ -728,6 +729,7 @@ fn connect(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         as_of: None,
         inbox: None,
         grants: None,
+        usage: None,
     };
     if !figma {
         wizard::configure(ui, app, &mut profile)?;
@@ -797,6 +799,13 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                 if t.planned_additions > 0 {
                     writeln!(ui.out, "    Planned additions: {}", t.planned_additions)?;
                 }
+            }
+            for (key, meter) in c.meters {
+                writeln!(
+                    ui.out,
+                    "  {key} ({:?}): {} included, {} cents per started block of {}",
+                    meter.basis, meter.included, meter.block_cents, meter.block_size
+                )?;
             }
             writeln!(
                 ui.out,
@@ -890,7 +899,14 @@ pub(super) struct Opportunities {
     pub overlicensed: Option<usize>,
 }
 
-fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
+struct Evaluation {
+    rows: Vec<Finding>,
+    id: String,
+    usage: Option<Vec<u8>>,
+}
+
+fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary {
+    let rows = &evaluation.rows;
     let changes = rows
         .iter()
         .filter(|r| matches!(r.outcome, Outcome::Propose(_)))
@@ -899,7 +915,12 @@ fn summarize(profile: &Profile, date: Date, rows: &[Finding]) -> Summary {
     let (billing, limitation) = match profile
         .contract
         .as_ref()
-        .map(|c| c.project(rows))
+        .map(|c| match evaluation.usage.as_deref() {
+            Some(input) => {
+                c.project_with_usage(rows, &profile.application, &profile.workspace, date, input)
+            }
+            None => c.project(rows),
+        })
         .transpose()
     {
         Ok(billing) => (billing, None),
@@ -970,12 +991,7 @@ pub(super) fn export_json(path: &Path, report: &impl Serialize) -> Result<()> {
     })
 }
 
-fn evaluate(profile: &Profile, path: &Path, date: Date) -> Result<(Vec<Finding>, String)> {
-    let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
-    evaluate_bytes(profile, &bytes, date)
-}
-
-fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<(Vec<Finding>, String)> {
+fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<Evaluation> {
     let policy = profile
         .policy
         .as_ref()
@@ -1003,8 +1019,21 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<(Vec<Fi
     if let Some(input) = dependencies {
         digest.update(Sha256::digest(input));
     }
+    let usage = profile
+        .usage
+        .as_deref()
+        .map(fs::read)
+        .transpose()
+        .map_err(|_| "cannot read metered usage statement")?;
+    if let Some(input) = &usage {
+        digest.update(Sha256::digest(input));
+    }
     digest.update(bytes);
-    Ok((rows, super::managed::hex_digest(digest.finalize())))
+    Ok(Evaluation {
+        rows,
+        id: super::managed::hex_digest(digest.finalize()),
+        usage,
+    })
 }
 
 pub(super) fn audit(
@@ -1016,8 +1045,14 @@ pub(super) fn audit(
     export: Option<&Path>,
     level: ReportDetails,
 ) -> Result<bool> {
-    let (rows, review_id) = evaluate(profile, path, date)?;
-    let summary = summarize(profile, date, &rows);
+    let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
+    let evaluation = evaluate_bytes(profile, &bytes, date)?;
+    let summary = summarize(profile, date, &evaluation);
+    let Evaluation {
+        rows,
+        id: review_id,
+        ..
+    } = evaluation;
     writeln!(
         ui.out,
         "{} / {} | {date} UTC | manual only\nassignments: {} | {}",
@@ -1076,6 +1111,17 @@ fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
             super::export::decimal(b.next_month_savings_cents.into()),
             super::export::decimal(b.renewal_annual_savings_cents.into())
         )?;
+        if let Some(u) = &b.usage {
+            writeln!(
+                ui.out,
+                "Includes {} metered charges held constant: {} {} active users, {} {} consumption.",
+                u.month,
+                b.currency,
+                super::export::decimal(u.active_user_cents.into()),
+                b.currency,
+                super::export::decimal(u.consumption_cents.into())
+            )?;
+        }
         if let Some(cents) = b.cost_avoidance_monthly_cents {
             writeln!(
                 ui.out,

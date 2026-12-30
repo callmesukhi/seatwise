@@ -99,6 +99,17 @@ fn totals(reports: &BTreeMap<String, Entry>) -> Result<Totals> {
             *dest = dest.checked_add(value).ok_or(INVALID)?;
         }
         if let Some(b) = &s.billing {
+            if let Some(u) = &b.usage {
+                if u.month != crate::apps::contracts::usage_month(parse_date(&s.as_of)?)?
+                    || u.active_user_cents < 0
+                    || u.consumption_cents < 0
+                    || u.active_user_cents
+                        .checked_add(u.consumption_cents)
+                        .is_none_or(|n| n > b.current_monthly_cents)
+                {
+                    return Err(INVALID.into());
+                }
+            }
             if b.currency.len() != 3
                 || !b.currency.bytes().all(|b| b.is_ascii_uppercase())
                 || b.current_monthly_cents < 0
@@ -182,6 +193,7 @@ fn figma(p: &Profile, report: &Report) -> Result<Summary> {
         Some(Projection {
             currency: b.currency.clone(),
             current_monthly_cents: b.current_monthly_cents.try_into()?,
+            usage: None,
             next_month_savings_cents: next.try_into()?,
             renewal_annual_savings_cents: renewal.try_into()?,
             cost_avoidance_monthly_cents: None,
@@ -282,12 +294,12 @@ fn collect(
         (figma(p, &report)?, None, records)
     } else {
         coverage.check(p, p.account.as_deref(), &bytes)?;
-        let (rows, id) = evaluate_bytes(p, &bytes, as_of)?;
-        super::display_rows(ui, &rows, show)?;
+        let evaluation = evaluate_bytes(p, &bytes, as_of)?;
+        super::display_rows(ui, &evaluation.rows, show)?;
         (
-            summarize(p, as_of, &rows),
-            detailed.then_some(id),
-            detailed.then(|| rows.iter().map(|r| detail(r, emails)).collect()),
+            summarize(p, as_of, &evaluation),
+            detailed.then_some(evaluation.id),
+            detailed.then(|| evaluation.rows.iter().map(|r| detail(r, emails)).collect()),
         )
     };
     let notice_deadline = p

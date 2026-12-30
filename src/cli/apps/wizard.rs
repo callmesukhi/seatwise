@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{Policy, Profile, Result, Terminal, setup::number};
-use crate::apps::contracts::{Band, Contract, Proration, Renewal, Tier};
+use crate::apps::contracts::{Band, Basis, Contract, Meter, Proration, Renewal, Tier};
 use crate::apps::evidence::{Action, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
@@ -106,7 +106,16 @@ pub(super) fn configure(
         )?;
     }
     if !p.licenses.is_empty() && ui.confirm("Configure contract pricing?", false)? {
-        profile.contract = Some(pricing(ui, &p)?);
+        let mut contract = pricing(ui, &p)?;
+        if ui.confirm("Include monthly active-user or consumption charges?", false)? {
+            let path = ui.prompt("Usage CSV for the month before the inventory:")?;
+            if path.is_empty() {
+                return Err("a usage CSV is required for metered charges".into());
+            }
+            profile.usage = Some(path.into());
+            meters(ui, &mut contract)?;
+        }
+        profile.contract = Some(contract);
     }
     let date = ui.prompt("Renewal date YYYY-MM-DD (Enter to skip):")?;
     if !date.is_empty() {
@@ -226,6 +235,7 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
         minimum_monthly_cents: 0,
         proration: None,
         tiers,
+        meters: BTreeMap::new(),
     };
     if ui.confirm(
         "Configure spend floor, proration, volume bands or forecast growth?",
@@ -235,6 +245,30 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
     }
     contract.validate()?;
     Ok(contract)
+}
+
+fn meters(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
+    loop {
+        let key = ui.prompt("Meter key (e.g. credits):")?;
+        if !valid_key(&key) || contract.meters.contains_key(&key) {
+            return Err("use distinct lowercase meter keys".into());
+        }
+        let basis = match ui.prompt("Unit (active_users or consumption):")?.as_str() {
+            "active_users" => Basis::ActiveUsers,
+            "consumption" => Basis::Consumption,
+            _ => return Err("unknown meter basis".into()),
+        };
+        let meter = Meter {
+            basis,
+            included: number(ui, "Included monthly units", Some(0), 0..=u32::MAX)?.into(),
+            block_size: number(ui, "Units per started block", Some(1), 1..=u32::MAX)?,
+            block_cents: number(ui, "Net price per block in hundredths", None, 0..=u32::MAX)?,
+        };
+        contract.meters.insert(key, meter);
+        if !ui.confirm("Configure another meter?", false)? {
+            return Ok(());
+        }
+    }
 }
 
 fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {

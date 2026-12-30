@@ -194,7 +194,27 @@ bands = [{ after = 3, monthly_cents = 1500 }]
 planned_additions = 2
 ```
 
-Include all other tiers, even free ones. The first three pro seats cost 20.00 each and only subsequent seats cost 15.00 each. Thresholds increase and rates decrease. The highest destination rate must be below the lowest source rate. The spend minimum applies after discounts and before fixed fees. Proration is optional: the extra recurring prepaid cost times remaining days divided by days in **this** monthly cycle, rounded half up. Update the day counts before each estimate. `planned_additions` models extra demand, not existing assignments. Cost avoidance is the incremental price of that same demand before proposals minus its incremental price after proposals. It can be negative. Do not add it to savings or assume demand will occur. These models exclude taxes, retroactive discounts, usage-based charges, pooled bundles and tiered true-ups. Omit pricing if the model does not fit.
+Include all other tiers, even free ones. The first three pro seats cost 20.00 each and only subsequent seats cost 15.00 each. Thresholds increase and rates decrease. The highest destination rate must be below the lowest source rate. The spend minimum applies after discounts and before fixed fees. Proration is optional: the extra recurring prepaid cost times remaining days divided by days in **this** monthly cycle, rounded half up. Update the day counts before each estimate. `planned_additions` models extra demand, not existing assignments. Cost avoidance is the incremental price of that same demand before proposals minus its incremental price after proposals. It can be negative. Do not add it to savings or assume demand will occur. These models exclude taxes, retroactive discounts, pooled bundles and tiered true-ups. Omit pricing if the model does not fit.
+
+### Metered charges
+
+For active-user or consumption charges, configure the meters during guided pricing or add `usage = "usage.csv"` **above all tables** in a mapped profile and append, for example:
+
+```toml
+[contract.meters]
+hosts = { basis = "active_users", included = 2, block_size = 1, block_cents = 120 }
+credits = { basis = "consumption", included = 100, block_size = 10, block_cents = 55 }
+```
+
+Provide one aggregate vendor reading per meter, including zeros, for the **complete calendar month before the inventory date**. For the sample's December 2026 inventory:
+
+```csv
+application,workspace,month,meter,basis,units
+custom,sample,2026-11,hosts,active_users,4
+custom,sample,2026-11,credits,consumption,111
+```
+
+This adds 2.40 for two billable active users and 1.10 for two started blocks of credits to the monthly estimate. Use the vendor's billable unique-user count, not Seatwise activity counts. Supply net rates: seat discounts, spend floors and proration do not apply to these charges. Do not also price the same usage as a seat. Seatwise holds measured costs constant across projections; reclaiming a license does not prove lower consumption. Missing files stop the audit. Incomplete, duplicate or mismatched readings withhold estimates. Keep the original statement for worklist review and verification.
 
 ### Reconcile paid invoices
 

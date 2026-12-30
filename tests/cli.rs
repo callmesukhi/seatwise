@@ -1554,6 +1554,70 @@ fn graduated_prices_respect_spend_floor_and_separate_growth_from_topups() {
 }
 
 #[test]
+fn measured_charges_use_prior_month_blocks_and_never_inflate_license_savings() {
+    let dir = mapped_workspace("meters");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let config = fs::read_to_string(&path)
+        .unwrap()
+        .replace("version = 1", "version = 1\nusage = \"usage.csv\"")
+        .replace("2026-12-20", "2026-01-31");
+    let config = format!(
+        "{config}\n[contract.meters]\n\
+        hosts = {{ basis = 'active_users', included = 2, block_size = 1, block_cents = 120 }}\n\
+        credits = {{ basis = 'consumption', included = 100, block_size = 10, block_cents = 55 }}\n"
+    );
+    fs::write(&path, &config).unwrap();
+    let csv = "application,workspace,month,meter,basis,units\n\
+        custom,sample,2025-12,hosts,active_users,4\n\
+        custom,sample,2025-12,credits,consumption,111\n";
+    let usage = dir.0.join("usage.csv");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let audit = ["audit", "--app", "training"];
+    assert!(!run(&audit).status.success());
+    for bad in [
+        csv.replace("sample", "west"),
+        csv.replace("2025-12", "2026-01"),
+        csv.replace("hosts,active_users", "hosts,consumption"),
+        csv.replace("credits,consumption", "hosts,active_users"),
+        csv.replace("111", "18446744073709551615"),
+        csv.lines().take(2).collect::<Vec<_>>().join("\n"),
+    ] {
+        fs::write(&usage, bad).unwrap();
+        let result = run(&audit);
+        assert!(result.status.success() && text(&result.stdout).contains("No cost estimate"));
+    }
+    fs::write(&usage, csv).unwrap();
+    let result = run(&["report", "--all", "--export", "meters.csv"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let report = fs::read_to_string(dir.0.join("meters.csv")).unwrap();
+    assert!(
+        report.contains("USD,112.50,") && report.contains("2025-12,2.40,1.10"),
+        "{report}"
+    );
+    let without = run(&audit);
+    fs::write(
+        &usage,
+        csv.replace("111", "99").replace("users,4", "users,2"),
+    )
+    .unwrap();
+    let included = run(&audit);
+    assert!(text(&included.stdout).contains("current monthly 109.00"));
+    let savings = |r: &std::process::Output| {
+        text(&r.stdout)
+            .split_once("estimated next-month savings ")
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(savings(&without), savings(&included));
+    fs::write(&path, config.replace("block_size = 10", "block_size = 0")).unwrap();
+    assert!(!run(&audit).status.success());
+}
+
+#[test]
 fn invoice_reconciliation_requires_closed_matched_periods_and_omits_pending_spend() {
     let dir = mapped_workspace("invoices");
     let csv = "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\ncustom,sample,2025-02,USD,12300,10500,true\ncustom,sample,2025-03,USD,55555,11111,false\n";

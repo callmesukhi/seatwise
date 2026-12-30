@@ -6,7 +6,7 @@ This is a development build, not a published 1.0 release. The 0.3–0.9 mileston
 
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 45 are unverified CSV templates, not integrations.
 - [Mapped inventories](docs/applications.md) distinguish inactivity from underused premium features. Import Microsoft 365, Teams and licensed Microsoft 365 Copilot usage CSVs offline. Optional Google Workspace, Slack, GitHub Copilot and Microsoft 365 Copilot readers enrich an independently trusted inventory. Both Copilot profiles are add-on-only.
-- Configure graduated prices, commitments, proration, planned growth and notice deadlines. `contracts reconcile` keeps operator-confirmed invoice differences separate from forecasts.
+- Configure graduated prices, commitments, proration, planned growth and notice deadlines. Add measured active-user and consumption charges without inferring usage savings from license changes. `contracts reconcile` keeps operator-confirmed invoice differences separate from forecasts.
 - `report --all` exports aggregate JSON, HTML or CSV. Compare saved summaries with `app history --dashboard`. Check shared assignment dependencies using a trusted export. `review` exports selected manual instructions across profiles, never provider commands.
 - `verify --app` compares a manual worklist to independent, dated entitlement evidence and saves a private comparison receipt. It cannot approve a change or certify access loss.
 - [Verified archives](docs/install.md#install-the-verified-cli-for-your-user) include a per-user installer. No automatic download, update, signing or notarization.

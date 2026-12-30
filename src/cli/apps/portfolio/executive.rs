@@ -140,6 +140,17 @@ pub(super) fn dashboard<'a>(
                     )?;
                 }
                 write!(out, "</tbody></table>")?;
+                if let Some(u) = &b.usage {
+                    write!(
+                        out,
+                        "<p>Monthly cost includes {} charges held constant: {} {} for active users, {} {} for consumption.</p>",
+                        u.month,
+                        b.currency,
+                        decimal(u.active_user_cents.into()),
+                        b.currency,
+                        decimal(u.consumption_cents.into())
+                    )?;
+                }
                 for (label, value) in [
                     (
                         "Monthly cost avoidance on planned additions",
@@ -191,10 +202,14 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
             "potential_annual_renewal_savings",
             "monthly_cost_avoidance",
             "prorated_top_up",
+            "usage_month",
+            "included_active_user_charge",
+            "included_consumption_charge",
         ])?;
         for (key, e) in &p.reports {
             let s = &e.summary;
             let b = s.billing.as_ref();
+            let usage = b.and_then(|b| b.usage.as_ref());
             let amount = |v: Option<i64>| v.map(|n| decimal(n.into())).unwrap_or_default();
             out.write_record([
                 key.as_str(),
@@ -215,6 +230,9 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
                 &amount(b.map(|b| b.renewal_annual_savings_cents)),
                 &amount(b.and_then(|b| b.cost_avoidance_monthly_cents)),
                 &amount(b.and_then(|b| b.prorated_top_up_cents)),
+                usage.map_or("", |u| u.month.as_str()),
+                &amount(usage.map(|u| u.active_user_cents)),
+                &amount(usage.map(|u| u.consumption_cents)),
             ])?;
         }
         out.flush()?;

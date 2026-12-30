@@ -712,6 +712,8 @@ pub(crate) struct Profile {
     pub as_of: Option<String>,
     pub inbox: Option<PathBuf>,
     pub grants: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<PathBuf>,
     pub policy: Option<evidence::Policy>,
     pub contract: Option<contracts::Contract>,
     pub renewal: Option<contracts::Renewal>,
@@ -741,6 +743,9 @@ impl Profile {
                 .map_or(true, |d| d.to_string() != *date)
         }) {
             return Err("invalid profile export date; use YYYY-MM-DD");
+        }
+        if self.usage.is_some() != self.contract.as_ref().is_some_and(|c| !c.meters.is_empty()) {
+            return Err("configure both a usage CSV and contract meters, or neither");
         }
         match (app.id, &self.config, &self.policy) {
             ("figma", Some(_), None) if self.contract.is_none() && self.grants.is_none() => {}

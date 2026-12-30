@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Profile, Result, Terminal, detail, evaluate_bytes, export_json, load, parse_date,
+    Evaluation, Profile, Result, Terminal, detail, evaluate_bytes, export_json, load, parse_date,
     portfolio::Coverage, source, summarize,
 };
 use crate::apps::evidence::{Finding, Outcome, Owner};
@@ -166,13 +166,12 @@ fn prepare(
     let profile = load(key)?;
     let (csv, date, inbox) = source(Some(&profile), options.csv.as_deref(), options.as_of, None)?;
     let (path, date) = export_source(ui, csv, date, inbox)?;
-    let (mut rows, id) = reviewed(&profile, &path, date, previous, coverage)?;
+    let mut evaluation = reviewed(&profile, &path, date, previous, coverage)?;
     worklist(
         key,
         &profile,
         date,
-        &mut rows,
-        &id,
+        &mut evaluation,
         Selection {
             records,
             emails: options.emails,
@@ -187,24 +186,30 @@ fn reviewed(
     date: Date,
     previous: &Value,
     coverage: &mut Coverage,
-) -> Result<(Vec<Finding>, String)> {
+) -> Result<Evaluation> {
     if !fresh_export(date, today()) {
         return Err("review requires today's or yesterday's UTC inventory".into());
     }
     let bytes = std::fs::read(path).map_err(|_| "cannot open assignment CSV")?;
     coverage.check(profile, profile.account.as_deref(), &bytes)?;
-    let (rows, id) = evaluate_bytes(profile, &bytes, date)?;
+    let evaluation = evaluate_bytes(profile, &bytes, date)?;
     let original_emails = previous["detail_level"] == "emails";
     if previous["version"] != 1
-        || previous["review_id"] != id
-        || previous["summary"] != serde_json::to_value(summarize(profile, date, &rows))?
+        || previous["review_id"] != evaluation.id
+        || previous["summary"] != serde_json::to_value(summarize(profile, date, &evaluation))?
         || (!original_emails && previous["detail_level"] != "records")
         || previous["records"]
-            != Value::Array(rows.iter().map(|r| detail(r, original_emails)).collect())
+            != Value::Array(
+                evaluation
+                    .rows
+                    .iter()
+                    .map(|r| detail(r, original_emails))
+                    .collect(),
+            )
     {
         return Err("review mismatch; audit the current profile and CSV again with --report-details records".into());
     }
-    Ok((rows, id))
+    Ok(evaluation)
 }
 
 struct Selection<'a> {
@@ -217,8 +222,7 @@ fn worklist(
     key: &str,
     profile: &Profile,
     date: Date,
-    rows: &mut [Finding],
-    id: &str,
+    evaluation: &mut Evaluation,
     options: Selection<'_>,
 ) -> Result<Value> {
     let policy = profile.policy.as_ref().ok_or("expected a mapped profile")?;
@@ -230,7 +234,7 @@ fn worklist(
         return Err("duplicate records or selection exceeds the handoff limit".into());
     }
     let mut items = Vec::new();
-    for row in rows.iter_mut() {
+    for row in &mut evaluation.rows {
         if !selected.contains(&row.record) {
             if matches!(row.outcome, Outcome::Propose(_)) {
                 row.outcome = Outcome::Keep;
@@ -260,9 +264,9 @@ fn worklist(
         return Err("record not present in reviewed inventory".into());
     }
     let application = profile.validate()?;
-    let scenario = summarize(profile, date, rows);
+    let scenario = summarize(profile, date, evaluation);
     Ok(json!({
-        "version":1, "kind":"manual_review_only", "review_id":id, "profile":key,
+        "version":1, "kind":"manual_review_only", "review_id":evaluation.id, "profile":key,
         "plan":policy.plan, "inactivity_days":policy.days, "signals":policy.signals,
         "selected_scenario":scenario, "items":items, "application_guidance":application.actions,
         "checks":[
@@ -311,21 +315,20 @@ pub(super) fn guided(
     let saved: Value = serde_json::from_slice(&read_artifact(report, "reviewed report", 64)?)
         .map_err(|_| "cannot read the reviewed application report")?;
     let profile = load(key)?;
-    let (mut rows, id) = reviewed(&profile, &path, date, &saved, &mut Coverage::default())?;
+    let mut evaluation = reviewed(&profile, &path, date, &saved, &mut Coverage::default())?;
     let limit = profile
         .policy
         .as_ref()
         .ok_or("expected a mapped profile")?
         .max_changes;
-    let Some((records, include_access_loss)) = select(ui, &rows, limit)? else {
+    let Some((records, include_access_loss)) = select(ui, &evaluation.rows, limit)? else {
         return Ok(());
     };
     let work = worklist(
         key,
         &profile,
         date,
-        &mut rows,
-        &id,
+        &mut evaluation,
         Selection {
             records: &records,
             emails: false,
@@ -337,7 +340,7 @@ pub(super) fn guided(
         "Selected proposals: {}. Manual review only.",
         records.len()
     )?;
-    super::display_estimate(ui, &summarize(&profile, date, &rows))?;
+    super::display_estimate(ui, &summarize(&profile, date, &evaluation))?;
     let dest = ui.prompt("New private worklist without emails (.json, Enter to cancel):")?;
     if !dest.is_empty() {
         reviewed(&load(key)?, &path, date, &saved, &mut Coverage::default())?;
@@ -462,13 +465,12 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
         return Err("verification needs a dedicated user_id column".into());
     }
     let before = std::fs::read(&options.before).map_err(|_| "cannot open original roster")?;
-    let (mut rows, id) = evaluate_bytes(&profile, &before, date)?;
+    let mut evaluation = evaluate_bytes(&profile, &before, date)?;
     let rebuilt = worklist(
         key,
         &profile,
         date,
-        &mut rows,
-        &id,
+        &mut evaluation,
         Selection {
             records: &records,
             emails: items.iter().any(|item| item.get("email").is_some()),
@@ -481,7 +483,7 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     let observed =
         std::fs::read(&options.observed).map_err(|_| "cannot open effective-access CSV")?;
     let results = verification::compare(
-        &rows,
+        &evaluation.rows,
         observed.as_slice(),
         &profile.application,
         &profile.workspace,
@@ -491,7 +493,7 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     let matched = results.values().filter(|s| **s == Status::Matches).count();
     let pending = results.len() - matched;
     let receipt = json!({
-        "version":1, "kind":"manual_evidence_comparison", "profile":key, "review_id":id,
+        "version":1, "kind":"manual_evidence_comparison", "profile":key, "review_id":evaluation.id,
         "worklist_sha256":hex_digest(Sha256::digest(original)),
         "observations_sha256":hex_digest(Sha256::digest(observed)),
         "inventory_date":date.to_string(), "observed_date":options.as_of.to_string(),

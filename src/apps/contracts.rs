@@ -1,6 +1,7 @@
 //! Contract projections use integer hundredths and never drive an activity decision.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 
 use jiff::{Span, civil::Date};
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,56 @@ pub struct Contract {
     pub proration: Option<Proration>,
     /// Negotiated rates by exact normalized license key.
     pub tiers: BTreeMap<String, Tier>,
+    /// Separate monthly charges measured by the vendor, not inferred from seat activity.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub meters: BTreeMap<String, Meter>,
+}
+
+/// Basis for a vendor's monthly measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Basis {
+    /// Unique billable users according to the vendor.
+    ActiveUsers,
+    /// Measured consumption such as credits or envelopes.
+    Consumption,
+}
+
+/// An allowance followed by whole, started blocks at a negotiated net rate.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Meter {
+    /// Meaning of one reported unit.
+    pub basis: Basis,
+    /// Units included per month before overages.
+    pub included: u64,
+    /// Number of additional units in each block.
+    pub block_size: u32,
+    /// Charge per started block in hundredths of the contract currency.
+    pub block_cents: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reading {
+    application: String,
+    workspace: String,
+    month: String,
+    meter: String,
+    basis: Basis,
+    units: u64,
+}
+
+/// Charges held constant in all seat scenarios. Not a second source of savings.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageCosts {
+    /// Complete calendar month preceding the inventory date.
+    pub month: String,
+    /// Net cost of active-user meters.
+    pub active_user_cents: i64,
+    /// Net cost of consumption meters.
+    pub consumption_cents: i64,
 }
 
 /// Customer-supplied day counts for a single monthly billing cycle.
@@ -134,6 +185,9 @@ pub struct Projection {
     pub currency: String,
     /// Recurring monthly charge.
     pub current_monthly_cents: i64,
+    /// Prior-month metering included in monthly cost, if configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageCosts>,
     /// Full-month difference; negative means an increase.
     pub next_month_savings_cents: i64,
     /// Annualized potential reduction at renewal.
@@ -167,6 +221,13 @@ impl Contract {
         }) {
             return Err("proration requires prepaid terms and valid days in one monthly cycle");
         }
+        if self
+            .meters
+            .iter()
+            .any(|(name, m)| !valid_key(name) || m.block_size == 0)
+        {
+            return Err("use normalized meter keys and positive block sizes");
+        }
         for (name, tier) in &self.tiers {
             let mut start = 0;
             let mut price = tier.monthly_cents;
@@ -194,6 +255,69 @@ impl Contract {
     /// Project all proposals against a complete, nonempty inventory from the evaluator.
     pub fn project(&self, rows: &[Finding]) -> Result<Projection, &'static str> {
         self.validate()?;
+        if !self.meters.is_empty() {
+            return Err("metered contracts require a complete usage statement");
+        }
+        self.project_costs(rows, None)
+    }
+
+    /// Price the preceding complete month's measured units alongside the seat projection.
+    /// An assignment change alone never predicts a change in measured usage.
+    pub fn project_with_usage(
+        &self,
+        rows: &[Finding],
+        application: &str,
+        workspace: &str,
+        as_of: Date,
+        readings: impl Read,
+    ) -> Result<Projection, &'static str> {
+        self.validate()?;
+        let month = usage_month(as_of)?;
+        let mut costs = UsageCosts {
+            month,
+            active_user_cents: 0,
+            consumption_cents: 0,
+        };
+        let mut remaining = self.meters.iter().collect::<BTreeMap<_, _>>();
+        let mut csv = csv::Reader::from_reader(readings);
+        for row in csv.deserialize::<Reading>() {
+            let row = row.map_err(|_| "invalid metered usage CSV")?;
+            let meter = remaining
+                .remove(&row.meter)
+                .ok_or("duplicate or unknown meter")?;
+            if row.application != application
+                || row.workspace != workspace
+                || row.month != costs.month
+                || row.basis != meter.basis
+            {
+                return Err(
+                    "usage statement does not match subscription, preceding month or billing basis",
+                );
+            }
+            let blocks = row
+                .units
+                .saturating_sub(meter.included)
+                .div_ceil(u64::from(meter.block_size));
+            let cents = match meter.basis {
+                Basis::ActiveUsers => &mut costs.active_user_cents,
+                Basis::Consumption => &mut costs.consumption_cents,
+            };
+            *cents = i64::try_from(
+                i128::from(*cents) + i128::from(blocks) * i128::from(meter.block_cents),
+            )
+            .map_err(|_| "metered usage exceeds supported amount")?;
+        }
+        if self.meters.is_empty() || !remaining.is_empty() {
+            return Err("expected one usage reading per configured meter");
+        }
+        self.project_costs(rows, Some(costs))
+    }
+
+    fn project_costs(
+        &self,
+        rows: &[Finding],
+        usage: Option<UsageCosts>,
+    ) -> Result<Projection, &'static str> {
         if rows.is_empty() {
             return Err("cannot estimate from an empty inventory");
         }
@@ -263,10 +387,14 @@ impl Contract {
             growth_before += t.subtotal(floor.max(stock.assigned + growth));
             growth_after += t.subtotal(floor.max(stock.projected + growth));
         }
+        let metered = usage.as_ref().map_or(0, |u| {
+            i128::from(u.active_user_cents) + i128::from(u.consumption_cents)
+        });
         let charge = |subtotal: i128| {
             let seats = (subtotal * i128::from(10_000 - self.discount_bps) + 5_000) / 10_000;
             let cents = seats.max(i128::from(self.minimum_monthly_cents))
-                + i128::from(self.fixed_monthly_cents);
+                + i128::from(self.fixed_monthly_cents)
+                + metered;
             i64::try_from(cents).map_err(|_| "contract exceeds supported amount")
         };
         let current = charge(current)?;
@@ -289,6 +417,7 @@ impl Contract {
         Ok(Projection {
             currency: self.currency.clone(),
             current_monthly_cents: current,
+            usage,
             next_month_savings_cents: current - next,
             cost_avoidance_monthly_cents: avoidance,
             prorated_top_up_cents: prorated,
@@ -298,4 +427,12 @@ impl Contract {
             inventory,
         })
     }
+}
+
+pub(crate) fn usage_month(as_of: Date) -> Result<String, &'static str> {
+    let prior = as_of
+        .first_of_month()
+        .yesterday()
+        .map_err(|_| "invalid usage period")?;
+    Ok(format!("{:04}-{:02}", prior.year(), prior.month()))
 }
