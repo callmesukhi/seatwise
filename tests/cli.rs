@@ -1640,7 +1640,12 @@ fn notion_member_activity_is_scoped_and_never_infers_inactivity_from_missing_vie
         report.replacen(workspace, guest, 1),
         report.replace(member, guest),
         report.replace(member, "bad-id"),
+        report.replace(guest, "00000000-0000-0000-0000-000000000000"),
+        report.replace(guest, &guest.to_ascii_uppercase()),
         report.replace("guest@", "lee@"),
+        report
+            .replace("current_teamspaces", "time_zone")
+            .replace("private", "America/Seattle"),
         report.replace("page_guest", "member"),
         report.replace("2026-07-01", "2026-07-02"),
         report.replace("2026-12-20", "2026-12-19"),
@@ -1679,6 +1684,10 @@ fn notion_member_activity_is_scoped_and_never_infers_inactivity_from_missing_vie
     for unclear in [
         report.replace(",member,", ",membership_admin,"),
         report.replace(",member,", ",restricted_member,"),
+        report.replace(",member,", ",owner,"),
+        report.replace(",member,", ",unrecognized,"),
+        report.replace(",0,2,2,", ",18446744073709551615,2,2,"),
+        report.replace(",0,2,2,", ",0,bad,1,"),
         report.replace(",0,2,2,", ",0,0,0,"),
         report.replace(",0,2,2,", ",0,1,2,"),
         report.replace("2026-12-18T23:30:00-02:00", ""),
@@ -1708,10 +1717,22 @@ fn notion_member_activity_is_scoped_and_never_infers_inactivity_from_missing_vie
         data.replace("member,", "guest,"),
         data.replace("last_active", "other"),
         data.replace(",173,", ",366,"),
+        data.replace("2026-12-19", "2026-06-30"),
     ] {
         fs::write(&joined, edited).unwrap();
         assert!(!audit().status.success());
     }
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    fs::write(
+        &joined,
+        data.replace("2026-12-20", &today).replace("2026-12-19", ""),
+    )
+    .unwrap();
+    let current = run(&["audit", "--app", "notion", "joined.csv", "--as-of", &today]);
+    assert!(!current.status.success() && text(&current.stderr).contains("completed UTC day"));
 }
 
 #[test]
@@ -1828,6 +1849,7 @@ fn chatgpt_import_checks_workspace_and_matches_both_identifiers_without_exposing
         joined.replace("last_active", "other_date"),
         joined.replace("last_message", "other_signal"),
         joined.replace(",chatgpt,", ",codex,"),
+        joined.replace("173,2026-07-02", "173,2026-06-30"),
         joined.replace("W1,", "W2,"),
     ] {
         fs::write(&output, bad).unwrap();

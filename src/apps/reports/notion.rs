@@ -11,21 +11,27 @@ pub(super) fn valid_id(id: &str) -> bool {
     crate::user::nonzero_uuid(id) && !id.bytes().any(|b| b.is_ascii_uppercase())
 }
 
+pub(super) fn check_end(date: Date) -> Result<()> {
+    if date >= crate::people::today() {
+        return Err("use a Notion report ending on a completed UTC day");
+    }
+    Ok(())
+}
+
 pub(super) fn parse(
     report: &[u8],
     account: &str,
     date: Date,
     period: u32,
 ) -> Result<BTreeMap<UserEmail, Usage>> {
-    if date >= crate::people::today() {
-        return Err("use a Notion report ending on a completed UTC day");
-    }
+    check_end(date)?;
     let mut csv = csv::Reader::from_reader(report);
     let headers = report_headers(&mut csv)?;
     let index = |name| column(headers, name);
     let workspace = index("workspace_id")?;
     let start = index("start_date")?;
     let end = index("end_date")?;
+    let zone = headers.iter().position(|h| h == "time_zone");
     let id = index("user_id")?;
     let email = index("email")?;
     let role = index("current_role")?;
@@ -37,6 +43,7 @@ pub(super) fn parse(
     let mut users = user_dates(csv, id, email, |row| {
         let first = evidence::date(&row[start], date).ok_or("invalid Notion range start")?;
         if &row[workspace] != account
+            || zone.is_some_and(|i| &row[i] != "UTC")
             || !valid_id(&row[id])
             || evidence::date(&row[end], date) != Some(date)
             || i64::from((date - first).get_days()) + 1 != i64::from(period)

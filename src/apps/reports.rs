@@ -88,7 +88,7 @@ fn user_dates(
     Ok(users)
 }
 
-pub(super) fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result<NativeReport> {
+fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result<NativeReport> {
     let app = find(scope.application).ok_or("unknown application")?;
     let format = app
         .capabilities(&policy.plan)
@@ -122,6 +122,40 @@ pub(super) fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result
         NativeReport::Chatgpt | NativeReport::Notion | NativeReport::Atlassian => {}
     }
     Ok(format)
+}
+
+pub(super) fn check_join(
+    scope: Scope<'_>,
+    policy: &Policy,
+    date: Date,
+    period: u32,
+    fields: &StringRecord,
+    people: &[Finding],
+) -> Result<()> {
+    let format = validate(scope, policy, period)?;
+    let supplied = format.supplied(scope, policy, fields, people)?;
+    let offset = fields.len().saturating_sub(MARKERS.len() + supplied.len());
+    if !fields.iter().skip(offset).eq(MARKERS
+        .into_iter()
+        .chain(supplied.iter().map(String::as_str)))
+    {
+        return Err("native report columns do not match the current profile; import again");
+    }
+    if format == NativeReport::Notion {
+        notion::check_end(date)?;
+    }
+    // A range export cannot report an event before the range. Last-seen
+    // snapshots, in contrast, may legitimately predate the requested coverage.
+    if matches!(format, NativeReport::Notion | NativeReport::Chatgpt)
+        && people.iter().any(|person| {
+            person.observations[0]
+                .last
+                .is_some_and(|day| !crate::audit::recent(day, date, period))
+        })
+    {
+        return Err("native activity date precedes the report period; import again");
+    }
+    Ok(())
 }
 
 impl NativeReport {
@@ -188,24 +222,6 @@ impl NativeReport {
                 Ok(&policy.signals[..1])
             }
         }
-    }
-
-    pub(super) fn check_join(
-        self,
-        scope: Scope<'_>,
-        policy: &Policy,
-        fields: &StringRecord,
-        people: &[Finding],
-    ) -> Result<()> {
-        let supplied = self.supplied(scope, policy, fields, people)?;
-        let offset = fields.len().saturating_sub(MARKERS.len() + supplied.len());
-        if !fields.iter().skip(offset).eq(MARKERS
-            .into_iter()
-            .chain(supplied.iter().map(String::as_str)))
-        {
-            return Err("native report columns do not match the current profile; import again");
-        }
-        Ok(())
     }
 
     /// Import a vendor report using the roster's actual UTC evidence date. This

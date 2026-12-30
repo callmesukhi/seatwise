@@ -697,9 +697,11 @@ pub(super) fn evaluate_for(
             &result,
         )?;
     } else if let (false, Some((scope, _)), Some(period)) = (collector, binding, report_period) {
-        super::reports::validate(scope, policy, period)?.check_join(
+        super::reports::check_join(
             scope,
             policy,
+            as_of,
+            period,
             csv.headers().map_err(|_| "invalid inventory")?,
             &result,
         )?;
