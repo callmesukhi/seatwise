@@ -25,7 +25,7 @@ Record 1 is the header. A multiline CSV record counts once; excluded and quarant
 |---|---|
 | `.html`, `.md` | Read a standalone HTML file offline or view a Markdown document. |
 | `.json` | Read the summary, `seats`, `transitions` and billing fields. `recommendations` appears only for detailed reports. |
-| `.csv` | Filter the `section` column for `audit`, `transition`, `seat`, `billing` or `recommendation`. Formula-like emails get a leading apostrophe. |
+| `.csv` | Filter the `section` column for `audit`, `usage`, `transition`, `seat`, `billing` or `recommendation`. Formula-like emails get a leading apostrophe. |
 | `.xlsx` | Open the workbook in a spreadsheet application that recalculates formulas. Emails are text. For data beyond Excel's precision or size limits, use CSV or JSON. |
 
 ## License utilization

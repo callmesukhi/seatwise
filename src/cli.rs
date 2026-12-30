@@ -2,6 +2,7 @@
 
 mod activity;
 mod credential;
+mod doctor;
 mod entra;
 mod export;
 mod figma;
@@ -127,10 +128,13 @@ pub enum Command {
         #[arg(long)]
         defaults: bool,
     },
-    /// Validate your policy file and optionally check a People CSV.
+    /// Check policy, local prerequisites and optional evidence without reading credentials.
     Doctor {
         /// Figma People CSV to check for import problems.
         csv: Option<PathBuf>,
+        /// Also check freshness and directory coverage for the actual UTC export date.
+        #[arg(long, requires = "csv", value_name = "YYYY-MM-DD", value_parser = parse_date)]
+        as_of: Option<Date>,
     },
     /// Manage a Figma Direct connection, preview, approve or verify changes.
     #[command(subcommand)]
@@ -327,7 +331,42 @@ impl Terminal<'_> {
     }
 }
 
+fn check_evidence(cli: &Cli) -> Result<()> {
+    if cli.directory.is_none() {
+        if cli.activity.is_some() {
+            return Err("--activity requires --directory".into());
+        }
+        return Ok(());
+    }
+    match &cli.command {
+        Command::Audit { .. }
+        | Command::Monthly(_)
+        | Command::Doctor { as_of: Some(_), .. }
+        | Command::Figma(FigmaCommand::Preview { .. } | FigmaCommand::Apply { .. })
+        | Command::Okta(OktaCommand::Preview { .. } | OktaCommand::Apply { .. })
+        | Command::Entra(EntraCommand::Preview { .. } | EntraCommand::Apply { .. })
+        | Command::Provider {
+            command: ProviderCommand::Preview { .. },
+            ..
+        } => Ok(()),
+        Command::Doctor { .. } if cli.activity.is_some() => {
+            Err("checking --activity requires `doctor <CSV> --as-of YYYY-MM-DD`".into())
+        }
+        Command::Doctor { .. } => Ok(()),
+        Command::Figma(FigmaCommand::Verify { .. })
+        | Command::Okta(OktaCommand::Verify { .. })
+        | Command::Entra(EntraCommand::Verify { .. }) => {
+            if cli.activity.is_some() {
+                return Err("verify accepts --directory for identity, not --activity".into());
+            }
+            Ok(())
+        }
+        _ => Err("this command does not use --directory or --activity".into()),
+    }
+}
+
 fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
+    check_evidence(cli)?;
     let config = || -> Result<Config> {
         let mut policy = load_config(&cli.config)?;
         if let Some(path) = &cli.directory {
@@ -342,7 +381,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     };
     match &cli.command {
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
-        Command::Doctor { csv } => doctor(ui, &config()?, csv.as_deref()),
+        Command::Doctor { csv, as_of } => doctor::run(ui, &config()?, csv.as_deref(), *as_of),
         Command::Monthly(options) => managed::monthly::run(ui, &config()?, options),
         Command::Activity(command) => activity::run(ui, &config()?, command),
         Command::Notify(command) => notify::run(ui, &config()?, command),
@@ -564,52 +603,6 @@ fn gap_text(gap: &EvidenceGap) -> String {
         EvidenceGap::ValueInvalid { column, .. } => format!("invalid value in `{column}`"),
         other => other.to_string().escape_debug().to_string(),
     }
-}
-
-fn doctor(ui: &mut Terminal<'_>, config: &Config, csv: Option<&Path>) -> Result<()> {
-    let ok = ui.style(AnsiColor::Green);
-    writeln!(
-        ui.out,
-        "{ok}Configuration valid{ok:#}  |  {}  |  read-only",
-        config.mode()
-    )?;
-    let Some(csv) = csv else {
-        writeln!(
-            ui.out,
-            "To check an export, add its CSV path to this command."
-        )?;
-        return Ok(());
-    };
-    let people = load_people(csv, open_csv(csv)?)?;
-    writeln!(
-        ui.out,
-        "People CSV: {} imported, {} quarantined",
-        people.rows().len(),
-        people.quarantined().len()
-    )?;
-    let mut issues = 0;
-    for gap in people.header().activity_gaps() {
-        writeln!(ui.out, "  Header: {}", gap_text(&gap))?;
-        issues += 1;
-    }
-    for row in people.quarantined() {
-        writeln!(ui.out, "  Record {}: {}", row.record, row.reason)?;
-        issues += 1;
-    }
-    for row in people.rows() {
-        for gap in &row.gaps {
-            writeln!(ui.out, "  Record {}: {}", row.record, gap_text(gap))?;
-            issues += 1;
-        }
-    }
-    if issues > 0 {
-        return Err(format!("import issues: {issues}. Check the records listed above.").into());
-    }
-    writeln!(
-        ui.out,
-        "{ok}No import problems found.{ok:#} Use `audit` to evaluate activity."
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

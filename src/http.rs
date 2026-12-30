@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use ureq::http::{HeaderValue, Response};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body};
@@ -49,6 +50,13 @@ pub(crate) fn authorization(scheme: &str, token: &str) -> Option<HeaderValue> {
 
 // A provider's raw transport or JSON errors can contain credentials or personal data.
 pub(crate) struct InvalidResponse;
+
+// With #[serde(default)], a missing field is allowed but explicit null isn't.
+pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
 
 pub(crate) fn read_json<T: DeserializeOwned>(
     mut response: Response<Body>,

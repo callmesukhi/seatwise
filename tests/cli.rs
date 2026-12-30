@@ -379,6 +379,22 @@ fn credentials_and_approval_cannot_be_supplied_on_the_command_line_or_piped() {
         vec!["okta", "login", "do-not-print"],
         vec!["okta", "login", "--figma", "do-not-print"],
         vec!["entra", "login", "--token=do-not-print"],
+        vec!["provider", "google", "login", "do-not-print"],
+        vec![
+            "provider",
+            "custom",
+            "login",
+            "--figma",
+            "--token=do-not-print",
+        ],
+        vec!["activity", "login", "--token=do-not-print"],
+        vec![
+            "notify",
+            "--config",
+            "seatwise.toml",
+            "login",
+            "do-not-print",
+        ],
         vec![
             "entra",
             "--config",
@@ -589,6 +605,161 @@ fn doctor_identifies_bad_records_while_audit_preserves_usable_people_and_policy(
     let output = run_in(&dir.0, &args);
     assert!(!output.status.success());
     assert!(text(&output.stderr).contains("all records were quarantined"));
+}
+
+#[test]
+fn doctor_distinguishes_valid_discovery_settings_from_live_prerequisites() {
+    let dir = Workspace::new("readiness");
+    for (policy, expected) in [
+        (
+            "mode='figma_direct'\nfigma_plan='enterprise'".into(),
+            "tenant_id",
+        ),
+        (DIRECT.replace("\"42\"", ""), "empty allowed_user_ids"),
+        (
+            DIRECT.replace("enterprise", "government"),
+            "commercial Figma Enterprise",
+        ),
+        (
+            "mode='identity_provider'\nfigma_plan='enterprise'".into(),
+            "Configure [okta]",
+        ),
+        (
+            OKTA.split("[okta.groups]").next().unwrap().into(),
+            "[okta.groups]",
+        ),
+        (
+            ENTRA.split("[entra.groups]").next().unwrap().into(),
+            "[entra.groups]",
+        ),
+        (ENTRA.to_owned(), "Dry run is OFF"),
+    ] {
+        fs::write(dir.0.join("seatwise.toml"), policy).unwrap();
+        let output = run_in(&dir.0, &["doctor"]);
+        let screen = text(&output.stdout);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(
+            screen.contains(expected) && screen.contains("not verified"),
+            "{screen}"
+        );
+        assert!(!screen.contains("11111111") && !screen.contains("0oaExample"));
+    }
+}
+
+#[test]
+fn doctor_matches_dated_evidence_and_only_reports_aggregate_coverage() {
+    let dir = report_workspace("coverage");
+    fs::write(
+        dir.0.join("seatwise.toml"),
+        r#"
+        mode = "hybrid"
+        figma_plan = "enterprise"
+        activity_org_id = "12"
+        [policies]
+        protected_groups = ["Private"]
+        minimum_seat_by_department = { Research = "Full" }
+        [figma_direct]
+        tenant_id = "123"
+        allowed_user_ids = ["42"]
+        [providers.google]
+        directory_id = "C123"
+        figma_tenant_id = "123"
+        groups = { full = "g1", dev = "g2", collab = "g3", view = "g4" }
+        [ownership]
+        google = []
+    "#,
+    )
+    .unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    fs::write(
+        dir.0.join("directory.csv"),
+        format!(
+            "as_of,email,figma_user_id,email_verified,department,groups\n\
+            {day},casey@example.com,42,true,Research,Private\n\
+            {day},emery@example.com,59876,true,,-\n\
+            2000-01-01,blake@example.com,44,true,Research,-\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("activity.json"),
+        serde_json::json!({
+            "version":1, "org_id":"12", "from":day, "through":day, "file_activity":[]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut args = vec![
+        "doctor",
+        "people.csv",
+        "--as-of",
+        "2000-01-01",
+        "--directory",
+        "directory.csv",
+    ];
+    let historical = run_in(&dir.0, &args);
+    assert!(historical.status.success());
+    assert!(text(&historical.stdout).contains("outside the window"));
+    args.extend(["--activity", "activity.json"]);
+    let mismatch = run_in(&dir.0, &args);
+    assert!(!mismatch.status.success() && text(&mismatch.stderr).contains("through date"));
+    args[3] = &day;
+    let now = run_in(&dir.0, &args);
+    let screen = text(&now.stdout);
+    assert!(now.status.success(), "{}", text(&now.stderr));
+    for expected in [
+        "is fresh",
+        "organization and through date match",
+        "2 with verified export-day directory IDs, 10 without",
+        "0 Figma IDs routed to google",
+        "google: comparison only",
+        "Verified IDs without a hybrid owner (report-only): 1",
+        "Missing export-day department evidence: 11",
+        "Missing export-day group evidence: 10",
+        "dry_run = true, apply_upgrades = false, apply_downgrades = false",
+    ] {
+        assert!(screen.contains(expected), "{screen}");
+    }
+    for personal in ["@", "private", "research", "59876", "casey", "c123"] {
+        assert!(!screen.to_ascii_lowercase().contains(personal), "{screen}");
+    }
+}
+
+#[test]
+fn unsupported_evidence_is_rejected_before_opening_files_or_reading_credentials() {
+    let dir = Workspace::new("evidence-args");
+    for cmd in [
+        vec!["init", "--defaults"],
+        vec!["activity", "login"],
+        vec!["figma", "inventory"],
+        vec!["okta", "groups"],
+        vec!["provider", "google", "groups"],
+        vec!["notify", "send", "--report", "report.json", "--preview"],
+        vec!["history", "--report", "report.json"],
+    ] {
+        let mut args = vec!["--directory", "missing.csv"];
+        args.extend(cmd);
+        let output = run_in(&dir.0, &args);
+        assert!(
+            !output.status.success() && text(&output.stderr).contains("does not use --directory"),
+            "{args:?}"
+        );
+    }
+    assert!(!dir.0.join("seatwise.toml").exists());
+    let invalid = run_in(&dir.0, &["doctor", "--as-of", "2000-01-01"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    for command in [
+        vec!["doctor", "people.csv"],
+        vec!["entra", "verify", "--snapshot", "before.json"],
+    ] {
+        let mut args = vec!["--directory", "missing.csv", "--activity", "missing.json"];
+        args.extend(command);
+        let output = run_in(&dir.0, &args);
+        assert!(!output.status.success() && text(&output.stderr).contains("--activity"));
+    }
 }
 
 #[test]

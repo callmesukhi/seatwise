@@ -143,6 +143,10 @@ impl Config {
 }
 
 impl Directory {
+    pub(crate) fn len(&self) -> usize {
+        self.0.entries.len()
+    }
+
     pub(crate) fn verified_id(&self, email: &UserEmail, date: Date) -> Option<&str> {
         self.entry(email, date)
             .filter(|e| e.verified)?

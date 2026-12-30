@@ -11,7 +11,7 @@ use jiff::civil::Date;
 use super::{Action, Preview, Provider, Result, Review, Terminal, approve, check_snapshot, plan};
 use crate::Config;
 use crate::cli::{
-    Owner, activity, entra, export_source, figma, okta, parse_date, provider, review::Live,
+    Owner, activity, doctor, entra, export_source, figma, okta, parse_date, provider, review::Live,
 };
 use crate::config::ProviderKind;
 use crate::figma::Direct;
@@ -98,18 +98,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, config: &Config, options: &Mont
     )?;
 
     ui.step("\n[2/6] Reconcile identities")?;
-    if config.directory.evidence().next().is_some() {
-        let bound = people
-            .rows()
-            .iter()
-            .filter(|person| config.directory.verified_id(&person.email, date).is_some())
-            .count();
-        writeln!(
-            ui.out,
-            "  {bound} with verified export-day directory IDs, {} without",
-            people.rows().len() - bound
-        )?;
-    }
+    doctor::directory_coverage(ui, config, &people, date)?;
     let Some(owner) = options.live else {
         writeln!(
             ui.out,

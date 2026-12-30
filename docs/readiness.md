@@ -1,0 +1,54 @@
+# Readiness and isolated pilot
+
+Start offline. A valid configuration, successful login or matching group name doesn't establish that a seat change is safe. The live clients are experimental. Synthetic tests exercise the request and response paths, not a real tenant's entitlements, identity links, assignment priority or synchronization.
+
+## Check local inputs
+
+Use a private directory, a complete People CSV and its actual UTC export date. These commands don't read credentials or contact any service:
+
+```sh
+seatwise doctor
+seatwise doctor people.csv --as-of YYYY-MM-DD
+seatwise --directory directory.csv doctor people.csv --as-of YYYY-MM-DD
+seatwise --directory directory.csv audit people.csv --as-of YYYY-MM-DD --show summary
+```
+
+The directory is optional unless your policy or evidence needs it. If using an [Activity Logs extract](reports.md#supplemental-activity-logs), add `--activity files.activity.json` alongside `--directory` on the dated check and audit. The extract must match the configured organization and end on the export date. SCIM inventory and Activity Logs don't replace the People CSV. Missing events never prove inactivity.
+
+`doctor` reports local configuration and import errors, missing mappings, enabled change directions, the batch limit and aggregate directory coverage. It can't check permissions. A missing discovery mapping, incomplete coverage or an old export is advisory, not a failed import. A successful exit doesn't make anyone eligible. The date check uses the declared date, not file metadata. Monthly review, scheduling, saved plans and approval require today or yesterday UTC. Use `audit` for historical exports.
+
+Before connecting:
+
+- Confirm the [Figma plan](first-audit.md#plan-requirements) independently. Professional lacks the People export. Organization can audit; provisioning alone doesn't confer seat management. Only commercial Enterprise is supported for live provider commands. Never point Government or Education credentials at these endpoints.
+- Compare totals with the Figma admin view. Resolve quarantines, unfamiliar activity columns and unexpected gaps. For [organizational policies](first-audit.md#trusted-directory-evidence), check group and department coverage on the export day. Confirm verified email and native Figma ID independently when SCIM omits `verified`. Never manufacture a binding from SCIM itself.
+- Identify **one owner per person**. Check upstream automation and access dependencies with the administrator. For [hybrid](approvals.md#hybrid-ownership), all owners share one downstream tenant, assignments are explicit and disjoint, and unassigned people are report-only.
+- Review the [billing model](reports.md#estimate-billing-impact) against the contract. A released prepaid seat is reusable capacity, not an immediate refund.
+
+## Choose a pilot
+
+Get explicit authorization for a separate test tenant, fictional identities, dedicated groups, the expected result and a recovery owner. Do not use production accounts, shared groups or production tokens. Keep all exports, settings, tokens and execution files out of CI and public issues. **Figma [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind accounts to SCIM even during a preview.** If this is unacceptable, stop at the offline checks.
+
+| Integration | Confirm before the first live read | Required observation |
+|---|---|---|
+| [Figma Direct](figma-direct.md) | SAML tenant ID, authorized SCIM provisioning token, no upstream seat control. Start with an empty allowlist. | A reviewed native ID, no upstream `externalId`, exactly one seat role and explicit non-admin status. |
+| [Okta](okta.md) | Scoped app, group, role and user reads. Four static, dedicated app assignments with Full above Dev above Collab above View. | The synchronized app user links to the Figma ID. The higher-priority seat wins during overlap and View grants access on its own. |
+| [Microsoft Entra ID](entra.md) | Commercial Graph directory and synchronization reads. Four dedicated cloud security groups and matching app roles; assigned-only provisioning. | Figma `externalId` matches the Entra object ID. Both memberships and grants coexist during overlap. Figma shows one unambiguous seat. |
+| [Other directories and custom SDK](providers.md) | Directory-specific read permissions or a fresh local inventory, the four mapped IDs and a separate SCIM credential for preview. | Compare known, conflicting, inactive and unmapped assignments. Stop at comparison: these APIs don't establish safe removal or continued access. |
+
+Use the provider guide for exact permissions. Store short-lived credentials through the hidden prompts only. Use `figma inventory` or the directory's `groups` command to confirm the intended instance and review immutable IDs. Use a separate Figma SCIM credential for IdP verification. Never rotate a working provisioning token just to test Seatwise. If a read is denied or incomplete, stop and check the scopes and assignment boundaries. Don't infer an empty roster.
+
+## Exercise the safeguards
+
+1. **Start with dry run.** Set `[safety]` to `dry_run = true` and `max_changes_per_run = 1`. Keep administrator protection on. In `[policies]`, enable only the change direction under evaluation. Check the original seat, sign-in, organization membership and admin status independently. Use a fresh export containing a known eligible transition, not a modified production file.
+2. **Preview one owner.** Follow [the plan workflow](approvals.md#save-a-live-review-plan) with the same directory and optional activity evidence throughout. Compare all roster counts and the expected target. Check that protected people, admins, guests, missing evidence, mismatched IDs and unassigned hybrid users cannot be selected. Conflicting ownership must fail configuration validation. Unexpected mappings, inherited or dynamic groups and competing assignments are reasons to stop, not to switch to Direct.
+3. **Test cancellation.** Only with authorization for a write-capable pilot, grant narrowly scoped assignment access and turn dry run off for the approved window. Use a new snapshot path and the original plan. Cancel at confirmation. Confirm no assignment changed and no execution files were created. Re-enable dry run. A changed policy, export or eligible assignment requires a new preview.
+4. **Approve one known move.** In a separate authorized attempt, follow [terminal approval](approvals.md#approve-a-batch). Check the selected identity, target and cost, then type `APPLY 1` only if all agree. Restore dry run immediately afterward, even on failure. Inspect the snapshot and receipt. For IdPs, check destination assignment before source removal and destination-only membership afterward. Check the effective Figma seat independently; a successful API response isn't enough.
+5. **Check continuity and recovery.** For a View pilot confirm the account still signs in, remains in the organization and has unchanged admin status. Never remove the last assignment. A delayed sync, interruption or uncertain write requires [read-only verification](approvals.md#recheck-a-snapshot), not another apply. Compare provisioning logs and both memberships before resolving partial state. Exercise interruption and failure paths with synthetic tests rather than disrupting a live write.
+
+Record the build revision, integration, expected and observed outcomes, blocked cases and any pending synchronization in an authorized private location. Mark unobserved cases as untested. Don't attach logs or employee data to public reports. Forget each local credential, including separate `--figma` entries, and revoke temporary grants at the issuer. Keep only the artifacts required by your retention policy.
+
+## Optional automation and sharing
+
+Run a [scheduled audit](reports.md#schedule-an-offline-audit) on a private, completed delivery. Confirm the fresh summary matches the expected population. Seatwise can't detect a truncated export that ends on a complete row. The audit never sends a notification. Inspect `seatwise notify send --report reports/summary.json --preview` before authorizing any delivery to a test receiver. Use a dedicated webhook credential, not a Figma token. Review small-population counts for sensitivity.
+
+For [self-hosting](reports.md#private-history-and-dashboard), publish only the generated HTML behind authenticated HTTPS, never the working directory. Check that no individual details are present and financials appear only if explicitly requested. A successful pilot isn't release approval; use the separate [maintainer checklist](releasing.md).

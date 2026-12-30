@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
 use serde_json::json;
 use thiserror::Error;
 use ureq::http::{HeaderValue, Method, Request, Response};
@@ -78,17 +78,14 @@ pub(super) type Result<T> = std::result::Result<T, Error>;
 #[derive(Deserialize)]
 struct Page<T> {
     value: Vec<T>,
-    #[serde(rename = "@odata.nextLink", default, deserialize_with = "present")]
+    #[serde(
+        rename = "@odata.nextLink",
+        default,
+        deserialize_with = "http::present"
+    )]
     next: Option<String>,
-    #[serde(rename = "@odata.count", default, deserialize_with = "present")]
+    #[serde(rename = "@odata.count", default, deserialize_with = "http::present")]
     count: Option<usize>,
-}
-
-// Missing is valid on a terminal page; an explicit null is not a link or count.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> std::result::Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
 }
 
 pub(crate) struct Graph<'a> {

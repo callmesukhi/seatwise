@@ -77,6 +77,7 @@ struct Extract {
 }
 
 const INVALID: &str = "invalid or inconsistent activity evidence; collect a new extract";
+const PAGE_SIZE: usize = 1000;
 
 pub(super) fn load(config: &Config, path: &Path) -> Result<FileActivity> {
     let bytes = read_artifact(path, "activity evidence", 16)?;
@@ -163,7 +164,8 @@ struct Page {
 #[derive(Deserialize)]
 struct Meta {
     activity_logs: Vec<Event>,
-    next_page: bool,
+    #[serde(default, deserialize_with = "http::present")]
+    next_page: Option<bool>,
     cursor: Option<String>,
 }
 
@@ -218,7 +220,7 @@ fn fetch(
             .query("start_time", start.to_string())
             .query("end_time", end.to_string())
             .query("order", "asc")
-            .query("limit", "1000");
+            .query("limit", PAGE_SIZE.to_string());
         if let Some(value) = cursor {
             req = req.query("cursor", value);
         }
@@ -230,13 +232,26 @@ fn fetch(
         }
         let page: Page = http::read_json(response).map_err(|_| INVALID)?;
         let meta = page.meta;
-        if page.status != 200
-            || page.error
-            || meta.activity_logs.len() > 1000
-            || meta.next_page && meta.activity_logs.is_empty()
-        {
+        if page.status != 200 || page.error || meta.activity_logs.len() > PAGE_SIZE {
             return Err(INVALID.into());
         }
+        // Figma documents next_page:true for continuation. Without the flag,
+        // only a short page with no cursor is unambiguously terminal.
+        let next = match meta.next_page {
+            Some(false) => None,
+            None if meta.cursor.is_none() && meta.activity_logs.len() < PAGE_SIZE => None,
+            Some(true) if !meta.activity_logs.is_empty() => {
+                let value = meta
+                    .cursor
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
+                    .ok_or(INVALID)?;
+                if !seen.insert(value.clone()) {
+                    return Err(INVALID.into());
+                }
+                Some(value)
+            }
+            _ => return Err(INVALID.into()),
+        };
         for event in meta.activity_logs {
             if event.context.org_id != org
                 || !(previous..=end).contains(&event.timestamp)
@@ -259,7 +274,7 @@ fn fetch(
                 latest.insert(id, TimeZone::UTC.to_datetime(stamp).date().to_string());
             }
         }
-        if !meta.next_page {
+        if next.is_none() {
             return Ok(Extract {
                 version: 1,
                 org_id: org.into(),
@@ -268,14 +283,7 @@ fn fetch(
                 file_activity: latest.into_iter().collect(),
             });
         }
-        let next = meta
-            .cursor
-            .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
-            .ok_or(INVALID)?;
-        if !seen.insert(next.clone()) {
-            return Err(INVALID.into());
-        }
-        cursor = Some(next);
+        cursor = next;
     }
     Err("activity pagination limit reached; narrow the requested range".into())
 }
@@ -321,6 +329,40 @@ mod tests {
             let log = requests.lock().unwrap();
             assert_eq!(log.len(), 2);
             assert!(log[1].uri().query().unwrap().contains("cursor="));
+        }
+    }
+
+    #[test]
+    fn unpaginated_activity_is_valid_but_an_ambiguous_continuation_is_not() {
+        let date = parse_date("2020-01-01").unwrap();
+        let event = json!({
+            "timestamp":1577836800, "actor":{"id":"42"}, "action":{"type":"fig_file_duplicate"},
+            "context":{"org_id":"12","is_figma_support_team_action":false}
+        });
+        let get = |meta| {
+            let page = response(200, json!({"status":200, "error":false, "meta":meta}));
+            let api = agent(
+                "api.figma.com",
+                "Bearer example-only",
+                [page],
+                &Requests::default(),
+            );
+            fetch(&api, "example-only", "12", date, date)
+        };
+        assert_eq!(
+            get(json!({"activity_logs":[event]})).unwrap().file_activity,
+            [("42".into(), "2020-01-01".into())]
+        );
+        for invalid in [
+            json!({"activity_logs":[event],"next_page":true}),
+            json!({"activity_logs":[event],"next_page":true,"cursor":" "}),
+            json!({"activity_logs":[],"next_page":true,"cursor":"a"}),
+            json!({"activity_logs":[],"next_page":null}),
+            json!({"activity_logs":[],"next_page":"false"}),
+            json!({"activity_logs":[event],"cursor":"a"}),
+            json!({"activity_logs":vec![event; PAGE_SIZE]}),
+        ] {
+            assert!(get(invalid).is_err());
         }
     }
 }

@@ -6,7 +6,7 @@ Use this experimental integration only for a **commercial Figma Enterprise** ten
 
 Start with an [offline audit](first-audit.md). In Figma Admin, find the tenant ID under **SAML SSO** and obtain an authorized **SCIM Provisioning** token, not a personal access token. See [Figma's SCIM prerequisites](https://developers.figma.com/docs/rest-api/scim/#scim-prerequisites).
 
-Edit the top-level `mode` and `figma_plan` before the first table in `seatwise.toml`. Add `[figma_direct]` only; replace the fictional tenant ID. Keep `[safety]`'s `dry_run = true` and both change directions disabled.
+Edit the top-level `mode` and `figma_plan` before the first table in `seatwise.toml`. For Direct alone, add only `[figma_direct]`; for mixed populations use [hybrid ownership](approvals.md#hybrid-ownership). Replace the fictional tenant ID. Keep `[safety]`'s `dry_run = true` and both change directions disabled.
 
 ```toml
 mode = "figma_direct"
@@ -32,7 +32,7 @@ seatwise figma inventory
 
 Use `seatwise figma inventory --show-users` **in a private terminal** to see native Figma IDs, emails and seats. Independently confirm ownership before changing the empty list. For example, `allowed_user_ids = ["42", "43"]` allows just those IDs. Use unique quoted positive decimal IDs of at most 20 digits without leading zeros, not emails or IdP identifiers. Remove IDs before handing control to another system.
 
-Under `[policies]` enable only the direction you intend to review (`apply_downgrades` or `apply_upgrades`). Leave dry run on. Use the actual UTC date of the export from this tenant:
+Under `[policies]` enable only the direction you intend to review (`apply_downgrades` or `apply_upgrades`). Leave dry run on. If SCIM omits email verification, include `--directory directory.csv` with an [independent verified binding](first-audit.md#trusted-directory-evidence). Use the actual UTC date of the export from this tenant:
 
 ```sh
 seatwise figma preview people.csv --as-of YYYY-MM-DD

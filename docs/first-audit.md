@@ -57,7 +57,7 @@ seatwise doctor people.csv
 seatwise audit
 ```
 
-`init` creates a new private `seatwise.toml`. If you already have a policy, skip `init`; it never overwrites a file. Use `--config PATH` on any command to select a different policy. `doctor` with no CSV checks the policy, not export freshness, credentials or live access.
+`init` creates a new private `seatwise.toml`. If you already have a policy, skip `init`; it never overwrites a file. Use `--config PATH` to select a different policy. `doctor` checks local prerequisites, not credentials or live access. Add `people.csv --as-of YYYY-MM-DD` to check the declared UTC export date and optional directory coverage. See [readiness and isolated pilot](readiness.md).
 
 ### Guided setup
 
@@ -104,7 +104,7 @@ Edit the existing keys in `seatwise.toml`, then run `seatwise doctor`. Unknown k
 
 ### Trusted directory evidence
 
-Supply a private **independent** directory export with `--directory directory.csv` on audit, preview, apply and verification commands. Never infer verification from the People CSV or generate this file from the SCIM response it is meant to check. Use a trusted administrator-controlled source. For example:
+Supply a private **independent** directory export with `--directory directory.csv` on `doctor`, `audit`, `monthly`, preview, apply and verification commands. Never infer verification from the People CSV or generate this file from the SCIM response it is meant to check. Use a trusted administrator-controlled source. For example:
 
 ```csv
 as_of,email,figma_user_id,email_verified,department,groups

@@ -6,7 +6,7 @@ pub(crate) mod mock;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::json;
 use thiserror::Error;
 use ureq::http::{HeaderValue, Response};
@@ -93,16 +93,10 @@ struct Resource {
     user_name: String,
     emails: Option<Emails>,
     roles: Option<Vec<Role>>,
-    #[serde(default, deserialize_with = "present_bool")]
+    #[serde(default, deserialize_with = "http::present")]
     active: Option<bool>,
     #[serde(rename = "urn:ietf:params:scim:schemas:extension:figma:enterprise:2.0:User")]
     figma: Option<Extension>,
-}
-
-// Figma can omit these flags. An explicit null or malformed value is not
-// the same as an omitted field.
-fn present_bool<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<bool>, D::Error> {
-    bool::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -132,7 +126,7 @@ struct Email {
     value: String,
     #[serde(default)]
     primary: serde_json::Value,
-    #[serde(default, deserialize_with = "present_bool")]
+    #[serde(default, deserialize_with = "http::present")]
     verified: Option<bool>,
 }
 

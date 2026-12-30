@@ -21,6 +21,7 @@ FILES = (
     "SUPPORT.md",
     "docs/install.md",
     "docs/first-audit.md",
+    "docs/readiness.md",
     "docs/reports.md",
     "docs/figma-direct.md",
     "docs/okta.md",

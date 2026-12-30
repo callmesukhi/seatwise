@@ -17,7 +17,7 @@ Confirm the downstream Figma tenant and provisioning scope yourself. Requiring a
 
 ## Connect and map IDs
 
-Edit `mode` and `figma_plan` before the first table in `seatwise.toml`. Configure only `[entra]`, not `[okta]` or `[figma_direct]`. Keep `dry_run = true`. Replace the fictional directory tenant ID, enterprise application's **object ID** (not the application/client ID) and downstream tenant ID from Figma **SAML SSO**.
+Edit `mode` and `figma_plan` before the first table in `seatwise.toml`. For Entra alone, add only `[entra]`; for mixed populations use [hybrid ownership](approvals.md#hybrid-ownership). Keep `dry_run = true`. Replace the fictional directory tenant ID, enterprise application's **object ID** (not the application/client ID) and downstream tenant ID from Figma **SAML SSO**.
 
 ```toml
 mode = "identity_provider"
@@ -29,7 +29,7 @@ service_principal_id = "22222222-2222-2222-2222-222222222222"
 figma_tenant_id = "123"
 ```
 
-Use a short-lived **Microsoft Graph access token** from your organization's approved sign-in process. For delegated access use `Directory.Read.All` for [assignments](https://learn.microsoft.com/graph/api/group-list-approleassignments?view=graph-rest-1.0) and directory reads, and `Synchronization.Read.All` for [provisioning](https://learn.microsoft.com/graph/api/synchronization-synchronizationschema-get?view=graph-rest-1.0). Only `apply` needs `GroupMember.ReadWrite.All` for [membership changes](https://learn.microsoft.com/graph/api/group-post-members?view=graph-rest-1.0). The signed-in account also needs appropriate directory roles and access to the groups. Restrict write authority to those four groups. Don't grant user, directory, application role or provisioning write permissions.
+Use a short-lived **Microsoft Graph access token** from your organization's approved sign-in process. For delegated access use `Directory.Read.All` for [assignments](https://learn.microsoft.com/graph/api/group-list-approleassignments?view=graph-rest-1.0) and directory reads, and `Synchronization.Read.All` for [provisioning](https://learn.microsoft.com/graph/api/synchronization-synchronizationschema-get?view=graph-rest-1.0). Only approved [membership changes](https://learn.microsoft.com/graph/api/group-post-members?view=graph-rest-1.0) need `GroupMember.ReadWrite.All`. The signed-in account also needs appropriate directory roles and access to the groups. Restrict write authority to those four groups. Don't grant user, directory, application role or provisioning write permissions.
 
 ```sh
 seatwise doctor
@@ -49,7 +49,7 @@ view = "66666666-6666-6666-6666-666666666666"
 
 ## Preview and verify
 
-Use a separate authorized [Figma SCIM token](https://developers.figma.com/docs/rest-api/scim/#scim-prerequisites). Don't rotate a working synchronization token just for Seatwise. Enable only the intended direction (`apply_downgrades` or `apply_upgrades`) under `[policies]` and leave dry run on. Supply the UTC export date:
+Use a separate authorized [Figma SCIM token](https://developers.figma.com/docs/rest-api/scim/#scim-prerequisites). Don't rotate a working synchronization token just for Seatwise. Enable only the intended direction (`apply_downgrades` or `apply_upgrades`) under `[policies]` and leave dry run on. If SCIM omits email verification, add `--directory directory.csv` to the preview with an [independent verified binding](first-audit.md#trusted-directory-evidence). Supply the UTC export date:
 
 ```sh
 seatwise entra login --figma
