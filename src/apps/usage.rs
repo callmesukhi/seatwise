@@ -250,13 +250,14 @@ fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<
 impl<'a> Adapter<'a> {
     pub fn for_policy(app: &str, account: &'a str, p: &Policy) -> Result<Self> {
         use super::Collection;
-        let collection = super::find(app).ok_or("unknown application")?.collection;
-        let adapter = match (collection, p.plan.as_str()) {
-            (Collection::Directory, _) if account.starts_with('C') => Self::Google(account),
-            (Collection::AccessLogs, "pro" | "business-plus") if account.starts_with('T') => {
-                Self::Slack(account)
-            }
-            (Collection::CopilotSeats, "business" | "enterprise")
+        let application = super::find(app).ok_or("unknown application")?;
+        if application.capabilities(&p.plan).activity_api != super::Support::Conditional {
+            return Err("no live reader for this application or plan; use a mapped CSV");
+        }
+        let adapter = match application.collection {
+            Collection::Directory if account.starts_with('C') => Self::Google(account),
+            Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
+            Collection::CopilotSeats
                 if account.len() <= 39
                     && !account.starts_with('-')
                     && !account.ends_with('-')

@@ -909,6 +909,167 @@ fn catalog_distinguishes_manual_from_live_and_suggests_product_signals() {
 }
 
 #[test]
+fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
+    let dir = Workspace::new("templates");
+    let result = run_in(
+        &dir.0,
+        &["app", "catalog", "--plan", "enterprise", "--json"],
+    );
+    let catalog: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let mut keys = std::collections::BTreeSet::new();
+    for app in catalog["applications"].as_array().unwrap() {
+        let id = app["id"].as_str().unwrap();
+        assert!(keys.insert(id));
+        if app["collection"] == "template" {
+            assert_eq!(app["provisioning"]["status"], "unknown");
+            assert_eq!(app["capabilities"]["activity_api"], "unsupported");
+            assert_eq!(app["capabilities"]["changes"], "manual");
+            assert!(app["capabilities"]["preset"].is_null());
+            assert!(run_in(&dir.0, &["app", "add", id]).status.success(), "{id}");
+        }
+    }
+    assert!(keys.remove("custom") && keys.len() == 60);
+    let help = run_in(&dir.0, &["app", "catalog", "security and IT"]);
+    assert!(text(&help.stdout).contains("1Password (onepassword)"));
+    assert!(
+        !run_in(
+            &dir.0,
+            &[
+                "app",
+                "add",
+                "gitlab",
+                "--recommended",
+                "--coverage-days",
+                "90"
+            ]
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
+fn recommended_policy_requires_corroboration_and_exact_license_keys() {
+    let dir = Workspace::new("presets");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        !run(&["app", "add", "zoom", "--recommended"])
+            .status
+            .success()
+    );
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "zoom",
+            "--recommended",
+            "--coverage-days",
+            "100"
+        ])
+        .status
+        .success()
+    );
+    fs::write(
+        dir.0.join("host.csv"),
+        "email,license,protected,assigned_on,last_hosted,last_active,last_paid_feature\n\
+        jo@example.com,licensed,false,2022-01-01,2026-12-10,2026-12-12,2026-01-01\n\
+        lee@example.com,licensed,false,2022-01-01,2026-01-01,2026-02-01,\n\
+        rae@example.com,premium,false,2022-01-01,2026-01-01,2026-01-01,2026-01-01\n\
+        bo@example.com,licensed,false,2022-01-01,2026-01-01,2026-01-01,2026-12-10\n",
+    )
+    .unwrap();
+    let audit = run(&[
+        "audit",
+        "--app",
+        "zoom",
+        "host.csv",
+        "--as-of",
+        "2026-12-20",
+    ]);
+    assert!(
+        text(&audit.stdout).contains("proposals: 1 | reviews: 2 | keeps: 1"),
+        "{}",
+        text(&audit.stderr)
+    );
+}
+
+#[test]
+fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() {
+    let dir = Workspace::new("graph");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let roster = "email,license,assigned_on,protected,user_id\njo@example.com,pro,2023-01-01,false,12\nlee@example.com,pro,2023-01-01,false,34\n";
+    fs::write(dir.0.join("roster.csv"), roster).unwrap();
+    for (key, headers, jo, lee) in [
+        (
+            "microsoft-teams",
+            "User Id,Report Period,Last Activity Date,Is Licensed",
+            "12,180,2026-08-01,True",
+            "34,180,,True",
+        ),
+        (
+            "microsoft-365",
+            "Has Exchange License,Has Teams License,Has SharePoint License,Has OneDrive License,Exchange Last Activity Date,Teams Last Activity Date,SharePoint Last Activity Date,OneDrive Last Activity Date",
+            "True,True,True,True,2026-08-01,2026-08-02,2026-08-03,2026-08-04",
+            "True,True,True,False,2026-08-01,2026-08-02,2026-08-03,2026-08-04",
+        ),
+    ] {
+        assert!(run(&["app", "add", key]).status.success());
+        let path = dir.0.join(format!("seatwise.d/{key}.toml"));
+        let policy = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            format!("{policy}\n[policy.licenses.pro]\ninactive = \"unassign\"\n"),
+        )
+        .unwrap();
+        let report = format!(
+            "Report Refresh Date,User Principal Name,Is Deleted,Deleted Date,{headers}\n2026-12-20,lee@example.com,False,,{lee}\n2026-12-20,JO@example.com,False,,{jo}\n"
+        );
+        let dest = format!("{key}.csv");
+        let import = |data: &str, days: &str| {
+            fs::write(dir.0.join("usage.csv"), data).unwrap();
+            run(&[
+                "app",
+                "import",
+                key,
+                "--roster",
+                "roster.csv",
+                "--report",
+                "usage.csv",
+                "--period",
+                days,
+                "--as-of",
+                "2026-12-20",
+                "--out",
+                &dest,
+            ])
+        };
+        for bad in [
+            report.replace("2026-12-20", "2026-12-19"),
+            report.replace("JO@", "lee@"),
+            report.replace("JO@example.com", "concealed"),
+            report
+                .replace("12,180", "55,180")
+                .replace("Exchange Last", "Unknown Last"),
+        ] {
+            assert!(!import(&bad, "180").status.success());
+        }
+        assert!(!import(&report, "30").status.success());
+        let result = import(&report, "180");
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        assert!(!import(&report, "180").status.success());
+        let audit = |date| run(&["audit", "--app", key, &dest, "--as-of", date]);
+        assert!(!audit("2026-12-21").status.success());
+        let result = audit("2026-12-20");
+        assert!(
+            text(&result.stdout).contains("proposals: 1 | reviews: 1"),
+            "{}",
+            text(&result.stderr)
+        );
+        assert!(!text(&result.stdout).contains('@'));
+    }
+}
+
+#[test]
 fn named_figma_audit_reuses_policy_and_never_mixes_export_dates() {
     let dir = report_workspace("named-figma");
     let add = [

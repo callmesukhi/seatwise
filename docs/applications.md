@@ -47,6 +47,10 @@ Inspect the report and choose only actual proposal record numbers. Use a saved C
 
 ## Where to get evidence
 
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v2 contains 60 named products and `custom`. **45 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. This is separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+
+For explicit, suggested Seatwise policies use `seatwise app add zoom --recommended --coverage-days 120` or the guided menu. These are not vendor inactivity definitions. Enter the actual continuous coverage of **all** signals. Short coverage blocks proposals. The Zoom policy expects `licensed` and `basic`, with `last_active`, `last_hosted` and a separately validated `last_paid_feature` date. Recent hosting alone does not establish paid feature use. Check recordings, scheduled meetings and the destination's limits before any downgrade. `github-copilot` and `microsoft-365-copilot` offer `copilot` add-on removal only, with the catalog signals; never remove membership or the base suite. Without opt-in, no license rules are inferred. Unknown tiers need review.
+
 `app catalog` lists sources and suggested **normalized** columns. These are not raw-file parsers or vendor inactivity definitions. Choose a threshold and signals that your subscription actually covers. The plan is operator-declared; confirm APIs, role permissions and availability in your tenant. `seatwise app catalog slack --plan pro --json` returns versioned metadata. The provisioning status (`documented`, `conditional`, `unsupported` or `unknown`) applies only to the operation in the accompanying note. For example, a Pro workspace can have access logs without [Slack SCIM](https://docs.slack.dev/admins/scim-api/). [Atlassian Guard](https://support.atlassian.com/security-and-access-policies/docs/atlassian-guard-product-and-plan-availability/) is separate from the product edition. Unknown does not mean unsupported.
 
 `seatwise app check sales` validates the profile and, when an account is configured, checks reader and plan compatibility locally. It does not read credentials, verify upstream permissions or prove a subscription is safe to change. Use `audit` to validate the actual data.
@@ -65,6 +69,18 @@ Inspect the report and choose only actual proposal record numbers. Use a saved C
 | `github` | [Enterprise dormancy](https://docs.github.com/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is not a dated signal. Obtain qualifying activity dates before using a different window. |
 | `github-copilot` | [Organization seats API](https://docs.github.com/en/rest/copilot/copilot-user-management) is in preview. IDE activity depends on telemetry. |
 | `jira`, `confluence` | [Per-product last active](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag. Map one product at a time, not the organization-wide date. |
+
+### Offline Microsoft Graph reports
+
+```sh
+seatwise app add microsoft-teams --name meetings
+seatwise app import meetings --roster trusted.csv --report teams.csv --period 180 --as-of 2026-12-20 --out dated.csv
+seatwise audit --app meetings dated.csv --as-of 2026-12-20
+```
+
+Configure license rules first. Use Graph v1.0 [Teams user activity detail](https://learn.microsoft.com/graph/api/reportroot-getteamsuseractivityuserdetail?view=graph-rest-1.0) or [Microsoft 365 active user detail](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0) from the same trusted tenant. The import never contacts Graph. Supply the actual period in days (7, 30, 90 or 180; at least the inactivity window) and a roster dated at **Report Refresh Date**, not today. The suite report may omit the period, so independently confirm it. Match the roster email to the exact unobscured User Principal Name and, for Teams, supply matching `user_id`. No aliases or partial identity matches. Exclude the catalog activity columns from the roster; the importer adds those dates, not event counts.
+
+Use the suite preset only when all four services (Exchange, Teams, OneDrive and SharePoint) cover the license's meaningful use. Otherwise map your own evidence. Don't count Teams twice if bundled. Missing usage, deleted users and unconfirmed service licenses don't establish inactivity. Check subscription ownership and completeness separately: dates, period and workspace markers bind local files, not vendor provenance. Keep the output private and use it only as CSV input, not a spreadsheet.
 
 ### Explicit read-only activity enrichment (experimental)
 

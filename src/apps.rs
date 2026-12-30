@@ -4,8 +4,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+mod capabilities;
+pub use capabilities::{Capabilities, Support};
 pub(crate) mod contracts;
 pub mod evidence;
+pub(crate) mod graph;
 pub(crate) mod usage;
 
 /// Supported application evidence paths, not vendor write permissions.
@@ -16,6 +19,8 @@ pub enum Collection {
     People,
     /// Operator-normalized data only.
     Mapped,
+    /// Named starting point for a customer-defined CSV, with no verified vendor policy.
+    Template,
     /// Mapped inventory plus optional Google Directory data.
     Directory,
     /// Mapped inventory plus optional Slack access logs.
@@ -25,7 +30,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 1;
+pub const CATALOG_VERSION: u32 = 2;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -59,6 +64,8 @@ pub struct Application {
     pub id: &'static str,
     /// Product name for display.
     pub name: &'static str,
+    /// Catalog category, not a billing or ownership boundary.
+    pub category: &'static str,
     /// Collection implemented by this build.
     pub collection: Collection,
     /// Evidence and plan constraints.
@@ -69,6 +76,39 @@ pub struct Application {
     pub source: &'static str,
     /// Suggested normalized headers, not claims about native export formats.
     pub signals: &'static [&'static str],
+}
+
+const DESIGN: &str = "Design and collaboration";
+const SALES: &str = "Sales and intelligence";
+const COMMUNICATION: &str = "Communication";
+const PRODUCTIVITY: &str = "Productivity";
+const ENGINEERING: &str = "Engineering";
+const PROJECTS: &str = "Project management";
+const SUPPORT: &str = "Customer support";
+const AI: &str = "AI tools";
+const HR: &str = "HR and recruiting";
+const SECURITY: &str = "Security and IT";
+const MARKETING: &str = "Marketing";
+const OPERATIONS: &str = "Finance and operations";
+
+// A vendor landing page identifies a product, not an entitlement to an API.
+const fn template(
+    category: &'static str,
+    id: &'static str,
+    name: &'static str,
+    source: &'static str,
+    actions: &'static str,
+) -> Application {
+    Application {
+        id,
+        name,
+        category,
+        source,
+        actions,
+        collection: Collection::Template,
+        activity: "CSV template only. Vendor signals, plans and automation unverified. Map your own dated evidence.",
+        signals: &["last_active"],
+    }
 }
 
 impl Application {
@@ -159,6 +199,7 @@ impl Application {
 pub const CATALOG: &[Application] = &[
     Application {
         id: "figma",
+        category: DESIGN,
         name: "Figma",
         collection: Collection::People,
         activity: "People CSV (Organization/Enterprise); product edits and Dev Mode. Enterprise Activity Logs supplement, never replace, the CSV.",
@@ -168,6 +209,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "gong",
+        category: SALES,
         name: "Gong",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Insights export or Stats API (api:stats:user-actions). Derive last use from dated actions, not period totals.",
@@ -177,6 +219,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "outreach",
+        category: SALES,
         name: "Outreach",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Admin user export and activity view. A 30-day email count alone cannot establish 90 days of inactivity.",
@@ -186,15 +229,17 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "zoominfo",
+        category: SALES,
         name: "ZoomInfo",
         collection: Collection::Mapped,
         activity: "Mapped CSV only. Native activity, credit semantics and plan access unverified. Confirm coverage with your administrator.",
         actions: "Manual only. No assumption that unused credits release a seat.",
-        source: "docs/applications.md",
+        source: "https://www.zoominfo.com/",
         signals: &["last_active"],
     },
     Application {
         id: "slack",
+        category: COMMUNICATION,
         name: "Slack",
         collection: Collection::AccessLogs,
         activity: "Mapped CSV or opt-in access logs (pro or business-plus, admin user token). Includes API traffic; corroborate with independent usage.",
@@ -204,6 +249,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "zoom",
+        category: COMMUNICATION,
         name: "Zoom",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Combine Active Host reports (Usage reports permission; one month per report) with a complete license inventory.",
@@ -213,6 +259,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "google-workspace",
+        category: PRODUCTIVITY,
         name: "Google Workspace",
         collection: Collection::Directory,
         activity: "Mapped CSV or opt-in Directory API last login (admin.directory.user.readonly). Login is not app-specific use.",
@@ -222,6 +269,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "microsoft-365",
+        category: PRODUCTIVITY,
         name: "Microsoft 365",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Graph active user detail (Reports.Read.All): use last activity for each licensed service. Check refresh date and anonymization.",
@@ -235,7 +283,18 @@ pub const CATALOG: &[Application] = &[
         ],
     },
     Application {
+        id: "microsoft-teams",
+        category: COMMUNICATION,
+        name: "Microsoft Teams",
+        collection: Collection::Mapped,
+        activity: "Graph Teams user activity detail CSV (Reports.Read.All). Check report period, refresh date and user IDs.",
+        actions: "Manual only. Check whether Teams is bundled before pricing or removing a license.",
+        source: "https://learn.microsoft.com/graph/api/reportroot-getteamsuseractivityuserdetail?view=graph-rest-1.0",
+        signals: &["last_teams"],
+    },
+    Application {
         id: "microsoft-365-copilot",
+        category: AI,
         name: "Microsoft 365 Copilot",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Copilot usage user detail: check report period, refresh and add-on coverage. Not GitHub Copilot.",
@@ -245,6 +304,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "salesforce",
+        category: SALES,
         name: "Salesforce",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Login History includes API logins and failed attempts. Normalize successful logins and corroborate with actual use.",
@@ -254,6 +314,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "github",
+        category: ENGINEERING,
         name: "GitHub Enterprise Cloud",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Use dated enterprise activity; a dormant flag alone cannot establish a longer window.",
@@ -263,6 +324,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "github-copilot",
+        category: AI,
         name: "GitHub Copilot",
         collection: Collection::CopilotSeats,
         activity: "Mapped CSV or opt-in organization seats API (business or enterprise, owner). IDE telemetry gaps require independent evidence.",
@@ -272,6 +334,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "jira",
+        category: PROJECTS,
         name: "Atlassian Jira",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Cloud administration export: last active in Jira, not the organization rollup.",
@@ -281,6 +344,7 @@ pub const CATALOG: &[Application] = &[
     },
     Application {
         id: "confluence",
+        category: PROJECTS,
         name: "Atlassian Confluence",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Cloud administration export: last active in Confluence, not Jira activity.",
@@ -288,8 +352,324 @@ pub const CATALOG: &[Application] = &[
         source: "https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/",
         signals: &["last_confluence"],
     },
+    template(
+        DESIGN,
+        "miro",
+        "Miro",
+        "https://miro.com/",
+        "Check board ownership and collaborators.",
+    ),
+    template(
+        DESIGN,
+        "mural",
+        "Mural",
+        "https://www.mural.co/",
+        "Review facilitator duties and workspace ownership.",
+    ),
+    template(
+        DESIGN,
+        "canva",
+        "Canva",
+        "https://www.canva.com/",
+        "Review shared designs and brand assets.",
+    ),
+    template(
+        DESIGN,
+        "lucidchart",
+        "Lucidchart",
+        "https://www.lucidchart.com/",
+        "Check diagram authorship and shared documents.",
+    ),
+    template(
+        DESIGN,
+        "adobe-creative-cloud",
+        "Adobe Creative Cloud",
+        "https://www.adobe.com/creativecloud.html",
+        "Check every licensed app and cloud asset ownership.",
+    ),
+    template(
+        SALES,
+        "salesloft",
+        "Salesloft",
+        "https://www.salesloft.com/",
+        "Review cadences, mailboxes and contact ownership.",
+    ),
+    template(
+        SALES,
+        "apollo",
+        "Apollo",
+        "https://www.apollo.io/",
+        "Review sequences and credit commitments separately.",
+    ),
+    template(
+        SALES,
+        "linkedin-sales-navigator",
+        "LinkedIn Sales Navigator",
+        "https://business.linkedin.com/sales-solutions/sales-navigator",
+        "Check saved leads and CRM synchronization.",
+    ),
+    template(
+        COMMUNICATION,
+        "webex",
+        "Webex",
+        "https://www.webex.com/",
+        "Review scheduled meetings, calling and recordings.",
+    ),
+    template(
+        PRODUCTIVITY,
+        "notion",
+        "Notion",
+        "https://www.notion.com/",
+        "Review private pages, workspace owners and guests.",
+    ),
+    template(
+        PRODUCTIVITY,
+        "dropbox",
+        "Dropbox",
+        "https://www.dropbox.com/",
+        "Check file transfers and shared links.",
+    ),
+    template(
+        PRODUCTIVITY,
+        "box",
+        "Box",
+        "https://www.box.com/",
+        "Review folder ownership, sharing and legal holds.",
+    ),
+    template(
+        ENGINEERING,
+        "gitlab",
+        "GitLab",
+        "https://docs.gitlab.com/",
+        "Check inherited memberships, automation and project ownership.",
+    ),
+    template(
+        ENGINEERING,
+        "jetbrains",
+        "JetBrains",
+        "https://www.jetbrains.com/",
+        "Confirm offline IDE usage and license pool terms.",
+    ),
+    template(
+        ENGINEERING,
+        "docker",
+        "Docker",
+        "https://docs.docker.com/",
+        "Check local development and automated image pulls.",
+    ),
+    template(
+        ENGINEERING,
+        "postman",
+        "Postman",
+        "https://www.postman.com/",
+        "Review collection ownership and scheduled monitors.",
+    ),
+    template(
+        ENGINEERING,
+        "datadog",
+        "Datadog",
+        "https://docs.datadoghq.com/",
+        "Separate user seats from metered infrastructure and review on-call coverage.",
+    ),
+    template(
+        PROJECTS,
+        "asana",
+        "Asana",
+        "https://asana.com/",
+        "Check project ownership and recurring tasks.",
+    ),
+    template(
+        PROJECTS,
+        "monday",
+        "Monday.com",
+        "https://monday.com/",
+        "Check board automations and purchased seat blocks.",
+    ),
+    template(
+        PROJECTS,
+        "linear",
+        "Linear",
+        "https://linear.app/",
+        "Review team membership and project leadership.",
+    ),
+    template(
+        PROJECTS,
+        "clickup",
+        "ClickUp",
+        "https://clickup.com/",
+        "Review spaces, automations and guest access.",
+    ),
+    template(
+        SUPPORT,
+        "zendesk",
+        "Zendesk",
+        "https://www.zendesk.com/",
+        "Review ticket routing, queues and agent roles.",
+    ),
+    template(
+        SUPPORT,
+        "intercom",
+        "Intercom",
+        "https://www.intercom.com/",
+        "Review inbox assignments and support coverage.",
+    ),
+    template(
+        SUPPORT,
+        "freshdesk",
+        "Freshdesk",
+        "https://www.freshworks.com/freshdesk/",
+        "Check open tickets and occasional agents.",
+    ),
+    template(
+        SUPPORT,
+        "servicenow",
+        "ServiceNow",
+        "https://www.servicenow.com/",
+        "Review inherited roles and service ownership.",
+    ),
+    template(
+        AI,
+        "chatgpt-enterprise",
+        "ChatGPT Enterprise",
+        "https://openai.com/enterprise/",
+        "Separate workspace activity from API consumption.",
+    ),
+    template(
+        AI,
+        "claude",
+        "Claude",
+        "https://claude.com/",
+        "Check workspace, developer tool and API use separately.",
+    ),
+    template(
+        AI,
+        "gemini",
+        "Gemini",
+        "https://workspace.google.com/",
+        "Check Workspace bundle coverage and add-on usage.",
+    ),
+    template(
+        AI,
+        "cursor",
+        "Cursor",
+        "https://cursor.com/",
+        "Check IDE telemetry coverage and usage commitments.",
+    ),
+    template(
+        HR,
+        "workday",
+        "Workday",
+        "https://www.workday.com/",
+        "Distinguish HR administration from employee self-service.",
+    ),
+    template(
+        HR,
+        "greenhouse",
+        "Greenhouse",
+        "https://www.greenhouse.com/",
+        "Check active requisitions and interview responsibilities.",
+    ),
+    template(
+        HR,
+        "lever",
+        "Lever",
+        "https://www.lever.co/",
+        "Check candidate ownership and interview coverage.",
+    ),
+    template(
+        HR,
+        "linkedin-recruiter",
+        "LinkedIn Recruiter",
+        "https://business.linkedin.com/talent-solutions/recruiter",
+        "Review candidate projects and active conversations.",
+    ),
+    template(
+        SECURITY,
+        "onepassword",
+        "1Password",
+        "https://support.1password.com/",
+        "Verify recovery, emergency access and offline use.",
+    ),
+    template(
+        SECURITY,
+        "lastpass",
+        "LastPass",
+        "https://www.lastpass.com/",
+        "Check recovery and shared vault continuity.",
+    ),
+    template(
+        SECURITY,
+        "crowdstrike",
+        "CrowdStrike",
+        "https://www.crowdstrike.com/",
+        "Do not infer endpoint coverage from console logins.",
+    ),
+    template(
+        SECURITY,
+        "jamf",
+        "Jamf",
+        "https://www.jamf.com/",
+        "Do not infer device usage from administrator activity.",
+    ),
+    template(
+        MARKETING,
+        "hubspot",
+        "HubSpot",
+        "https://knowledge.hubspot.com/",
+        "Check CRM owners, automation and product bundles.",
+    ),
+    template(
+        MARKETING,
+        "marketo",
+        "Marketo",
+        "https://business.adobe.com/products/marketo/adobe-marketo.html",
+        "Check live campaigns and scheduled programs.",
+    ),
+    template(
+        MARKETING,
+        "mailchimp",
+        "Mailchimp",
+        "https://mailchimp.com/",
+        "Separate audience-based charges from user access.",
+    ),
+    template(
+        MARKETING,
+        "semrush",
+        "Semrush",
+        "https://www.semrush.com/",
+        "Review scheduled reports and project ownership.",
+    ),
+    template(
+        OPERATIONS,
+        "docusign",
+        "DocuSign",
+        "https://www.docusign.com/",
+        "Check pending envelopes, templates and sender rights.",
+    ),
+    template(
+        OPERATIONS,
+        "smartsheet",
+        "Smartsheet",
+        "https://www.smartsheet.com/",
+        "Check sheet ownership and automation.",
+    ),
+    template(
+        OPERATIONS,
+        "airtable",
+        "Airtable",
+        "https://www.airtable.com/",
+        "Review base permissions, automations and integrations.",
+    ),
+    template(
+        OPERATIONS,
+        "calendly",
+        "Calendly",
+        "https://calendly.com/",
+        "Review shared event types and routing before reassignment.",
+    ),
     Application {
         id: "custom",
+        category: "Custom",
         name: "Custom application",
         collection: Collection::Mapped,
         activity: "Mapped CSV. Choose one or more activity columns supported by your export.",

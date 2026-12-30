@@ -136,7 +136,13 @@ impl Policy {
         if !(30..=730).contains(&self.days) || self.grace_days > 365 || self.signals.is_empty() {
             return Err("expected activity signals, 30-730 inactivity days and 0-365 grace days");
         }
-        let mut headers = BTreeSet::from(["owner", "seatwise_app", "seatwise_as_of"]);
+        let mut headers = BTreeSet::from([
+            "owner",
+            "seatwise_app",
+            "seatwise_as_of",
+            "seatwise_workspace",
+            "seatwise_period",
+        ]);
         for h in [&self.email, &self.license, &self.protected, &self.assigned]
             .into_iter()
             .chain(&self.signals)
@@ -208,7 +214,7 @@ pub struct Finding {
     pub reason: &'static str,
 }
 
-fn date(value: &str, as_of: Date) -> Option<Date> {
+pub(super) fn date(value: &str, as_of: Date) -> Option<Date> {
     value
         .parse::<Date>()
         .ok()
@@ -252,15 +258,20 @@ pub(crate) fn evaluate_for(
     if !headers.contains_key(&policy.email) || !headers.contains_key(&policy.license) {
         return Err("missing mapped identity or license column");
     }
-    let enriched = headers.contains_key("seatwise_app") || headers.contains_key("seatwise_as_of");
+    let imported =
+        headers.contains_key("seatwise_period") || headers.contains_key("seatwise_workspace");
+    let enriched =
+        imported || headers.contains_key("seatwise_app") || headers.contains_key("seatwise_as_of");
     let binding = if enriched {
         let profile = profile.ok_or("use a matching application profile for enriched data")?;
-        let account = profile
-            .account
-            .as_deref()
-            .ok_or("enriched data requires a vendor account")?;
-        super::usage::Adapter::for_policy(&profile.application, account, policy)?;
-        Some((profile.application.as_str(), account, as_of.to_string()))
+        if !imported {
+            let account = profile
+                .account
+                .as_deref()
+                .ok_or("enriched data requires a vendor account")?;
+            super::usage::Adapter::for_policy(&profile.application, account, policy)?;
+        }
+        Some((profile, as_of.to_string()))
     } else {
         None
     };
@@ -271,14 +282,23 @@ pub(crate) fn evaluate_for(
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
-        if let Some((app, account, stamp)) = &binding {
-            if get("seatwise_app") != *app
-                || get("account") != *account
+        if let Some((profile, stamp)) = &binding {
+            if get("seatwise_app") != profile.application
                 || get("seatwise_as_of") != stamp
+                || (!imported && Some(get("account")) != profile.account.as_deref())
             {
                 return Err(
                     "enriched inventory does not match application, account or export date",
                 );
+            }
+            if imported {
+                let period = get("seatwise_period")
+                    .parse()
+                    .map_err(|_| "missing report period")?;
+                super::graph::validate(profile, period)?;
+                if get("seatwise_workspace") != profile.workspace {
+                    return Err("activity report belongs to another workspace");
+                }
             }
         }
         let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;

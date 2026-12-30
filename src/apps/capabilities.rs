@@ -1,0 +1,156 @@
+//! Offline support for a declared edition. Never infer a tenant permission from a plan.
+
+use serde::Serialize;
+
+use super::evidence::{Action, Policy, Rule};
+use super::{Application, Collection};
+
+/// What this build can do, independently of the vendor's provisioning offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Support {
+    /// Implemented local operation.
+    Supported,
+    /// Experimental or requires permissions, configuration or confirmation.
+    Conditional,
+    /// Administrator-operated workflow only.
+    Manual,
+    /// This build does not offer this operation for the edition.
+    Unsupported,
+    /// Not enough information to determine eligibility.
+    Unknown,
+}
+
+/// Machine-readable capabilities, scoped to Seatwise rather than vendor promises.
+#[derive(Debug, Serialize)]
+pub struct Capabilities {
+    /// Native roster import or administrator-mapped inventory.
+    pub inventory: Support,
+    /// Offline import of a separate, vendor-format usage report.
+    pub activity_import: Support,
+    /// Optional network activity collection.
+    pub activity_api: Support,
+    /// Required read permissions, when known.
+    pub read_access: Option<&'static str>,
+    /// Edition keys relevant to the current assessment, not all vendor plans.
+    pub plan_keys: &'static [&'static str],
+    /// Local recommendation evaluation.
+    pub audit: Support,
+    /// Optional rule set in the normalized entitlement vocabulary.
+    pub preset: Option<&'static str>,
+    /// Assignment modification. Manual means worklist only.
+    pub changes: Support,
+}
+
+impl Application {
+    /// Return the local capabilities for a declared plan key.
+    pub fn capabilities(&self, plan: &str) -> Capabilities {
+        use Support::*;
+        let plan_keys: &[&str] = match self.id {
+            "figma" => &["professional", "organization", "enterprise"],
+            "slack" => &["free", "pro", "business-plus", "enterprise"],
+            "github-copilot" => &["business", "enterprise"],
+            "zoom" => &["business", "education", "enterprise"],
+            "salesforce" => &[
+                "professional",
+                "enterprise",
+                "unlimited",
+                "performance",
+                "developer",
+            ],
+            _ => &[],
+        };
+        let (activity_api, read_access) = match self.collection {
+            Collection::People => (
+                match plan {
+                    "enterprise" => Conditional,
+                    "professional" | "organization" => Unsupported,
+                    _ => Unknown,
+                },
+                Some("Enterprise Activity Logs, supplemental only; internal OAuth app"),
+            ),
+            Collection::Directory => (Conditional, Some("admin.directory.user.readonly")),
+            Collection::AccessLogs => (
+                match plan {
+                    "pro" | "business-plus" => Conditional,
+                    "free" | "enterprise" => Unsupported,
+                    _ => Unknown,
+                },
+                Some("admin user token, individual workspace only"),
+            ),
+            Collection::CopilotSeats => (
+                match plan {
+                    "business" | "enterprise" => Conditional,
+                    _ => Unknown,
+                },
+                Some("organization owner, Copilot seat read access"),
+            ),
+            Collection::Mapped | Collection::Template => (Unsupported, None),
+        };
+        Capabilities {
+            inventory: if self.collection == Collection::People {
+                Supported
+            } else {
+                Manual
+            },
+            activity_import: if matches!(self.id, "microsoft-365" | "microsoft-teams") {
+                Supported
+            } else {
+                Unsupported
+            },
+            activity_api,
+            read_access,
+            plan_keys,
+            audit: Supported,
+            preset: match self.id {
+                "github-copilot" | "microsoft-365-copilot" => {
+                    Some("copilot: review removal of the add-on only")
+                }
+                "zoom" => Some(
+                    "licensed -> basic: require last_active, last_hosted and last_paid_feature",
+                ),
+                _ => None,
+            },
+            changes: if self.collection == Collection::People && plan == "enterprise" {
+                Conditional
+            } else {
+                Manual
+            },
+        }
+    }
+
+    /// Opt into a normalized product policy; never infer a tenant's license keys.
+    pub fn recommended_policy(&self) -> Result<Policy, &'static str> {
+        let mut policy = Policy {
+            signals: self.signals.iter().map(|s| s.to_string()).collect(),
+            ..Policy::default()
+        };
+        let rule = |inactive| Rule {
+            inactive,
+            target: None,
+            premium_activity: None,
+        };
+        match self.id {
+            "github-copilot" | "microsoft-365-copilot" => {
+                policy
+                    .licenses
+                    .insert("copilot".into(), rule(Action::RemoveAddon));
+            }
+            "zoom" => {
+                policy.signals = vec!["last_active".into()];
+                policy.licenses.insert("basic".into(), rule(Action::Keep));
+                policy.licenses.insert(
+                    "licensed".into(),
+                    Rule {
+                        inactive: Action::Downgrade,
+                        target: Some("basic".into()),
+                        premium_activity: Some("last_paid_feature".into()),
+                    },
+                );
+                policy.signals.push("last_hosted".into());
+            }
+            _ => return Err("no recommended policy for this application; map your own evidence"),
+        }
+        Ok(policy)
+    }
+}

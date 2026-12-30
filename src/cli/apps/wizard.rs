@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::{Policy, Profile, Result, Terminal, setup::number};
 use crate::apps::contracts::{Contract, Renewal, Tier};
 use crate::apps::evidence::{Action, Rule};
-use crate::apps::{Application, Collection, usage::Adapter, valid_key};
+use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
 pub(super) fn configure(
@@ -12,30 +12,58 @@ pub(super) fn configure(
     profile: &mut Profile,
 ) -> Result<()> {
     ui.step(&format!("{}\n{}\n{}", app.name, app.activity, app.actions))?;
-    let mut p = Policy::default();
-    let plan = ui.prompt("Subscription key [unknown]:")?;
-    if !plan.is_empty() {
-        p.plan = plan;
+    let keys = app.capabilities("unknown").plan_keys;
+    if !keys.is_empty() {
+        writeln!(ui.out, "Known plan keys: {}", keys.join(", "))?;
     }
-    let provisioning = app.provisioning(&p.plan);
+    let plan = ui.prompt("Subscription key [unknown]:")?;
+    let plan = if plan.is_empty() {
+        "unknown".to_owned()
+    } else {
+        plan
+    };
+    let provisioning = app.provisioning(&plan);
     writeln!(ui.out, "{:?}: {}", provisioning.status, provisioning.note)?;
+    super::describe(ui, app, &plan)?;
+    let capabilities = app.capabilities(&plan);
+    let recommended = capabilities.preset.is_some()
+        && ui.confirm(
+            "Use this manual policy with the exact suggested license keys and columns?",
+            false,
+        )?;
+    let mut p = if recommended {
+        app.recommended_policy()?
+    } else {
+        Policy::default()
+    };
+    p.plan = plan;
     let owner =
         ui.prompt("Owner (direct, okta, entra, pingone, idp, middleware, hybrid) [manual]:")?;
     if !owner.is_empty() {
         p.owner = owner.parse()?;
     }
-    let signals = ui.prompt(&format!(
-        "Last-use date columns, comma separated [{}]:",
-        app.signals.join(", ")
-    ))?;
-    p.signals = if signals.is_empty() {
-        app.signals.iter().map(|s| s.to_string()).collect()
+    if recommended {
+        writeln!(ui.out, "Required activity dates: {}", p.signals.join(", "))?;
+        p.coverage_days = Some(number(
+            ui,
+            "Verified days covered by all signals",
+            None,
+            1..=u32::MAX,
+        )?);
     } else {
-        signals.split(',').map(|v| v.trim().to_owned()).collect()
-    };
+        let signals = ui.prompt(&format!(
+            "Last-use date columns, comma separated [{}]:",
+            app.signals.join(", ")
+        ))?;
+        p.signals = if signals.is_empty() {
+            app.signals.iter().map(|s| s.to_string()).collect()
+        } else {
+            signals.split(',').map(|v| v.trim().to_owned()).collect()
+        };
+    }
     p.days = number(ui, "Inactivity days", Some(90), 30..=730)?;
     p.grace_days = number(ui, "Assignment grace days", Some(30), 0..=365)?;
-    if app.collection != Collection::Mapped {
+    if capabilities.activity_api == Support::Conditional {
         let account =
             ui.prompt("Vendor account ID for optional activity reads (Enter for offline only):")?;
         if !account.is_empty() {
@@ -44,6 +72,29 @@ pub(super) fn configure(
         }
     }
     ui.step("Manual recommendations only. Unmapped licenses require review.")?;
+    if !recommended {
+        rules(ui, &mut p)?;
+    }
+    if !p.licenses.is_empty() && ui.confirm("Configure contract pricing?", false)? {
+        profile.contract = Some(pricing(ui, &p)?);
+    }
+    let date = ui.prompt("Renewal date YYYY-MM-DD (Enter to skip):")?;
+    if !date.is_empty() {
+        profile.renewal = Some(Renewal {
+            date,
+            notice_days: number(ui, "Notice days", None, 0..=730)? as u16,
+        });
+    }
+    let csv = ui.prompt("Default inventory CSV path (Enter to choose at audit time):")?;
+    if !csv.is_empty() {
+        profile.csv = Some(csv.into());
+        profile.as_of = Some(ui.prompt("UTC export date YYYY-MM-DD:")?);
+    }
+    profile.policy = Some(p);
+    Ok(())
+}
+
+fn rules(ui: &mut Terminal<'_>, p: &mut Policy) -> Result<()> {
     loop {
         let key = ui.prompt("License key to configure (Enter to finish):")?;
         if key.is_empty() {
@@ -73,22 +124,6 @@ pub(super) fn configure(
         }
         p.licenses.insert(key, rule);
     }
-    if !p.licenses.is_empty() && ui.confirm("Configure contract pricing?", false)? {
-        profile.contract = Some(pricing(ui, &p)?);
-    }
-    let date = ui.prompt("Renewal date YYYY-MM-DD (Enter to skip):")?;
-    if !date.is_empty() {
-        profile.renewal = Some(Renewal {
-            date,
-            notice_days: number(ui, "Notice days", None, 0..=730)? as u16,
-        });
-    }
-    let csv = ui.prompt("Default inventory CSV path (Enter to choose at audit time):")?;
-    if !csv.is_empty() {
-        profile.csv = Some(csv.into());
-        profile.as_of = Some(ui.prompt("UTC export date YYYY-MM-DD:")?);
-    }
-    profile.policy = Some(p);
     Ok(())
 }
 

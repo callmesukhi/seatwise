@@ -63,6 +63,26 @@ pub enum AppCommand {
         /// Local profile key.
         profile: String,
     },
+    /// Join a local Microsoft Graph usage CSV to a trusted assignment inventory.
+    Import {
+        /// Microsoft 365 or Teams profile.
+        profile: String,
+        /// Authoritative roster, using exact user principal names.
+        #[arg(long)]
+        roster: PathBuf,
+        /// Active user detail or Teams user activity detail CSV from Graph.
+        #[arg(long)]
+        report: PathBuf,
+        /// UTC report refresh date and roster date.
+        #[arg(long, value_parser = parse_date)]
+        as_of: Date,
+        /// Actual report period in days (7, 30, 90 or 180).
+        #[arg(long)]
+        period: u32,
+        /// New private enriched CSV.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Read live activity and add a dated signal to a trusted assignment CSV.
     Fetch {
         /// Local profile key.
@@ -108,6 +128,12 @@ pub enum AppCommand {
         /// Last-use date column, repeat for each qualifying signal.
         #[arg(long)]
         signal: Vec<String>,
+        /// Use the catalog's suggested manual rules and exact normalized headers.
+        #[arg(long, conflicts_with = "signal", requires = "coverage_days")]
+        recommended: bool,
+        /// Shortest verified coverage of all configured activity signals, in days.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        coverage_days: Option<u32>,
     },
     /// List configured profiles in seatwise.d.
     List,
@@ -201,7 +227,11 @@ fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result
     let q = query.to_ascii_lowercase();
     let matches: Vec<_> = CATALOG
         .iter()
-        .filter(|a| a.id.contains(&q) || a.name.to_ascii_lowercase().contains(&q))
+        .filter(|a| {
+            a.id.contains(&q)
+                || a.name.to_ascii_lowercase().contains(&q)
+                || a.category.to_ascii_lowercase().contains(&q)
+        })
         .collect();
     if matches.is_empty() {
         return Err("no matching application".into());
@@ -212,22 +242,24 @@ fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result
             .map(|app| {
                 let mut data = json!(app);
                 data["provisioning"] = json!(app.provisioning(plan));
+                data["capabilities"] = json!(app.capabilities(plan));
                 data
             })
             .collect();
         writeln!(
             ui.out,
             "{}",
-            json!({"version":apps::CATALOG_VERSION,"applications":applications})
+            json!({"version":apps::CATALOG_VERSION,"plan":plan,"applications":applications})
         )?;
         return Ok(());
     }
     for app in matches {
         writeln!(
             ui.out,
-            "{} ({})\n  {}\n  {}\n  {}",
-            app.name, app.id, app.activity, app.actions, app.source
+            "{} ({}) / {}\n  {}\n  {}\n  {}",
+            app.name, app.id, app.category, app.activity, app.actions, app.source
         )?;
+        describe(ui, app, plan)?;
         let access = app.provisioning(plan);
         writeln!(ui.out, "  {:?}: {}", access.status, access.note)?;
         if let Some(url) = access.source.filter(|url| *url != app.source) {
@@ -244,6 +276,25 @@ fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result
     Ok(())
 }
 
+fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Result<()> {
+    let c = app.capabilities(plan);
+    writeln!(
+        ui.out,
+        "  Seatwise: inventory {:?} | activity import {:?} | activity API {:?} | changes {:?}",
+        c.inventory, c.activity_import, c.activity_api, c.changes
+    )?;
+    if !c.plan_keys.is_empty() {
+        writeln!(ui.out, "  Known plan keys: {}", c.plan_keys.join(", "))?;
+    }
+    if let Some(access) = c.read_access {
+        writeln!(ui.out, "  Reader prerequisites: {access}")?;
+    }
+    if let Some(preset) = c.preset {
+        writeln!(ui.out, "  Optional policy: {preset}")?;
+    }
+    Ok(())
+}
+
 fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
     let profile = load(key)?;
     let app = profile.validate()?;
@@ -255,6 +306,7 @@ fn check(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
         .or_else(|| config.as_ref()?.figma_plan().map(|p| p.as_str()))
         .unwrap_or("unknown");
     let vendor = app.provisioning(plan);
+    describe(ui, app, plan)?;
     writeln!(
         ui.out,
         "{} | plan {plan} (declared)\n{}\n{:?}: {}\n{}",
@@ -329,6 +381,36 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
     match &menu.command {
         Some(AppCommand::History { files }) => portfolio::history(ui, files),
         Some(AppCommand::Check { profile }) => check(ui, profile),
+        Some(AppCommand::Import {
+            profile,
+            roster,
+            report,
+            as_of,
+            period,
+            out,
+        }) => {
+            if *as_of > crate::people::today() || !out.extension().is_some_and(|e| e == "csv") {
+                return Err("use a non-future refresh date and a new .csv output".into());
+            }
+            let p = load(profile)?;
+            let csv = apps::graph::import(
+                &p,
+                &fs::read(roster).map_err(|_| "cannot read trusted roster")?,
+                &fs::read(report).map_err(|_| "cannot read Graph report")?,
+                *as_of,
+                *period,
+            )?;
+            write_private_file(out, "imported roster", |mut f| {
+                f.write_all(&csv)?;
+                f.sync_all()?;
+                Ok(())
+            })?;
+            writeln!(
+                ui.out,
+                "Private CSV saved. Run `seatwise audit --app {profile} <CSV> --as-of {as_of}`. No licenses changed."
+            )?;
+            Ok(())
+        }
         Some(
             op @ (AppCommand::Login { profile }
             | AppCommand::Logout { profile }
@@ -399,20 +481,33 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             plan,
             owner,
             signal,
+            recommended,
+            coverage_days,
         }) => {
             let key = name.as_deref().unwrap_or(application);
             let figma = application == "figma";
-            if figma && (plan.is_some() || owner.is_some() || !signal.is_empty()) {
+            if figma
+                && (plan.is_some()
+                    || owner.is_some()
+                    || !signal.is_empty()
+                    || *recommended
+                    || coverage_days.is_some())
+            {
                 return Err("configure the Figma policy using `seatwise init`".into());
             }
             if !figma && config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                 return Err("--config is only for Figma".into());
             }
             let app = apps::find(application).ok_or("unknown application")?;
-            let mut policy = Policy {
-                signals: app.signals.iter().map(|s| s.to_string()).collect(),
-                ..Policy::default()
+            let mut policy = if *recommended {
+                app.recommended_policy()?
+            } else {
+                Policy {
+                    signals: app.signals.iter().map(|s| s.to_string()).collect(),
+                    ..Policy::default()
+                }
             };
+            policy.coverage_days = *coverage_days;
             if let Some(p) = plan {
                 policy.plan.clone_from(p);
             }
