@@ -17,7 +17,7 @@ use super::{
     evaluate_bytes, export_json, load, load_config, parse_date, profiles, source, summarize,
 };
 use crate::apps::{
-    contracts::{Projection, Stock},
+    contracts::{Projection, RenewalSplit, Stock},
     find, valid_key,
 };
 use crate::cli::{
@@ -49,6 +49,8 @@ struct Costs {
     current_monthly_cents: i128,
     next_month_savings_cents: i128,
     renewal_annual_savings_cents: i128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    renewal_split: Option<RenewalSplit<i128>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prepaid: Option<Prepaid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,7 +124,7 @@ struct Portfolio {
 }
 
 const INVALID: &str = "expected consistent aggregate-only portfolio reports";
-pub(super) const VERSION: u8 = 2;
+pub(super) const VERSION: u8 = 3;
 
 fn check_inventory(s: &Summary, bill: &Projection) -> Result<()> {
     let mut assigned = 0usize;
@@ -154,10 +156,30 @@ fn check_inventory(s: &Summary, bill: &Projection) -> Result<()> {
     {
         return Err(INVALID.into());
     }
+    if let Some(split) = bill.renewal_split {
+        let spare = bill
+            .inventory
+            .values()
+            .any(|s| s.unused_now.is_some_and(|n| n > 0));
+        if split.without_changes_cents < 0
+            || split.without_changes_cents % 12 != 0
+            || split.from_changes_cents % 12 != 0
+            || split.without_changes_cents / 12 > bill.current_monthly_cents
+            || bill.renewal_annual_savings_cents / 12 > bill.current_monthly_cents
+            || split
+                .without_changes_cents
+                .checked_add(split.from_changes_cents)
+                != Some(bill.renewal_annual_savings_cents)
+            || (released == 0 && split.from_changes_cents != 0)
+            || (!spare && split.without_changes_cents != 0)
+        {
+            return Err(INVALID.into());
+        }
+    }
     Ok(())
 }
 
-fn totals(reports: &BTreeMap<String, Entry>) -> Result<Totals> {
+fn totals(reports: &BTreeMap<String, Entry>, version: u8) -> Result<Totals> {
     let mut total = Totals::default();
     for entry in reports.values() {
         let s = &entry.summary;
@@ -193,6 +215,7 @@ fn totals(reports: &BTreeMap<String, Entry>) -> Result<Totals> {
             if b.currency.len() != 3
                 || !b.currency.bytes().all(|b| b.is_ascii_uppercase())
                 || b.current_monthly_cents < 0
+                || b.renewal_split.is_some() != (version >= 3)
                 || s.quarantined != 0
                 || s.limitation.is_some()
             {
@@ -204,6 +227,11 @@ fn totals(reports: &BTreeMap<String, Entry>) -> Result<Totals> {
             c.current_monthly_cents += i128::from(b.current_monthly_cents);
             c.next_month_savings_cents += i128::from(b.next_month_savings_cents);
             c.renewal_annual_savings_cents += i128::from(b.renewal_annual_savings_cents);
+            if let Some(split) = b.renewal_split {
+                let sum = c.renewal_split.get_or_insert_default();
+                sum.without_changes_cents += i128::from(split.without_changes_cents);
+                sum.from_changes_cents += i128::from(split.from_changes_cents);
+            }
             if b.inventory.values().any(|stock| stock.purchased.is_some()) {
                 c.prepaid.get_or_insert_default().include(b);
             }
@@ -240,6 +268,9 @@ fn display(ui: &mut Terminal<'_>, portfolio: &Portfolio) -> Result<()> {
             decimal(c.next_month_savings_cents),
             decimal(c.renewal_annual_savings_cents)
         )?;
+        if let Some(split) = c.renewal_split {
+            super::display_renewal_split(ui, currency, split)?;
+        }
         if let Some(p) = &c.prepaid {
             writeln!(
                 ui.out,
@@ -275,15 +306,20 @@ fn display(ui: &mut Terminal<'_>, portfolio: &Portfolio) -> Result<()> {
 fn figma(p: &Profile, report: &Report) -> Result<Summary> {
     let s = &report.summary;
     let billing = if let Some(b) = &s.billing {
-        let (next, renewal) = match b.impact {
+        let (next, renewal, unused) = match b.impact {
             Impact::Prepaid {
                 additional_monthly_cost_cents,
                 annual_renewal_savings_cents,
+                unused_annual_cost_cents,
                 ..
-            } => (-additional_monthly_cost_cents, annual_renewal_savings_cents),
+            } => (
+                -additional_monthly_cost_cents,
+                annual_renewal_savings_cents,
+                unused_annual_cost_cents,
+            ),
             Impact::PerAssignment {
                 next_month_savings_cents,
-            } => (next_month_savings_cents, next_month_savings_cents * 12),
+            } => (next_month_savings_cents, next_month_savings_cents * 12, 0),
         };
         let mut inventory = BTreeMap::new();
         for tier in &s.seats {
@@ -306,6 +342,10 @@ fn figma(p: &Profile, report: &Report) -> Result<Summary> {
             usage: None,
             next_month_savings_cents: next.try_into()?,
             renewal_annual_savings_cents: renewal.try_into()?,
+            renewal_split: Some(RenewalSplit {
+                without_changes_cents: unused.try_into()?,
+                from_changes_cents: (renewal - unused).try_into()?,
+            }),
             cost_avoidance_monthly_cents: None,
             prorated_top_up_cents: None,
             inventory,
@@ -506,7 +546,7 @@ pub(in crate::cli) fn run(
         kind: "portfolio".into(),
         run_date: date.to_string(),
         detail_level: level,
-        totals: totals(&reports)?,
+        totals: totals(&reports, VERSION)?,
         reports,
     };
     if let Some(path) = export {
@@ -543,7 +583,7 @@ pub(super) fn history(
             serde_json::from_slice(&read_artifact(path, "portfolio summary", 16)?)
                 .map_err(|_| INVALID)?;
         let date = parse_date(&p.run_date)?;
-        if !matches!(p.version, 1 | VERSION)
+        if !(1..=VERSION).contains(&p.version)
             || p.kind != "portfolio"
             || p.detail_level != ReportDetails::Summary
             || p.reports.is_empty()
@@ -551,7 +591,7 @@ pub(super) fn history(
         {
             return Err(INVALID.into());
         }
-        let computed = totals(&p.reports)?;
+        let computed = totals(&p.reports, p.version)?;
         if p.version == 1 {
             // Legacy portfolios kept these scenarios only in each subscription.
             for (code, old) in &mut p.totals.currencies {

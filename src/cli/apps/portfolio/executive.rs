@@ -51,6 +51,14 @@ pub(super) fn dashboard<'a>(
                     )?;
                 }
                 write!(out, "</dl>")?;
+                if let Some(split) = c.renewal_split {
+                    write!(
+                        out,
+                        "<p>Of the annual renewal opportunity, {code} {} is available without assignment changes. Proposals contribute {code} {}.</p>",
+                        decimal(split.without_changes_cents),
+                        decimal(split.from_changes_cents)
+                    )?;
+                }
                 if let Some(g) = &c.growth {
                     write!(
                         out,
@@ -163,6 +171,16 @@ pub(super) fn dashboard<'a>(
                     )?;
                 }
                 write!(out, "</tbody></table>")?;
+                if let Some(split) = b.renewal_split {
+                    write!(
+                        out,
+                        "<p>Annual renewal breakdown: {} {} without assignment changes, {} {} from proposals.</p>",
+                        b.currency,
+                        decimal(split.without_changes_cents.into()),
+                        b.currency,
+                        decimal(split.from_changes_cents.into())
+                    )?;
+                }
                 if let Some(u) = &b.usage {
                     write!(
                         out,
@@ -234,11 +252,14 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
             "prepaid_spares_used",
             "prepaid_reusable_after",
             "prepaid_extra_needed",
+            "annual_renewal_without_changes",
+            "annual_renewal_from_proposals",
         ])?;
         for (key, e) in &p.reports {
             let s = &e.summary;
             let b = s.billing.as_ref();
             let usage = b.and_then(|b| b.usage.as_ref());
+            let split = b.and_then(|b| b.renewal_split);
             let mut capacity = Prepaid::default();
             if let Some(b) = b {
                 capacity.include(b);
@@ -279,6 +300,8 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
                 &count(capacity.spares_used),
                 &count(capacity.reusable_after),
                 &count(capacity.additional_needed),
+                &amount(split.map(|s| s.without_changes_cents)),
+                &amount(split.map(|s| s.from_changes_cents)),
             ])?;
         }
         out.flush()?;

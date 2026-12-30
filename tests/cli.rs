@@ -2633,7 +2633,8 @@ fn mapped_contract_separates_topups_renewal_floors_and_inconsistent_inventory() 
     assert!(
         screen.contains("current monthly 109.00")
             && screen.contains("next-month savings -4.50")
-            && screen.contains("renewal savings 378.00"),
+            && screen.contains("renewal savings 378.00")
+            && screen.contains("without assignment changes USD 270.00 | from proposals USD 108.00"),
         "{screen}"
     );
     let deadline = run_in(&dir.0, &["renewals"]);
@@ -2656,7 +2657,27 @@ fn mapped_contract_separates_topups_renewal_floors_and_inconsistent_inventory() 
             .replace("purchased = 2, ", ""),
     )
     .unwrap();
-    assert!(text(&run_in(&dir.0, &args).stdout).contains("next-month savings 9.00"));
+    let screen = text(&run_in(&dir.0, &args).stdout);
+    assert!(screen.contains("next-month savings 9.00"));
+    assert!(screen.contains("without assignment changes USD 0.00 | from proposals USD 108.00"));
+}
+
+#[test]
+fn renewal_proposals_can_cost_more_than_keeping_every_assignment() {
+    let dir = mapped_workspace("renewal-increase");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let config = fs::read_to_string(&path)
+        .unwrap()
+        .replace("minimum = 3", "minimum = 4");
+    fs::write(&path, &config).unwrap();
+    let run = || run_in(&dir.0, &["audit", "--app", "training"]);
+    let screen = text(&run().stdout);
+    assert!(screen.contains("renewal savings 162.00"));
+    assert!(screen.contains("without assignment changes USD 270.00 | from proposals USD -108.00"));
+    fs::write(&path, config.replace("days = 90", "days = 730")).unwrap();
+    let screen = text(&run().stdout);
+    assert!(screen.contains("proposals: 0"));
+    assert!(screen.contains("without assignment changes USD 270.00 | from proposals USD 0.00"));
 }
 
 #[test]
@@ -2681,6 +2702,12 @@ fn shared_commitments_price_each_scenario_without_creating_spare_licenses() {
     assert_eq!(costs["current_monthly_cents"], 10900);
     assert_eq!(costs["next_month_savings_cents"], -450);
     assert_eq!(costs["renewal_annual_savings_cents"], 32400);
+    assert_eq!(
+        costs["renewal_split"],
+        serde_json::json!({
+            "without_changes_cents":16200, "from_changes_cents":16200
+        })
+    );
     assert_eq!(costs["prepaid"]["reclaimable"], 2);
     assert_eq!(costs["prepaid"]["additional_needed"], 1);
     assert!(run(&["app", "history", "shared.json"]).status.success());
@@ -2743,6 +2770,8 @@ fn graduated_prices_respect_spend_floor_and_separate_growth_from_topups() {
     assert_eq!(bill["current_monthly_cents"], 10000);
     assert_eq!(bill["next_month_savings_cents"], -450);
     assert_eq!(bill["renewal_annual_savings_cents"], 12000);
+    assert_eq!(bill["renewal_split"]["without_changes_cents"], 12000);
+    assert_eq!(bill["renewal_split"]["from_changes_cents"], 0);
     assert_eq!(bill["prorated_top_up_cents"], 75);
     assert_eq!(bill["cost_avoidance_monthly_cents"], 1350);
     let portfolio = run_in(&dir.0, &["report", "--all", "--export", "portfolio.json"]);
@@ -3213,7 +3242,13 @@ fn executive_exports_and_history_remain_local_and_aggregate_only() {
     }
     let table = fs::read_to_string(dir.0.join("summary.csv")).unwrap();
     assert!(table.contains("USD,109.00,-4.50,378.00"));
-    assert!(table.lines().nth(1).unwrap().ends_with(",7,2,2,1,3,1"));
+    assert!(
+        table
+            .lines()
+            .nth(1)
+            .unwrap()
+            .ends_with(",7,2,2,1,3,1,270.00,108.00")
+    );
     let html = fs::read_to_string(dir.0.join("summary.html")).unwrap();
     assert!(
         html.contains("default-src 'none'")
@@ -3221,6 +3256,7 @@ fn executive_exports_and_history_remain_local_and_aggregate_only() {
             && html.contains("USD -4.50")
             && html.contains("<dt>Reclaimable</dt><dd>2</dd>")
             && html.contains("<dt>Extra needed</dt><dd>1</dd>")
+            && html.contains("USD 270.00 without assignment changes, USD 108.00 from proposals")
             && html.contains("Capacity / training")
     );
     assert!(
@@ -3249,7 +3285,33 @@ fn executive_exports_and_history_remain_local_and_aggregate_only() {
         })
     );
     assert!(costs.get("growth").is_none());
+    assert_eq!(tampered["version"], 3);
+    assert_eq!(costs["renewal_split"]["from_changes_cents"], 10800);
+    let mut inconsistent = tampered.clone();
+    let bad = serde_json::json!({"without_changes_cents":27000, "from_changes_cents":37800});
+    inconsistent["reports"]["training"]["summary"]["billing"]["renewal_split"] = bad.clone();
+    inconsistent["totals"]["currencies"]["USD"]["renewal_split"] = bad;
+    fs::write(dir.0.join("inflated.json"), inconsistent.to_string()).unwrap();
+    assert!(!run(&["app", "history", "inflated.json"]).status.success());
     let mut legacy = tampered.clone();
+    legacy["reports"]["training"]["summary"]["billing"]
+        .as_object_mut()
+        .unwrap()
+        .remove("renewal_split");
+    legacy["totals"]["currencies"]["USD"]
+        .as_object_mut()
+        .unwrap()
+        .remove("renewal_split");
+    fs::write(dir.0.join("missing-split.json"), legacy.to_string()).unwrap();
+    assert!(
+        !run(&["app", "history", "missing-split.json"])
+            .status
+            .success()
+    );
+    legacy["version"] = serde_json::json!(2);
+    fs::write(dir.0.join("v2.json"), legacy.to_string()).unwrap();
+    let v2 = run(&["app", "history", "v2.json", "--dashboard", "v2.html"]);
+    assert!(v2.status.success() && !text(&v2.stdout).contains("from proposals"));
     legacy["totals"]["currencies"]["USD"]
         .as_object_mut()
         .unwrap()
@@ -3266,7 +3328,9 @@ fn executive_exports_and_history_remain_local_and_aggregate_only() {
         "legacy.html",
     ]);
     assert!(old.status.success(), "{}", text(&old.stderr));
-    assert_eq!(html, fs::read_to_string(dir.0.join("legacy.html")).unwrap());
+    let old_html = fs::read_to_string(dir.0.join("legacy.html")).unwrap();
+    assert!(old_html.contains("USD 378.00") && !old_html.contains("from proposals"));
+    assert_eq!(old_html, fs::read_to_string(dir.0.join("v2.html")).unwrap());
     legacy["reports"]["training"]["summary"]["billing"]["inventory"]["pro"]["unused_now"] =
         serde_json::json!(5);
     fs::write(dir.0.join("conflict.json"), legacy.to_string()).unwrap();
@@ -3362,6 +3426,10 @@ fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() 
         2
     );
     assert_eq!(
+        saved["totals"]["currencies"]["USD"]["renewal_split"]["without_changes_cents"],
+        56400
+    );
+    assert_eq!(
         saved["reports"]["training"]["summary"]["billing"]["inventory"]["basic"]["additional_needed"],
         1
     );
@@ -3401,6 +3469,14 @@ fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() 
     assert_eq!(
         split["totals"]["currencies"]["USD"]["current_monthly_cents"],
         22600
+    );
+    assert_eq!(
+        split["totals"]["currencies"]["USD"]["renewal_split"]["without_changes_cents"],
+        29400
+    );
+    assert_eq!(
+        split["totals"]["currencies"]["CAD"]["renewal_split"]["without_changes_cents"],
+        27000
     );
     assert!(
         run(&["report", "--all", "--export", "split.html"])
@@ -3444,6 +3520,12 @@ fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() 
     assert_eq!(
         read("queue.json")["selected_scenario"]["billing"]["inventory"]["basic"]["additional_needed"],
         0
+    );
+    assert_eq!(
+        read("queue.json")["selected_scenario"]["billing"]["renewal_split"],
+        serde_json::json!({
+            "without_changes_cents":27000, "from_changes_cents":16200
+        })
     );
     let invalid = run(&["--directory", "missing.csv", "audit", "--all"]);
     assert!(!invalid.status.success() && invalid.stdout.is_empty());

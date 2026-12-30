@@ -43,6 +43,8 @@ For subscriptions with [bundles and add-ons](docs/applications.md#bundles-and-ad
 
 Model [shared seat minimums and caps](docs/applications.md#shared-seat-commitments) across tiers of one subscription. For prepaid agreements, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods. Keep these charges separate from projected savings and [reconcile paid invoices](docs/applications.md#reconcile-paid-invoices) independently.
 
+The [sample renewal forecast](docs/applications.md#contracts-and-deadlines) shows why the breakdown matters. Of the USD 378 annual opportunity, USD 270 comes from dropping unused capacity without changing anyone's license. The two proposed downgrades account for the other USD 108.
+
 ## Quick start
 
 Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for prerelease downloads. To try one without Rust, [verify and extract the archive](docs/install.md#verify-a-prerelease-archive), then run the [sample audit](docs/first-audit.md#try-the-sample). Binaries are unsigned and not notarized.

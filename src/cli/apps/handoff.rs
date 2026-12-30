@@ -120,7 +120,9 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
     let saved: Value = serde_json::from_slice(&read_artifact(path, "reviewed report", 64)?)
         .map_err(|_| "cannot read the reviewed application report")?;
     let portfolio = saved["kind"] == "portfolio"
-        && (saved["version"] == 1 || saved["version"] == super::portfolio::VERSION);
+        && saved["version"]
+            .as_u64()
+            .is_some_and(|v| (1..=u64::from(super::portfolio::VERSION)).contains(&v));
     let mut coverage = Coverage::default();
     let (work, count) = if let Some(key) = options.app.as_deref() {
         if options.record.is_empty() {

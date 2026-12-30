@@ -250,9 +250,12 @@ def smoke_test(directory, binary, version):
     data = (directory / "portfolio.json").read_text(encoding="utf-8")
     summary = json.loads(data)
     totals = summary["totals"]
-    if (summary["version"] != 2 or totals["audited"] != 17 or totals["changes"] != 5
+    if (summary["version"] != 3 or totals["audited"] != 17 or totals["changes"] != 5
             or "@" in data or "@" in portfolio):
         raise SystemExit("Unexpected portfolio totals or detail level")
+    if totals["currencies"]["USD"]["renewal_split"] != {
+            "without_changes_cents": 27000, "from_changes_cents": 10800}:
+        raise SystemExit("Existing spare capacity was attributed to proposed changes")
     prepaid = totals["currencies"]["USD"]["prepaid"]
     if prepaid != {"subscriptions": 1, "purchased": 7, "unused_now": 2, "reclaimable": 2,
                    "spares_used": 1, "reusable_after": 3, "additional_needed": 1}:

@@ -271,6 +271,16 @@ pub struct Stock {
     pub additional_needed: usize,
 }
 
+/// Two parts of the annual renewal estimate, in hundredths of the contract currency.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewalSplit<T = i64> {
+    /// Savings from resizing prepaid quantities with every current assignment retained.
+    pub without_changes_cents: T,
+    /// Additional savings (or cost if negative) from the proposed assignment changes.
+    pub from_changes_cents: T,
+}
+
 /// Financial scenarios, never evidence of realized savings.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Projection {
@@ -285,6 +295,9 @@ pub struct Projection {
     pub next_month_savings_cents: i64,
     /// Annualized potential reduction at renewal.
     pub renewal_annual_savings_cents: i64,
+    /// Breakdown of that reduction, unavailable in older saved projections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renewal_split: Option<RenewalSplit>,
     /// Incremental cost difference of meeting the same planned demand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_avoidance_monthly_cents: Option<i64>,
@@ -454,6 +467,7 @@ impl Contract {
         }
         let mut current = SeatCost::default();
         let mut next = SeatCost::default();
+        let mut unchanged = SeatCost::default();
         let mut renewal = SeatCost::default();
         let mut growth_before = SeatCost::default();
         let mut growth_after = SeatCost::default();
@@ -486,6 +500,7 @@ impl Contract {
                 .is_some_and(|c| c.tiers.contains(name));
             current.include(t, floor.max(stock.assigned), qualifies);
             next.include(t, floor.max(stock.projected), qualifies);
+            unchanged.include(t, stock.assigned.max(t.minimum as usize), qualifies);
             renewal.include(t, after, qualifies);
             growth_before.include(t, floor.max(stock.assigned + growth), qualifies);
             growth_after.include(t, floor.max(stock.projected + growth), qualifies);
@@ -503,6 +518,13 @@ impl Contract {
         };
         let current = charge(current)?;
         let next = charge(next)?;
+        let unchanged = charge(unchanged)?;
+        let renewal = charge(renewal)?;
+        let annual = |monthly: i64| {
+            monthly
+                .checked_mul(12)
+                .ok_or("annual estimate exceeds supported amount")
+        };
         let avoidance = if self.tiers.values().any(|t| t.planned_additions > 0) {
             Some((charge(growth_before)? - current) - (charge(growth_after)? - next))
         } else {
@@ -525,9 +547,11 @@ impl Contract {
             next_month_savings_cents: current - next,
             cost_avoidance_monthly_cents: avoidance,
             prorated_top_up_cents: prorated,
-            renewal_annual_savings_cents: (current - charge(renewal)?)
-                .checked_mul(12)
-                .ok_or("annual estimate exceeds supported amount")?,
+            renewal_annual_savings_cents: annual(current - renewal)?,
+            renewal_split: Some(RenewalSplit {
+                without_changes_cents: annual(current - unchanged)?,
+                from_changes_cents: annual(unchanged - renewal)?,
+            }),
             inventory,
         })
     }

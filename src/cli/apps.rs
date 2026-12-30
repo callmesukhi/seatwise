@@ -1555,6 +1555,20 @@ pub(super) fn audit(
         || summary.activity_gaps)
 }
 
+fn display_renewal_split(
+    ui: &mut Terminal<'_>,
+    currency: &str,
+    split: crate::apps::contracts::RenewalSplit<impl Into<i128>>,
+) -> Result<()> {
+    writeln!(
+        ui.out,
+        "  Annual renewal breakdown | without assignment changes {currency} {} | from proposals {currency} {}",
+        super::export::decimal(split.without_changes_cents.into()),
+        super::export::decimal(split.from_changes_cents.into())
+    )?;
+    Ok(())
+}
+
 fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
     if let Some(b) = &summary.billing {
         writeln!(
@@ -1565,6 +1579,9 @@ fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
             super::export::decimal(b.next_month_savings_cents.into()),
             super::export::decimal(b.renewal_annual_savings_cents.into())
         )?;
+        if let Some(split) = b.renewal_split {
+            display_renewal_split(ui, &b.currency, split)?;
+        }
         if let Some(u) = &b.usage {
             writeln!(
                 ui.out,

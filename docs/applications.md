@@ -413,7 +413,7 @@ Counts are **assignments, not unique people**. Each entry retains its own eviden
 
 **Prepaid capacity** counts each tier separately before adding the counts. In the `training` example, seven purchased seats include two already unused. The proposals free two pro seats but consume one unused basic seat and need one extra basic purchase. That leaves three reusable seats, not four. Surplus pro seats cannot offset the basic purchase. Blank capacity means no prepaid estimate, not zero. **Planned growth** shows the separate monthly cost avoidance only for subscriptions with forecast additions. Do not add it to invoice or renewal savings.
 
-Portfolio JSON version 2 adds `prepaid` and `growth` subtotals under each applicable `totals.currencies` entry. The version of individual audit entries is unchanged. History also reads version 1 summaries, reconstructing those totals from recorded inventory and forecasts. No current prices or profiles are substituted.
+Portfolio JSON version 3 adds `renewal_split` to each priced subscription and its currency total, alongside version 2's `prepaid` and `growth` subtotals. The version of individual audit entries is unchanged. History also reads versions 1 and 2, reconstructing capacity and growth totals from recorded data if necessary. Older reports have no renewal breakdown. Seatwise never substitutes current prices or profiles.
 
 For [one-shot scheduling](reports.md#schedule-an-offline-audit) use a new summary filename every run. All inputs must be from today or yesterday UTC. No network calls, prompts, writes to vendors or automatic handoffs. Exit 3 means proposals, reviews, evidence gaps, withheld estimates or a notice deadline needing attention. Missing inputs, duplicate coverage or a stale scheduled export fail the batch without a partial report. Use `app history` with one aggregate report per UTC run date and the same set of subscriptions. It displays counts and financial projections in date order, not realized savings.
 
@@ -433,7 +433,16 @@ The private `renewal_notices` JSON (v1) lists matching `notices` in deadline ord
 
 For Figma use [native billing](reports.md#estimate-billing-impact). For mapped applications see [the example](../examples/custom.toml). Each subscription has its own `[contract]`, currency and `tiers`, including zero-cost tiers. Supply negotiated monthly equivalents in hundredths, a per-tier `minimum` commitment and optional `maximum` allocation. Enter `purchased` for every prepaid tier and omit it for `per_assignment`. Apply `discount_bps` (100 basis points = 1%) to the total monthly seat amount before adding `fixed_monthly_cents`; rounding is to the nearest hundredth, ties up.
 
-The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. At renewal, keeping a minimum of three pro seats and buying three basic seats could reduce the annualized bill by USD 378.00, including previously unused capacity. These are alternatives, not additive or realized savings. Missing rates, impossible inventory or a cap violation withhold estimates. Removal of access, suspension and deactivation do not count as reclaimed unless a tier explicitly sets `access_loss_releases_license = true` after contract review.
+The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. Renewal is a separate forecast, not an immediate refund.
+
+| Renewal scenario | Billable quantities | Monthly | Annual reduction vs. current |
+|---|---|---:|---:|
+| Keep every assignment, drop unused capacity | 4 pro, 1 basic | USD 86.50 | USD 270.00 |
+| Also make both changes | 3 pro (minimum), 3 basic | USD 77.50 | USD 378.00 |
+
+Only **USD 108.00** of the USD 378.00 annual opportunity comes from changing assignments. In `renewal_split`, `without_changes_cents` measures the first scenario against current spend and `from_changes_cents` measures the second against the first. These two parts sum to `renewal_annual_savings_cents`. Each scenario reapplies minimums, discounts and pricing bands. The second part can be negative even when the total is positive. Worklists reprice just the selected proposals. Neither forecast is realized savings.
+
+Missing rates, impossible inventory or a cap violation withhold estimates. Removal of access, suspension and deactivation do not count as reclaimed unless a tier explicitly sets `access_loss_releases_license = true` after contract review.
 
 Optional mapped terms (edit the corresponding tables in the profile):
 
@@ -465,7 +474,7 @@ shortfall_monthly_cents = 500
 maximum = 8
 ```
 
-The cap counts **billable quantities**, not people. The seven purchased seats count now; a basic top-up brings the total to eight even though some pro seats are idle. At renewal three pro seats (the tier minimum) and three basic seats count. The one-unit shortfall adds USD 5.00 per month before the 10% discount, lowering the potential annual renewal savings from USD 378.00 to **USD 324.00**. The fee adds no inventory. It does not make a pro seat usable as a basic seat.
+The cap counts **billable quantities**, not people. The seven purchased seats count now; a basic top-up brings the total to eight even though some pro seats are idle. At renewal three pro seats (the tier minimum) and three basic seats count. The one-unit shortfall adds USD 5.00 per month before the 10% discount, lowering the potential annual renewal savings from USD 378.00 to **USD 324.00**. Keeping all assignments would leave a two-unit shortfall, saving USD 162.00 annually. The proposals contribute the remaining USD 162.00. The fee adds no inventory. It does not make a pro seat usable as a basic seat.
 
 Use at least two distinct priced tiers from the same subscription. For a cap alone omit `minimum` and `shortfall_monthly_cents`. A positive minimum requires an explicit positive shortfall rate no greater than the lowest participating marginal price. Seat discounts and the monthly spend floor apply after this charge. Current billing, proposals, renewal and planned demand each use their own totals. A cap violation withholds the estimate. Don't use this model for shared entitlements, retroactive discounts, historical peak charges or agreements spanning profiles.
 
