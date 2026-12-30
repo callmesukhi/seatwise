@@ -1,10 +1,12 @@
 # Seatwise release notes
 
-## Unreleased
+## 0.2.0 (prerelease)
+
+**Upgrading from 0.1.0:** Recreate [saved review plans](docs/approvals.md#save-a-live-review-plan) with `preview --save-plan`. Plans now include seat ownership and any directory or Activity Logs evidence in their checks. Keep your [version 1 snapshots](docs/approvals.md#recheck-a-snapshot) and receipts; they remain readable.
 
 - [Guided setup](docs/first-audit.md#guided-setup) covers audit-only, Direct, identity-provider and hybrid management. Optional connection checks default to off. `doctor` checks local prerequisites and, with a CSV and `--as-of`, export freshness and directory coverage.
 - Use a [trusted directory CSV](docs/first-audit.md#trusted-directory-evidence) to protect groups, set department seat minimums and verify identities. Live checks now require independent evidence if SCIM omits email verification. Explicitly unverified identities are blocked. Direct also blocks upstream `externalId` assignments.
-- [Hybrid ownership](docs/approvals.md#hybrid-ownership) partitions users by Figma ID. Live previews compare the whole imported roster. Recreate saved review plans: they now bind ownership and supplemental evidence. Existing version 1 snapshots remain readable.
+- [Hybrid ownership](docs/approvals.md#hybrid-ownership) assigns each managed Figma ID to one owner. Live previews compare the whole imported roster. Unassigned people stay report-only.
 - [Monthly review](docs/first-audit.md#monthly-review) brings import, optional reconciliation, projections, selection and verification into one terminal session. Explain or exclude individual records without removing their seats from inventory. Compare the projected cost of all proposals, eligible changes and the final selection.
 - Reports include paid activity, guest consumption and opt-in department breakdowns. Compare selected summary reports and receipts with `history` or generate a [private static dashboard](docs/reports.md#private-history-and-dashboard).
 - Scheduled audits can [pick up delivered exports](docs/reports.md#delivered-exports). Separate, opt-in commands collect supplemental Enterprise Activity Logs and send aggregate-only HTTPS notifications. A People CSV is still required.
