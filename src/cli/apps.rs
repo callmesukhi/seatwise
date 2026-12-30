@@ -59,6 +59,11 @@ pub enum AppCommand {
         /// Local profile key.
         profile: String,
     },
+    /// Update a saved subscription in a terminal, retaining a private backup.
+    Edit {
+        /// Local profile key.
+        profile: String,
+    },
     /// Store a read-only application token using the OS credential manager.
     Login {
         /// Local profile key.
@@ -168,7 +173,11 @@ pub(super) fn load(key: &str) -> Result<Profile> {
     let file = path(key)?;
     let text = fs::read_to_string(file)
         .map_err(|_| format!("cannot read profile {key}; see `seatwise app list`"))?;
-    let profile: Profile = toml::from_str(&text)
+    parse_profile(key, &text)
+}
+
+fn parse_profile(key: &str, text: &str) -> Result<Profile> {
+    let profile: Profile = toml::from_str(text)
         .map_err(|_| format!("invalid profile {key}: check TOML, keys and types"))?;
     profile
         .validate()
@@ -408,6 +417,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             portfolio::history(ui, files, dashboard.as_deref())
         }
         Some(AppCommand::Check { profile }) => check(ui, profile),
+        Some(AppCommand::Edit { profile }) => wizard::edit(ui, profile),
         Some(AppCommand::Import {
             profile,
             roster,
@@ -619,7 +629,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -672,6 +682,13 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 let key = ui.prompt("Profile key:")?;
                 check(ui, &key)?;
             }
+            "10" => {
+                let key = ui.prompt("Profile key (Enter to cancel):")?;
+                if !key.is_empty() {
+                    wizard::edit(ui, &key)?;
+                }
+            }
+            "11" => handoff::guided_verify(ui)?,
             _ => {
                 let key = if matches!(choice.as_str(), "2" | "4") {
                     ui.prompt("Profile key:")?

@@ -18,6 +18,12 @@ Expect five assignments, two manual proposals, one review and two keeps. For you
 
 Pass a new CSV and `--as-of YYYY-MM-DD` together or configure `inbox` for trusted `people-YYYY-MM-DD.csv` deliveries. A saved date is the **export date**, not a rolling override for a changing file. `audit --app sales --scheduled --export new.json` accepts only fresh inputs, has no network access and returns 3 for findings. Mapped reports are JSON. The screen and file default to totals independently. `--show changes|reviews|keeps|all` reveals personal data; `--report-details records|emails` opts into private detail in the file. A record number is not an identity.
 
+### Update a subscription
+
+Choose **Edit subscription settings** or run `seatwise app edit training` in an interactive terminal. Update one setting at a time: the inventory and its UTC export date, renewal terms, mapped inactivity and handoff limits, or pricing. Updating one tier keeps other rates and terms. Replacing pricing rebuilds the entire contract from the policy's license keys, including any meters, and resets access-loss release assumptions. Figma pricing and policy remain in the separate Figma configuration.
+
+Saving defaults to **no**. Confirming creates a private `.bak` copy of the original alongside the profile and replaces the TOML with validated settings. Only the backup retains comments and formatting. Avoid simultaneous edits. Keep backups private, and restore the original profile plus its matching evidence in an isolated working directory to compare older worklists. Re-audit after changing settings.
+
 ### Evidence contract
 
 Supply a complete inventory, one assignment per normalized email and license key. Join activity and protections to your authoritative inventory first. Never treat an event log, login-only list or a list of active users as the roster. Normalize vendor timestamps to UTC `YYYY-MM-DD`. Duplicate assignments, malformed rows or invalid identities reject the whole input. Map the following headers by name in `[policy]`:
@@ -82,7 +88,7 @@ Inspect the report and choose only actual proposal record numbers. Use a saved C
 
 ### Compare the outcome of manual work
 
-Keep a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the profile and any grant evidence unchanged. After separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log. Prepare one CSV per profile, with a row for each original and destination entitlement for each selected person. Example for a `pro` to `basic` move:
+Choose **Verify a manual worklist** in the terminal or run `seatwise verify` as below. Keep a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the profile and any grant and usage evidence unchanged. After separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log. Prepare one CSV per profile, with a row for each original and destination entitlement for each selected person. Example for a `pro` to `basic` move:
 
 ```csv
 application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin

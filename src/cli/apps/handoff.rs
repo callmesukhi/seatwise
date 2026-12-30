@@ -409,6 +409,36 @@ fn select(
     }
 }
 
+pub(super) fn guided_verify(ui: &mut Terminal<'_>) -> Result<()> {
+    ui.step("Compare effective licenses offline. This does not authorize or apply changes.")?;
+    let app = ui.prompt("Mapped profile key (Enter to cancel):")?;
+    if app.is_empty() {
+        return Ok(());
+    }
+    if load(&app)?.policy.is_none() {
+        return Err("use provider verification for Figma".into());
+    }
+    let options = Verify {
+        app,
+        worklist: ui.prompt("Manual worklist JSON:")?.into(),
+        before: ui
+            .prompt("Original roster CSV with stable user_id values:")?
+            .into(),
+        observed: ui.prompt("Independent effective license CSV:")?.into(),
+        as_of: parse_date(&ui.prompt("UTC observation date YYYY-MM-DD:")?)?,
+        export: ui
+            .prompt("New private comparison receipt (.json, Enter to cancel):")?
+            .into(),
+    };
+    if !options.export.as_os_str().is_empty() && verify(ui, &options)? != ExitCode::SUCCESS {
+        writeln!(
+            ui.out,
+            "Investigate the unresolved records before any further changes."
+        )?;
+    }
+    Ok(())
+}
+
 pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<ExitCode> {
     let original = read_artifact(&options.worklist, "manual worklist", 64)?;
     let saved: Value = serde_json::from_slice(&original).map_err(|_| "invalid manual worklist")?;

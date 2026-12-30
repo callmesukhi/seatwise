@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
-use super::{Policy, Profile, Result, Terminal, setup::number};
+use super::{Policy, Profile, Result, Terminal, setup::number, write_private_file};
 use crate::apps::contracts::{Band, Basis, Contract, Meter, Proration, Renewal, Tier};
 use crate::apps::evidence::{Action, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
@@ -114,17 +117,32 @@ pub(super) fn configure(
         )?;
     }
     if !p.licenses.is_empty() && ui.confirm("Configure contract pricing?", false)? {
-        let mut contract = pricing(ui, &p)?;
-        if ui.confirm("Include monthly active-user or consumption charges?", false)? {
-            let path = ui.prompt("Usage CSV for the month before the inventory:")?;
-            if path.is_empty() {
-                return Err("a usage CSV is required for metered charges".into());
-            }
-            profile.usage = Some(path.into());
-            meters(ui, &mut contract)?;
-        }
-        profile.contract = Some(contract);
+        let (terms, usage) = contract_terms(ui, &p)?;
+        profile.usage = usage;
+        profile.contract = Some(terms);
     }
+    renewal(ui, profile)?;
+    source(ui, profile)?;
+    profile.policy = Some(p);
+    Ok(())
+}
+
+fn contract_terms(ui: &mut Terminal<'_>, policy: &Policy) -> Result<(Contract, Option<PathBuf>)> {
+    let mut contract = pricing(ui, policy)?;
+    let usage = if ui.confirm("Include monthly active-user or consumption charges?", false)? {
+        let path = ui.prompt("Usage CSV for the month before the inventory:")?;
+        if path.is_empty() {
+            return Err("a usage CSV is required for metered charges".into());
+        }
+        meters(ui, &mut contract)?;
+        Some(path.into())
+    } else {
+        None
+    };
+    Ok((contract, usage))
+}
+
+fn renewal(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     let date = ui.prompt("Renewal date YYYY-MM-DD (Enter to skip):")?;
     if !date.is_empty() {
         profile.renewal = Some(Renewal {
@@ -132,9 +150,154 @@ pub(super) fn configure(
             notice_days: number(ui, "Notice days", None, 0..=730)? as u16,
         });
     }
-    source(ui, profile)?;
-    profile.policy = Some(p);
     Ok(())
+}
+
+pub(super) fn edit(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
+    if ui.input.is_none() {
+        return Err("editing a subscription requires an interactive terminal".into());
+    }
+    edit_file(ui, key, &super::path(key)?)
+}
+
+fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err("edit only a regular profile file".into());
+    }
+    let original = fs::read_to_string(path)?;
+    let mut profile = super::parse_profile(key, &original)?;
+    let before = toml::to_string_pretty(&profile)?;
+    ui.step(&format!(
+        "{key} / {} / {}",
+        profile.application, profile.workspace
+    ))?;
+    writeln!(
+        ui.out,
+        "  1  Change inventory CSV and date\n  2  Change renewal terms"
+    )?;
+    if profile.policy.is_some() {
+        writeln!(
+            ui.out,
+            "  3  Update activity and review limits\n  4  Set up or replace pricing"
+        )?;
+        if profile.contract.is_some() {
+            writeln!(ui.out, "  5  Update an existing tier")?;
+        }
+    } else {
+        writeln!(
+            ui.out,
+            "Figma pricing and policies stay in the separate Figma configuration."
+        )?;
+    }
+    match ui.prompt("Choose a setting (Enter to cancel):")?.as_str() {
+        "" => return Ok(()),
+        "1" => {
+            let csv = ui.prompt("New CSV path, replacing any saved inbox (Enter to cancel):")?;
+            if csv.is_empty() {
+                return Ok(());
+            }
+            let date = super::parse_date(&ui.prompt("UTC export date YYYY-MM-DD:")?)?;
+            if date > crate::people::today() {
+                return Err("inventory cannot be from the future".into());
+            }
+            profile.csv = Some(csv.into());
+            profile.as_of = Some(date.to_string());
+            profile.inbox = None;
+        }
+        "2" => renewal(ui, &mut profile)?,
+        "3" if profile.policy.is_some() => {
+            let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
+            p.days = number(ui, "Inactivity days", Some(p.days), 30..=730)?;
+            p.grace_days = number(ui, "Grace days", Some(p.grace_days), 0..=365)?;
+            p.max_changes = number(
+                ui,
+                "Maximum handoff size",
+                Some(p.max_changes as u32),
+                1..=500,
+            )? as usize;
+            if let Some(account) = &profile.account {
+                Adapter::for_policy(&profile.application, account, p)?;
+            }
+        }
+        "4" if profile.policy.is_some() => {
+            let policy = profile.policy.as_ref().ok_or("missing mapped policy")?;
+            if policy.licenses.is_empty() {
+                return Err("configure license rules before setting prices".into());
+            }
+            if profile.contract.is_some() && !ui.confirm(
+                "Replace all pricing, meters and release assumptions using the policy's license keys?", false,
+            )? {
+                return Ok(());
+            }
+            let (terms, usage) = contract_terms(ui, policy)?;
+            profile.contract = Some(terms);
+            profile.usage = usage;
+        }
+        "5" if profile.contract.is_some() => {
+            let contract = profile.contract.as_mut().ok_or("missing pricing")?;
+            let tier = ui.prompt("Tier key:")?;
+            let t = contract
+                .tiers
+                .get_mut(&tier)
+                .ok_or("unknown pricing tier")?;
+            t.monthly_cents = number(
+                ui,
+                "Monthly rate in hundredths",
+                Some(t.monthly_cents),
+                0..=u32::MAX,
+            )?;
+            if let Some(count) = t.purchased {
+                t.purchased = Some(number(
+                    ui,
+                    "Purchased",
+                    Some(count),
+                    t.minimum..=t.maximum.unwrap_or(u32::MAX),
+                )?);
+            }
+            t.planned_additions = number(
+                ui,
+                "Planned additions",
+                Some(t.planned_additions),
+                0..=u32::MAX,
+            )?;
+        }
+        _ => return Err("choose an available subscription setting".into()),
+    }
+    profile.validate()?;
+    let updated = toml::to_string_pretty(&profile)?;
+    if updated == before {
+        writeln!(ui.out, "No settings changed.")?;
+        return Ok(());
+    }
+    writeln!(
+        ui.out,
+        "Re-audit before review. Original formatting and comments will remain only in the backup."
+    )?;
+    if ui.confirm("Back up and replace this profile?", false)? {
+        let backup = replace(path, &original, &updated)?;
+        writeln!(ui.out, "Saved. Original profile: {}", backup.display())?;
+    }
+    Ok(())
+}
+
+fn replace(path: &Path, original: &str, updated: &str) -> Result<PathBuf> {
+    let staging = path.with_extension("toml.tmp");
+    let backup = path.with_extension(format!("{}.bak", jiff::Timestamp::now().as_nanosecond()));
+    write_private_file(&staging, "staged profile", |mut file| {
+        file.write_all(updated.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        write_private_file(&backup, "profile backup", |mut file| {
+            file.write_all(original.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })?;
+        if !path.symlink_metadata()?.is_file() || fs::read_to_string(path)? != original {
+            return Err("profile changed during editing; reload it before retrying".into());
+        }
+        fs::rename(&staging, path)?;
+        Ok(backup)
+    })
 }
 
 pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
@@ -333,6 +496,51 @@ fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_edits_require_confirmation_and_preserve_the_previous_file() {
+        let directory = std::env::temp_dir().join(format!("seatwise-edit-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("training.toml");
+        let original = include_str!("../../../examples/custom.toml");
+        fs::write(&path, original).unwrap();
+        let edit = |answers: &str| {
+            edit_file(
+                &mut Terminal {
+                    input: Some(&mut answers.as_bytes()),
+                    out: &mut Vec::new(),
+                    color: false,
+                },
+                "training",
+                &path,
+            )
+        };
+        edit("5\npro\n2500\n\n\n\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        edit("5\npro\n2500\n6\n1\ny\n").unwrap();
+        let updated = fs::read_to_string(&path).unwrap();
+        let profile: Profile = toml::from_str(&updated).unwrap();
+        profile.validate().unwrap();
+        let terms = profile.contract.unwrap();
+        assert_eq!(terms.tiers["pro"].purchased, Some(6));
+        assert_eq!(terms.tiers["pro"].monthly_cents, 2500);
+        assert_eq!(terms.tiers["basic"].monthly_cents, 500);
+        let files = || {
+            fs::read_dir(&directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+        };
+        let backup = files().find(|p| p.extension().unwrap() == "bak").unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        assert!(replace(&path, original, "stale").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+        assert!(!path.with_extension("toml.tmp").exists());
+        for file in files() {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     fn guided_pricing_saves_marginal_bands_and_checks_cycle_bounds() {
