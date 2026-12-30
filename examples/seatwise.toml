@@ -5,7 +5,7 @@
 # a default silently.
 #
 # Never put credentials in this file. Use the OS credential manager through
-# `seatwise figma login`, `seatwise okta login` or `seatwise entra login`.
+# the relevant `login` command. See docs/providers.md for read-only directories.
 
 # Configuration format version.
 version = 1
@@ -15,7 +15,8 @@ version = 1
 #   "figma_direct"       Apply approved seat changes through Figma's SCIM API,
 #                        for people whose seats no identity provider controls.
 #   "identity_provider"  Change Okta or Entra group membership and let the
-#                        existing SCIM integration update Figma.
+#                        existing SCIM integration update Figma, or compare
+#                        a read-only directory mapping.
 #   "hybrid"             Explicitly partition one Figma tenant by native Figma ID.
 # In hybrid mode use [figma_direct].allowed_user_ids for Direct, and an
 # [ownership] table with one list per configured IdP, e.g. okta = ["44"].
@@ -76,6 +77,18 @@ mode = "audit_only"
 # dev = "44444444-4444-4444-4444-444444444444"
 # collab = "55555555-5555-5555-5555-555555555555"
 # view = "66666666-6666-6666-6666-666666666666"
+
+# Optional read-only connector: google, onelogin, jumpcloud, pingone, keycloak
+# or custom. Set mode = "identity_provider" and figma_plan = "enterprise",
+# or use hybrid with an explicit ownership list named e.g. google.
+# [providers.google]
+# directory_id = "C123"
+# figma_tenant_id = "123"
+# [providers.google.groups]
+# full = "g1"
+# dev = "g2"
+# collab = "g3"
+# view = "g4"
 
 [safety]
 # Show what would change without changing anything. Approval is always required

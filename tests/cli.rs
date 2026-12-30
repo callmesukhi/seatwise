@@ -48,7 +48,10 @@ fn help_lists_every_subcommand() {
     let output = seatwise(&["--help"]);
     assert!(output.status.success());
     let stdout = text(&output.stdout);
-    for subcommand in ["audit", "init", "doctor", "figma", "okta", "entra"] {
+    for subcommand in [
+        "audit", "init", "doctor", "figma", "okta", "entra", "activity", "notify", "history",
+        "provider",
+    ] {
         assert!(
             stdout.contains(subcommand),
             "help is missing {subcommand}:\n{stdout}"
@@ -73,6 +76,62 @@ fn help_lists_every_subcommand() {
                 && help.contains("--show-records")
         );
         assert!(help.contains("GET only") && help.contains("bind SCIM accounts"));
+    }
+}
+
+#[test]
+fn directory_cli_resolves_local_ids_but_never_offers_membership_writes() {
+    let dir = Workspace::new("provider");
+    fs::write(
+        dir.0.join("seatwise.toml"),
+        r#"
+        mode = "identity_provider"
+        figma_plan = "enterprise"
+        [providers.custom]
+        directory_id = "example"
+        figma_tenant_id = "123"
+        groups = { full = "g1", dev = "g2", collab = "g3", view = "g4" }
+    "#,
+    )
+    .unwrap();
+    let groups: Vec<_> = (1..=4)
+        .map(|i| {
+            serde_json::json!({
+                "id":format!("g{i}"),"name":format!("Example {i}"),"control":"unknown"
+            })
+        })
+        .collect();
+    let inventory = serde_json::json!({
+        "version":1,"directory_id":"example","figma_tenant_id":"123",
+        "as_of":jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date().to_string(),
+        "groups":groups, "users":[]
+    });
+    fs::write(dir.0.join("example.inventory.json"), inventory.to_string()).unwrap();
+    let output = run_in(
+        &dir.0,
+        &[
+            "provider",
+            "custom",
+            "groups",
+            "--inventory",
+            "example.inventory.json",
+        ],
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("dev = \"g2\"  # Example 2 (Unknown)"));
+    let missing = run_in(&dir.0, &["provider", "custom", "groups"]);
+    assert!(!missing.status.success() && text(&missing.stderr).contains("--inventory"));
+    for kind in [
+        "google",
+        "onelogin",
+        "jumpcloud",
+        "pingone",
+        "keycloak",
+        "custom",
+    ] {
+        let output = run_in(&dir.0, &["provider", kind, "apply"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(text(&output.stderr).contains("'apply'"));
     }
 }
 

@@ -131,7 +131,12 @@ pub(crate) fn agent(
             move |request: Request<SendBody<'_>>, _: MiddlewareNext<'_>| {
                 assert_eq!(request.uri().scheme_str(), Some("https"));
                 assert_eq!(request.uri().authority().unwrap().as_str(), host);
-                let auth = &request.headers()["Authorization"];
+                let header = if host.ends_with(".jumpcloud.com") {
+                    "x-api-key"
+                } else {
+                    "Authorization"
+                };
+                let auth = &request.headers()[header];
                 assert!(auth.is_sensitive());
                 assert_eq!(auth, authorization.as_str());
                 let (parts, body) = request.into_parts();

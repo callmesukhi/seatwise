@@ -63,7 +63,7 @@ pub(crate) struct Account {
 }
 
 impl Account {
-    pub(super) fn checked_seat(&self) -> std::result::Result<Seat, Block> {
+    pub(crate) fn checked_seat(&self) -> std::result::Result<Seat, Block> {
         if let Some(reason) = self.blocked {
             return Err(reason);
         }

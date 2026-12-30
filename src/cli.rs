@@ -9,6 +9,7 @@ mod history;
 mod managed;
 mod notify;
 mod okta;
+mod provider;
 mod review;
 mod setup;
 
@@ -32,6 +33,7 @@ pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
 pub use notify::NotifyCommand;
 pub use okta::OktaCommand;
+pub use provider::ProviderCommand;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -136,6 +138,15 @@ pub enum Command {
     /// Check Microsoft Entra ID groups, preview, approve or verify changes.
     #[command(subcommand)]
     Entra(EntraCommand),
+    /// Check additional directory mappings and compare them with Figma. No writes.
+    Provider {
+        /// Upstream directory or local SDK export.
+        #[arg(value_enum)]
+        name: crate::config::ProviderKind,
+        /// Explicit directory operation.
+        #[command(subcommand)]
+        command: ProviderCommand,
+    },
 }
 
 /// What to display after an audit.
@@ -180,6 +191,7 @@ impl Command {
             Command::Figma(_) => "figma",
             Command::Okta(_) => "okta",
             Command::Entra(_) => "entra",
+            Command::Provider { .. } => "provider",
         }
     }
 }
@@ -295,6 +307,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         Command::Figma(command) => figma::run(ui, &config()?, command),
         Command::Okta(command) => okta::run(ui, &config()?, command),
         Command::Entra(command) => entra::run(ui, &config()?, command),
+        Command::Provider { name, command } => provider::run(ui, &config()?, *name, command),
         Command::Audit {
             csv,
             inbox,

@@ -25,6 +25,7 @@ mod http;
 mod okta;
 pub mod people;
 pub mod product;
+pub mod provider;
 pub mod recommendation;
 mod report;
 pub mod seat;

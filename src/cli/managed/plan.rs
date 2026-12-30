@@ -48,6 +48,7 @@ fn policy_hash(config: &Config) -> Result<String> {
         "figma_direct": config.figma_direct(),
         "okta": config.okta(),
         "entra": config.entra(),
+        "providers": config.providers(),
         "max_changes_per_run": config.safety().max_changes_per_run(),
         "inactivity_days": config.inactivity_days(),
         "new_hire_grace_days": p.new_hire_grace_days(),

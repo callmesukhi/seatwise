@@ -10,6 +10,7 @@
 
 mod entra;
 mod okta;
+mod provider;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -29,6 +30,7 @@ pub(crate) use entra::ObjectId;
 pub use entra::{Entra, EntraGroups};
 pub(crate) use okta::valid_okta_id;
 pub use okta::{Okta, OktaAuth, OktaGroups};
+pub use provider::{Connection, ProviderKind};
 
 /// Conventional configuration file name.
 pub const DEFAULT_FILE_NAME: &str = "seatwise.toml";
@@ -388,6 +390,7 @@ pub struct Config {
     figma_direct: Option<FigmaDirect>,
     okta: Option<Okta>,
     entra: Option<Entra>,
+    providers: BTreeMap<ProviderKind, Connection>,
     safety: Safety,
     inactivity_days: InactivityDays,
     policies: Policies,
@@ -460,6 +463,11 @@ impl Config {
     #[must_use]
     pub const fn entra(&self) -> Option<&Entra> {
         self.entra.as_ref()
+    }
+
+    /// Read-only directory connectors. Local audits never contact them.
+    pub fn providers(&self) -> &BTreeMap<ProviderKind, Connection> {
+        &self.providers
     }
 
     /// Safety limits.
@@ -595,6 +603,9 @@ pub enum ConfigIssue {
     /// Invalid non-secret Microsoft Entra ID connection or assignment settings.
     #[error("entra.{0}")]
     InvalidEntra(&'static str),
+    /// Invalid directory scope, host or immutable assignment IDs.
+    #[error("providers.{name}: {1}", name = .0.as_str())]
+    InvalidProvider(ProviderKind, &'static str),
     /// An entry in `protected_users` is not an email address.
     #[error("policies.protected_users: {0}")]
     InvalidProtectedUser(InvalidEmail),
@@ -628,6 +639,8 @@ struct RawConfig {
     ownership: Option<BTreeMap<String, Vec<String>>>,
     okta: Option<Okta>,
     entra: Option<Entra>,
+    #[serde(default)]
+    providers: BTreeMap<ProviderKind, Connection>,
     #[serde(default)]
     safety: RawSafety,
     #[serde(default)]
@@ -839,6 +852,10 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
     if let Some(entra) = &raw.entra {
         tenants.insert("entra", entra.figma_tenant_id());
     }
+    for (&kind, settings) in &raw.providers {
+        tenants.insert(kind.as_str(), settings.figma_tenant_id());
+        settings.validate(kind, &mut issues);
+    }
     let mut ownership = BTreeMap::new();
     if mode == ManagementMode::Hybrid {
         let routes = raw.ownership.unwrap_or_default();
@@ -963,6 +980,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
             figma_direct,
             okta: raw.okta,
             entra: raw.entra,
+            providers: raw.providers,
             safety: Safety {
                 dry_run: raw.safety.dry_run,
                 max_changes_per_run: raw.safety.max_changes_per_run,

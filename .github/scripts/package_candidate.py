@@ -25,9 +25,11 @@ FILES = (
     "docs/figma-direct.md",
     "docs/okta.md",
     "docs/entra.md",
+    "docs/providers.md",
     "docs/approvals.md",
     "docs/releasing.md",
     "examples/audit.rs",
+    "examples/provider.rs",
     "examples/people.sample.csv",
     "examples/seatwise.toml",
 )

@@ -50,7 +50,7 @@ pub(super) fn display(
     Ok(())
 }
 
-fn summary(ui: &mut Terminal<'_>, s: &Summary) -> io::Result<()> {
+pub(super) fn summary(ui: &mut Terminal<'_>, s: &Summary) -> io::Result<()> {
     let accent = ui.style(AnsiColor::Cyan);
     let warn = ui.style(AnsiColor::Yellow);
     let ok = ui.style(AnsiColor::Green);
