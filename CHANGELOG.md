@@ -1,8 +1,8 @@
 # Seatwise release notes
 
-## Unreleased (0.1.0 draft)
+## 0.1.0 (prerelease)
 
-Seatwise is in early development. `0.1.0` is the version in the source tree, not a published release. [Install from source](docs/install.md) and try the [sample audit](docs/first-audit.md#try-the-sample) without credentials.
+Evaluate Seatwise with a local Figma People CSV. [Verify a prerelease archive or build from source](docs/install.md), then try the [sample audit](docs/first-audit.md#try-the-sample) without credentials.
 
 ### Audit and report locally
 
@@ -21,4 +21,4 @@ Seatwise is in early development. `0.1.0` is the version in the source tree, not
 
 The integrations have been exercised with synthetic responses, not live tenants. Identity provider synchronization can lag or leave overlapping memberships. There are no unattended changes or automatic rollbacks. Moving someone to View must preserve access and doesn't reduce a prepaid subscription mid-term.
 
-The [candidate workflow](docs/releasing.md) produces temporary, unsigned evaluation artifacts only. There is no registry package or supported binary distribution.
+Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for `v0.1.0` assets. Linux x64, macOS Apple silicon and Intel, and Windows x64 archives are unsigned and not notarized. SHA-256 checksums detect corruption, not publisher identity. There is no registry package.

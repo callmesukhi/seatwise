@@ -32,6 +32,55 @@ FILES = (
     "examples/seatwise.toml",
 )
 
+# Select MIT where offered, Apache-2.0 for openssl and ryu. Review exceptions
+# and additional required notices against the crate contents on lockfile changes.
+CRATE_NOTICES = {
+    "bytes": ("LICENSE",),
+    "console": ("LICENSE",),
+    "dialoguer": ("LICENSE",),
+    "linux-raw-sys": ("LICENSE-MIT", "COPYRIGHT"),
+    "openssl": ("LICENSE-APACHE", "LICENSE"),
+    "rawzip": ("LICENSE.txt",),
+    "rustix": ("LICENSE-MIT", "COPYRIGHT"),
+    "ryu": ("LICENSE-APACHE",),
+    "schannel": ("LICENSE.md",),
+    "security-framework": ("LICENSE-MIT", "THIRD_PARTY"),
+    "strsim": ("LICENSE",),
+    "unicode-ident": ("LICENSE-MIT", "LICENSE-UNICODE"),
+    "unicode-width": ("LICENSE-MIT", "COPYRIGHT"),
+    "ureq-proto": ("LICENSE-MIT.txt",),
+}
+
+
+def write_notices(bundle, metadata):
+    sections = []
+    for crate in metadata["packages"]:
+        if crate["id"] == metadata["resolve"]["root"]:
+            continue
+        name = crate["name"]
+        label = f"{name} {crate['version']}"
+        if crate["source"] != "registry+https://github.com/rust-lang/crates.io-index":
+            raise SystemExit(f"Unreviewed source for {label}")
+        root = Path(crate["manifest_path"]).parent
+        files = {path.name.lower(): path for path in root.iterdir()}
+        for filename in CRATE_NOTICES.get(name, ("LICENSE-MIT",)):
+            path = files.get(filename.lower())
+            if not path or path.is_symlink() or not path.is_file():
+                raise SystemExit(f"Missing or invalid {filename} for {label}")
+            text = path.read_bytes()
+            if not text.strip():
+                raise SystemExit(f"Empty {filename} for {label}")
+            sections.append(f"== {label} / {path.name} ==\n\n".encode() + text)
+
+    if not sections:
+        raise SystemExit("No dependency notices found")
+    (bundle / "THIRD-PARTY-NOTICES.txt").write_bytes(b"\n\n".join(sections))
+    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], encoding="utf-8").strip()
+    shutil.copyfile(
+        Path(sysroot) / "share/doc/rust/COPYRIGHT-library.html",
+        bundle / "RUST-STD-NOTICES.html",
+    )
+
 
 def smoke_test(directory, binary, version):
     def run(*args):
@@ -39,10 +88,15 @@ def smoke_test(directory, binary, version):
             [directory / binary, *args], cwd=directory, encoding="utf-8"
         )
 
+    for filename in ("THIRD-PARTY-NOTICES.txt", "RUST-STD-NOTICES.html"):
+        if not (directory / filename).stat().st_size:
+            raise SystemExit(f"Empty {filename} in candidate archive")
     if run("--version").strip() != f"seatwise {version}":
         raise SystemExit("Unexpected version in candidate archive")
     sample = ["examples/people.sample.csv", "--config", "examples/seatwise.toml"]
-    run("doctor", *sample)
+    doctor = run("doctor", *sample)
+    if "People CSV: 12 imported, 0 quarantined" not in doctor or "@" in doctor:
+        raise SystemExit("Unexpected sample import results")
     output = run(
         "audit", *sample, "--as-of", "2026-12-20", "--show", "summary",
         "--export", "summary.json",
@@ -62,10 +116,11 @@ def smoke_test(directory, binary, version):
         raise SystemExit("Unexpected sample audit totals or detail level")
     if "@" in output or "@" in saved or "recommendations" in report:
         raise SystemExit("Individual results in sample summary")
+    print(doctor, end="")
     print(output)
 
 
-def package(target):
+def package(target, metadata):
     windows = os.name == "nt"
     binary = "seatwise.exe" if windows else "seatwise"
     installed = Path("target/install/bin") / binary
@@ -81,6 +136,7 @@ def package(target):
             destination = bundle / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, destination)
+        write_notices(bundle, metadata)
         shutil.copy2(installed, bundle / binary)
         (bundle / "REVISION").write_text(revision + "\n", encoding="ascii")
         archive = Path(
@@ -100,4 +156,4 @@ def package(target):
 
 
 if __name__ == "__main__":
-    package(sys.argv[1])
+    package(sys.argv[1], json.load(sys.stdin.buffer))

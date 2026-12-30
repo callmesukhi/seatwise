@@ -1,10 +1,48 @@
-# Install Seatwise from source
+# Install Seatwise
 
-Seatwise is in early development. There is no published binary or registry package yet. Build from a checkout you trust. Installation needs network access to fetch dependencies; running a local audit does not.
+Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for evaluation builds or [build from source](#prerequisites). There is no registry package. Running a local audit needs neither a network connection nor provider credentials.
+
+## Verify a prerelease archive
+
+**Binaries are unsigned and not notarized.** A checksum detects corruption, not who built the file. If your operating system blocks a download, don't bypass its protections. Build from a trusted checkout instead.
+
+Download the archive matching your machine **and its `.sha256` file** from the same release into an empty directory. Don't use GitHub's automatic **Source code** downloads for these steps.
+
+| Platform | Filename ending |
+|---|---|
+| Linux x64 (glibc, OpenSSL 3) | `-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS Apple silicon | `-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `-x86_64-apple-darwin.tar.gz` |
+| Windows x64 | `-x86_64-pc-windows-msvc.zip` |
+
+**Linux or macOS:** in the download directory, run `sha256sum -c seatwise-*.tar.gz.sha256` on Linux or `shasum -a 256 -c seatwise-*.tar.gz.sha256` on macOS. Stop unless the exact archive name is followed by `OK`. Then extract it:
+
+```sh
+tar -xzf seatwise-*.tar.gz
+cd seatwise-*/
+cat REVISION
+```
+
+**Windows PowerShell:** in the download directory, run:
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$archive = Get-Item .\seatwise-*-x86_64-pc-windows-msvc.zip
+$hash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
+$line = (Get-Content -Raw -LiteralPath "$($archive.FullName).sha256").TrimEnd()
+if ($line -ne "$hash  $($archive.Name)") { throw 'Archive checksum mismatch' }
+Expand-Archive -LiteralPath $archive.FullName -DestinationPath .
+Set-Location -LiteralPath $archive.BaseName
+Get-Content .\REVISION
+```
+
+On every platform, **compare `REVISION` with the full commit for the release tag before running the program**. Stop on any mismatch. The archive includes the [MIT license](../LICENSE), `THIRD-PARTY-NOTICES.txt` for Rust dependencies and `RUST-STD-NOTICES.html` for the Rust standard library.
+
+Run `./seatwise --version` on Linux or macOS, or `.\seatwise.exe --version` in PowerShell. Use that executable path in place of `seatwise` for the [sample audit](first-audit.md#try-the-sample). No Rust installation is needed.
 
 ## Prerequisites
 
-Install Git and [Rust with Cargo](https://www.rust-lang.org/tools/install) (Rust 1.85 or newer). Check `rustc --version` and `cargo --version` in a new terminal.
+To **build from source**, install Git and [Rust with Cargo](https://www.rust-lang.org/tools/install) (Rust 1.85 or newer). Check `rustc --version` and `cargo --version` in a new terminal. Cargo needs network access to fetch dependencies.
 
 | Platform | Build tools |
 |---|---|
@@ -22,7 +60,7 @@ seatwise --version
 seatwise --help
 ```
 
-`--path .` builds this checkout, not a package with the same name from a registry. `--locked` uses the committed dependency versions. The version printed by the binary identifies the package version, not a public release. Record `git rev-parse HEAD` if you need to reproduce the build.
+`--path .` builds this checkout, not a package with the same name from a registry. The clone defaults to the development branch. To build a specific release, check out its tag before running `cargo install`. `--locked` uses the committed dependency versions. Record `git rev-parse HEAD` to identify the exact source.
 
 Cargo installs the executable, **not** the sample files. Stay in the checkout for the [first audit](first-audit.md). If the command isn't found, check the install path Cargo printed and your `PATH`. The default is `$HOME/.cargo/bin` on Linux and macOS, or `$HOME\.cargo\bin` in PowerShell. A custom Cargo install root changes that location.
 
@@ -43,6 +81,6 @@ Substitute the executable path for `seatwise` in the guides. Use an absolute pat
 
 ## Update or remove
 
-To update, review the [changes](../CHANGELOG.md), check out the revision you want and repeat the locked install. Recheck `seatwise --version` and `seatwise doctor` with your existing private policy. Generate new previews rather than carrying plans across builds.
+To update, review the [changes](../CHANGELOG.md). Verify a new archive in a fresh directory, or check out the revision you want and repeat the locked install. Recheck `seatwise --version` and `seatwise doctor` with your existing private policy. Generate new previews rather than carrying plans across builds.
 
-Before removing Seatwise, use the `logout` commands in your [provider guide](../README.md#choose-a-seat-owner) to forget any locally stored credentials. Revoke upstream access separately. `cargo uninstall seatwise` removes the Cargo-installed command, **not** credentials, policies, exports or execution history. Retain or delete those files according to your organization's policy.
+Before removing Seatwise, use the `logout` commands in your [provider guide](../README.md#choose-a-seat-owner) to forget any locally stored credentials. Revoke upstream access separately. Remove the extracted archive directory or run `cargo uninstall seatwise` for a Cargo install. Neither removes credentials or private files stored elsewhere. Retain or delete policies, exports and execution history according to your organization's policy.
