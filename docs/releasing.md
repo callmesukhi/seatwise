@@ -161,7 +161,9 @@ On a Mac with Homebrew, run `python3 -B .github/scripts/test_package_manifests.p
 
 For Windows, the version, `en-US` default locale and installer YAML files replace the previous singleton. Keep them together in `NEW_DIRECTORY/manifests/c/callmesukhi/Seatwise/VERSION`. Windows CI parses the 1.28 drafts with Ruby's YAML parser and checks the URL, ZIP digest and `seatwise` alias against the nested `seatwise.exe` bytes. Preserve `defaultLocale` casing in the YAML schema comment: the client checks it separately from the document.
 
-Windows CI also requires native validation of the same fields in a synthetic 1.10 compatibility fixture. **Never submit that fixture.** Older clients such as WinGet 1.11 only know schemas through 1.10 and warn about all three 1.28 URLs. The separate native 1.28 check explicitly skips on those clients. Before submission, use an isolated Windows machine with Ruby and WinGet 1.28 or newer. Require both checks to run without warnings, then [validate](https://learn.microsoft.com/windows/package-manager/winget/validate) the **real version directory**, not just the installer file:
+Windows CI requires native validation of the actual 1.28 drafts and the same fields in a synthetic 1.10 compatibility fixture. **Never submit the compatibility fixture.** Older clients such as WinGet 1.11 only know schemas through 1.10. If the runner is too old, CI downloads [Microsoft's WinGet 1.30.320 bundle](https://github.com/microsoft/winget-cli/releases/tag/v1.30.320), checks its pinned SHA-256 before extraction and uses the unpackaged x64 client only for the 1.28 check. It does not install or register the client. The draft generator remains offline.
+
+Before submission, use an isolated Windows machine with Ruby and WinGet 1.28 or newer. Require both checks to run without warnings, then [validate](https://learn.microsoft.com/windows/package-manager/winget/validate) the **real version directory**, not just the installer file:
 
 ```powershell
 python -B .github/scripts/test_package_manifests.py -v -k test_winget
