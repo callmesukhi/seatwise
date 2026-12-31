@@ -5,8 +5,10 @@ import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import package_manifests as packages
+import verify_archive as review
 
 
 class PackageDrafts(unittest.TestCase):
@@ -19,6 +21,8 @@ class PackageDrafts(unittest.TestCase):
         self.root = Path(temp.name)
         self.output = self.root / "drafts"
         self.archives = {}
+        self.sources = {name: f"fixture {name}\n".encode() for name in review.SOURCES}
+        self.sources["Cargo.toml"] = f'[package]\nversion = "{self.version}"\n'.encode()
         self.headers = {
             packages.MAC_ARM: bytes.fromhex("cffaedfe0c000001"),
             packages.MAC_INTEL: bytes.fromhex("cffaedfe07000001"),
@@ -28,14 +32,19 @@ class PackageDrafts(unittest.TestCase):
         for target in self.headers:
             self.bundle(target)
 
-    def bundle(self, target, revision=None, header=None, modified=False):
+    def bundle(self, target, revision=None, header=None, modified=False, replace=None):
         windows = target == packages.WINDOWS
         name = f"seatwise-{self.version}-{self.revision[:12]}-{target}"
         folder = self.root / name
-        for entry in (*packages.FILES, "install.cmd" if windows else "install.command",
+        installer = "install.cmd" if windows else "install.command"
+        for entry in (*review.FILES, installer,
                       "THIRD-PARTY-NOTICES.txt", "RUST-STD-NOTICES.html"):
             (folder / entry).parent.mkdir(parents=True, exist_ok=True)
-            (folder / entry).write_bytes(b"fixture")
+            data = self.sources.get(entry, b"fixture")
+            if windows:
+                data = data.replace(b"\n", b"\r\n")
+            (folder / entry).write_bytes((replace or {}).get(entry, data))
+        (folder / installer).chmod(0o755)
         (folder / "REVISION").write_text((revision or self.revision) + "\n", encoding="ascii")
         binary = folder / ("seatwise.exe" if windows else "seatwise")
         payload = (header or self.headers[target]) + bytes(8192)
@@ -49,7 +58,36 @@ class PackageDrafts(unittest.TestCase):
         Path(str(path) + ".sha256").write_bytes(f"{digest}  {path.name}\n".encode())
 
     def generate(self):
-        packages.generate(self.root, self.version, self.revision, self.output)
+        with patch.object(packages, "reviewed_files", return_value=self.sources):
+            packages.generate(self.root, self.version, self.revision, self.output)
+
+    def test_recorded_digest_is_independent_of_the_download_and_its_sidecar(self):
+        target = packages.LINUX
+        path, pin = self.archives[target]
+        filename, digest, _, binary = review.verify(self.root, self.revision, target, self.sources, pin.upper())
+        self.assertEqual((filename, digest), (path.name, pin))
+        self.assertEqual(binary, hashlib.sha256(self.headers[target] + bytes(8192)).hexdigest())
+        self.bundle(target, header=self.headers[target] + b"new build")
+        with self.assertRaisesRegex(ValueError, "independently supplied"):
+            review.verify(self.root, self.revision, target, self.sources, pin)
+
+    def test_matching_digests_cannot_excuse_changed_source_files_or_missing_notices(self):
+        for target, name in [(packages.WINDOWS, "install.cmd"), (packages.MAC_ARM, "install.command"),
+                             (packages.LINUX, "examples/custom.toml"), (packages.WINDOWS, "docs/install.md")]:
+            self.bundle(target, replace={name: b"changed"})
+            with self.assertRaisesRegex(ValueError, "differs from reviewed source"):
+                self.generate()
+            self.bundle(target)
+        self.bundle(packages.LINUX, replace={"RUST-STD-NOTICES.html": b""})
+        with self.assertRaisesRegex(ValueError, "Empty notice"):
+            self.generate()
+        self.assertFalse(self.output.exists())
+
+    def test_draft_version_must_match_the_source_release(self):
+        self.sources["Cargo.toml"] = b'[package]\nversion = "1.2.3-dev"\n'
+        with self.assertRaisesRegex(ValueError, "reviewed Cargo.toml"):
+            self.generate()
+        self.assertFalse(self.output.exists())
 
     def test_drafts_pin_archive_urls_hashes_and_nested_executable(self):
         self.generate()

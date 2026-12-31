@@ -12,34 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-
-# Never copy an entire checkout, install root or examples directory.
-FILES = (
-    "LICENSE",
-    "README.md",
-    "CHANGELOG.md",
-    "CODE_OF_CONDUCT.md",
-    "CONTRIBUTING.md",
-    "SECURITY.md",
-    "SUPPORT.md",
-    "docs/install.md",
-    "docs/applications.md",
-    "docs/first-audit.md",
-    "docs/readiness.md",
-    "docs/reports.md",
-    "docs/figma-direct.md",
-    "docs/okta.md",
-    "docs/entra.md",
-    "docs/providers.md",
-    "docs/approvals.md",
-    "docs/releasing.md",
-    "examples/audit.rs",
-    "examples/custom.toml",
-    "examples/licenses.sample.csv",
-    "examples/provider.rs",
-    "examples/people.sample.csv",
-    "examples/seatwise.toml",
-)
+from verify_archive import FILES, SOURCES, reviewed_files, verify
 
 # Select MIT where offered, Apache-2.0 for openssl and ryu. Review exceptions
 # and additional required notices against the crate contents on lockfile changes.
@@ -811,7 +784,7 @@ def check_upgrade(previous, installed, directory, env):
     print("v0.2.0 upgrade and rollback preserved policy, Figma decisions and history")
 
 
-def package(target, metadata, bin_dir, output, previous_source=None):
+def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_only=False):
     windows = os.name == "nt"
     binary = "seatwise.exe" if windows else "seatwise"
     installed = bin_dir / binary
@@ -840,6 +813,15 @@ def package(target, metadata, bin_dir, output, previous_source=None):
                 str(output / name), "zip" if windows else "gztar", root_dir=temp, base_dir=name
             )
         )
+
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    checksum = f"{digest}  {archive.name}\n"
+    (output / f"{archive.name}.sha256").write_bytes(checksum.encode("ascii"))
+    if smoke_only and not os.environ.get("GITHUB_ACTIONS"):
+        sources = {key: Path(key).read_bytes() for key in SOURCES}
+    else:
+        sources = reviewed_files(revision)
+    verify(output, revision, target, sources, digest)
 
     with TemporaryDirectory() as temp:
         shutil.unpack_archive(archive, temp)
@@ -874,9 +856,6 @@ def package(target, metadata, bin_dir, output, previous_source=None):
                 installed = Path(home) / ("Seatwise" if windows else ".local") / "bin" / binary
                 check_upgrade(previous_source, installed, directory, env)
 
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    checksum = f"{digest}  {archive.name}\n"
-    (output / f"{archive.name}.sha256").write_bytes(checksum.encode("ascii"))
     print(checksum, end="")
 
 
@@ -891,6 +870,7 @@ if __name__ == "__main__":
     metadata = json.load(sys.stdin.buffer)
     if args.smoke_only:
         with TemporaryDirectory() as scratch:
-            package(args.target, metadata, Path("target/debug"), Path(scratch) / "smoke", args.upgrade_from)
+            package(args.target, metadata, Path("target/debug"), Path(scratch) / "smoke",
+                    args.upgrade_from, smoke_only=True)
     else:
         package(args.target, metadata, Path("target/install/bin"), Path("target/candidate"), args.upgrade_from)

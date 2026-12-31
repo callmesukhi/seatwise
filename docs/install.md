@@ -8,6 +8,8 @@ Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for ev
 
 Download the archive matching your machine **and its `.sha256` file** from the same release into an empty directory. Don't use GitHub's automatic **Source code** downloads for these steps.
 
+For development archives with installers, reviewers with a trusted checkout and an independently recorded build digest can [inspect the archive before extraction](releasing.md#inspect-the-inner-archive-without-running-it). This extra check is not required to build from source and does not verify a publisher signature.
+
 | Platform | Filename ending |
 |---|---|
 | Linux x64 (glibc, OpenSSL 3) | `-x86_64-unknown-linux-gnu.tar.gz` |
