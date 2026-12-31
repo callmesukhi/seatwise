@@ -11,7 +11,7 @@ use crate::apps::{
 
 const KIND: &str = "manual_review_decisions";
 const INVALID: &str = "invalid decision sheet";
-const MAX_SIZE: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_SIZE: usize = 64 * 1024 * 1024;
 
 /// A recorded business decision, not authorization or an execution result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

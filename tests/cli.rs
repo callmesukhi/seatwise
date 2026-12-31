@@ -74,6 +74,8 @@ fn help_lists_every_subcommand() {
         "monthly",
         "app",
         "review",
+        "decide",
+        "verify",
         "contracts",
         "report",
         "renewals",
@@ -8673,6 +8675,11 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     );
     let output = review(&["--decision-template", "--export", "pending.json"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
+    let bytes = fs::read(dir.0.join("pending.json")).unwrap();
+    assert!(text(&output.stdout).contains(&sha256(&bytes)));
+    let redirected = run(&["decide", "pending.json"]);
+    assert!(!redirected.status.success() && redirected.stdout.is_empty());
+    assert!(text(&redirected.stderr).contains("interactive terminal"));
     let mut sheet = read("pending.json");
     assert_eq!(sheet["items"].as_array().unwrap().len(), 2);
     for (item, key) in sheet["items"]
@@ -8704,8 +8711,7 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     assert!(!check(&sheet, &export).status.success());
     sheet["items"][0]["decision"] = json!("accepted");
     assert!(!check(&sheet, &export).status.success());
-    let mut external =
-        DecisionSheet::parse(&fs::read(dir.0.join("pending.json")).unwrap()).unwrap();
+    let mut external = DecisionSheet::parse(&bytes).unwrap();
     assert_eq!(external.audit_sha256(), sha256(&audit));
     external
         .record("east", 2, Decision::Accepted, Some("review-12"))
@@ -8724,6 +8730,14 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
         forecast["decisions"]["sheet_sha256"],
         sha256(sheet.to_string().as_bytes())
     );
+    let pin = forecast["decisions"]["sheet_sha256"].as_str().unwrap();
+    let pinned = ["--sheet-sha256", pin, "--export", "bundle.json"];
+    let mut replaced = sheet.clone();
+    replaced["items"][1]["decision"] = json!("accepted");
+    let refused = check(&replaced, &pinned);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert!(text(&refused.stderr).contains("expected SHA-256"));
+    assert!(!dir.0.join("bundle.json").exists());
     assert_eq!(forecast["totals"]["changes"], 1);
     assert_eq!(forecast["scenarios"]["west"]["by_license"], json!({}));
     assert_eq!(
@@ -8783,7 +8797,7 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     assert!(!check(&sheet, &export).status.success());
     assert!(!dir.0.join("bundle.json").exists());
     fs::write(west, original).unwrap();
-    assert!(check(&sheet, &export).status.success());
+    assert!(check(&sheet, &pinned).status.success());
     assert!(
         review(&["--select", "east:2", "--export", "one.json"])
             .status

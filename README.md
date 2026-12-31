@@ -69,7 +69,7 @@ If your organization already collects usage separately, use [`app template` and 
 
 To [review proposals](docs/applications.md#review-proposals-without-activity-dates) without emails or individual activity dates, choose **14** or use `--show proposals`. Save the same level of detail with `--report-details proposals`. To [investigate manual reviews](docs/applications.md#investigate-manual-reviews), choose **23** or use `--show follow-ups`. These findings are not selectable.
 
-For an external review across mapped applications, choose **24** or use [`review --decision-template`](docs/applications.md#record-external-review-decisions). Return the private sheet with `--decisions` to forecast only accepted changes while keeping all reviewed subscriptions in the totals. This records decisions, not authorization. Figma stays on its separate approval path.
+For an external review across mapped applications, choose **24** or use [`review --decision-template`](docs/applications.md#record-external-review-decisions). Reviewers can run `seatwise decide pending.decisions.json` (**25**) without the roster or a configured workspace. Use `review --decisions` with the returned file to forecast only accepted changes while keeping all reviewed subscriptions in the totals. Decisions don't authorize changes. Figma keeps its separate approval path.
 
 For assignment data from a directory, application or script, run [`seatwise app grant-formats`](docs/applications.md#assignment-connector-files). It lists the CSV columns and can create blank files before you configure any profiles.
 

@@ -1,5 +1,9 @@
 //! Recheck every subscription, including those without accepted proposals.
 
+mod editor;
+
+pub(in crate::cli) use editor::edit;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -32,6 +36,7 @@ pub(in crate::cli::apps) struct Summary {
 
 impl Summary {
     pub(in crate::cli::apps) fn display(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        writeln!(ui.out, "Decision sheet SHA-256: {}", self.sheet_sha256)?;
         writeln!(
             ui.out,
             "External decisions: {} accepted | {} declined | {} pending. Not proof of approval.",
@@ -87,6 +92,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Resu
         ui,
         from,
         options.decisions.as_deref(),
+        options.sheet_sha256.as_deref(),
         options.include_access_loss,
         output,
     )
@@ -96,6 +102,7 @@ fn process(
     ui: &mut Terminal<'_>,
     from: &Path,
     response: Option<&Path>,
+    expected: Option<&str>,
     mut include_access_loss: bool,
     output: Output<'_>,
 ) -> Result<()> {
@@ -107,11 +114,14 @@ fn process(
     };
     let sheet = if let Some(path) = response {
         let bytes = read_artifact(path, "decision sheet", 64)?;
+        summary.sheet_sha256 = digest(&bytes);
+        if expected.is_some_and(|pin| !pin.eq_ignore_ascii_case(&summary.sheet_sha256)) {
+            return Err("decision sheet differs from the expected SHA-256".into());
+        }
         let sheet = DecisionSheet::parse(&bytes)?;
         if sheet.audit_sha256() != summary.audit_sha256 {
             return Err(MISMATCH.into());
         }
-        summary.sheet_sha256 = digest(&bytes);
         if matches!(output, Output::Guided)
             && sheet
                 .items()
@@ -147,10 +157,10 @@ fn process(
         Output::Template(path) => {
             let count = pending.len();
             let sheet = DecisionSheet::pending(summary.audit_sha256, pending);
-            super::super::write_json(path, &sheet, Some(64))?;
+            editor::save_sheet(ui, path, &sheet)?;
             writeln!(
                 ui.out,
-                "{count} pending proposals saved. Record external decisions in a private copy."
+                "{count} pending proposals saved. Use `seatwise decide SHEET` to review a private copy."
             )?;
             return Ok(());
         }
@@ -302,6 +312,7 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
                 ui,
                 Path::new(&from),
                 None,
+                None,
                 false,
                 Output::Template(Path::new(&dest)),
             )?;
@@ -311,6 +322,7 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
             ui,
             Path::new(&from),
             Some(Path::new(&response)),
+            None,
             false,
             Output::Guided,
         )?;

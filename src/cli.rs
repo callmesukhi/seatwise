@@ -84,6 +84,11 @@ pub enum Command {
     App(AppMenu),
     /// Review a profile, preview a selection or export manual instructions. Never applies changes.
     Review(Handoff),
+    /// Record pending decisions in a private copy, offline in a terminal. No workspace needed.
+    Decide {
+        /// Decision sheet from review --decision-template or a previous decide session.
+        sheet: PathBuf,
+    },
     /// Prepare a blank observation CSV, compare effective access or check a middleware dry run.
     Verify(Verify),
     /// Manage contracts, save billing scopes, estimate overages or reconcile invoices.
@@ -314,6 +319,7 @@ impl Command {
             Command::Install { .. } => "install",
             Command::App(_) => "app",
             Command::Review(_) => "review",
+            Command::Decide { .. } => "decide",
             Command::Verify(_) => "verify",
             Command::Contracts { .. } => "contracts",
             Command::Renewals { .. } => "renewals",
@@ -491,6 +497,12 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 return Err("review uses the named profile, not --config".into());
             }
             apps::handoff::run(ui, options)
+        }
+        Command::Decide { sheet } => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("decide does not use --config".into());
+            }
+            apps::handoff::decisions::edit(ui, sheet)
         }
         Command::Verify(options) => {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {

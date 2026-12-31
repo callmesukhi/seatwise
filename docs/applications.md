@@ -236,7 +236,13 @@ seatwise review --all --from proposals.json --decision-template --export pending
 
 Keep the original audit and evidence with the operator. Give authorized reviewers a private copy of `pending.decisions.json` and a trusted way to match the original CSV records to the cases in your review system. The sheet omits identities, activity, prices and assignment IDs. Profile keys and record numbers can still identify people. **A sheet cannot prove who reviewed a case or grant permission to act.** Confirm scope, evidence, reviewer authority and approval independently.
 
-In the copy, change only `decision` and `reference` on each item. Preserve the `manual_review_decisions` v1 envelope, `audit_sha256`, every `proposal` and the original order. Use a nonidentifying reference such as `review-42` for completed decisions. The same rules as profile keys apply: 1-64 lowercase ASCII letters, digits or hyphens, starting with a letter, excluding reserved device names. Don't paste notes, URLs, emails or credentials.
+**Reviewer:** In a private terminal, run `seatwise decide pending.decisions.json` or choose **25**. The command needs only the sheet, not `seatwise.d/`, credentials or network access. Match the input SHA-256 with the sender's saved sheet digest through a separate trusted channel. If they differ, stop. Existing decisions and references carry over unchanged. The editor shows pending proposals one at a time:
+
+- Press Enter to skip, `d` to decline or `a` to accept an access-preserving proposal. For separately reviewed access loss, type `access-loss` instead of `a`.
+- Enter a nonidentifying reference such as `review-42` for each completed decision. Leaving it blank keeps the proposal pending. Use 1-64 lowercase ASCII letters, digits or hyphens, starting with a letter, excluding reserved device names. Don't paste notes, URLs, emails or credentials.
+- Press `f` to finish early or `q` to discard the session. Save to a **new** file such as `reviewed.decisions.json`. Resume by running `seatwise decide` with that file. Return the latest copy privately with its new digest sent separately.
+
+If using an external editor instead, change only `decision` and `reference` on each item. Preserve the `manual_review_decisions` v1 envelope, `audit_sha256`, every `proposal` and the original order.
 
 | Decision | Reference | Effect on forecast |
 |---|---|---|
@@ -245,11 +251,11 @@ In the copy, change only `decision` and `reference` on each item. Preserve the `
 | `accepted` | Required | Include an access-preserving change |
 | `accepted_access_loss` | Required | Include only a separately reviewed access-loss proposal |
 
-Save the private copy as `reviewed.decisions.json`. To include any `accepted_access_loss` items, explicitly add `--include-access-loss` to **both** commands below. The original grant and impact checks still apply. Ordinary acceptance never qualifies for access loss.
+**Operator:** Replace `RESPONSE_SHA256` with the trusted digest of `reviewed.decisions.json`. The optional `--sheet-sha256` pin rejects even a valid replacement sheet. Use the same pin for preview and export. To include any `accepted_access_loss` items, explicitly add `--include-access-loss` to **both** commands. The original grant and impact checks still apply. Ordinary acceptance never qualifies for access loss.
 
 ```sh
-seatwise review --all --from proposals.json --decisions reviewed.decisions.json --preview --json
-seatwise review --all --from proposals.json --decisions reviewed.decisions.json --export queue.json
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json --sheet-sha256 RESPONSE_SHA256 --preview --json
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json --sheet-sha256 RESPONSE_SHA256 --export queue.json
 ```
 
 The preview (`manual_selection_preview` v5) lists counts and SHA-256 digests of the two files in `decisions`, not references or individual rows. The digests detect changes, not authenticity. Check both files against the external review before exporting. Each command rechecks the exact audit, its totals and **every** profile, even those with no accepted items. The audit and inventories must be from today or yesterday UTC. Re-audit after input changes, not by editing dates.

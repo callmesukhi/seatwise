@@ -8,6 +8,8 @@ Try [follow-ups](applications.md#investigate-manual-reviews) on a mixed portfoli
 
 For [external decisions](applications.md#record-external-review-decisions), leave one profile pending, decline another and accept one proposal. Check that the invoice retains all three profiles and the manual bundle contains only the accepted item. Try changing a declined user's inventory and omitting a pending row. Both must block the whole exchange. Match references to actual review records outside Seatwise. A successful preview is not proof of approval.
 
+Run `decide` outside the workspace. Check the sender's digest, stop after one case and resume on the new file. Confirm a blank reference leaves a case pending and `a` cannot accept access loss. Replace the response after preview. Export with the original `--sheet-sha256` must refuse the replacement.
+
 For [shared agreements](applications.md#shared-commercial-agreements), verify every application/workspace against the invoice. Try an incomplete selection, a different inventory date and a spending floor above the proposed total. Check that the first two withhold pricing and the last one limits savings. Compare the complete forecast with a selection holding one profile unchanged. Confirm one renewal reminder set and one invoice, never an additional invoice for a member.
 
 For [pooled commitments](applications.md#quantity-commitments-across-subscriptions), cross-check all four billable quantities against the contract. Try a selection that needs a top-up above the shared cap. The affected agreement must keep its findings but lose its estimate. Confirm historical totals survive an edit to the commitment while a detailed review made before the edit cannot be used.

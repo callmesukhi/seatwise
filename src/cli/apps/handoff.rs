@@ -1,6 +1,6 @@
 //! Export a manual review queue, never a provider plan or a source of authorization.
 
-pub(super) mod decisions;
+pub(in crate::cli) mod decisions;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -47,6 +47,9 @@ pub struct Handoff {
     /// Recheck external decisions against every mapped profile. Never authorizes changes.
     #[arg(long, requires_all = ["all", "from"], conflicts_with_all = ["emails", "unchanged"])]
     decisions: Option<PathBuf>,
+    /// Require the exact returned decision sheet, e.g. the SHA-256 from a reviewed preview.
+    #[arg(long, requires = "decisions", value_name = "SHA256")]
+    sheet_sha256: Option<String>,
     /// Recheck other profiles on the same agreement for pricing only (comma separated).
     #[arg(long, requires_all = ["all", "preview"], value_delimiter = ',')]
     unchanged: Vec<String>,

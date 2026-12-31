@@ -710,8 +710,11 @@ def check_manual_bundle(directory, run):
     run("audit", "--all", "--only", "east,west", "--report-details", "proposals",
         "--export", "proposals.json")
     decisions = ("review", "--all", "--from", "proposals.json")
-    run(*decisions, "--decision-template", "--export", "pending.json")
-    sheet = json.loads((directory / "pending.json").read_bytes())
+    saved = run(*decisions, "--decision-template", "--export", "pending.json")
+    pending = (directory / "pending.json").read_bytes()
+    if hashlib.sha256(pending).hexdigest() not in saved:
+        raise SystemExit("Missing decision sheet digest")
+    sheet = json.loads(pending)
     if (sheet["audit_sha256"] != hashlib.sha256((directory / "proposals.json").read_bytes()).hexdigest()
             or [(i["proposal"]["profile"], i["decision"], i["reference"]) for i in sheet["items"]]
             != [("east", "pending", None), ("west", "pending", None)]):
@@ -727,7 +730,12 @@ def check_manual_bundle(directory, run):
         raise SystemExit("An external selection must keep unreviewed assignments unchanged")
     sheet["items"][1].update(decision="accepted", reference="ticket-43")
     response.write_text(json.dumps(sheet), encoding="utf-8")
-    run(*checked, "--export", "reviewed-bundle.json")
+    run(*checked, "--sheet-sha256", forecast["decisions"]["sheet_sha256"],
+        "--export", "reviewed-bundle.json", expected=1)
+    if (directory / "reviewed-bundle.json").exists():
+        raise SystemExit("A changed decision must invalidate the reviewed digest")
+    run(*checked, "--sheet-sha256", hashlib.sha256(response.read_bytes()).hexdigest(),
+        "--export", "reviewed-bundle.json")
     if (directory / "reviewed-bundle.json").read_text(encoding="utf-8") != queue:
         raise SystemExit("External decisions and explicit selections must produce the same private bundle")
     (directory / "seatwise.d/design.toml").unlink()
