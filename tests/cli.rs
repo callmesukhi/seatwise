@@ -6692,6 +6692,13 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
         ])
     };
     assert!(!template("89").status.success());
+    fs::write(dir.0.join("roster.csv"), roster.replace("u3,", "=1+1,")).unwrap();
+    let refused = template("120");
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(text(&refused.stderr).contains("formula-like"));
+    assert!(!text(&refused.stderr).contains("=1+1") && refused.stdout.is_empty());
+    assert!(!dir.0.join("blank.csv").exists());
+    fs::write(dir.0.join("roster.csv"), roster).unwrap();
     let result = template("120");
     assert!(result.status.success(), "{}", text(&result.stderr));
     assert!(!text(&result.stdout).contains('@'));

@@ -719,6 +719,8 @@ u2,jo@example.com,pro,2025-01-01,false
 seatwise app template training --roster roster.csv --period 120 --as-of 2026-12-20 --out blank.csv
 ```
 
+Seatwise refuses the entire editable template if a signal header, account, user ID or email starts like a spreadsheet formula, even on a protected assignment. Generate `signals-v1` directly with a CSV library instead. Never prefix, rewrite or drop identifiers to get past the check.
+
 Have the trusted collector fill **only the date fields** in a copy called `activity.csv`. For example:
 
 ```csv

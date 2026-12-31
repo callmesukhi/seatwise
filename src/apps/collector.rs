@@ -337,6 +337,8 @@ impl Scope<'_> {
     }
 
     /// Produce a private collector CSV with blank dates and one row per trusted assignment.
+    /// Formula-like cells are refused. Use [`Self::import`] directly for machine-generated
+    /// reports that must preserve those values.
     pub fn template(
         &self,
         policy: &Policy,
@@ -426,6 +428,16 @@ impl Scope<'_> {
                 .write_record(headers.iter().chain(MARKERS).chain(signals.iter().copied()))
                 .map_err(|_| failed)?;
         } else {
+            if fields.iter().chain(scope).any(crate::formula_like)
+                || rows.iter().any(|row| {
+                    row.user_id.as_deref().is_some_and(crate::formula_like)
+                        || crate::formula_like(row.email.as_str())
+                })
+            {
+                return Err(
+                    "cannot export formula-like collector fields; supply signals-v1 directly without a template",
+                );
+            }
             output.write_record(&fields).map_err(|_| failed)?;
         }
         identities(&rows)?;
@@ -759,6 +771,45 @@ mod tests {
         policy.signal_days.clear();
         policy.signals = vec!["other_date".into()];
         assert!(scope.evaluate(&joined[..], &policy, day, None).is_err());
+    }
+
+    #[test]
+    fn collector_refuses_formula_like_template_cells_but_preserves_machine_input() {
+        let day = date(2026, 1, 1);
+        for (account, id, email, signal) in [
+            ("T1", "=1+1", "jo@example.com", "last_use"),
+            ("T1", "\u{ff0b}1", "jo@example.com", "last_use"),
+            ("T1", "u-1", "+jo@example.com", "last_use"),
+            ("-1", "u-1", "jo@example.com", "last_use"),
+            ("T1", "u-1", "jo@example.com", "@use"),
+        ] {
+            let scope = Scope {
+                application: "custom",
+                workspace: "west",
+                account: Some(account),
+            };
+            let policy = Policy {
+                signals: vec![signal.into()],
+                ..Policy::default()
+            };
+            let roster = format!("account,user_id,email,license\n{account},{id},{email},pro\n");
+            let error = scope
+                .template(&policy, roster.as_bytes(), day, 90)
+                .unwrap_err();
+            assert!(error.contains("formula-like") && !error.contains(email));
+            let report = format!(
+                "format,application,workspace,account,as_of,period,user_id,email,license,{signal}\n\
+                 signals-v1,custom,west,{account},{day},90,{id},{email},pro,2025-12-01\n"
+            );
+            let saved = scope
+                .import(&policy, roster.as_bytes(), report.as_bytes(), day, 90)
+                .unwrap();
+            let rows = scope
+                .evaluate(saved.as_slice(), &policy, day, None)
+                .unwrap();
+            assert_eq!(rows[0].user_id.as_deref(), Some(id));
+            assert_eq!(rows[0].email.as_str(), email);
+        }
     }
 
     #[test]
