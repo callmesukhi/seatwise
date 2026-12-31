@@ -70,7 +70,7 @@ python3 -B .github/scripts/verify_archive.py ARCHIVE_DIRECTORY aarch64-apple-dar
 
 The command reads the inner archive in place. It checks the independent digest and checksum file, derives the version from the commit's `Cargo.toml`, verifies the full `REVISION`, and compares the launcher, license, guides and examples with Git. Windows text files may use CRLF. It checks for nonempty notices, the expected native executable header and the executable's SHA-256 against `BINARY.sha256`. Record the separate executable digest for upgrades. **Stop on any mismatch** before extraction or installation.
 
-This does not prove the executable was compiled from that commit, validate license text or check publisher signatures or notarization. Review those separately. The draft generator repeats the source checks but has no independent build-log pin.
+This digest-only check does not prove the executable was compiled from that commit, validate license text or check publisher signatures or notarization. Review those separately. For a [signed release set](#prepare-and-verify-release-checksums), use `--allowed-signers TRUSTED_SIGNERS` **instead of** the final digest argument to authenticate the expected archive digest.
 
 - [ ] Follow the [platform checksum and extraction steps](install.md#verify-a-prerelease-archive), comparing `REVISION` with the reviewed commit before tagging. Check for one top-level directory, the expected files only, both dependency notice files and a runnable CLI. On Unix check the executable bit. Stop on any mismatch.
 - [ ] Test on a clean machine of the target architecture, without a Rust installation. Check native runtime requirements, especially glibc and OpenSSL on Linux. Runner success alone doesn't establish compatibility with older systems.
@@ -96,15 +96,43 @@ The script checks both executable pins, revision files, candidate checksum file 
 
 Require exit 0 and one `installation_rehearsal` v1 JSON result. Match the version, revision, both executable digests and audit counts to the approved builds. Retain the result with the actual OS version, hardware, run URL and launcher checks. The reported `machine` is the Python host architecture, not proof of native execution. A pass is not a signature, notarization or release authorization.
 
+## Prepare and verify release checksums
+
+For a numeric release only, use **final** files after separately approved platform signing, notarization and packaging. Regenerate `BINARY.sha256` after binary signing, then repeat archive inspection and the clean-machine rehearsals. Keep the four inner archives and their `.sha256` sidecars together. In a separate trusted evidence directory, save exactly five JSON files:
+
+- One `TARGET.json` per [Rust target](#build-temporary-candidates), containing the single unedited `check_install.py` result for that platform. Use native Python: `arm64` or `x86_64` on macOS, `x86_64` on Linux, `AMD64` on Windows.
+- `pins.json` with the four target keys. Replace every placeholder with the independently recorded lowercase SHA-256 of that **final archive** and the verified v0.2.0 **executable** for that platform. Do not derive these pins from the files under review or from the rehearsal results.
+
+```json
+{
+  "aarch64-apple-darwin": {"archive_sha256": "ARM_ARCHIVE", "baseline_sha256": "ARM_PREVIOUS"},
+  "x86_64-apple-darwin": {"archive_sha256": "INTEL_ARCHIVE", "baseline_sha256": "INTEL_PREVIOUS"},
+  "x86_64-unknown-linux-gnu": {"archive_sha256": "LINUX_ARCHIVE", "baseline_sha256": "LINUX_PREVIOUS"},
+  "x86_64-pc-windows-msvc": {"archive_sha256": "WINDOWS_ARCHIVE", "baseline_sha256": "WINDOWS_PREVIOUS"}
+}
+```
+
+From the trusted reviewed checkout:
+
+```sh
+python3 -B .github/scripts/release_checksums.py ARCHIVE_DIRECTORY FULL_COMMIT_SHA EVIDENCE_DIRECTORY
+```
+
+This creates a new, **unsigned** `SHA256SUMS` only after comparing all four archives with the source, pins, rehearsal versions, host platforms, executable digests and sample audit counts. It checks consistency, not who ran the tests or whether the machines were clean. Inspect the original records independently. Don't mix in CI's source-built baseline or share private evidence with downloads.
+
+**Stop without explicit signing approval.** An authorized publisher can sign the exact `SHA256SUMS` bytes outside CI using [OpenSSH file signing](https://man.openbsd.org/ssh-keygen.1) with namespace `seatwise-release-v1`. Store the detached signature as `SHA256SUMS.sig`. Distribute the current approved public key separately in a trusted `allowed_signers` file, restricted to the principal `seatwise-release` and that namespace. Replace revoked keys through the same independent channel. Never include a private key or accept a signer list from the download.
+
+Use the [standalone verifier](install.md#verify-a-publisher-signed-download) on each download and the authenticated draft command below on the complete set. A valid signature binds the publisher to those archive digests, not compilation provenance, OS signatures, notarization or release approval. Publish both checksum-list files alongside the four archives and their sidecars only after distribution approval.
+
 ## Prepare package-manager drafts offline
 
 For a numeric release version only, collect the four **final** inner archives and their four `.sha256` files in a private directory. Match the source checkout to the reviewed revision so the archive allowlist is current. With Python 3.10 or later, run from that checkout:
 
 ```sh
-python3 -B .github/scripts/package_manifests.py ARCHIVE_DIRECTORY VERSION FULL_COMMIT_SHA NEW_DIRECTORY
+python3 -B .github/scripts/package_manifests.py ARCHIVE_DIRECTORY VERSION FULL_COMMIT_SHA NEW_DIRECTORY --allowed-signers TRUSTED_SIGNERS
 ```
 
-Use the version without `v`. The script checks the named archives, archive digests, embedded revisions, expected member lists, native executable headers and the full executable against `BINARY.sha256`. It writes an offline [Homebrew formula](https://docs.brew.sh/Formula-Cookbook) for a separate tap and a [WinGet singleton manifest](https://learn.microsoft.com/windows/package-manager/package/manifest) for a nested Windows x64 portable executable. It does not check signatures, authenticate the archives, fetch release URLs or submit anything. Regenerate `BINARY.sha256` after signing and before final packaging. Never use drafts generated before signing, notarization or repackaging.
+Use the version without `v`. With `--allowed-signers`, the script authenticates the signed list before checking the four archives, embedded revisions, expected member lists, native executable headers and the full executable against `BINARY.sha256`. It writes an offline [Homebrew formula](https://docs.brew.sh/Formula-Cookbook) for a separate tap and a [WinGet singleton manifest](https://learn.microsoft.com/windows/package-manager/package/manifest) for a nested Windows x64 portable executable. It does not fetch release URLs or submit anything. Omitting the flag is for unsigned layout rehearsals only. Never distribute those drafts or reuse a draft from before signing, notarization or repackaging.
 
 Review the proposed publisher and package names. Check the URLs against the approved GitHub release and independently verify the downloaded bytes. In isolated environments validate the formula with `brew audit` and `brew test`, and the YAML with `winget validate --manifest PATH`. Check installation, upgrade, removal, notices and the sample audit on each supported platform. Test Linux system libraries separately. A manifest draft does not reserve a name or make the package available. Publication in either channel requires separate approval.
 

@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 
 from check_install import rehearse
 from verify_archive import FILES, SOURCES, reviewed_files, verify
+from verify_download import archive_name
 
 # Select MIT where offered, Apache-2.0 for openssl and ryu. Review exceptions
 # and additional required notices against the crate contents on lockfile changes.
@@ -1095,7 +1096,7 @@ def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_on
     installed = bin_dir / binary
     _, version = subprocess.check_output([installed, "--version"], text=True).split()
     revision = os.environ["GITHUB_SHA"]
-    name = f"seatwise-{version}-{revision[:12]}-{target}"
+    name, _ = archive_name(version, revision, target)
     output.mkdir()
 
     with TemporaryDirectory() as temp:

@@ -1,27 +1,28 @@
 """Prepare offline package-manager drafts from one reviewed set of native archives."""
 
 import argparse
-import re
 import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
 
-from verify_archive import MAC_ARM, MAC_INTEL, LINUX, WINDOWS, TARGETS, reviewed_files, source_version, verify
+from verify_archive import reviewed_files, source_version, verify
+from verify_download import MAC_ARM, MAC_INTEL, LINUX, WINDOWS, TARGETS, publisher_pins, require_release
 
 
 REPO = "https://github.com/callmesukhi/seatwise"
 
 
-def generate(directory, version, revision, output):
-    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
-        raise ValueError("Package drafts require an exact numeric major.minor.patch release")
+def generate(directory, version, revision, output, allowed_signers=None):
+    require_release(version)
     sources = reviewed_files(revision)
     if source_version(sources) != version:
         raise ValueError("Draft version differs from the reviewed Cargo.toml")
+    pins = publisher_pins(directory, revision, version, allowed_signers) if allowed_signers else None
     packages = {}
     for target in TARGETS:
-        filename, digest, root, _ = verify(directory, revision, target, sources)
+        filename, digest, root, _ = verify(directory, revision, target, sources,
+                                          pins[target] if pins else None)
         packages[target] = f"{REPO}/releases/download/v{version}/{filename}", digest, root
 
     def source(target):
@@ -96,9 +97,12 @@ if __name__ == "__main__":
     parser.add_argument("version", help="reviewed release version without a leading v")
     parser.add_argument("revision", help="full reviewed source SHA")
     parser.add_argument("output", type=Path, help="new directory for review, not publication")
+    parser.add_argument("--allowed-signers", type=Path, help="require a trusted signature over all four archives")
     args = parser.parse_args()
     try:
-        generate(args.directory, args.version, args.revision, args.output)
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError,
+        generate(args.directory, args.version, args.revision, args.output, args.allowed_signers)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError,
             zipfile.BadZipFile) as error:
         parser.error(str(error))
+    print("Drafts only.", "Publisher signature verified." if args.allowed_signers
+          else "Publisher signature not checked.")

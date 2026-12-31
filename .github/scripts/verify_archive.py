@@ -10,11 +10,7 @@ import zipfile
 from pathlib import Path
 
 
-MAC_ARM = "aarch64-apple-darwin"
-MAC_INTEL = "x86_64-apple-darwin"
-LINUX = "x86_64-unknown-linux-gnu"
-WINDOWS = "x86_64-pc-windows-msvc"
-TARGETS = (MAC_ARM, MAC_INTEL, LINUX, WINDOWS)
+from verify_download import MAC_ARM, MAC_INTEL, LINUX, WINDOWS, TARGETS, publisher_pins, read_archive
 
 # Never copy an entire checkout, install root or examples directory.
 FILES = (
@@ -79,18 +75,9 @@ def matches_target(target, header):
 
 
 def verify(directory, revision, target, sources, expected_digest=None):
-    if target not in TARGETS:
-        raise ValueError("Unsupported archive target")
     windows = target == WINDOWS
-    root = f"seatwise-{source_version(sources)}-{revision[:12]}-{target}"
-    path = directory / (root + (".zip" if windows else ".tar.gz"))
-    checksum = directory / (path.name + ".sha256")
-    data = path.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
-    if expected_digest is not None and digest != expected_digest.lower():
-        raise ValueError("Archive does not match the independently supplied SHA-256")
-    if checksum.read_bytes() != f"{digest}  {path.name}\n".encode("ascii"):
-        raise ValueError(f"Wrong checksum or name for {target}")
+    root, filename, digest, data = read_archive(directory, source_version(sources), revision,
+                                               target, expected_digest)
 
     binary = "seatwise.exe" if windows else "seatwise"
     installer = "install.cmd" if windows else "install.command"
@@ -144,7 +131,7 @@ def verify(directory, revision, target, sources, expected_digest=None):
         raise ValueError(f"Missing files for {target}: {sorted(expected)}")
     if binary_checksum != f"{executable.hexdigest()}  {binary}\n".encode("ascii"):
         raise ValueError(f"Wrong executable checksum for {target}")
-    return path.name, digest, root, executable.hexdigest()
+    return filename, digest, root, executable.hexdigest()
 
 
 if __name__ == "__main__":
@@ -152,13 +139,21 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path, help="inner archive and adjacent .sha256 file")
     parser.add_argument("target", choices=TARGETS)
     parser.add_argument("revision", help="full reviewed commit SHA in this local Git repository")
-    parser.add_argument("sha256", help="archive SHA-256 from an independent trusted record")
+    pins = parser.add_mutually_exclusive_group(required=True)
+    pins.add_argument("sha256", nargs="?", help="archive SHA-256 from an independent trusted record")
+    pins.add_argument("--allowed-signers", type=Path, help="trusted OpenSSH release signers outside the download")
     args = parser.parse_args()
     try:
+        sources = reviewed_files(args.revision)
+        pin = args.sha256
+        if args.allowed_signers is not None:
+            pin = publisher_pins(args.directory, args.revision, source_version(sources),
+                                 args.allowed_signers)[args.target]
         filename, digest, _, binary = verify(
-            args.directory, args.revision, args.target, reviewed_files(args.revision), args.sha256)
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError,
+            args.directory, args.revision, args.target, sources, pin)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError,
             zipfile.BadZipFile) as error:
         parser.error(str(error))
     print(f"{digest}  {filename}\nRevision: {args.revision}\nExecutable SHA-256: {binary}")
-    print("Archive layout and bundled source files match. Publisher signature not checked.")
+    print("Archive layout and bundled source files match.", "Publisher signature verified."
+          if args.allowed_signers else "Publisher signature not checked.")

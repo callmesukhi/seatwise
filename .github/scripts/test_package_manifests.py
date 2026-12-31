@@ -1,7 +1,11 @@
-"""Synthetic package archives only. No package manager, network or signing identity."""
+"""Synthetic archives and disposable test keys only. No package manager or network."""
 
 import hashlib
+import json
+import os
 import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +13,7 @@ from unittest.mock import patch
 
 import check_install
 import package_manifests as packages
+import release_checksums as release
 import verify_archive as review
 
 
@@ -49,7 +54,9 @@ class PackageDrafts(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name) / "archives"
+        self.evidence = Path(temp.name) / "evidence"
+        self.evidence.mkdir()
         self.output = self.root / "drafts"
         self.archives = {}
         self.sources = {name: f"fixture {name}\n".encode() for name in review.SOURCES}
@@ -88,9 +95,134 @@ class PackageDrafts(unittest.TestCase):
         self.archives[target] = path, digest
         Path(str(path) + ".sha256").write_bytes(f"{digest}  {path.name}\n".encode())
 
-    def generate(self):
+    def generate(self, signers=None):
         with patch.object(packages, "reviewed_files", return_value=self.sources):
-            packages.generate(self.root, self.version, self.revision, self.output)
+            packages.generate(self.root, self.version, self.revision, self.output, signers)
+
+    def rehearsals(self):
+        pins = {}
+        for target, (host, machine) in release.HOSTS.items():
+            baseline = hashlib.sha256(f"previous {target}".encode()).hexdigest()
+            pins[target] = {"archive_sha256": self.archives[target][1], "baseline_sha256": baseline}
+            result = {
+                "os": host, "machine": machine, "revision": self.revision, "candidate": self.version,
+                "binary_sha256": hashlib.sha256(self.headers[target] + bytes(8192)).hexdigest(),
+                "baseline": "0.2.0", "baseline_sha256": baseline, "kind": "installation_rehearsal",
+                "version": 1, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
+            }
+            (self.evidence / f"{target}.json").write_text(json.dumps(result), encoding="ascii")
+        (self.evidence / "pins.json").write_text(json.dumps(pins), encoding="ascii")
+
+    def prepare(self):
+        with patch.object(release, "reviewed_files", return_value=self.sources):
+            release.prepare(self.root, self.revision, self.evidence)
+
+    def test_release_checksums_require_independent_pins_and_matching_native_rehearsals(self):
+        self.rehearsals()
+        receipt = self.evidence / f"{packages.WINDOWS}.json"
+        original = receipt.read_bytes()
+        receipt.unlink()
+        with self.assertRaisesRegex(ValueError, "one rehearsal"):
+            self.prepare()
+        receipt.write_bytes(original)
+        extra = self.evidence / "other.json"
+        extra.write_bytes(original)
+        with self.assertRaisesRegex(ValueError, "one rehearsal"):
+            self.prepare()
+        extra.unlink()
+        for key, value in [("baseline_sha256", "a" * 64), ("binary_sha256", "b" * 64),
+                           ("revision", self.revision[:12] + "0" * 28), ("candidate", "1.2.4"),
+                           ("machine", "arm64"), ("os", "darwin"), ("version", True)]:
+            result = json.loads(original)
+            result[key] = value
+            receipt.write_text(json.dumps(result), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "rehearsal"):
+                self.prepare()
+        receipt.write_bytes(original.replace(b'"quarantined": 0', b'"quarantined": false'))
+        with self.assertRaisesRegex(ValueError, "rehearsal"):
+            self.prepare()
+        receipt.write_bytes(original.replace(b'"version": 1', b'"version": 2,"version": 1'))
+        with self.assertRaisesRegex(ValueError, "Duplicate field"):
+            self.prepare()
+        receipt.write_bytes(original)
+        self.bundle(packages.LINUX, header=self.headers[packages.LINUX] + b"rebuilt")
+        with self.assertRaisesRegex(ValueError, "independently supplied"):
+            self.prepare()
+        self.sources["Cargo.toml"] = b'[package]\nversion = "1.0.0-dev"\n'
+        with self.assertRaisesRegex(ValueError, "numeric"):
+            self.prepare()
+        self.assertFalse((self.root / "SHA256SUMS").exists())
+
+    def test_signed_checksums_cover_exact_release_and_all_drafts(self):
+        self.rehearsals()
+        self.prepare()
+        sums = self.root / "SHA256SUMS"
+        original = sums.read_bytes()
+        self.assertEqual(original.splitlines()[0], f"# Seatwise {self.revision}".encode())
+        with self.assertRaises(FileExistsError):
+            self.prepare()
+
+        key = self.evidence / "fixture"
+        signers = self.evidence / "allowed_signers"
+        env = {k: v for k, v in os.environ.items() if k != "SSH_AUTH_SOCK"}
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", key],
+                       stdin=subprocess.DEVNULL, env=env, check=True, timeout=15)
+        public = key.with_suffix(".pub").read_bytes()
+        signers.write_bytes(b"seatwise-release " + public)
+
+        def sign(data, namespace="seatwise-release-v1"):
+            signature = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", key, "-n", namespace],
+                                       input=data, env=env, check=True, capture_output=True, timeout=15)
+            (self.root / "SHA256SUMS.sig").write_bytes(signature.stdout)
+            sums.write_bytes(data)
+
+        sign(original, "other")
+        with self.assertRaisesRegex(ValueError, "signature"):
+            self.generate(signers)
+        for data in [original.replace(self.revision.encode(), (self.revision[:12] + "0" * 28).encode()),
+                     original.replace(b"1.2.3", b"1.2.4"), original + original.splitlines(True)[1]]:
+            sign(data)
+            with self.assertRaisesRegex(ValueError, "Signed release|four publisher"):
+                self.generate(signers)
+        sign(original)
+        signers.write_bytes(b"unrelated " + public)
+        with self.assertRaisesRegex(ValueError, "signature"):
+            self.generate(signers)
+        signers.write_bytes(b"seatwise-release " + public)
+        with self.assertRaisesRegex(ValueError, "outside the download"):
+            self.generate(shutil.copy(signers, self.root / "untrusted"))
+        sums.write_bytes(original + b"\n")
+        with self.assertRaisesRegex(ValueError, "signature"):
+            self.generate(signers)
+        sums.write_bytes(original)
+        target = packages.WINDOWS
+        path = self.archives[target][0]
+        saved = path.read_bytes()
+        sidecar = Path(str(path) + ".sha256")
+        saved_checksum = sidecar.read_bytes()
+        self.bundle(target, header=self.headers[target] + b"replaced")
+        with self.assertRaisesRegex(ValueError, "independently supplied"):
+            self.generate(signers)
+        self.assertFalse(self.output.exists())
+        path.write_bytes(saved)
+        sidecar.write_bytes(saved_checksum)
+        self.generate(signers)
+        self.assertIn(saved_checksum[:64].upper(), (self.output / "callmesukhi.Seatwise.yaml").read_bytes())
+
+        # A user needs only one download, not the source checkout or the other targets.
+        script = shutil.copy(Path(__file__).with_name("verify_download.py"), self.evidence)
+        single = self.root / "single"
+        single.mkdir()
+        for file in [path, sidecar, sums, self.root / "SHA256SUMS.sig"]:
+            shutil.copy(file, single)
+        command = [sys.executable, "-I", "-B", script, single, target, self.version, self.revision,
+                   "--allowed-signers", signers]
+        result = subprocess.run(command, cwd=self.evidence, capture_output=True, check=True)
+        self.assertIn(saved_checksum.strip(), result.stdout)
+        (single / "SHA256SUMS.sig").unlink()
+        refused = subprocess.run(command, cwd=self.evidence, capture_output=True)
+        self.assertEqual((refused.returncode, refused.stdout), (2, b""))
+        self.assertIn(b"SHA256SUMS.sig", refused.stderr)
 
     def test_recorded_digest_is_independent_of_the_download_and_its_sidecar(self):
         target = packages.LINUX

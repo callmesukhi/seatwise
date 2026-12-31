@@ -2,6 +2,20 @@
 
 Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for evaluation builds or [build from source](#prerequisites). There is no published Homebrew, WinGet or crates.io package. Running a local audit needs neither a network connection nor provider credentials.
 
+## Verify a publisher-signed download
+
+**No signed stable release or trusted release key is available yet.** These steps are for future numeric releases with signed checksums. For existing unsigned evaluation builds, see [prerelease verification](#verify-a-prerelease-archive).
+
+Obtain the expected version, full commit and current approved OpenSSH `allowed_signers` file independently of the download. Use a reviewed copy of [`verify_download.py`](../.github/scripts/verify_download.py) from a trusted source. Don't trust a verifier or signer list supplied by an archive. Keep both outside the download directory.
+
+Download just your platform archive, its `.sha256` file, `SHA256SUMS` and `SHA256SUMS.sig` to a new directory. From a separate trusted directory with Python 3.10+ and OpenSSH supporting `ssh-keygen -Y verify` on your `PATH`, run:
+
+```sh
+python3 -I -B verify_download.py DOWNLOAD_DIRECTORY aarch64-apple-darwin VERSION FULL_COMMIT_SHA --allowed-signers TRUSTED_SIGNERS
+```
+
+Use `python` on Windows. Replace the example target with the [Rust target for your platform](releasing.md#build-temporary-candidates) and omit `v` from the version. The script checks the release signature, exact version, revision, target list and digest of your download without extracting anything. It doesn't need Git, Rust or network access. **Stop on failure.** Don't fall back to the unsigned procedure for a signed release. Check the operating system's publisher and notarization results separately before running the CLI.
+
 ## Verify a prerelease archive
 
 **Binaries are unsigned and not notarized.** A checksum detects corruption, not who built the file. If your operating system blocks a download, don't bypass its protections. Build from a trusted checkout instead.

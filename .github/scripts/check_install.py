@@ -17,6 +17,7 @@ BINARY = "seatwise.exe" if os.name == "nt" else "seatwise"
 BASELINE = "fa7a88445b5ed92648a5b6d87fd1fd788bedf433"
 # The v0.2.0 synthetic People export, with LF line endings.
 SAMPLE_SHA256 = "f3179dc771e4b19021d0c0318bbe84495a2d7d8cc5be30e092acc7bed6b2874f"
+SAMPLE_COUNTS = {"audited": 12, "changes": 3, "reviews": 4, "keeps": 5, "quarantined": 0}
 
 
 def check_file(path, expected):
@@ -71,8 +72,8 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people):
     cli("init", "--defaults")
     sample = ["people.csv", "--as-of", "2026-12-20"]
     before = audit("before", *sample)
-    counts = {k: before["summary"][k] for k in ("audited", "changes", "reviews", "keeps", "quarantined")}
-    if counts != {"audited": 12, "changes": 3, "reviews": 4, "keeps": 5, "quarantined": 0}:
+    counts = {k: before["summary"][k] for k in SAMPLE_COUNTS}
+    if counts != SAMPLE_COUNTS:
         raise ValueError("Unexpected baseline audit results")
     originals = {p: p.read_bytes() for p in workspace.iterdir()}
     backup = installed.with_name("seatwise.previous" + installed.suffix)

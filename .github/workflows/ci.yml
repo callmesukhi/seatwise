@@ -31,7 +31,7 @@ jobs:
           toolchain: stable
           components: rustfmt
       - run: cargo fmt --all --check
-      - name: Check offline package drafts with synthetic archives
+      - name: Check release evidence and drafts with synthetic archives and disposable keys
         run: python3 -B .github/scripts/test_package_manifests.py
 
   clippy:
