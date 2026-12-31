@@ -4,6 +4,8 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Forecast a mixed portfolio offline](CONTRIBUTING.md#use-the-audit-library) with Rust `apps::portfolio::audit`. Combine complete mapped and Figma inventories, model selected proposals, protect linked base licenses and price shared invoices once per currency. Aggregate results omit personal records.
+- Figma profiles with an explicit account now reject a different Figma tenant in the provider settings instead of silently preferring one binding.
 - [Embed the offline Rust library](CONTRIBUTING.md#use-the-audit-library) with `default-features = false`. Recheck saved reader evidence, compare directory exports and calculate Figma seat and billing scenarios without terminal, keychain or HTTP dependencies. The CLI remains enabled by default.
 - [Browse applications and compare plans](docs/applications.md#choose-an-application-in-the-terminal) without creating a profile. Pick an application and mapped plan by number or key. The shorter home menu keeps existing shortcuts; `?` shows all tasks.
 - [Investigate manual reviews](docs/applications.md#investigate-manual-reviews) by CSV record and reason without emails or individual activity dates. Use `--show follow-ups`, `--report-details follow-ups`, home option 23 or `f` in the Figma menu. Follow-ups are not worklists.

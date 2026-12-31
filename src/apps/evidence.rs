@@ -418,10 +418,7 @@ pub(crate) fn retain_proposals(
     records: &[usize],
     limit: usize,
 ) -> Result<(), &'static str> {
-    let selected: BTreeSet<_> = records.iter().copied().collect();
-    if selected.len() != records.len() || selected.len() > limit {
-        return Err("duplicate records or selection exceeds the handoff limit");
-    }
+    let selected = crate::selected_records(records, limit)?;
     for &record in &selected {
         let row = record
             .checked_sub(2)

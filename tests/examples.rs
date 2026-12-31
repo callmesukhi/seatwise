@@ -57,6 +57,7 @@ fn offline_engine_rechecks_the_scope_and_identities_of_saved_reader_output() {
         SourceKind,
         collector::Scope,
         evidence::{Action, Outcome, Policy, Rule},
+        portfolio::{self, Mapped},
     };
 
     let scope = Scope {
@@ -87,6 +88,14 @@ fn offline_engine_rechecks_the_scope_and_identities_of_saved_reader_output() {
     let rows = evaluate(saved).unwrap();
     assert_eq!(rows[0].outcome, Outcome::Keep);
     assert_eq!(rows[1].outcome, Outcome::Review);
+    let input = Mapped::new(scope, date, saved.as_bytes(), &policy);
+    let report = portfolio::audit(&[input], &[]).unwrap();
+    assert_eq!(report.totals.without_estimate, 1);
+    assert_eq!((report.totals.keeps, report.totals.reviews), (1, 1));
+    let json = serde_json::to_string(&report).unwrap();
+    for private in ["@", "U1", "T1", "2026-12-19", "2026-01-01"] {
+        assert!(!json.contains(private));
+    }
     for bad in [
         saved.replace("T1", "T2"),
         saved.replace("U2", "U1"),
@@ -96,6 +105,248 @@ fn offline_engine_rechecks_the_scope_and_identities_of_saved_reader_output() {
         saved.replace("last_access", "last_login"),
     ] {
         assert!(evaluate(&bad).is_err());
+    }
+}
+
+#[test]
+fn offline_portfolio_reprices_selected_assignments_without_losing_reviews_or_stock() {
+    use seatwise::apps::{
+        collector::Scope,
+        contracts::{Contract, RenewalSplit},
+        evidence::Policy,
+        portfolio::{self, Figma, Mapped},
+    };
+
+    #[derive(serde::Deserialize)]
+    struct Sample {
+        policy: Policy,
+        contract: Contract,
+    }
+    let mut sample: Sample = toml::from_str(include_str!("../examples/custom.toml")).unwrap();
+    sample.policy.max_changes = 1;
+    let date = jiff::civil::date(2026, 12, 20);
+    let mapped = Mapped {
+        contract: Some(&sample.contract),
+        ..Mapped::new(
+            Scope {
+                application: "custom",
+                workspace: "sample",
+                account: None,
+            },
+            date,
+            include_bytes!("../examples/licenses.sample.csv"),
+            &sample.policy,
+        )
+    };
+    let config = Config::from_toml_str(
+        r#"[billing]
+        model = "prepaid"
+        currency = "USD"
+        monthly_price_cents = { full = 2450, dev = 1000, collab = 500 }
+        purchased = { full = 8, dev = 2, collab = 2 }"#,
+    )
+    .unwrap();
+    let design = Figma {
+        workspace: "design",
+        account: Some("tenant-123"),
+        as_of: date,
+        inventory: SAMPLE_PEOPLE.as_bytes(),
+        config: &config,
+        selected: None,
+    };
+    let full = portfolio::audit(&[mapped], &[design]).unwrap();
+    let summary = &full.subscriptions[0];
+    assert_eq!(
+        (
+            summary.audited,
+            summary.changes,
+            summary.reviews,
+            summary.keeps
+        ),
+        (5, 2, 1, 2)
+    );
+    let opportunities = summary.opportunities.as_ref().unwrap();
+    assert_eq!(
+        (
+            opportunities.inactive,
+            opportunities.underutilized,
+            opportunities.overlicensed
+        ),
+        (1, 1, Some(2))
+    );
+    let bill = summary.billing.as_ref().unwrap();
+    assert_eq!(
+        (
+            bill.current_monthly_cents,
+            bill.next_month_savings_cents,
+            bill.renewal_annual_savings_cents
+        ),
+        (10900, -450, 37800)
+    );
+    let usd = &full.totals.currencies["USD"];
+    assert_eq!(usd.current_monthly_cents, 33500);
+    assert_eq!(usd.next_month_savings_cents, -1450);
+    assert_eq!(usd.renewal_annual_savings_cents, 120000);
+    assert_eq!(usd.prepaid.unwrap().purchased, 19);
+    assert_eq!(usd.prepaid.unwrap().additional_needed, 2);
+    let json = serde_json::to_string(&full).unwrap();
+    for private in ["@", "tenant-123", "Avery", "2026-05-04", "2026-04-01"] {
+        assert!(!json.contains(private));
+    }
+    let select = |custom: &[usize], figma: &[usize]| {
+        portfolio::audit(
+            &[Mapped {
+                selected: Some(custom),
+                ..mapped
+            }],
+            &[Figma {
+                selected: Some(figma),
+                ..design
+            }],
+        )
+    };
+    let scenario = select(&[3], &[6]).unwrap();
+    let t = &scenario.totals;
+    assert_eq!((t.audited, t.changes, t.reviews, t.keeps), (17, 2, 5, 10));
+    let usd = &t.currencies["USD"];
+    assert_eq!(usd.next_month_savings_cents, 0);
+    assert_eq!(
+        usd.renewal_split,
+        Some(RenewalSplit {
+            without_changes_cents: 56400,
+            from_changes_cents: 45600,
+        })
+    );
+    assert_eq!(usd.prepaid.unwrap().reclaimable, 2);
+    assert_eq!(usd.prepaid.unwrap().spares_used, 1);
+    let held = select(&[], &[]).unwrap();
+    assert_eq!((held.totals.changes, held.totals.reviews), (0, 5));
+    assert_eq!(
+        held.totals.currencies["USD"].renewal_annual_savings_cents,
+        56400
+    );
+    for invalid in [&[3, 3][..], &[4], &[5], &[7], &[0]] {
+        assert!(select(invalid, &[]).is_err());
+    }
+    for invalid in [&[6, 6][..], &[2], &[5], &[14], &[0]] {
+        assert!(select(&[], invalid).is_err());
+    }
+    assert!(select(&[2, 3], &[]).is_err());
+    assert!(
+        portfolio::audit(
+            &[],
+            &[
+                design,
+                Figma {
+                    workspace: "other",
+                    account: None,
+                    ..design
+                }
+            ]
+        )
+        .is_err()
+    );
+    assert!(portfolio::audit(&[], &[]).is_err());
+}
+
+#[test]
+fn offline_forecasts_distinguish_invalid_terms_from_incomplete_billing_evidence() {
+    use seatwise::apps::{
+        collector::Scope,
+        contracts::Contract,
+        portfolio::{self, Mapped},
+    };
+
+    let date = jiff::civil::date(2026, 1, 15);
+    let scope = Scope {
+        application: "custom",
+        workspace: "tools",
+        account: None,
+    };
+    let policy = toml::from_str("licenses.pro.inactive='unassign'").unwrap();
+    let inventory = b"email,license,protected,assigned_on,last_active\n\
+        lee@example.com,pro,false,2024-01-01,2024-02-01\n";
+    let input = Mapped::new(scope, date, inventory, &policy);
+    let contract: Contract = toml::from_str(
+        "currency='EUR'\nmodel='per_assignment'\ntiers.pro.monthly_cents=1500\n\
+        meters.calls={basis='consumption',included=20,block_size=5,block_cents=70}",
+    )
+    .unwrap();
+    let statement = "application,workspace,month,meter,basis,units\ncustom,tools,2025-12,calls,consumption,26\n";
+    let metered = Mapped {
+        contract: Some(&contract),
+        usage: Some(statement.as_bytes()),
+        ..input
+    };
+    let report = portfolio::audit(&[metered], &[]).unwrap();
+    let eur = &report.totals.currencies["EUR"];
+    assert_eq!(
+        (eur.current_monthly_cents, eur.next_month_savings_cents),
+        (1640, 1500)
+    );
+    for bad in [
+        statement.replace("2025-12", "2026-01"),
+        statement.replace("tools", "other"),
+        format!("{statement}custom,tools,2025-12,calls,consumption,26\n"),
+    ] {
+        let rejected = portfolio::audit(
+            &[Mapped {
+                usage: Some(bad.as_bytes()),
+                ..metered
+            }],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            (rejected.totals.changes, rejected.totals.without_estimate),
+            (1, 1)
+        );
+        assert!(rejected.totals.currencies.is_empty());
+        assert!(rejected.subscriptions[0].limitation.is_some());
+    }
+    for bad in [
+        Mapped {
+            usage: None,
+            ..metered
+        },
+        Mapped {
+            contract: None,
+            ..metered
+        },
+    ] {
+        assert!(portfolio::audit(&[bad], &[]).is_err());
+    }
+    let short = toml::from_str(
+        "currency='USD'\nmodel='prepaid'\ntiers.pro={monthly_cents=1500,purchased=0}",
+    )
+    .unwrap();
+    let unpriced = Mapped {
+        contract: Some(&short),
+        ..input
+    };
+    let report = portfolio::audit(&[unpriced], &[]).unwrap();
+    assert_eq!(
+        report.subscriptions[0].limitation.as_deref(),
+        Some("assignments exceed paid inventory")
+    );
+    assert_eq!(report.totals.changes, 1);
+    assert_eq!(report.totals.without_estimate, 1);
+    for (application, reason) in [
+        ("cursor", "Cursor seat tiers"),
+        ("freshdesk", "Freshdesk full-time seats"),
+    ] {
+        let unsupported = Mapped {
+            scope: Scope {
+                application,
+                ..scope
+            },
+            ..unpriced
+        };
+        assert!(
+            portfolio::audit(&[unsupported], &[])
+                .unwrap_err()
+                .contains(reason)
+        );
     }
 }
 
@@ -2015,6 +2266,7 @@ fn shared_forecast_reprices_the_complete_inventory_and_only_selected_proposals()
         collector::Scope,
         contracts::{Agreement, AgreementMember, Contract, RenewalSplit},
         evidence::Policy,
+        portfolio::{self, Mapped},
     };
 
     let terms: Agreement = toml::from_str(
@@ -2064,6 +2316,60 @@ fn shared_forecast_reprices_the_complete_inventory_and_only_selected_proposals()
         ..east
     };
     let all = terms.forecast(&[west, east]).unwrap();
+    let first = Mapped::shared(east, &terms);
+    let second = Mapped::shared(west, &terms);
+    let report = portfolio::audit(&[first, second], &[]).unwrap();
+    assert_eq!(
+        report.totals.agreements["suite"].billing.as_ref(),
+        Some(&all)
+    );
+    assert_eq!(
+        report.totals.currencies["USD"].current_monthly_cents,
+        all.current_monthly_cents
+    );
+    assert!(report.subscriptions.iter().all(|s| s.billing.is_none()));
+    let partial = portfolio::audit(&[first], &[]).unwrap();
+    assert_eq!(partial.totals.without_estimate, 1);
+    assert!(partial.totals.currencies.is_empty());
+    assert!(
+        portfolio::audit(
+            &[
+                first,
+                Mapped {
+                    agreement: None,
+                    ..second
+                }
+            ],
+            &[]
+        )
+        .is_err()
+    );
+    let cad =
+        toml::from_str("currency='CAD'\nmodel='per_assignment'\ntiers.standard.monthly_cents=1000")
+            .unwrap();
+    let separate = portfolio::audit(
+        &[
+            Mapped {
+                agreement: None,
+                ..first
+            },
+            Mapped {
+                agreement: None,
+                contract: Some(&cad),
+                ..second
+            },
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        separate.totals.currencies["USD"].current_monthly_cents,
+        6000
+    );
+    assert_eq!(
+        separate.totals.currencies["CAD"].current_monthly_cents,
+        1000
+    );
     let snapshot = |workspace: &str, rows: &str| {
         seatwise::apps::grants::Grants::read(
             format!(
@@ -2299,6 +2605,7 @@ fn shared_forecast_keeps_linked_bases_even_when_the_addon_is_also_proposed() {
         Dependent,
         collector::Scope,
         contracts::{Agreement, AgreementMember},
+        portfolio::{self, Mapped},
     };
 
     let terms: Agreement = toml::from_str(
@@ -2347,6 +2654,45 @@ fn shared_forecast_keeps_linked_bases_even_when_the_addon_is_also_proposed() {
         ..base
     };
     let forecast = terms.forecast(&[extra, base]).unwrap();
+    let standalone = |m| Mapped {
+        agreement: None,
+        ..Mapped::shared(m, &terms)
+    };
+    let suite = standalone(base);
+    let ai = standalone(extra);
+    let combined = portfolio::audit(&[suite, ai], &[]).unwrap();
+    assert_eq!(combined.subscriptions[0].reviews, 1);
+    assert_eq!(
+        combined.totals.currencies["USD"].next_month_savings_cents,
+        4000
+    );
+    assert!(portfolio::audit(&[suite], &[]).is_err());
+    assert!(
+        portfolio::audit(
+            &[
+                suite,
+                Mapped {
+                    as_of: ai.as_of.yesterday().unwrap(),
+                    ..ai
+                }
+            ],
+            &[]
+        )
+        .is_err()
+    );
+    assert!(
+        portfolio::audit(
+            &[
+                Mapped {
+                    selected: Some(&[2]),
+                    ..suite
+                },
+                ai
+            ],
+            &[]
+        )
+        .is_err()
+    );
     assert_eq!(forecast.current_monthly_cents, 7000);
     assert_eq!(forecast.next_month_savings_cents, 4000);
     assert!(
@@ -2642,7 +2988,7 @@ fn sample_people_csv_is_complete_and_synthetic() {
 
 #[test]
 fn figma_scenarios_keep_unselected_stock_without_serializing_people() {
-    use seatwise::report::{Impact, Report};
+    use seatwise::report::{Impact, Report, Summary};
 
     let people = read_people(SAMPLE_PEOPLE.as_bytes()).unwrap();
     let terms = Config::from_toml_str(
@@ -2675,6 +3021,15 @@ fn figma_scenarios_keep_unselected_stock_without_serializing_people() {
     ));
     let aggregate = serde_json::to_string(&selected.summary).unwrap();
     assert!(!aggregate.contains('@') && !aggregate.contains("2026-05-04"));
+    let limited = Config::from_toml_str("[safety]\nmax_changes_per_run=1").unwrap();
+    assert!(Summary::for_selection(&people, &limited, date, &[6, 7]).is_err());
+    let selected = Summary::for_selection(&people, &limited, date, &[6]).unwrap();
+    assert_eq!(
+        (selected.changes, selected.reviews, selected.keeps),
+        (1, 4, 7)
+    );
+    assert_eq!(selected.non_scim_changes, 1);
+    assert_eq!(selected.transitions.len(), 1);
 }
 
 #[test]

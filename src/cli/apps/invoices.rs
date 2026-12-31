@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use serde_json::json;
 
-use super::portfolio::figma_tenant;
-use super::{Result, Terminal, billing_profiles, export_json, load_config};
+use super::{Result, Terminal, billing_profiles, export_json, figma_tenant, load_config};
 use crate::apps::contracts::invoices::{self, Snapshot, Subscription};
 use crate::cli::export::decimal;
 use crate::cli::managed::read_artifact;
@@ -132,7 +131,7 @@ fn subscriptions() -> Result<Vec<Subscription>> {
         let (account, currency) = if let Some(config) = &profile.config {
             let config = load_config(config)?;
             (
-                figma_tenant(&config).map(str::to_owned).or(profile.account),
+                figma_tenant(&config, profile.account.as_deref())?.map(str::to_owned),
                 config.billing().map(|b| b.currency().to_owned()),
             )
         } else {

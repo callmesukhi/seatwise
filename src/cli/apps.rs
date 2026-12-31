@@ -6,15 +6,16 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use jiff::civil::Date;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, write_private_file};
 use super::{ReportDetails, Show};
-use crate::apps::contracts::agreement::{Agreement, Contribution};
+use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
+use crate::apps::portfolio::{Summary, figma_tenant};
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
@@ -502,11 +503,17 @@ pub(super) fn source<'a>(
     Ok((csv, date, inbox))
 }
 
+fn figma_config(path: &Path, account: Option<&str>) -> Result<crate::Config> {
+    let config = load_config(path)?;
+    figma_tenant(&config, account)?;
+    Ok(config)
+}
+
 fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
     let app = profile.validate()?;
     let file = path(key)?;
     if let Some(config) = &profile.config {
-        load_config(config)?;
+        figma_config(config, profile.account.as_deref())?;
     }
     fs::create_dir_all(ROOT)?;
     let text = toml::to_string_pretty(profile)?;
@@ -978,7 +985,11 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     for (name, link) in &profile.required_by {
         profile.dependent_policy(link, &load(name)?)?;
     }
-    let config = profile.config.as_deref().map(load_config).transpose()?;
+    let config = profile
+        .config
+        .as_deref()
+        .map(|path| figma_config(path, profile.account.as_deref()))
+        .transpose()?;
     let plan = profile
         .policy
         .as_ref()
@@ -1236,7 +1247,7 @@ fn list(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<()> {
     }
     for (key, profile) in entries {
         if let Some(config) = &profile.config {
-            let config = load_config(config)?;
+            let config = figma_config(config, profile.account.as_deref())?;
             writeln!(
                 ui.out,
                 "{key} | {} | {} | {} | {}",
@@ -2078,7 +2089,7 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                 }
             }
         } else if let Some(path) = p.config {
-            let config = load_config(&path)?;
+            let config = figma_config(&path, p.account.as_deref())?;
             if let Some(billing) = config.billing() {
                 writeln!(
                     ui.out,
@@ -2215,43 +2226,6 @@ pub(super) fn renewals(
     Ok(ExitCode::SUCCESS)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Summary {
-    pub application: String,
-    pub workspace: String,
-    pub as_of: String,
-    pub audited: usize,
-    pub changes: usize,
-    pub reviews: usize,
-    pub keeps: usize,
-    pub excluded: usize,
-    pub quarantined: usize,
-    pub activity_gaps: bool,
-    pub billing: Option<crate::apps::contracts::Projection>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agreement: Option<Contribution>,
-    pub limitation: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opportunities: Option<Opportunities>,
-}
-
-impl Summary {
-    pub(super) fn needs_attention(&self) -> bool {
-        self.changes + self.reviews + self.quarantined > 0
-            || self.limitation.is_some()
-            || self.activity_gaps
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Opportunities {
-    pub inactive: usize,
-    pub underutilized: usize,
-    pub overlicensed: Option<usize>,
-}
-
 struct Evaluation {
     rows: Vec<Finding>,
     grants: Option<apps::grants::Grants>,
@@ -2260,78 +2234,16 @@ struct Evaluation {
     agreement: Option<Agreement>,
 }
 
-fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary {
-    let rows = &evaluation.rows;
-    let changes = rows
-        .iter()
-        .filter(|r| matches!(r.outcome, Outcome::Propose(_)))
-        .count();
-    let reviews = rows.iter().filter(|r| r.outcome == Outcome::Review).count();
-    let (mut billing, limitation) = match profile
-        .contract
-        .as_ref()
-        .map(|c| match evaluation.usage.as_deref() {
-            Some(input) => {
-                c.project_with_usage(rows, &profile.application, &profile.workspace, date, input)
-            }
-            None => c.project(rows),
-        })
-        .transpose()
-    {
-        Ok(billing) => (billing, None),
-        Err(message) => (None, Some(message.to_string())),
-    };
-    let overlicensed = billing.as_ref().map(|_| {
-        rows.iter()
-            .filter(|r| r.outcome == Outcome::Propose(evidence::Action::Downgrade))
-            .count()
-    });
-    let agreement = evaluation.agreement.as_ref().map(|terms| {
-        let scope = format!("{}/{}", profile.application, profile.workspace);
-        Contribution {
-            terms: terms.clone(),
-            before_agreement: billing.take(),
-            minimums: profile
-                .contract
-                .as_ref()
-                .map_or_else(BTreeMap::new, |c| terms.minimums(&scope, c)),
-        }
-    });
-    Summary {
-        application: profile.application.clone(),
-        workspace: profile.workspace.clone(),
-        as_of: date.to_string(),
-        audited: rows.len(),
-        changes,
-        reviews,
-        keeps: rows.len() - changes - reviews,
-        excluded: 0,
-        quarantined: 0,
-        activity_gaps: profile
-            .policy
-            .as_ref()
-            .is_some_and(|p| p.coverage_days.is_some_and(|n| n < p.required_days())),
-        billing,
-        agreement,
-        limitation,
-        opportunities: Some(Opportunities {
-            inactive: rows
-                .iter()
-                .filter(|r| {
-                    r.outcome != Outcome::Keep
-                        && r.classification == evidence::Classification::Inactive
-                })
-                .count(),
-            underutilized: rows
-                .iter()
-                .filter(|r| {
-                    r.outcome != Outcome::Keep
-                        && r.classification == evidence::Classification::Underutilized
-                })
-                .count(),
-            overlicensed,
-        }),
-    }
+fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Result<Summary> {
+    Ok(apps::portfolio::summarize(
+        profile.scope(),
+        date,
+        profile.policy.as_ref().ok_or("expected a mapped profile")?,
+        &evaluation.rows,
+        profile.contract.as_ref(),
+        evaluation.usage.as_deref(),
+        evaluation.agreement.as_ref(),
+    ))
 }
 
 fn detail(r: &Finding, email: bool) -> serde_json::Value {
@@ -2589,7 +2501,7 @@ pub(super) fn audit(
 ) -> Result<Summary> {
     let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
     let evaluation = evaluate_bytes(profile, &bytes, date, &mut portfolio::Coverage::default())?;
-    let summary = summarize(profile, date, &evaluation);
+    let summary = summarize(profile, date, &evaluation)?;
     let Evaluation {
         rows,
         id: review_id,

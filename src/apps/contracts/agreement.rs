@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{Commitment, Contract, Projection, Renewal, RenewalSplit, valid_key};
 use crate::apps::{
     Dependent,
     collector::Scope,
-    evidence::{self, Policy},
+    evidence::Policy,
     grants::Grants,
+    portfolio::{Mapped, evaluate_mapped},
 };
 
 /// One complete mapped inventory for a shared forecast. Inputs are borrowed,
@@ -92,13 +92,15 @@ pub struct Agreement {
     pub renewal: Option<Renewal>,
 }
 
-#[cfg(feature = "cli")]
+/// One subscription's inputs to a shared estimate, not a standalone invoice.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Contribution {
+pub struct Contribution {
+    /// The same agreement must be declared on every member.
     pub terms: Agreement,
+    /// Component costs before the shared fee, minimum and quantity pool.
     pub before_agreement: Option<Projection>,
-    // Retain the floor even when zero so history can check every participating tier.
+    /// Minimums for participating tiers, including explicit zero floors.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub minimums: BTreeMap<String, u32>,
 }
@@ -244,55 +246,16 @@ impl Agreement {
         if members.len() != self.members.len() {
             return Err("a shared forecast requires every agreement member exactly once");
         }
-        Grants::check_coverage(members.iter().map(|m| (m.scope, m.grants)))?;
-        let mut index = SubscriptionIndex::default();
-        let mut inputs = BTreeMap::new();
-        for m in members {
-            let app = m.scope.validate()?;
-            index.include(m.scope)?;
-            index.inventory(app.id, Sha256::digest(m.inventory).into())?;
-            let member = format!("{}/{}", app.id, m.scope.workspace);
-            if !self.members.contains(&member) {
-                return Err("subscription is not part of the shared agreement");
-            }
-            if m.contract.currency != self.currency {
-                return Err("agreement currency does not match the subscription");
-            }
-            app.validate_pricing(&m.policy.plan, m.contract)?;
-            Self::check_pricing(m.contract)?;
-            self.check_member(&member, m.contract)?;
-            inputs.insert((app.id, m.scope.workspace), m);
-        }
-        let mut components = Vec::with_capacity(members.len());
-        for m in members {
-            let mut rows = m.scope.evaluate(m.inventory, m.policy, m.as_of, m.grants)?;
-            for link in m.required_by {
-                link.validate_base(m.scope, m.policy)?;
-                let addon = inputs
-                    .get(&(link.application.as_str(), link.workspace.as_str()))
-                    .ok_or("linked add-on is missing from the shared forecast")?;
-                link.validate_addon(
-                    m.scope,
-                    addon.scope,
-                    addon.policy,
-                    !addon.required_by.is_empty(),
-                )?;
-                let assignments =
-                    addon
-                        .scope
-                        .evaluate(addon.inventory, addon.policy, addon.as_of, None)?;
-                evidence::protect_base(&mut rows, link, &assignments)?;
-            }
-            if let Some(records) = m.selected {
-                evidence::retain_proposals(&mut rows, records, m.policy.max_changes)?;
-            }
+        let mapped: Vec<_> = members.iter().map(|&m| Mapped::shared(m, self)).collect();
+        let components = evaluate_mapped(&mapped, |m, rows| {
+            let contract = m.contract.ok_or("missing component pricing")?;
             let scope = format!("{}/{}", m.scope.application, m.scope.workspace);
-            components.push((
+            Ok((
                 m.as_of,
-                m.contract.project(&rows)?,
-                self.minimums(&scope, m.contract),
-            ));
-        }
+                contract.project(rows)?,
+                self.minimums(&scope, contract),
+            ))
+        })?;
         match self.project(
             components
                 .iter()

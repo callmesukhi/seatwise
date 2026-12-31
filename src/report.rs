@@ -1,5 +1,5 @@
 //! Figma assignment inventory and financial projections. Pricing never drives an audit.
-//! For mapped applications, see [`crate::apps::contracts`].
+//! For mapped and mixed portfolios, see [`crate::apps::portfolio`].
 
 use std::collections::BTreeMap;
 
@@ -181,14 +181,69 @@ impl Report {
         departments: bool,
         include: impl Fn(usize) -> bool,
     ) -> Self {
-        let records: Vec<_> = audit_records(people, config, as_of)
-            .filter(|(person, _)| include(person.record))
-            .map(|(person, rec)| (person.record, rec))
-            .collect();
-        let targets: BTreeMap<_, _> = records
-            .iter()
-            .filter_map(|(record, rec)| Some((*record, rec.proposed_change()?.target())))
-            .collect();
+        let records = decisions(people, config, as_of, include);
+        let summary = Summary::calculate(people, config, as_of, departments, &records, |_| true);
+        Self { summary, records }
+    }
+}
+
+fn decisions(
+    people: &People,
+    config: &Config,
+    as_of: Date,
+    include: impl Fn(usize) -> bool,
+) -> Vec<(usize, Recommendation)> {
+    audit_records(people, config, as_of)
+        .filter(|(person, _)| include(person.record))
+        .map(|(person, rec)| (person.record, rec))
+        .collect()
+}
+
+impl Summary {
+    /// Forecast only the specified proposed CSV records, subject to the configured
+    /// limit. Unselected proposals count as keeps; reviews and exclusions remain
+    /// visible. An empty selection models renewal without changing assignments.
+    /// This does not authorize changes or establish the freshness of the export.
+    pub fn for_selection(
+        people: &People,
+        config: &Config,
+        as_of: Date,
+        records: &[usize],
+    ) -> Result<Self, &'static str> {
+        let selected =
+            crate::selected_records(records, config.safety().max_changes_per_run() as usize)?;
+        let all = decisions(people, config, as_of, |_| true);
+        let summary = Self::calculate(people, config, as_of, false, &all, |n| {
+            selected.contains(&n)
+        });
+        if summary.changes != selected.len() {
+            return Err("select only proposed records from this audit");
+        }
+        Ok(summary)
+    }
+
+    fn calculate(
+        people: &People,
+        config: &Config,
+        as_of: Date,
+        departments: bool,
+        records: &[(usize, Recommendation)],
+        selected: impl Fn(usize) -> bool,
+    ) -> Self {
+        let mut targets = BTreeMap::new();
+        let mut moves = BTreeMap::new();
+        let mut reviews = 0;
+        for (record, rec) in records {
+            match rec.decision() {
+                Decision::Change { change, .. } if selected(*record) => {
+                    let (from, to) = (change.current(), change.target());
+                    targets.insert(*record, to);
+                    *moves.entry((from.as_str(), to.as_str())).or_default() += 1;
+                }
+                Decision::NeedsReview { .. } => reviews += 1,
+                Decision::Keep { .. } | Decision::Change { .. } => {}
+            }
+        }
         let mut usage = vec![
             Usage {
                 population: "All".into(),
@@ -253,21 +308,6 @@ impl Report {
             );
             group
         }));
-        let mut moves = BTreeMap::new();
-        let mut changes = 0;
-        let mut reviews = 0;
-        let mut keeps = 0;
-        for (_, rec) in &records {
-            match rec.decision() {
-                Decision::Change { change, .. } => {
-                    changes += 1;
-                    let (from, to) = (change.current(), change.target());
-                    *moves.entry((from.as_str(), to.as_str())).or_default() += 1;
-                }
-                Decision::NeedsReview { .. } => reviews += 1,
-                Decision::Keep { .. } => keeps += 1,
-            }
-        }
         seats.reverse();
         let quarantined = people.quarantined().len();
         let limitation = if quarantined > 0 {
@@ -287,15 +327,15 @@ impl Report {
             .billing()
             .filter(|_| limitation.is_none())
             .map(|billing| estimate(billing, &mut seats));
-        let summary = Summary {
+        Self {
             as_of: as_of.to_string(),
             mapping_version: MAPPING_VERSION,
             audited: records.len(),
             excluded: people.rows().len() - records.len(),
             quarantined,
-            changes,
+            changes: targets.len(),
             reviews,
-            keeps,
+            keeps: records.len() - targets.len() - reviews,
             non_scim_changes,
             usage,
             transitions: moves
@@ -310,8 +350,7 @@ impl Report {
             billing,
             limitation,
             activity_gaps: people.header().activity_gaps().next().is_some(),
-        };
-        Self { summary, records }
+        }
     }
 }
 

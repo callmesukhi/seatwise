@@ -634,6 +634,9 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 policy.to_string_lossy().escape_debug()
             ))?;
             let config = config_at(policy)?;
+            if let Some(p) = &profile {
+                crate::apps::portfolio::figma_tenant(&config, p.account.as_deref())?;
+            }
             ui.step("[2/3] Import Figma People")?;
             let (path, date) = export_source(ui, csv, as_of, inbox)?;
             if *scheduled && !fresh_export(date, today()) {

@@ -6,7 +6,8 @@
 //! Set `default-features = false` for the offline library. The default `cli`
 //! feature also builds the command line, credential store and live clients.
 //! Use [`report::Report`] for Figma inventory and billing, [`apps::collector::Scope`]
-//! for mapped applications and [`provider::Local`] for private directory exports.
+//! for mapped applications, [`apps::portfolio::audit`] for cross-application
+//! forecasts and [`provider::Local`] for private directory exports.
 //!
 //! The Figma connector retains the following safety model:
 //!
@@ -54,6 +55,17 @@ pub use product::{Activity, Product};
 pub use recommendation::{Confidence, Decision, EvidenceGap, EvidenceGaps, Reason, Recommendation};
 pub use seat::{ParseSeatError, Seat};
 pub use user::{InvalidEmail, UserEmail};
+
+fn selected_records(
+    records: &[usize],
+    limit: usize,
+) -> Result<std::collections::BTreeSet<usize>, &'static str> {
+    let mut selected = std::collections::BTreeSet::new();
+    if records.len() > limit || records.iter().any(|&record| !selected.insert(record)) {
+        return Err("duplicate records or selection exceeds the handoff limit");
+    }
+    Ok(selected)
+}
 
 // CSV quoting alone doesn't prevent spreadsheets from interpreting text as a formula.
 fn formula_like(value: &str) -> bool {

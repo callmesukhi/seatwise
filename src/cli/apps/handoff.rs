@@ -19,12 +19,11 @@ use super::{
 };
 use crate::apps::evidence::{Finding, Outcome, Owner, retain_proposals};
 use crate::apps::middleware;
+use crate::apps::portfolio::PORTFOLIO_LIMIT;
 use crate::apps::verification::{self, Status};
 use crate::cli::export_source;
 use crate::cli::managed::{hex_digest, read_artifact};
 use crate::people::{fresh_export, today};
-
-const PORTFOLIO_LIMIT: usize = 500;
 
 /// Review selected proposals without connecting to an application.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -252,7 +251,7 @@ fn include_unchanged<'a>(
         return Err("unchanged profiles must belong to a selected shared agreement".into());
     }
     retain_proposals(&mut evaluation.rows, &[], 0)?;
-    let summary = summarize(&profile, date, &evaluation);
+    let summary = summarize(&profile, date, &evaluation)?;
     scenarios.insert(key, portfolio::Scenario::new(summary, &evaluation.rows));
     Ok(())
 }
@@ -309,7 +308,7 @@ fn reviewed(
     let original_emails = previous["detail_level"] == "emails";
     if previous["version"] != 1
         || previous["review_id"] != evaluation.id
-        || previous["summary"] != serde_json::to_value(summarize(profile, date, &evaluation))?
+        || previous["summary"] != serde_json::to_value(summarize(profile, date, &evaluation)?)?
         || (!original_emails && previous["detail_level"] != "records")
         || previous["records"]
             != Value::Array(
@@ -370,7 +369,7 @@ fn worklist(
     if options.middleware {
         return Ok((
             middleware_review(key, profile, evaluation)?,
-            summarize(profile, date, evaluation),
+            summarize(profile, date, evaluation)?,
         ));
     }
     let mut items = Vec::new();
@@ -405,7 +404,7 @@ fn worklist(
         items.push(item);
     }
     let application = profile.validate()?;
-    let scenario = summarize(profile, date, evaluation);
+    let scenario = summarize(profile, date, evaluation)?;
     let mut work = json!({
         "version":1, "kind":"manual_review_only", "review_id":evaluation.id, "profile":key,
         "plan":policy.plan, "inactivity_days":policy.days, "signals":policy.signals,

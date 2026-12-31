@@ -14,13 +14,15 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Profile, ReportDetails, Result, Show, Summary, Terminal, audit_records, decision_counts,
-    evaluate_bytes, export_json, load, load_config, parse_date, profiles, source, summarize,
+    evaluate_bytes, export_json, figma_tenant, load, load_config, parse_date, profiles, source,
+    summarize,
 };
 use crate::apps::{
-    contracts::agreement::{self, Estimate, Forecast},
-    contracts::{Projection, RenewalSplit, Stock},
+    contracts::agreement,
     evidence::{Action, Finding, Outcome},
-    find, valid_key,
+    find,
+    portfolio::{INVALID, Prepaid, Totals, figma, report_versions, totals},
+    valid_key,
 };
 use crate::cli::{
     export::{Row, decimal},
@@ -29,7 +31,7 @@ use crate::cli::{
     review,
 };
 use crate::people::{fresh_export, today};
-use crate::report::{Impact, Report};
+use crate::report::Report;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,88 +46,6 @@ struct Entry {
     records: Option<Vec<Value>>,
 }
 
-#[derive(Serialize, Deserialize, Default, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Costs {
-    subscriptions: usize,
-    current_monthly_cents: i128,
-    next_month_savings_cents: i128,
-    renewal_annual_savings_cents: i128,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    renewal_split: Option<RenewalSplit<i128>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    prepaid: Option<Prepaid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    growth: Option<Growth>,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Growth {
-    subscriptions: usize,
-    cost_avoidance_monthly_cents: i128,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Prepaid {
-    subscriptions: usize,
-    purchased: u128,
-    unused_now: u128,
-    reclaimable: u128,
-    spares_used: u128,
-    reusable_after: u128,
-    additional_needed: u128,
-}
-
-impl Prepaid {
-    fn include(&mut self, bill: &Projection) {
-        let mut prepaid = false;
-        for stock in bill.inventory.values() {
-            let (Some(n), Some(before), Some(after)) =
-                (stock.purchased, stock.unused_now, stock.reusable_after)
-            else {
-                continue;
-            };
-            prepaid = true;
-            // Count increases and decreases per tier. Spare seats cannot pay
-            // for purchases on a different tier or subscription.
-            self.purchased += u128::from(n);
-            self.unused_now += before as u128;
-            self.reclaimable += after.saturating_sub(before) as u128;
-            self.spares_used += before.saturating_sub(after) as u128;
-            self.reusable_after += after as u128;
-            self.additional_needed += stock.additional_needed as u128;
-        }
-        self.subscriptions += usize::from(prepaid);
-    }
-}
-
-#[derive(Serialize, Deserialize, Default, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Totals {
-    audited: usize,
-    changes: usize,
-    reviews: usize,
-    keeps: usize,
-    excluded: usize,
-    quarantined: usize,
-    without_estimate: usize,
-    currencies: BTreeMap<String, Costs>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    agreements: BTreeMap<String, Combined>,
-}
-
-#[derive(Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Combined {
-    currency: String,
-    subscriptions: usize,
-    billing: Option<Estimate>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    above_cap: bool,
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Portfolio {
@@ -137,219 +57,7 @@ struct Portfolio {
     totals: Totals,
 }
 
-const INVALID: &str = "expected consistent aggregate-only portfolio reports";
 pub(super) const VERSION: u8 = 5;
-
-// Portfolio and selection preview schemas evolve independently.
-fn report_versions<'a>(summaries: impl Iterator<Item = &'a Summary>) -> (u8, u8) {
-    let mut versions = (3, 1);
-    for share in summaries.filter_map(|s| s.agreement.as_ref()) {
-        if share.terms.commitment.is_some() {
-            return (5, 3);
-        }
-        versions = (4, 2);
-    }
-    versions
-}
-
-fn check_inventory(s: &Summary, bill: &Projection) -> Result<()> {
-    let mut assigned = 0usize;
-    let mut released = 0usize;
-    let mut destinations = 0usize;
-    for (key, stock) in &bill.inventory {
-        if !valid_key(&key.to_ascii_lowercase()) {
-            return Err(INVALID.into());
-        }
-        assigned = assigned.checked_add(stock.assigned).ok_or(INVALID)?;
-        released = released
-            .checked_add(stock.assigned.saturating_sub(stock.projected))
-            .ok_or(INVALID)?;
-        destinations = destinations
-            .checked_add(stock.projected.saturating_sub(stock.assigned))
-            .ok_or(INVALID)?;
-        let purchased = stock.purchased.map(|n| n as usize);
-        if purchased.is_some_and(|n| n < stock.assigned)
-            || stock.unused_now != purchased.map(|n| n - stock.assigned)
-            || stock.reusable_after != purchased.map(|n| n.saturating_sub(stock.projected))
-            || stock.additional_needed != purchased.map_or(0, |n| stock.projected.saturating_sub(n))
-        {
-            return Err(INVALID.into());
-        }
-    }
-    if s.audited.checked_add(s.excluded) != Some(assigned)
-        || released > s.changes
-        || destinations > released
-    {
-        return Err(INVALID.into());
-    }
-    if let Some(split) = bill.renewal_split {
-        let spare = bill
-            .inventory
-            .values()
-            .any(|s| s.unused_now.is_some_and(|n| n > 0));
-        if split.without_changes_cents < 0
-            || split.without_changes_cents % 12 != 0
-            || split.from_changes_cents % 12 != 0
-            || split.without_changes_cents / 12 > bill.current_monthly_cents
-            || bill.renewal_annual_savings_cents / 12 > bill.current_monthly_cents
-            || split
-                .without_changes_cents
-                .checked_add(split.from_changes_cents)
-                != Some(bill.renewal_annual_savings_cents)
-            || (released == 0 && split.from_changes_cents != 0)
-            || (!spare && split.without_changes_cents != 0)
-        {
-            return Err(INVALID.into());
-        }
-    }
-    Ok(())
-}
-
-fn totals<'a>(summaries: impl Iterator<Item = &'a Summary>, version: u8) -> Result<Totals> {
-    let mut total = Totals::default();
-    let summaries: Vec<_> = summaries.collect();
-    let groups = agreement::groups(summaries.iter().map(|s| {
-        (
-            s.application.as_str(),
-            s.workspace.as_str(),
-            s.agreement.as_ref().map(|a| &a.terms),
-        )
-    }))?;
-    for s in &summaries {
-        if s.changes
-            .checked_add(s.reviews)
-            .and_then(|count| count.checked_add(s.keeps))
-            != Some(s.audited)
-        {
-            return Err(INVALID.into());
-        }
-        for (dest, value) in [
-            (&mut total.audited, s.audited),
-            (&mut total.changes, s.changes),
-            (&mut total.reviews, s.reviews),
-            (&mut total.keeps, s.keeps),
-            (&mut total.excluded, s.excluded),
-            (&mut total.quarantined, s.quarantined),
-        ] {
-            *dest = dest.checked_add(value).ok_or(INVALID)?;
-        }
-        if let Some(share) = &s.agreement {
-            let scope = format!("{}/{}", s.application, s.workspace);
-            let tiers = share.terms.participating(&scope);
-            if version < 4
-                || (version < 5 && share.terms.commitment.is_some())
-                || tiers.collect::<BTreeSet<_>>()
-                    != share.minimums.keys().map(String::as_str).collect()
-                || s.billing.is_some()
-                || s.quarantined != 0
-                || (share.before_agreement.is_none() != s.limitation.is_some())
-            {
-                return Err(INVALID.into());
-            }
-            if let Some(b) = &share.before_agreement {
-                if b.currency != share.terms.currency
-                    || b.current_monthly_cents < 0
-                    || b.next_month_savings_cents > b.current_monthly_cents
-                    || b.renewal_split.is_none()
-                    || b.usage.is_some()
-                    || b.cost_avoidance_monthly_cents.is_some()
-                    || b.prorated_top_up_cents.is_some()
-                {
-                    return Err(INVALID.into());
-                }
-                check_inventory(s, b)?;
-            }
-        } else if let Some(b) = &s.billing {
-            if let Some(u) = &b.usage {
-                if u.month != crate::apps::contracts::usage_month(parse_date(&s.as_of)?)?
-                    || u.active_user_cents < 0
-                    || u.consumption_cents < 0
-                    || u.active_user_cents
-                        .checked_add(u.consumption_cents)
-                        .is_none_or(|n| n > b.current_monthly_cents)
-                {
-                    return Err(INVALID.into());
-                }
-            }
-            if b.currency.len() != 3
-                || !b.currency.bytes().all(|b| b.is_ascii_uppercase())
-                || b.current_monthly_cents < 0
-                || b.renewal_split.is_some() != (version >= 3)
-                || s.quarantined != 0
-                || s.limitation.is_some()
-            {
-                return Err(INVALID.into());
-            }
-            check_inventory(s, b)?;
-            let c = total.currencies.entry(b.currency.clone()).or_default();
-            c.subscriptions += 1;
-            c.current_monthly_cents += i128::from(b.current_monthly_cents);
-            c.next_month_savings_cents += i128::from(b.next_month_savings_cents);
-            c.renewal_annual_savings_cents += i128::from(b.renewal_annual_savings_cents);
-            if let Some(split) = b.renewal_split {
-                let sum = c.renewal_split.get_or_insert_default();
-                sum.without_changes_cents += i128::from(split.without_changes_cents);
-                sum.from_changes_cents += i128::from(split.from_changes_cents);
-            }
-            if b.inventory.values().any(|stock| stock.purchased.is_some()) {
-                c.prepaid.get_or_insert_default().include(b);
-            }
-            if let Some(avoidance) = b.cost_avoidance_monthly_cents {
-                let growth = c.growth.get_or_insert_default();
-                growth.subscriptions += 1;
-                growth.cost_avoidance_monthly_cents += i128::from(avoidance);
-            }
-        } else {
-            total.without_estimate += 1;
-        }
-    }
-    for (id, terms) in groups {
-        let members: Vec<_> = summaries
-            .iter()
-            .filter_map(|s| {
-                let share = s.agreement.as_ref()?;
-                (share.terms.id == id).then_some((
-                    s.as_of.as_str(),
-                    share.before_agreement.as_ref(),
-                    &share.minimums,
-                ))
-            })
-            .collect();
-        let (billing, above_cap) = match terms.project(members.iter().copied())? {
-            Forecast::Priced(estimate) => (Some(estimate), false),
-            Forecast::Incomplete => (None, false),
-            Forecast::AboveCap => (None, true),
-        };
-        if let Some(b) = &billing {
-            let c = total.currencies.entry(terms.currency.clone()).or_default();
-            c.subscriptions += members.len();
-            c.current_monthly_cents += b.current_monthly_cents;
-            c.next_month_savings_cents += b.next_month_savings_cents;
-            c.renewal_annual_savings_cents += b.renewal_annual_savings_cents;
-            let sum = c.renewal_split.get_or_insert_default();
-            sum.without_changes_cents += b.renewal_split.without_changes_cents;
-            sum.from_changes_cents += b.renewal_split.from_changes_cents;
-            for (_, component, _) in &members {
-                let bill = component.ok_or(INVALID)?;
-                if bill.inventory.values().any(|s| s.purchased.is_some()) {
-                    c.prepaid.get_or_insert_default().include(bill);
-                }
-            }
-        } else {
-            total.without_estimate += members.len();
-        }
-        total.agreements.insert(
-            id.to_owned(),
-            Combined {
-                currency: terms.currency.clone(),
-                subscriptions: members.len(),
-                billing,
-                above_cap,
-            },
-        );
-    }
-    Ok(total)
-}
 
 fn display(ui: &mut Terminal<'_>, portfolio: &Portfolio) -> Result<()> {
     let t = &portfolio.totals;
@@ -560,74 +268,6 @@ fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
     Ok(())
 }
 
-fn figma(p: &Profile, report: &Report) -> Result<Summary> {
-    let s = &report.summary;
-    let billing = if let Some(b) = &s.billing {
-        let (next, renewal, unused) = match b.impact {
-            Impact::Prepaid {
-                additional_monthly_cost_cents,
-                annual_renewal_savings_cents,
-                unused_annual_cost_cents,
-                ..
-            } => (
-                -additional_monthly_cost_cents,
-                annual_renewal_savings_cents,
-                unused_annual_cost_cents,
-            ),
-            Impact::PerAssignment {
-                next_month_savings_cents,
-            } => (next_month_savings_cents, next_month_savings_cents * 12, 0),
-        };
-        let mut inventory = BTreeMap::new();
-        for tier in &s.seats {
-            let c = tier.capacity.as_ref();
-            inventory.insert(
-                tier.seat.as_str().to_string(),
-                Stock {
-                    assigned: tier.assigned,
-                    projected: tier.projected,
-                    purchased: c.map(|c| u32::try_from(c.purchased)).transpose()?,
-                    unused_now: c.map(|c| c.unused_now),
-                    reusable_after: c.map(|c| c.reusable_after),
-                    additional_needed: c.map_or(0, |c| c.additional_needed),
-                },
-            );
-        }
-        Some(Projection {
-            currency: b.currency.clone(),
-            current_monthly_cents: b.current_monthly_cents.try_into()?,
-            usage: None,
-            next_month_savings_cents: next.try_into()?,
-            renewal_annual_savings_cents: renewal.try_into()?,
-            renewal_split: Some(RenewalSplit {
-                without_changes_cents: unused.try_into()?,
-                from_changes_cents: (renewal - unused).try_into()?,
-            }),
-            cost_avoidance_monthly_cents: None,
-            prorated_top_up_cents: None,
-            inventory,
-        })
-    } else {
-        None
-    };
-    Ok(Summary {
-        application: p.application.clone(),
-        workspace: p.workspace.clone(),
-        as_of: s.as_of.clone(),
-        audited: s.audited,
-        changes: s.changes,
-        reviews: s.reviews,
-        keeps: s.keeps,
-        excluded: s.excluded,
-        quarantined: s.quarantined,
-        activity_gaps: s.activity_gaps,
-        billing,
-        agreement: None,
-        limitation: s.limitation.clone(),
-        opportunities: None,
-    })
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Snapshot {
     date: Date,
@@ -699,21 +339,6 @@ impl Coverage {
     }
 }
 
-pub(super) fn figma_tenant(config: &crate::Config) -> Option<&str> {
-    config
-        .figma_direct()
-        .map(|f| f.tenant_id())
-        .or_else(|| config.okta().map(|o| o.figma_tenant_id()))
-        .or_else(|| config.entra().map(|e| e.figma_tenant_id()))
-        .or_else(|| {
-            config
-                .providers()
-                .values()
-                .next()
-                .map(|v| v.figma_tenant_id())
-        })
-}
-
 fn collect(
     ui: &mut Terminal<'_>,
     (key, p): (&str, &Profile),
@@ -738,7 +363,7 @@ fn collect(
         coverage.check(
             key,
             p,
-            figma_tenant(&config).or(p.account.as_deref()),
+            figma_tenant(&config, p.account.as_deref())?,
             as_of,
             &bytes,
         )?;
@@ -757,13 +382,13 @@ fn collect(
         } else {
             None
         };
-        (figma(p, &report)?, None, records)
+        (figma(&p.workspace, &report.summary)?, None, records)
     } else {
         coverage.check(key, p, p.account.as_deref(), as_of, &bytes)?;
         let evaluation = evaluate_bytes(p, &bytes, as_of, coverage)?;
         super::display_rows(ui, &evaluation.rows, show)?;
         (
-            summarize(p, as_of, &evaluation),
+            summarize(p, as_of, &evaluation)?,
             matches!(level, ReportDetails::Records | ReportDetails::Emails)
                 .then_some(evaluation.id),
             audit_records(&evaluation.rows, level),

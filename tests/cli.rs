@@ -7632,6 +7632,61 @@ fn renewal_calendar_is_a_private_filtered_snapshot_not_an_invitation() {
 }
 
 #[test]
+fn figma_profiles_reject_conflicting_tenants_on_setup_and_after_policy_changes() {
+    let dir = Workspace::new("figma-account");
+    let policy = dir.0.join("seatwise.toml");
+    fs::write(&policy, DIRECT).unwrap();
+    fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |account| {
+        run(&[
+            "app",
+            "add",
+            "figma",
+            "--account",
+            account,
+            "--csv",
+            "people.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    assert!(!add("456").status.success());
+    assert!(!dir.0.join("seatwise.d/figma.toml").exists());
+    assert!(add("123").status.success());
+    assert!(run(&["app", "check", "figma", "--json"]).status.success());
+    fs::write(
+        &policy,
+        ENTRA.replace("figma_tenant_id = \"123\"", "figma_tenant_id = \"456\""),
+    )
+    .unwrap();
+    for args in [
+        &["app", "check", "figma", "--json"][..],
+        &["audit", "--app", "figma", "--export", "report.json"],
+        &["audit", "--all", "--export", "report.json"],
+        &[
+            "contracts",
+            "snapshot",
+            "--from-month",
+            "2025-01",
+            "--through-month",
+            "2025-02",
+            "--export",
+            "report.json",
+        ],
+    ] {
+        let result = run(args);
+        let diagnostic = text(&result.stderr);
+        assert!(
+            diagnostic.contains("Figma tenant does not match"),
+            "{diagnostic}"
+        );
+        assert!(!diagnostic.contains("456") && !diagnostic.contains("123"));
+        assert!(!result.status.success() && !dir.0.join("report.json").exists());
+    }
+}
+
+#[test]
 fn repeated_subscription_bindings_block_renewal_and_invoice_totals_before_filtering() {
     let dir = mapped_workspace("overlap");
     let profiles = dir.0.join("seatwise.d");

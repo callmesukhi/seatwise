@@ -16,6 +16,7 @@ mod hubspot;
 mod membership;
 pub mod middleware;
 pub(crate) mod onepassword;
+pub mod portfolio;
 mod reports;
 pub use reports::{NativeReport, Periods};
 mod sources;
