@@ -514,6 +514,8 @@ def check_invoices(directory, run):
             or (os.name != "nt" and path.stat().st_mode & 0o077)):
         raise SystemExit("Unexpected invoice coverage, amounts or permissions")
     check_invoice_window(directory, run, "independent", 3, 2, 22800, 21000)
+    run("contracts", "snapshot", "--from-month", "2025-01", "--through-month", "2025-01",
+        "--export", "separate.billing.json")
 
 
 def check_invoice_window(directory, run, name, scopes, confirmed, baseline, paid):
@@ -579,6 +581,19 @@ def check_agreement(directory, run):
             or feb["configured"] != 2 or feb["confirmed"] != 2 or feb["realized_savings_cents"] != 4800):
         raise SystemExit("Joint invoice was not counted once alongside the independent subscription")
     check_invoice_window(directory, run, "joint", 2, 3, 41800, 37000)
+    run("contracts", "snapshot", "--from-month", "2025-02", "--through-month", "2025-04",
+        "--export", "joint.billing.json")
+    run("contracts", "reconcile", "--invoices", "paid.csv", "--from-month", "2025-01",
+        "--through-month", "2025-04", "--scope", "joint.billing.json", "--scope",
+        "separate.billing.json", "--export", "past.json")
+    history = (directory / "past.json").read_bytes()
+    report = json.loads(history)
+    usd = report["period"]["currencies"]["USD"]
+    if (report["version"] != 5 or [s["agreements"] for s in report["scopes"]] != [0, 1]
+            or report["months"]["2025-01"]["USD"]["missing"] != 3
+            or (usd["configured"], usd["confirmed"], usd["pending"], usd["missing"]) != (9, 3, 1, 5)
+            or usd["realized_savings_cents"] != 4800 or b"suite" in history or b"east" in history):
+        raise SystemExit("Incorrect invoice scope before or after consolidation")
 
 
 def check_peaks(directory, run):

@@ -43,3 +43,13 @@ pub use product::{Activity, Product};
 pub use recommendation::{Confidence, Decision, EvidenceGap, EvidenceGaps, Reason, Recommendation};
 pub use seat::{ParseSeatError, Seat};
 pub use user::{InvalidEmail, UserEmail};
+
+fn hex_digest(hash: sha2::digest::Output<sha2::Sha256>) -> String {
+    use std::fmt::Write as _;
+
+    let mut hex = String::with_capacity(hash.len() * 2);
+    for byte in hash {
+        write!(hex, "{byte:02x}").expect("writing to String is infallible");
+    }
+    hex
+}

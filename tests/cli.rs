@@ -6895,6 +6895,115 @@ fn invoice_period_includes_empty_months_and_never_filters_unexpected_rows() {
 }
 
 #[test]
+fn saved_invoice_scopes_follow_a_split_without_reading_current_profiles() {
+    let dir = shared_agreement("historic-invoices");
+    let capture = |first: &str, last: &str, output: &str| {
+        run_in(
+            &dir.0,
+            &[
+                "contracts",
+                "snapshot",
+                "--from-month",
+                first,
+                "--through-month",
+                last,
+                "--export",
+                output,
+            ],
+        )
+    };
+    let shared = "joint.billing.json";
+    let separate = "split.billing.json";
+    assert!(capture("2025-01", "2025-01", shared).status.success());
+    let original = fs::read_to_string(dir.0.join(shared)).unwrap();
+    assert!(!original.contains("monthly_cents") && !original.contains("example.com"));
+    assert!(!capture("2025-02", "2025-03", shared).status.success());
+    assert_eq!(fs::read_to_string(dir.0.join(shared)).unwrap(), original);
+    let profiles = dir.0.join("seatwise.d");
+    for key in ["east", "west"] {
+        let path = profiles.join(format!("{key}.toml"));
+        let policy = fs::read_to_string(&path)
+            .unwrap()
+            .replace("agreement='suite'", "");
+        fs::write(path, policy).unwrap();
+    }
+    assert!(!capture("2025-02", "2025-03", separate).status.success());
+    fs::remove_file(profiles.join("agreements/suite.toml")).unwrap();
+    assert!(capture("2025-02", "2025-03", separate).status.success());
+    fs::write(profiles.join("east.toml"), "unreadable = [").unwrap();
+    let header = "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n";
+    let rows = "agreement,suite,2025-01,USD,9500,7300,true\n\
+                custom,east,2025-02,USD,6000,5500,true\n\
+                gong,west,2025-02,USD,3000,1234,false\n";
+    let out = dir.0.join("period.json");
+    let run = |input: &str, args: &[&str]| {
+        fs::write(dir.0.join("paid.csv"), format!("{header}{input}")).unwrap();
+        let mut command = vec![
+            "contracts",
+            "reconcile",
+            "--invoices",
+            "paid.csv",
+            "--export",
+            "period.json",
+        ];
+        command.extend_from_slice(args);
+        run_in(&dir.0, &command)
+    };
+    let flags = [
+        "--scope",
+        separate,
+        "--scope",
+        shared,
+        "--from-month",
+        "2025-01",
+        "--through-month",
+        "2025-03",
+    ];
+    for bad in [&flags[..4], &flags[2..], &flags[4..]] {
+        assert!(!run(rows, bad).status.success() && !out.exists());
+    }
+    for bad in [
+        "agreement,suite,2025-02,USD,9500,7300,true\n",
+        "custom,east,2025-01,USD,6000,5500,true\n",
+        "gong,west,2025-03,CAD,3000,2900,true\n",
+    ] {
+        let result = run(bad, &flags);
+        assert!(!result.status.success() && result.stdout.is_empty() && !out.exists());
+    }
+    for change in [
+        original.replace("suite", "new"),
+        original.replace("\"version\": 1", "\"version\": 2"),
+        original.replace("2025-01", "2025-02"),
+    ] {
+        fs::write(dir.0.join(shared), change).unwrap();
+        assert!(!run(rows, &flags).status.success() && !out.exists());
+    }
+    fs::write(dir.0.join(shared), original).unwrap();
+    let result = run(rows, &flags);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("2/5 confirmed | 1 pending | 2 missing"));
+    let saved = fs::read_to_string(&out).unwrap();
+    for private in ["east", "west", "suite", "1234"] {
+        assert!(!saved.contains(private) && !text(&result.stdout).contains(private));
+    }
+    let report: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(report["version"], 5);
+    assert_eq!(report["scopes"][0]["shared_subscriptions"], 2);
+    assert_eq!(report["scopes"][1]["agreements"], 0);
+    assert_eq!(report["months"]["2025-01"]["USD"]["configured"], 1);
+    assert_eq!(report["months"]["2025-03"]["USD"]["missing"], 2);
+    assert_eq!(
+        report["period"]["currencies"]["USD"]["realized_savings_cents"],
+        2700
+    );
+    #[cfg(unix)]
+    for path in [dir.0.join(shared), dir.0.join(separate), out] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+}
+
+#[test]
 fn invoice_coverage_includes_absent_currencies_and_distinguishes_zero_from_unknown() {
     let dir = mapped_workspace("invoice-coverage");
     let profiles = dir.0.join("seatwise.d");

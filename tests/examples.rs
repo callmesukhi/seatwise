@@ -1026,6 +1026,78 @@ fn invoice_scope_counts_each_agreement_once_and_rejects_ambiguous_bindings() {
 }
 
 #[test]
+fn invoice_snapshots_require_contiguous_complete_billing_history() {
+    use seatwise::apps::contracts::invoices::{Snapshot, Subscription, reconcile_history};
+
+    let today = jiff::civil::date(2025, 3, 1);
+    let window = "2024-12"..="2025-02";
+    let subscription = |key: &str, account: &str, currency: Option<&str>| Subscription {
+        application: "custom".into(),
+        workspace: key.into(),
+        account: Some(account.into()),
+        currency: currency.map(str::to_owned),
+        plan: "unknown".into(),
+        agreement: None,
+    };
+    let old = [
+        subscription("east", "private-east", Some("USD")),
+        subscription("west", "private-west", None),
+    ];
+    let new = [subscription("east", "private-east", Some("CAD"))];
+    let snapshot = |start, end| Snapshot::capture(&old, today, start..=end).unwrap();
+    let header = "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n";
+    let read = |scopes: &[Snapshot], input: &str| {
+        reconcile_history(scopes, input.as_bytes(), today, window.clone())
+    };
+    for bad in [
+        vec![],
+        vec![snapshot("2025-01", "2025-02")],
+        vec![snapshot("2024-12", "2025-01")],
+        vec![
+            snapshot("2024-12", "2024-12"),
+            snapshot("2025-02", "2025-02"),
+        ],
+        vec![
+            snapshot("2024-12", "2025-01"),
+            snapshot("2025-01", "2025-02"),
+        ],
+    ] {
+        assert!(read(&bad, header).is_err());
+    }
+    assert!(Snapshot::capture(&old, today, "2025-02"..="2025-03").is_err());
+    assert!(Snapshot::capture(&old[1..], today, window.clone()).is_err());
+    let duplicates = [
+        subscription("one", "same", Some("USD")),
+        subscription("two", "SAME", Some("USD")),
+    ];
+    assert!(Snapshot::capture(&duplicates, today, window.clone()).is_err());
+
+    let saved = serde_json::to_string(&snapshot("2024-12", "2025-01")).unwrap();
+    assert!(!saved.contains("private-"));
+    let scopes = [
+        Snapshot::capture(&new, today, "2025-02"..="2025-02").unwrap(),
+        serde_json::from_str(&saved).unwrap(),
+    ];
+    let missing = read(&scopes, header).unwrap();
+    assert_eq!(missing.period.currencies["USD"].missing, 2);
+    assert_eq!(missing.period.currencies["CAD"].missing, 1);
+    let data = format!(
+        "{header}custom,east,2025-02,CAD,700,800,true\ncustom,east,2024-12,USD,900,100,false\n"
+    );
+    assert!(read(&scopes, &data.replace("CAD", "USD")).is_err());
+    let result = read(&scopes, &data).unwrap();
+    assert_eq!(result.scopes[0].unpriced, 1);
+    assert_eq!(result.scopes[1].unpriced, 0);
+    assert!(!result.months["2025-01"].contains_key("CAD"));
+    assert!(!result.months["2025-02"].contains_key("USD"));
+    let usd = &result.period.currencies["USD"];
+    assert_eq!((usd.configured, usd.pending, usd.missing), (2, 1, 1));
+    assert!(usd.amounts.is_none());
+    let cad = &result.period.currencies["CAD"];
+    assert_eq!(cad.amounts.as_ref().unwrap().realized_savings_cents, -100);
+}
+
+#[test]
 fn explicit_invoice_window_requires_a_valid_header_and_separates_missing_currencies() {
     use seatwise::apps::contracts::invoices::{Subscription, reconcile};
 
@@ -1067,6 +1139,16 @@ fn explicit_invoice_window_requires_a_valid_header_and_separates_missing_currenc
     );
     assert_eq!(totals["CAD"].missing, 1);
     assert!(totals["CAD"].amounts.is_none());
+
+    let long_history = ["USD", "CAD", "EUR", "GBP", "AUD"]
+        .map(|currency| scope(&currency.to_lowercase(), currency));
+    let oversized = reconcile(
+        &long_history,
+        header.as_bytes(),
+        today,
+        Some("0300-01"..="2024-02"),
+    );
+    assert!(matches!(oversized, Err(message) if message.contains("split the period")));
 }
 
 #[test]

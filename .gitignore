@@ -8,6 +8,7 @@
 *.plan.json
 *.activity.json
 *.inventory.json
+*.billing.json
 *.receipt.jsonl
 *.ics
 *.csv

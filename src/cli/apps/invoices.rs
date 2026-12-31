@@ -8,9 +8,12 @@ use serde_json::json;
 
 use super::portfolio::figma_tenant;
 use super::{Result, Terminal, billing_profiles, export_json, load_config};
-use crate::apps::contracts::invoices::{self, Subscription};
+use crate::apps::contracts::invoices::{self, Snapshot, Subscription};
 use crate::cli::export::decimal;
+use crate::cli::managed::read_artifact;
 use crate::people::today;
+
+const MAX_SCOPE_MIB: u64 = 16;
 
 /// Local contract operations.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -24,6 +27,18 @@ pub enum ContractCommand {
         /// Change the subscriptions on an existing invoice or split it into individual invoices.
         #[arg(long)]
         members: bool,
+    },
+    /// Save the current invoice bindings for an independently verified billing period.
+    Snapshot {
+        /// First completed UTC month with these bindings.
+        #[arg(long, value_name = "YYYY-MM")]
+        from_month: String,
+        /// Last completed UTC month with these bindings, inclusive.
+        #[arg(long, value_name = "YYYY-MM")]
+        through_month: String,
+        /// New private billing scope JSON file.
+        #[arg(long)]
+        export: PathBuf,
     },
     /// Estimate peak-seat charges for completed periods of a prepaid subscription.
     TrueUp {
@@ -48,6 +63,9 @@ pub enum ContractCommand {
         /// Last completed UTC month to include. Invoices outside the range are rejected.
         #[arg(long, requires = "from_month", value_name = "YYYY-MM")]
         through_month: Option<String>,
+        /// Use saved billing scopes instead of current profiles. Repeat to cover the exact period.
+        #[arg(long, requires = "from_month", value_name = "JSON")]
+        scope: Vec<PathBuf>,
         /// Optional new aggregate JSON file.
         #[arg(long)]
         export: Option<PathBuf>,
@@ -108,12 +126,7 @@ pub(in crate::cli) fn true_up(
     Ok(())
 }
 
-pub(in crate::cli) fn reconcile(
-    ui: &mut Terminal<'_>,
-    invoices: &Path,
-    months: Option<RangeInclusive<&str>>,
-    export: Option<&Path>,
-) -> Result<()> {
+fn subscriptions() -> Result<Vec<Subscription>> {
     let mut subscriptions = Vec::new();
     for (_, profile, agreement) in billing_profiles()? {
         let (account, currency) = if let Some(config) = &profile.config {
@@ -134,36 +147,154 @@ pub(in crate::cli) fn reconcile(
             agreement,
         });
     }
-    let input = std::fs::File::open(invoices).map_err(|_| "cannot open invoice CSV")?;
-    let report = invoices::reconcile(&subscriptions, input, today(), months)?;
-    if let Some(path) = export {
-        export_json(path, &report)?;
-    }
+    Ok(subscriptions)
+}
+
+pub(in crate::cli) fn snapshot(
+    ui: &mut Terminal<'_>,
+    months: RangeInclusive<&str>,
+    export: &Path,
+) -> Result<()> {
+    let subscriptions = subscriptions()?;
+    let snapshot = Snapshot::capture(&subscriptions, today(), months.clone())?;
+    super::write_json(export, &snapshot, Some(MAX_SCOPE_MIB))?;
     writeln!(
         ui.out,
-        "Confirmed invoices only, by {} month. Current profiles without pricing: {}.",
-        if report.period.is_some() {
-            "requested"
-        } else {
-            "submitted"
-        },
-        report.unpriced
+        "Private billing scope saved for {} through {} ({} subscriptions). Verify these dates against your billing records.",
+        months.start(),
+        months.end(),
+        subscriptions.len()
     )?;
-    if let Some(count) = report.shared_subscriptions {
+    Ok(())
+}
+
+pub(in crate::cli) fn reconcile(
+    ui: &mut Terminal<'_>,
+    invoices: &Path,
+    months: Option<RangeInclusive<&str>>,
+    scopes: &[PathBuf],
+    export: Option<&Path>,
+) -> Result<()> {
+    let input = std::fs::File::open(invoices).map_err(|_| "cannot open invoice CSV")?;
+    let (coverage, period) = if scopes.is_empty() {
+        let report = invoices::reconcile(&subscriptions()?, input, today(), months)?;
+        if let Some(path) = export {
+            export_json(path, &report)?;
+        }
         writeln!(
             ui.out,
-            "Coverage counts invoices, not applications. {count} subscriptions share {} agreement invoices per month.",
-            report.agreements
+            "Confirmed invoices only, by {} month. Current profiles without pricing: {}.",
+            if report.period.is_some() {
+                "requested"
+            } else {
+                "submitted"
+            },
+            report.unpriced
         )?;
-    }
-    for (month, currencies) in report.months {
+        if let Some(count) = report.shared_subscriptions {
+            writeln!(
+                ui.out,
+                "Coverage counts invoices, not applications. {count} subscriptions share {} agreement invoices per month.",
+                report.agreements
+            )?;
+        }
+        (report.months, report.period)
+    } else {
+        let months = months.ok_or("saved scopes require the first and last month")?;
+        let mut snapshots = Vec::new();
+        for path in scopes {
+            let data = read_artifact(path, "billing scope", MAX_SCOPE_MIB)?;
+            snapshots
+                .push(serde_json::from_slice(&data).map_err(|_| "invalid billing scope JSON")?);
+        }
+        let report = invoices::reconcile_history(&snapshots, input, today(), months)?;
+        if let Some(path) = export {
+            export_json(path, &report)?;
+        }
+        writeln!(
+            ui.out,
+            "Confirmed invoices only, using saved billing scopes instead of current profiles."
+        )?;
+        for interval in report.scopes {
+            writeln!(
+                ui.out,
+                "{} through {} | {} unpriced | {} subscriptions on {} shared invoices per month",
+                interval.from,
+                interval.through,
+                interval.unpriced,
+                interval.shared_subscriptions,
+                interval.agreements
+            )?;
+        }
+        (report.months, Some(report.period))
+    };
+    for (month, currencies) in coverage {
         show_coverage(ui, &month, currencies)?;
     }
-    if let Some(period) = report.period {
+    if let Some(period) = period {
         let label = format!("Total {} through {}", period.from, period.through);
         show_coverage(ui, &label, period.currencies)?;
     }
     Ok(())
+}
+
+pub(super) fn guided(ui: &mut Terminal<'_>, save: bool) -> Result<()> {
+    if save {
+        writeln!(
+            ui.out,
+            "Use only completed months with the same subscriptions, currencies and agreements as today."
+        )?;
+        let first = ui.prompt("First UTC month (YYYY-MM, Enter to cancel):")?;
+        if first.is_empty() {
+            return Ok(());
+        }
+        let last = ui.prompt("Last UTC month, inclusive (YYYY-MM):")?;
+        let output = ui.prompt("New private billing scope JSON path (Enter to cancel):")?;
+        if !output.is_empty() {
+            snapshot(ui, first.as_str()..=last.as_str(), Path::new(&output))?;
+        }
+        return Ok(());
+    }
+    let input = ui.prompt("Monthly invoice CSV (Enter to cancel):")?;
+    if input.is_empty() {
+        return Ok(());
+    }
+    let mut first = ui.prompt(
+        "First UTC month (YYYY-MM, * for saved billing scopes, Enter for submitted months only):",
+    )?;
+    let mut scopes = Vec::new();
+    if first == "*" {
+        loop {
+            let path =
+                ui.prompt("Billing scope JSON path (Enter to finish, or cancel if none):")?;
+            if path.is_empty() {
+                if scopes.is_empty() {
+                    return Ok(());
+                }
+                break;
+            }
+            scopes.push(PathBuf::from(path));
+        }
+        first = ui.prompt("First UTC month (YYYY-MM, Enter to cancel):")?;
+        if first.is_empty() {
+            return Ok(());
+        }
+    }
+    let last;
+    let months = if first.is_empty() {
+        None
+    } else {
+        last = ui.prompt("Last UTC month, inclusive (YYYY-MM):")?;
+        Some(first.as_str()..=last.as_str())
+    };
+    let output = ui.prompt("New private JSON path (Enter for screen only):")?;
+    reconcile(
+        ui,
+        Path::new(&input),
+        months,
+        &scopes,
+        (!output.is_empty()).then(|| Path::new(&output)),
+    )
 }
 
 fn show_coverage(

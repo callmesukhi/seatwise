@@ -1109,7 +1109,7 @@ To change which subscriptions share an invoice, use **18** or `seatwise contract
 
 Each departing subscription keeps its tier rates, stock and discounts. Enter its own monthly minimum and fixed fee in hundredths (type `0` if none), then its own renewal date and notice days, or `-` for no reminder. Seatwise does not divide up the old fee or copy the shared renewal. The remaining group keeps the existing shared terms. Review all the new invoice scopes before confirming. Enter at the membership, renewal or final confirmation prompt cancels without saving.
 
-Seatwise saves departures first, then replaces or retires the agreement, then binds additions. If interrupted before the group changes, rerun `--members` with the same complete selection and check any already unbound profiles' retained terms. If the new group was saved but an addition is missing its binding, rerun **without** `--members` to finish binding. Don't run other editors during these steps. Verify `seatwise contracts list` and `seatwise renewals`, then recreate detailed audits before reviewing changes. Reconcile historical invoices separately for periods with different membership.
+Seatwise saves departures first, then replaces or retires the agreement, then binds additions. If interrupted before the group changes, rerun `--members` with the same complete selection and check any already unbound profiles' retained terms. If the new group was saved but an addition is missing its binding, rerun **without** `--members` to finish binding. Don't run other editors during these steps. Verify `seatwise contracts list` and `seatwise renewals`, then recreate detailed audits before reviewing changes. [Save a billing scope](#when-invoices-change) before editing if past invoices need the old membership.
 
 For manual setup put `agreement = "suite"` **above all tables** in each participating profile. Keep each `[contract]` with its own currency, model, tier rates, discounts and quantities. Move the common fee, spend minimum and optional `[renewal]` out of the profiles. Create `seatwise.d/agreements/suite.toml`:
 
@@ -1211,4 +1211,22 @@ seatwise contracts reconcile --invoices paid.csv --from-month 2025-01 --through-
 
 Both endpoints are inclusive and must be completed UTC months. Supply only invoices within that period. With an explicit period, a file containing just the seven headers reports all invoices as missing. A blank file, unmatched invoice or out-of-period row is an error, not a filter. Without dates, the original submitted-month behavior is unchanged.
 
-JSON v4 adds `period.from`, `period.through` and `period.currencies`. With just the sample subscription, January has one missing invoice, February one confirmed and March one pending. The USD period total is **1 of 3 confirmed**, with USD 123.00 baseline, USD 105.00 paid and USD 18.00 realized savings for February only. Missing and pending amounts never count as zero spend. Each shared agreement counts once per month. Only use a period across which today's billing scope applies; split the exercise if subscriptions or currencies changed.
+JSON v4 adds `period.from`, `period.through` and `period.currencies`. With just the sample subscription, January has one missing invoice, February one confirmed and March one pending. The USD period total is **1 of 3 confirmed**, with USD 123.00 baseline, USD 105.00 paid and USD 18.00 realized savings for February only. Missing and pending amounts never count as zero spend. Each shared agreement counts once per month. Without `--scope`, today's billing scope applies to every month. Split reports exceeding 100,000 month/currency groups.
+
+### When invoices change
+
+Suppose East and West shared one invoice in January, then started paying separately in February. Before splitting the agreement, save January's invoice list. After February and March have closed, save the new list. For each command, use the complete set of profiles and agreements that actually applied in those months. If the settings already changed, use a trusted archived copy in a separate private directory. Seatwise cannot reconstruct the old membership from current profiles or payment rows.
+
+```sh
+seatwise contracts snapshot --from-month 2025-01 --through-month 2025-01 --export joint.billing.json
+# After the split, with the independent profiles:
+seatwise contracts snapshot --from-month 2025-02 --through-month 2025-03 --export split.billing.json
+seatwise contracts reconcile --invoices paid.csv --from-month 2025-01 --through-month 2025-03 \
+  --scope joint.billing.json --scope split.billing.json --export quarter.json
+```
+
+In the guided menu, use **19** to save each scope. In **16**, enter the invoice CSV, then `*` at the first-month prompt. Enter one snapshot path at a time, press Enter to finish and supply the full window. Without any paths, Enter cancels.
+
+Use the same seven CSV columns. With just those two subscriptions, the quarter expects **five invoices**: `agreement,suite` in January and the two individual application/workspace pairs in each later month. A member charge in January or a shared charge in February is an error. A month without rows still counts all then-expected invoices as missing. JSON v5 lists the effective ranges and unpriced, shared-subscription and agreement counts in `scopes`. Its `months` and `period.currencies` count each currency only where it applied. The aggregate report omits subscription keys.
+
+Each private `billing_scope` v1 file (up to 16 MiB) stores completed UTC months, application, workspace, plan, currency and agreement keys. It excludes vendor account IDs, users, rates and payments. The checksum detects accidental changes, not who created the file. Verify the source, accounts, dates and completeness independently. Do not reuse keys for unrelated invoices or mix organizations. Each scope needs at least one priced subscription. Snapshots must cover the requested months exactly once, in any order, with no gaps, overlaps or extra months. Seatwise checks the saved entries against supported billing rules but never fills gaps from current profiles. Mid-month changes are not modeled.

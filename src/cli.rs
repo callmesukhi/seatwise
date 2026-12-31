@@ -86,7 +86,7 @@ pub enum Command {
     Review(Handoff),
     /// Prepare a blank observation CSV or compare a manual worklist with independent evidence.
     Verify(Verify),
-    /// List pricing, estimate peak overages or reconcile paid invoices.
+    /// Manage contracts, save billing scopes, estimate overages or reconcile invoices.
     Contracts {
         /// Defaults to list.
         #[command(subcommand)]
@@ -485,10 +485,19 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         }
         Command::Contracts {
             command:
+                Some(ContractCommand::Snapshot {
+                    from_month,
+                    through_month,
+                    export,
+                }),
+        } => apps::invoices::snapshot(ui, from_month.as_str()..=through_month.as_str(), export),
+        Command::Contracts {
+            command:
                 Some(ContractCommand::Reconcile {
                     invoices,
                     from_month,
                     through_month,
+                    scope,
                     export,
                 }),
         } => apps::invoices::reconcile(
@@ -498,6 +507,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 .as_deref()
                 .zip(through_month.as_deref())
                 .map(|(first, last)| first..=last),
+            scope,
             export.as_deref(),
         ),
         Command::Contracts {

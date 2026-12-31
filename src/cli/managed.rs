@@ -6,7 +6,6 @@ mod plan;
 pub(super) mod receipt;
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -14,24 +13,16 @@ use std::path::Path;
 use dialoguer::{MultiSelect, console::Term};
 use jiff::civil::Date;
 use serde_json::Value;
-use sha2::Sha256;
 
 use super::{AnsiColor, Result, Terminal, review::Review, write_private_file};
 use crate::figma::{Candidate, Outcome, Preview};
+pub(super) use crate::hex_digest;
 use crate::snapshot::Verification;
 use crate::{Config, People};
 use receipt::Receipt;
 pub(super) use receipt::Status;
 #[cfg(test)]
 pub(super) use receipt::take_receipt;
-
-pub(super) fn hex_digest(hash: sha2::digest::Output<Sha256>) -> String {
-    let mut hex = String::with_capacity(hash.len() * 2);
-    for byte in hash {
-        write!(hex, "{byte:02x}").expect("writing to String is infallible");
-    }
-    hex
-}
 
 pub(super) trait Provider {
     type Assignment;

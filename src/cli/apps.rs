@@ -1411,7 +1411,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n 18  Change agreement members or split an invoice\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n 18  Change agreement members or split an invoice\n 19  Save a billing scope for past invoices\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -1487,27 +1487,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     agreements::manage(ui, &id, choice == "18")?;
                 }
             }
-            "16" => {
-                let input = ui.prompt("Monthly invoice CSV (Enter to cancel):")?;
-                if !input.is_empty() {
-                    let first =
-                        ui.prompt("First UTC month (YYYY-MM, Enter for submitted months only):")?;
-                    let last;
-                    let months = if first.is_empty() {
-                        None
-                    } else {
-                        last = ui.prompt("Last UTC month, inclusive (YYYY-MM):")?;
-                        Some(first.as_str()..=last.as_str())
-                    };
-                    let output = ui.prompt("New private JSON path (Enter for screen only):")?;
-                    invoices::reconcile(
-                        ui,
-                        Path::new(&input),
-                        months,
-                        (!output.is_empty()).then(|| Path::new(&output)),
-                    )?;
-                }
-            }
+            "16" | "19" => invoices::guided(ui, choice == "19")?,
             "12" => {
                 let key = ui.prompt("Prepaid profile key (Enter to cancel):")?;
                 if !key.is_empty() {
@@ -2161,11 +2141,20 @@ fn decision_counts(changes: usize, reviews: usize, keeps: usize) -> String {
 }
 
 pub(super) fn export_json(path: &Path, report: &impl Serialize) -> Result<()> {
+    write_json(path, report, None)
+}
+
+fn write_json(path: &Path, report: &impl Serialize, max_mib: Option<u64>) -> Result<()> {
     if !path.extension().is_some_and(|e| e == "json") {
         return Err("use a new .json file for application reports".into());
     }
     write_private_file(path, "report", |mut file| {
         serde_json::to_writer_pretty(&mut file, report)?;
+        if let Some(limit) = max_mib {
+            if file.metadata()?.len() > limit * 1024 * 1024 {
+                return Err(format!("report exceeds {limit} MiB").into());
+            }
+        }
         file.sync_all()?;
         Ok(())
     })
