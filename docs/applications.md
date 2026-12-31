@@ -96,7 +96,7 @@ seatwise app edit sales
 
 Use distinct, trimmed header names. Reserved identity and scope fields such as `user_id`, `account` and `owner` cannot be remapped. These options do not apply to Figma's People export.
 
-If you supply `user_id`, use a stable application ID (1-256 bytes, no whitespace, control characters or `@`). One ID must match one normalized email and vice versa across the whole roster, including protected people. Repeat the pair for multiple licenses held by the same person. On an ordinary mapped roster, a blank, invalid or conflicting ID blocks the affected proposals and prevents pricing the subscription. Protected assignments remain protected. Flows requiring a complete identity join, including external activity collectors and manual verification, reject ambiguous identities. Reconcile the source before retrying.
+If you supply `user_id`, use a stable application ID (1-256 bytes, no whitespace, control characters or `@`). One ID must match one normalized email and vice versa across the whole roster, including protected people. Repeat the pair for multiple licenses held by the same person. Surrounding whitespace in `account`, `user_id`, `authority_id` or `directory_user_id` rejects the whole roster, including before import. Correct the source rather than silently trimming IDs. On an ordinary mapped roster, other blank, invalid or conflicting IDs block the affected proposals and prevent pricing the subscription. Protected assignments remain protected. Flows requiring a complete identity join, including external activity collectors and manual verification, reject ambiguous identities.
 
 The export day is day zero. A date exactly `days` old is outside the window (default 90; range 30–730). Respect `grace_days` (default 30; range 0–365). Missing, invalid or future evidence never establishes inactivity. One recent signal rules out inactivity. For a `downgrade`, a separately mapped `premium_activity` date can show that someone uses the app but not the paid feature. A recent premium signal protects the license. Leave the rule unset if retention or coverage cannot support that inference.
 
@@ -755,6 +755,35 @@ Expect one downgrade proposal and one review. `period` is the shortest continuou
 The `signals-v1` header has nine fixed columns in the order shown, followed by `policy.signals` in order, then the distinct `premium_activity` and `bundled_activity` names sorted together alphabetically. Leave a tier-specific column blank where that rule doesn't apply. Every assignment needs a stable `user_id` with a one-to-one email mapping. Repeat the ID for multiple licenses. Where configured, `account` must match the profile and roster exactly; otherwise leave it empty. Use one record per ID and license. Report order doesn't matter. Unknown, omitted, duplicated or conflicting assignments, insufficient periods and malformed dates reject the import. The joined file retains roster order, protections, ownership and assignment dates. Re-import after changing signal columns. These checks don't authenticate the collector or establish whether the roster is complete.
 
 Keep the joined CSV intact. During an audit Seatwise rechecks the scope markers and appended signal order against the selected format. It also rechecks required IDs, license types and independent signal headers for applicable native reports. ChatGPT message and Notion page dates must fall inside the imported range; a last-seen snapshot such as Jira can predate the coverage window. These checks catch accidental edits, not forged evidence. Re-import from trusted sources after a schema change.
+
+### Check a custom connector
+
+Use the fictional `workshop` subscription to exercise both sides of a connector without a tenant or credentials. In a **fresh copy** of the examples directory's parent, with no existing profiles or `joined.csv`:
+
+```sh
+mkdir seatwise.d
+cp examples/connector.toml seatwise.d/workshop.toml
+seatwise app check workshop --json
+seatwise app grant-formats --json
+seatwise app import workshop --format signals-v1 --period 120 --as-of 2026-01-31 \
+  --roster examples/connector.roster.csv --report examples/connector.signals.csv --out joined.csv
+seatwise app ownership --all --json
+seatwise audit --all --show proposals
+```
+
+The [roster](../examples/connector.roster.csv) sets the record numbers and protection flags. The [activity export](../examples/connector.signals.csv) is deliberately out of order. The separate [assignment export](../examples/connector.grants.csv) uses `grants-v1` `bound-flat`. In a real integration, derive those bindings independently, not from the roster. To check your own adapter, reproduce the synthetic assignments in its input format, substitute its outputs and compare these results:
+
+| Input | Expected result |
+|---|---|
+| Complete files | Four matches: three direct and one Okta group. Roster record 2 uses the product but not its premium feature, so Seatwise proposes `pro` to `basic`. Record 3 lacks premium evidence and needs review. Records 4 and 5 stay put. |
+| Replace `app-9` with `other` only in the activity export | Even though the user is protected, the join fails. Use `--check-only` instead of `--out` to repeat without writing a file. |
+| Restore the activity file. Append the line below only to a disposable copy of the grants file at the configured path | Ownership exits 3 with one `shared` blocker. `--show-records` identifies inventory record 2 and grant record 3. The audit has zero proposals, two reviews and two keeps. |
+
+```csv
+2026-01-31,custom,archive,demo-archive,x-7,kit@example.com,plus,okta,group,demo-idp,group-pro
+```
+
+The second workspace doesn't need a profile: the extra grant alone shows why removing the first group membership could affect another subscription. Restore the original files after the exercise. A matching result checks these formats and rules, not vendor completeness or permission to change access.
 
 ### ChatGPT workspace analytics
 

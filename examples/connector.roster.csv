@@ -1,0 +1,5 @@
+email,license,assigned_on,protected,account,user_id
+kit@example.com,pro,2025-02-12,false,demo-team,app-7
+ren@example.com,pro,2025-02-10,false,demo-team,app-2
+tay@example.com,pro,2025-03-05,true,demo-team,app-9
+sol@example.com,pro,2025-05-08,false,demo-team,app-3

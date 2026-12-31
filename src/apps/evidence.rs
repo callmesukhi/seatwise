@@ -540,11 +540,7 @@ pub(super) fn inspect(
     }
     let bound = dependencies.is_some_and(Grants::requires_subjects);
     let mut csv = csv::ReaderBuilder::new()
-        .trim(if bound {
-            csv::Trim::Headers
-        } else {
-            csv::Trim::All
-        })
+        .trim(csv::Trim::Headers)
         .from_reader(reader);
     let mut headers = BTreeMap::new();
     for (i, h) in csv
@@ -664,22 +660,17 @@ pub(super) fn inspect(
             }
         }
     }
+    // Imports evaluate the original roster before independent grants are loaded.
+    // A normalized ID here could falsely match a different assignment later.
+    let ids = ["account", "user_id", "authority_id", "directory_user_id"]
+        .map(|name| headers.get(name).copied());
     let mut licenses_used = None;
     for (i, row) in csv.records().enumerate() {
         let mut row = row.map_err(|_| "malformed application CSV record")?;
-        if bound {
-            // Never silently change the application identity to make a grant match.
-            for key in ["account", "user_id"] {
-                if headers
-                    .get(key)
-                    .and_then(|&i| row.get(i))
-                    .is_some_and(|id| id.trim() != id)
-                {
-                    return Err("bound roster IDs must not contain surrounding whitespace");
-                }
-            }
-            row.trim();
+        if ids.iter().flatten().any(|&i| row[i].trim() != &row[i]) {
+            return Err("roster IDs must not contain surrounding whitespace");
         }
+        row.trim();
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
         if account.is_some_and(|account| get("account") != account) {
             return Err("inventory account does not match the configured account");

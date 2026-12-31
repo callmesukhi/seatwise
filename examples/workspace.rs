@@ -7,7 +7,8 @@ use seatwise::{
     apps::{
         SourceKind,
         contracts::invoices,
-        evidence::Classification,
+        evidence::{Classification, Owner},
+        grants::Blocker,
         portfolio::{
             History, Proposal, Workspace,
             decisions::{Decision, DecisionSheet},
@@ -15,7 +16,77 @@ use seatwise::{
     },
 };
 
+fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
+    let profile = (
+        "seatwise.d/workshop.toml",
+        include_bytes!("connector.toml").as_slice(),
+    );
+    let settings = Workspace::from_files([profile])?;
+    let day = "2026-01-31".parse()?;
+    let collector = settings
+        .sources("workshop")?
+        .into_iter()
+        .find(|s| s.kind == SourceKind::Collector)
+        .ok_or("missing collector")?;
+    let signals = include_str!("connector.signals.csv");
+    let columns = collector
+        .collector_columns
+        .ok_or("missing collector columns")?;
+    assert_eq!(signals.lines().next().unwrap(), columns.join(","));
+    let grants = include_str!("connector.grants.csv");
+    let inputs = settings.grant_inputs("workshop")?;
+    assert_eq!(inputs[0].key, "bound-flat");
+    assert_eq!(grants.lines().next().unwrap(), inputs[0].columns.join(","));
+    let join = |report: &str| {
+        settings.import_report(
+            "workshop",
+            collector.kind,
+            include_bytes!("connector.roster.csv"),
+            report.as_bytes(),
+            day,
+            120,
+        )
+    };
+    assert!(join(&signals.replace("app-9", "other")).is_err());
+    let joined = join(signals)?;
+    let with_grants = |bytes| {
+        Workspace::from_files([
+            profile,
+            ("joined.csv", joined.as_slice()),
+            ("examples/connector.grants.csv", bytes),
+        ])
+    };
+    let snapshot = with_grants(grants.as_bytes())?;
+    assert!(snapshot.ownership(day)?.mapped_reconciled());
+    let review = snapshot.review(day)?;
+    assert!(matches!(
+        review.proposals["workshop"].as_slice(),
+        [Proposal::Mapped {
+            record: 2,
+            owner: Owner::Okta,
+            classification: Classification::Underutilized,
+            ..
+        }]
+    ));
+
+    // The same group also supplies an entitlement outside this portfolio.
+    let shared = format!(
+        "{}\n2026-01-31,custom,archive,demo-archive,x-7,kit@example.com,plus,okta,group,demo-idp,group-pro\n",
+        grants.trim_end()
+    );
+    let changed = with_grants(shared.as_bytes())?;
+    let comparison = changed.ownership(day)?;
+    assert!(!comparison.mapped_reconciled());
+    assert_eq!(
+        comparison.checked["workshop"].counts.blocked[&Blocker::Shared],
+        1
+    );
+    assert!(changed.review(day)?.proposals["workshop"].is_empty());
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    check_connector()?;
     let design = b"version=1\napplication='figma'\nworkspace='design'\n\
         config='seatwise.toml'\ninbox='exports'\n";
     let training_files: [(&str, &[u8]); 2] = [
@@ -35,35 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let workspace = Workspace::from_files(design_files.into_iter().chain(training_files))?;
     let today = "2026-12-20".parse()?;
-    let collector = workspace
-        .sources("training")?
-        .into_iter()
-        .find(|s| s.kind == SourceKind::Collector)
-        .ok_or("missing collector")?;
     assert!(workspace.grant_inputs("training")?.is_empty());
-    let columns = collector
-        .collector_columns
-        .ok_or("missing collector columns")?;
-    let roster =
-        b"user_id,email,license,assigned_on,protected\nu1,lee@example.com,pro,2025-01-01,false\n";
-    let evidence = format!(
-        "{}\nsignals-v1,custom,sample,,2026-12-20,120,u1,lee@example.com,pro,2026-12-19,2026-12-15,2026-09-01\n",
-        columns.join(",")
-    );
-    let joined = workspace.import_report(
-        "training",
-        collector.kind,
-        roster,
-        evidence.as_bytes(),
-        today,
-        120,
-    )?;
-    let refreshed = Workspace::from_files(
-        design_files
-            .into_iter()
-            .chain([training_files[0], (training_files[1].0, joined.as_slice())]),
-    )?;
-    assert_eq!(refreshed.audit(today)?.totals.audited, 13);
 
     let scheduled = workspace.scheduled(today)?;
     assert!(scheduled.needs_attention);

@@ -1126,6 +1126,58 @@ def check_peaks(directory, run):
         raise SystemExit("Unexpected peak charge estimate")
 
 
+def check_connector(directory, run):
+    def header(path):
+        with (directory / path).open(newline="", encoding="utf-8") as source:
+            return next(csv.reader(source))
+
+    profile = directory / "seatwise.d/workshop.toml"
+    shutil.copyfile(directory / "examples/connector.toml", profile)
+    roster = "examples/connector.roster.csv"
+    signals = "examples/connector.signals.csv"
+    grants = directory / "examples/connector.grants.csv"
+    settings = json.loads(run("app", "check", "workshop", "--json"))
+    collector, = [s for s in settings["sources"] if s["kind"] == "signals-v1"]
+    if (settings["grant_inputs"] != {"format": "grants-v1", "files": ["bound-flat"]}
+            or collector["collector_columns"] != header(signals)
+            or collector["roster"] != header(roster)):
+        raise SystemExit("Connector discovery disagrees with the reference files")
+
+    join = ("app", "import", "workshop", "--format", "signals-v1", "--roster", roster,
+            "--period", "120", "--as-of", "2026-01-31", "--report")
+    swapped = (directory / signals).read_text(encoding="ascii").replace("app-9", "other")
+    (directory / "swapped.csv").write_text(swapped, encoding="ascii")
+    run(*join, "swapped.csv", "--out", "joined.csv", expected=1)
+    if (directory / "joined.csv").exists():
+        raise SystemExit("Collector accepted a changed protected identity")
+    run(*join, signals, "--out", "joined.csv")
+    owners = ("app", "ownership", "--all", "--json")
+    checked = json.loads(run(*owners))
+    counts = checked["checked"]["workshop"]["counts"]
+    if (not checked["mapped_reconciled"] or counts["inventory"] != 4
+            or counts["matched"] != {"direct": {"direct": 3}, "okta": {"group": 1}}):
+        raise SystemExit("Expected four reconciled hybrid assignments")
+    run("audit", "--all", "--report-details", "proposals", "--export", "connector.json")
+    report = (directory / "connector.json").read_bytes()
+    entry = json.loads(report)["reports"]["workshop"]
+    proposal, = entry["records"]
+    if (proposal["record"] != 2 or proposal["owner"] != "okta" or proposal["target"] != "basic"
+            or proposal["classification"] != "underutilized" or entry["summary"]["reviews"] != 1
+            or entry["summary"]["keeps"] != 2 or b"@" in report or b"app-7" in report):
+        raise SystemExit("Unexpected connector proposal or disclosure")
+
+    original = grants.read_bytes()
+    grants.write_bytes(original.rstrip() + b"\n2026-01-31,custom,archive,demo-archive,x-7,"
+                       b"kit@example.com,plus,okta,group,demo-idp,group-pro\n")
+    blocked = json.loads(run(*owners, expected=3))
+    if (blocked["mapped_reconciled"] or blocked["checked"]["workshop"]["counts"]["blocked"] != {"shared": 1}
+            or "proposals: 0 | reviews: 2 | keeps: 2" not in run("audit", "--all")):
+        raise SystemExit("Shared group must prevent the downgrade")
+    grants.write_bytes(original)
+    profile.unlink()
+    (directory / "joined.csv").unlink()
+
+
 def smoke_test(directory, binary, version):
     def run(*args, expected=0):
         result = subprocess.run(
@@ -1170,6 +1222,7 @@ def smoke_test(directory, binary, version):
     if "@" in output or "@" in saved or "recommendations" in report:
         raise SystemExit("Individual results in sample summary")
     (directory / "seatwise.d").mkdir()
+    check_connector(directory, run)
     inbox = directory / "check-inbox"
     inbox.mkdir()
     run("app", "add", "figma", "--name", "trial", "--config", "examples/seatwise.toml",

@@ -778,6 +778,41 @@ mod tests {
     }
 
     #[test]
+    fn collector_never_normalizes_roster_ids_before_grant_reconciliation() {
+        let scope = Scope {
+            application: "custom",
+            workspace: "workshop",
+            account: Some("demo-team"),
+        };
+        let policy = Policy::default();
+        let day = date(2026, 1, 31);
+        let roster = "account,user_id,email,license,protected,authority_id,directory_user_id\n\
+            demo-team,app-7,kit@example.com,pro,true,demo-idp,person-4\n";
+        let report = scope
+            .template(&policy, roster.as_bytes(), day, 120)
+            .unwrap();
+        for id in ["demo-team", "app-7", "demo-idp", "person-4"] {
+            let padded = roster.replace(id, &format!("{id} "));
+            let result = scope.import(&policy, padded.as_bytes(), &report, day, 120);
+            assert_eq!(
+                result.unwrap_err(),
+                "roster IDs must not contain surrounding whitespace"
+            );
+            assert!(
+                scope
+                    .template(&policy, padded.as_bytes(), day, 120)
+                    .is_err()
+            );
+        }
+        let spaced = roster.replace(",pro,true,", ", pro , true ,");
+        assert!(
+            scope
+                .import(&policy, spaced.as_bytes(), &report, day, 120)
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn collector_refuses_formula_like_template_cells_but_preserves_machine_input() {
         let day = date(2026, 1, 1);
         for (account, id, email, signal) in [
