@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
-use super::{Coverage, Inventory, ReportDetails, Result, Terminal, collect, consolidate, load};
+use super::{
+    Coverage, Inventory, ReportDetails, Result, ScheduleFiles, Terminal, collect, consolidate, load,
+};
 use crate::apps::portfolio::{CheckBlocker, InputStatus as Status, ROOT, ScheduledCheck};
 use crate::cli::apps::profile_keys;
 use crate::people::{InventoryWindow, today};
-use jiff::civil::Date;
 
 impl Status {
     fn message(&self, key: &str) -> String {
@@ -29,6 +30,7 @@ impl Status {
                 "Check the inventory, policy, dependencies and overlapping subscriptions with `seatwise audit --all`."
             }
             Self::CountMismatch => "Inventory counts changed. Verify the complete roster against the trusted summary.",
+            Self::UnresolvedOwnership => "Check independent grants with `seatwise app ownership --all`.",
         }
         .to_owned()
     }
@@ -37,15 +39,22 @@ impl Status {
 pub(in crate::cli::apps) fn check_all(
     ui: &mut Terminal<'_>,
     json: bool,
-    expected: Option<Date>,
-    reference: Option<(&Path, bool)>,
+    schedule: ScheduleFiles<'_>,
 ) -> Result<ExitCode> {
+    let ScheduleFiles {
+        expected_date: expected,
+        reference,
+        require_ownership,
+    } = schedule;
     let date = today();
     let keys = profile_keys(Path::new(ROOT))?;
     if keys.is_empty() {
         return Err("no application profiles; run `seatwise app` first".into());
     }
-    let mut coverage = Coverage::default();
+    let mut coverage = Coverage {
+        ownership: require_ownership.then(super::RequiredOwnership::default),
+        ..Coverage::default()
+    };
     let mut checks = BTreeMap::new();
     let mut profiles = Vec::new();
     for key in keys {
@@ -88,7 +97,8 @@ pub(in crate::cli::apps) fn check_all(
             checks.insert(key, Status::InvalidEvidence);
             continue;
         };
-        let status = ScheduledCheck::status(&entry, date, guard.as_ref())?;
+        let status =
+            ScheduledCheck::status(&entry, date, guard.as_ref(), coverage.ownership.as_ref())?;
         checks.insert(key, status);
         summaries.push(entry.summary);
     }
@@ -100,7 +110,9 @@ pub(in crate::cli::apps) fn check_all(
     } else {
         consolidate(summaries.iter())
             .map_err(|_| CheckBlocker::Totals)
-            .and_then(|(_, total)| ScheduledCheck::attention(&checks, &total))
+            .and_then(|(_, total)| {
+                ScheduledCheck::attention(&checks, &total, coverage.ownership.as_ref())
+            })
     };
     let report = ScheduledCheck {
         today: date,
@@ -108,6 +120,7 @@ pub(in crate::cli::apps) fn check_all(
         scope: guard.map(|g| g.scope),
         scope_requested: reference.is_some(),
         counts_requested: reference.is_some_and(|(_, counts)| counts),
+        ownership_requested: require_ownership,
         scheduled_attention,
     };
     if json {
@@ -132,6 +145,9 @@ pub(in crate::cli::apps) fn check_all(
             }
             Err(CheckBlocker::Counts) => {
                 "Blocked. Check for incomplete exports or changes in assigned licenses."
+            }
+            Err(CheckBlocker::Ownership) => {
+                "Blocked. Require at least one mapped profile and reconcile all mapped grants. Check Figma separately."
             }
             Err(CheckBlocker::Totals) => "Blocked. Check combined totals and shared agreements.",
             Err(CheckBlocker::Inputs) => {

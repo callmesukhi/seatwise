@@ -13149,6 +13149,151 @@ fn scheduled_counts_block_truncated_rosters_before_saving_a_forecast() {
 }
 
 #[test]
+fn scheduled_ownership_rechecks_protected_assignments_before_saving_mixed_reports() {
+    use seatwise::apps::portfolio::{History, Schedule};
+    use serde_json::{Value, json};
+    let (dir, day) = mixed_workspace("ownership-required");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let profile = dir.0.join("seatwise.d/training.toml");
+    let grants = dir.0.join("grants.csv");
+    let daily = dir.0.join("daily.json");
+    let check = || run(&["app", "check", "--all", "--require-ownership", "--json"]);
+    let blocked = || {
+        let result = run(&[
+            "audit",
+            "--all",
+            "--scheduled",
+            "--require-ownership",
+            "--export",
+            "daily.json",
+        ]);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty() && !daily.exists());
+        assert!(text(&result.stderr).contains("ownership") && !text(&result.stderr).contains('@'));
+    };
+    let missing: Value = serde_json::from_slice(&check().stdout).unwrap();
+    assert_eq!(missing["profiles"]["training"], "unresolved_ownership");
+    assert_eq!(missing["mapped_reconciled"], false);
+    blocked();
+    fs::remove_file(&profile).unwrap();
+    assert_eq!(check().status.code(), Some(3));
+    blocked();
+
+    fs::write(
+        &profile,
+        format!(
+            "version=1\napplication='custom'\nworkspace='west'\ncsv='roster.csv'\nas_of='{day}'\n\
+            account='org'\ngrants={{bound='grants.csv'}}\n[policy]\nowner='direct'"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("roster.csv"),
+        "account,user_id,email,license,protected\n\
+        org,u1,lee@example.com,pro,true\n",
+    )
+    .unwrap();
+    let original = format!(
+        "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        {day},custom,west,org,u1,lee@example.com,pro,direct,direct,vendor,assignment-1\n"
+    );
+    fs::write(&grants, &original).unwrap();
+    assert_eq!(
+        run(&["audit", "--all", "--scheduled", "--export", "approved.json"])
+            .status
+            .code(),
+        Some(3)
+    );
+    let reference = fs::read(dir.0.join("approved.json")).unwrap();
+    let flags = [
+        "--expect-scope",
+        "approved.json",
+        "--expect-counts",
+        "--expect-date",
+        &day,
+        "--require-ownership",
+    ];
+    let ready = || run(&[&["app", "check", "--all", "--json"][..], &flags].concat());
+    let schedule = || {
+        run(&[
+            &["audit", "--all", "--scheduled", "--export", "daily.json"][..],
+            &flags,
+        ]
+        .concat())
+    };
+    let pass = ready();
+    assert!(pass.status.success(), "{}", text(&pass.stderr));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&pass.stdout).unwrap()["mapped_reconciled"],
+        true
+    );
+    assert_eq!(schedule().status.code(), Some(3));
+    assert_eq!(fs::read(&daily).unwrap(), reference);
+    fs::remove_file(&daily).unwrap();
+
+    // Same subscription, email, entitlement and counts, but a different application user.
+    fs::write(&grants, original.replace(",u1,", ",u2,")).unwrap();
+    assert!(
+        run(&[
+            "app",
+            "check",
+            "--all",
+            "--expect-scope",
+            "approved.json",
+            "--expect-counts"
+        ])
+        .status
+        .success()
+    );
+    let mismatch = schedule();
+    assert_eq!(mismatch.status.code(), Some(1));
+    assert!(mismatch.stdout.is_empty() && !daily.exists());
+    let result = ready();
+    assert_eq!(result.status.code(), Some(3));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "kind":"portfolio_check","version":4,"run_date":day,"ready":false,
+            "scope":{"missing":0,"unexpected":0},"counts_match":true,
+            "blocked_at":"ownership","scheduled_attention":null,"mapped_reconciled":false,
+            "profiles":{"training":"unresolved_ownership","figma":"attention"}
+        })
+    );
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/figma.toml",
+            "seatwise.toml",
+            "people.csv",
+            "seatwise.d/training.toml",
+            "roster.csv",
+            "grants.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let today = day.parse().unwrap();
+    let mut history = History::new(today);
+    history.add(&reference).unwrap();
+    let options = Schedule {
+        expected_date: Some(today),
+        reference: Some(&history),
+        expect_counts: true,
+        require_ownership: true,
+    };
+    assert_eq!(saved.check_schedule(today, options).unwrap().json(), report);
+    assert!(saved.run_schedule(today, options).is_err());
+    fs::remove_file(grants).unwrap();
+    let unreadable: Value = serde_json::from_slice(&ready().stdout).unwrap();
+    assert_eq!(unreadable["blocked_at"], "inputs");
+    assert!(unreadable["mapped_reconciled"].is_null());
+    assert!(unreadable["counts_match"].is_null());
+}
+
+#[test]
 fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
     let dir = Workspace::new("scope-flags");
     for args in [
@@ -13201,6 +13346,7 @@ fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
             &["--expect-scope", "approved.json"][..],
             &["--expect-counts"],
             &["--expect-scope", "approved.json", "--expect-counts"],
+            &["--require-ownership"],
         ] {
             let result = run_in(&dir.0, &[args, flags].concat());
             assert_eq!(result.status.code(), Some(2), "{args:?} {flags:?}");

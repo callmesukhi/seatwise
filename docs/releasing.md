@@ -37,6 +37,7 @@ The standalone JetBrains usage sample must count four All Products Pack sessions
 
 `app deliver` must copy the exact synthetic People CSV. `app check --all --json` must distinguish the empty inbox from that fresh delivery with findings, without printing the inbox path or personal details. A mismatched `--expect-date`, a new subscription outside `--expect-scope` or a truncated People export under `--expect-counts` must block both the check and the scheduled report.
 The `signals-v1` import with `--deliver` must publish an audit-ready joined inventory directly to a saved inbox and pass the exact-date check without exposing identities or the inbox path.
+Add `--require-ownership` to that check and scheduled job. Without independent grants the check must identify an ownership blocker and the job must produce neither forecast nor report.
 `app ownership --all` must flag profiles without independent grants and report the same nested group discrepancy as the single-profile comparison, without CSV locations by default.
 The [connector example](applications.md#check-a-custom-connector) must reject a swapped protected identity, reconcile four assignments, propose only record 2 and withdraw that proposal when the group also serves another workspace.
 

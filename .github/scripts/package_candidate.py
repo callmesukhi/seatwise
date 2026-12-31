@@ -1288,6 +1288,12 @@ def smoke_test(directory, binary, version):
     if ("@" in joined or inbox.name in joined or not json.loads(run(*check, "--expect-date", stamp))["ready"]
             or b"signals-v1,custom,fresh," not in delivery.read_bytes()):
         raise SystemExit("Direct collector delivery failed scheduled pickup or disclosed private inputs")
+    strict = ("--expect-date", stamp, "--require-ownership")
+    missing = json.loads(run(*check, *strict, expected=3))
+    refused = run("audit", "--all", "--scheduled", *strict, "--export", "missing.json", expected=1)
+    if (missing.get("mapped_reconciled") is not False or missing["blocked_at"] != "ownership"
+            or refused or (directory / "missing.json").exists()):
+        raise SystemExit("Missing assignment evidence must prevent a guarded forecast")
     (directory / "seatwise.d/fresh.toml").unlink()
     delivery.unlink()
     inbox.rmdir()

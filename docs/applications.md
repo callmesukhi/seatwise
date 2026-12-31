@@ -2196,6 +2196,17 @@ seatwise audit --all --scheduled --expect-scope approved.json --expect-counts --
 
 Seatwise compares audited assignments, excluded records and quarantined records **separately for each application/workspace**. Assignment counts include protected records and are not unique people or purchased capacity. Additions and removals both block the run. Check changes against the source before approving a new reference. Matching counts cannot detect a replacement user, a different license mix or the same omission in both exports. For changing rosters, leave off `--expect-counts` and reconcile against the current billing inventory independently.
 
+If your organization provides [independent assignment exports](#compare-assignment-owners) for every mapped subscription, require them on the job itself:
+
+```sh
+seatwise app check --all --require-ownership --json &&
+seatwise audit --all --scheduled --require-ownership --export reports/new.json
+```
+
+`--require-ownership` checks every mapped assignment, including protected and retained users, against the grants used for that audit. A declared owner alone doesn't count. A missing export, shared group or identity mismatch stops the job before it prints a forecast or saves a report (exit 1). Use `seatwise app ownership --all --show-records` to investigate. Figma stays in mixed reports but uses separate ownership controls. A Figma-only portfolio can't satisfy this requirement.
+
+Combine this with `--expect-date`, `--expect-scope` and `--expect-counts` as needed. The guard checks **current** ownership, not whether it changed since a prior audit. It can't detect assignments omitted from all inputs or prove that a group is dedicated. Use `bound-flat` to check immutable application IDs, not just email. Leave the flag off for ordinary declaration-only audits.
+
 **Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
 
 The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null`), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice.
@@ -2204,6 +2215,8 @@ With `--expect-scope` the check returns v2. `scope` contains `missing` and `unex
 
 With `--expect-counts` the check returns v3. `counts_match` is `true` for a match, `false` when blocked at `counts`, or `null` if scope, input or totals problems prevent a complete comparison. The check names affected local profiles, not their roster sizes. The scheduled job independently rechecks counts before reporting or saving any estimates.
 
+With `--require-ownership` the check returns v4. `mapped_reconciled` is `true` on success, `false` when blocked at `ownership`, or `null` if another check prevents a complete comparison. Requested scope and count fields are retained. An unreadable grant file or a grant absent from the roster blocks the underlying audit at `inputs` before ownership can be confirmed.
+
 | Profile status | Meaning |
 |---|---|
 | `checked`, `attention` | Evidence evaluated, with `attention` indicating findings or a due notice. Neither guarantees the whole portfolio is ready. |
@@ -2211,6 +2224,7 @@ With `--expect-counts` the check returns v3. `counts_match` is `true` for a matc
 | `invalid_date`, `inbox_unavailable`, `unreadable` | Check UTC export dates, inbox contents and local permissions. |
 | `invalid_evidence` | The inventory, policy, dependencies or subscription scope failed reconciliation. Check other profiles for conflicts. |
 | `count_mismatch` | At least one of the three inventory counts differs from the trusted summary. |
+| `unresolved_ownership` | No independent assignment source or at least one assignment without a single matching grant. |
 | `input_only` | The file was fresh and readable, but invalid settings, changed scope or a prior reconciliation failure prevented checking its contents. |
 
 ## Contracts and deadlines

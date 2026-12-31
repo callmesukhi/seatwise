@@ -391,6 +391,12 @@ pub struct Finding {
     pub reason: &'static str,
 }
 
+impl Finding {
+    pub(super) fn corroborated_route(&self) -> Option<(Owner, GrantKind)> {
+        self.owner.zip(self.grant)
+    }
+}
+
 /// Why a particular entitlement is retained, flagged or proposed for review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

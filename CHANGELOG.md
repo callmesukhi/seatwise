@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Use [`--require-ownership`](docs/applications.md#check-all-scheduled-audit-inputs) on `app check --all` and `audit --all --scheduled`, or `Schedule::require_ownership` in Rust, to block a forecast unless every mapped assignment has independent evidence.
 - Try the [synthetic hybrid connector](docs/applications.md#check-a-custom-connector) in Rust or the CLI. Mapped rosters now reject padding around account, user and directory IDs before a join can silently change the identity.
 - [Check assignment owners](docs/applications.md#compare-assignment-owners) across all mapped subscriptions with `app ownership --all`, `*` at option 20 or `Workspace::ownership`. Missing independent evidence is a coverage gap, not a match. Figma remains separate.
 - Send a validated native or `signals-v1` import directly to a [scheduled inbox](docs/applications.md#deliver-an-inventory) with `app import --deliver` or guided `:deliver`, without an intermediate CSV.

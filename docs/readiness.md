@@ -12,6 +12,8 @@ Use `app import --deliver` for a fresh native report and a collector file in sep
 
 Save a verified summary. Drop one complete row from a synthetic export and add one to another subscription. With `--expect-scope SUMMARY --expect-counts`, the check should identify both profiles despite unchanged portfolio totals. The scheduled job must not save a report or print a forecast.
 
+With `--require-ownership`, change just the application user ID on one protected user's bound grant after a successful check. Keep the email, seat and all counts identical. The scheduled audit must still stop with no output file. Restore the original ID and confirm the guarded report matches the ordinary one.
+
 Try [follow-ups](applications.md#investigate-manual-reviews) on a mixed portfolio. Check the positions against each original CSV, including a reordered signal and a missing column. Confirm no email or individual activity date appears, totals are unchanged, and `review --from` rejects the file.
 
 For [external decisions](applications.md#record-external-review-decisions), leave one profile pending, decline another and accept one proposal. Check that the invoice retains all three profiles and the manual bundle contains only the accepted item. Try changing a declined user's inventory and omitting a pending row. Both must block the whole exchange. Match references to actual review records outside Seatwise. A successful preview is not proof of approval.

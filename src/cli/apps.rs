@@ -21,7 +21,6 @@ use crate::apps::portfolio::{
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
-use crate::people::InventoryWindow;
 
 pub(super) mod agreements;
 mod calendar;
@@ -100,7 +99,7 @@ pub enum AppCommand {
     /// Check one profile's settings or rehearse all scheduled audit inputs offline.
     Check {
         /// Local profile key. Checks settings without opening inventories.
-        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date", "expect_scope", "expect_counts"])]
+        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date", "expect_scope", "expect_counts", "require_ownership"])]
         profile: Option<String>,
         /// Check all saved inventories and dependencies. Exit 3 if blocked. No report written.
         #[arg(long)]
@@ -114,6 +113,9 @@ pub enum AppCommand {
         /// With --expect-scope, also match audited, excluded and quarantined counts per subscription.
         #[arg(long, requires_all = ["all", "expect_scope"])]
         expect_counts: bool,
+        /// Require independent grants for every mapped assignment, including protected users.
+        #[arg(long, requires = "all")]
+        require_ownership: bool,
         /// Print source requirements for one profile, or input status by key with --all.
         #[arg(long)]
         json: bool,
@@ -1367,6 +1369,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             expect_date,
             expect_scope,
             expect_counts,
+            require_ownership,
             ..
         }) => match profile {
             Some(key) => check(ui, key, *json),
@@ -1377,8 +1380,11 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 return portfolio::check_all(
                     ui,
                     *json,
-                    *expect_date,
-                    expect_scope.as_deref().map(|path| (path, *expect_counts)),
+                    portfolio::ScheduleFiles {
+                        expected_date: *expect_date,
+                        reference: expect_scope.as_deref().map(|path| (path, *expect_counts)),
+                        require_ownership: *require_ownership,
+                    },
                 );
             }
         },
@@ -1838,15 +1844,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             .all(|(_, p)| p.csv.is_some() || p.inbox.is_some())
         {
             ui.step("\nLicense and financial overview")?;
-            if let Err(err) = portfolio::run(
-                ui,
-                &[],
-                InventoryWindow::Historical,
-                None,
-                None,
-                None,
-                ReportDetails::Summary,
-            ) {
+            if let Err(err) = portfolio::run(ui, &[], None, None, None, ReportDetails::Summary) {
                 writeln!(
                     ui.out,
                     "Overview unavailable: {err}\nChoose 28 to check scheduled audit inputs."
@@ -1885,15 +1883,8 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 } else {
                     None
                 };
-                let code = portfolio::run(
-                    ui,
-                    &[],
-                    InventoryWindow::Historical,
-                    None,
-                    None,
-                    dest.as_deref(),
-                    ReportDetails::Summary,
-                )?;
+                let code =
+                    portfolio::run(ui, &[], None, None, dest.as_deref(), ReportDetails::Summary)?;
                 if code != ExitCode::SUCCESS {
                     return Err("portfolio audit did not complete".into());
                 }
@@ -1927,7 +1918,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 check(ui, &key, false)?;
             }
             "28" => {
-                let _ = portfolio::check_all(ui, false, None, None)?;
+                let _ = portfolio::check_all(ui, false, portfolio::ScheduleFiles::default())?;
             }
             "29" => portfolio::delivery::guided(ui)?,
             "30" => guided_jetbrains(ui)?,
@@ -2314,6 +2305,7 @@ pub(super) fn audit_profile(
                 expect_date: None,
                 expect_scope: None,
                 expect_counts: false,
+                require_ownership: false,
                 all: key.is_none(),
                 only: vec![],
                 app: key,

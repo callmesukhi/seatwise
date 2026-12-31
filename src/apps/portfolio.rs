@@ -17,7 +17,8 @@ pub use notices::{Notice, Notices};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
 use readiness::EvaluationError;
-pub use readiness::{CheckBlocker, InputStatus, ScheduledCheck};
+pub(crate) use readiness::RequiredOwnership;
+pub use readiness::{CheckBlocker, InputStatus, Schedule, ScheduledCheck};
 #[cfg(feature = "cli")]
 pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
 pub use workspace::{ScheduledAudit, Workspace};
@@ -146,13 +147,14 @@ pub struct Portfolio {
 /// Pricing gaps such as insufficient prepaid stock leave decisions intact. Inspect
 /// [`Totals::without_estimate`] and [`Summary::limitation`] before using totals.
 pub fn audit(mapped: &[Mapped<'_>], people: &[Figma<'_>]) -> Result<Portfolio, &'static str> {
-    evaluate(mapped, people, None).map_err(|e| e.message)
+    evaluate(mapped, people, None, None).map_err(|e| e.message)
 }
 
 fn evaluate(
     mapped: &[Mapped<'_>],
     people: &[Figma<'_>],
     mut proposals: Option<&mut proposals::BySubscription>,
+    mut ownership: Option<&mut RequiredOwnership>,
 ) -> Result<Portfolio, EvaluationError> {
     if mapped.is_empty() && people.is_empty() {
         return Err("expected at least one subscription".into());
@@ -168,6 +170,9 @@ fn evaluate(
             .ok_or("selection exceeds the portfolio limit")?;
     }
     let mut subscriptions = evaluate_mapped(mapped, |m, rows| {
+        if let Some(check) = &mut ownership {
+            check.observe(m.scope, rows);
+        }
         if let Some(book) = &mut proposals {
             book.insert(
                 (m.scope.application.to_owned(), m.scope.workspace.to_owned()),

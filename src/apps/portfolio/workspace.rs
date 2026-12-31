@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Agreement, CheckBlocker, EvaluationError, Figma, History, InputStatus, Mapped, Portfolio,
-    PortfolioOwnership, Review, ScheduleGuard, ScheduledCheck, SubscriptionIndex,
+    PortfolioOwnership, RequiredOwnership, Review, Schedule, ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
     proposals::BySubscription,
@@ -160,7 +160,7 @@ pub struct ScheduledAudit {
 
 enum Run<'a> {
     Audit,
-    Scheduled(Option<Date>),
+    Scheduled(Option<Date>, Option<&'a mut RequiredOwnership>),
     Preview(BTreeMap<&'a str, &'a [usize]>),
     Review(
         &'a mut BySubscription,
@@ -305,14 +305,20 @@ impl<'a> Workspace<'a> {
     /// All inventories must be from today or yesterday UTC. Invalid inputs fail
     /// the whole run; no partial report or manual worklist is returned.
     pub fn scheduled(&self, today: Date) -> Result<ScheduledAudit, String> {
-        self.scheduled_run(today, None, None)
+        self.run_schedule(today, Schedule::default())
     }
 
     /// Like [`Self::scheduled`], but every selected export must also match
     /// `expected` (today or yesterday UTC). An inbox still selects its newest
     /// fresh delivery; a mismatch never causes fallback to an older file.
     pub fn scheduled_for(&self, today: Date, expected: Date) -> Result<ScheduledAudit, String> {
-        self.scheduled_run(today, Some(expected), None)
+        self.run_schedule(
+            today,
+            Schedule {
+                expected_date: Some(expected),
+                ..Schedule::default()
+            },
+        )
     }
 
     /// Require the latest trusted summary's subscription set and exact audited,
@@ -324,11 +330,15 @@ impl<'a> Workspace<'a> {
         expected: Option<Date>,
         reference: &History,
     ) -> Result<ScheduledAudit, String> {
-        let guard = reference.guard(today, self.profiles().map(|(_, scope)| scope), true)?;
-        if !guard.scope.matches() {
-            return Err("portfolio scope changed".into());
-        }
-        self.scheduled_run(today, expected, Some(&guard))
+        self.run_schedule(
+            today,
+            Schedule {
+                expected_date: expected,
+                reference: Some(reference),
+                expect_counts: true,
+                ..Schedule::default()
+            },
+        )
     }
 
     /// Check saved inputs without returning an audit. Supply the actual UTC day,
@@ -342,7 +352,14 @@ impl<'a> Workspace<'a> {
         expected: Option<Date>,
         reference: Option<&History>,
     ) -> Result<ScheduledCheck, &'static str> {
-        self.check_inputs(today, expected, reference, false)
+        self.check_schedule(
+            today,
+            Schedule {
+                expected_date: expected,
+                reference,
+                ..Schedule::default()
+            },
+        )
     }
 
     /// Rehearse [`Self::scheduled_with_counts`] without returning a portfolio.
@@ -353,25 +370,27 @@ impl<'a> Workspace<'a> {
         expected: Option<Date>,
         reference: &History,
     ) -> Result<ScheduledCheck, &'static str> {
-        self.check_inputs(today, expected, Some(reference), true)
+        self.check_schedule(
+            today,
+            Schedule {
+                expected_date: expected,
+                reference: Some(reference),
+                expect_counts: true,
+                ..Schedule::default()
+            },
+        )
     }
 
-    fn check_inputs(
+    /// Rehearse the same fresh inventory, reference and assignment requirements
+    /// as [`Self::run_schedule`]. No forecasts or personal records are returned.
+    pub fn check_schedule(
         &self,
         today: Date,
-        expected: Option<Date>,
-        reference: Option<&History>,
-        expect_counts: bool,
+        schedule: Schedule<'_>,
     ) -> Result<ScheduledCheck, &'static str> {
-        let guard = reference
-            .map(|history| {
-                history.guard(
-                    today,
-                    self.profiles().map(|(_, scope)| scope),
-                    expect_counts,
-                )
-            })
-            .transpose()?;
+        let guard = schedule.guard(today, self.profiles().map(|(_, scope)| scope))?;
+        let mut ownership = schedule.require_ownership.then(RequiredOwnership::default);
+        let expected = schedule.expected_date;
         let mut profiles = BTreeMap::new();
         let mut inventories = Inventories::new();
         let window = InventoryWindow::Fresh { expected };
@@ -390,14 +409,19 @@ impl<'a> Workspace<'a> {
         } else if inventories.len() != profiles.len() {
             Err(CheckBlocker::Inputs)
         } else {
-            match self.evaluate_inputs(&inventories, Run::Scheduled(expected)) {
+            match self.evaluate_inputs(&inventories, Run::Scheduled(expected, ownership.as_mut())) {
                 Ok(portfolio) => {
                     let report = self.summary_document(portfolio, today)?;
                     for (key, entry) in report.reports {
-                        let status = ScheduledCheck::status(&entry, today, guard.as_ref())?;
+                        let status = ScheduledCheck::status(
+                            &entry,
+                            today,
+                            guard.as_ref(),
+                            ownership.as_ref(),
+                        )?;
                         profiles.insert(key, status);
                     }
-                    ScheduledCheck::attention(&profiles, &report.totals)
+                    ScheduledCheck::attention(&profiles, &report.totals, ownership.as_ref())
                 }
                 Err(error) => {
                     if let Some(key) = self.failed_profile(&error) {
@@ -411,23 +435,36 @@ impl<'a> Workspace<'a> {
             today,
             profiles,
             scope: guard.map(|g| g.scope),
-            scope_requested: reference.is_some(),
-            counts_requested: expect_counts,
+            scope_requested: schedule.reference.is_some(),
+            counts_requested: schedule.expect_counts,
+            ownership_requested: schedule.require_ownership,
             scheduled_attention,
         })
     }
 
-    fn scheduled_run(
+    /// Run one offline scheduled audit with all supplied requirements on the
+    /// same evidence. An unmet requirement returns no partial report.
+    pub fn run_schedule(
         &self,
         today: Date,
-        expected: Option<Date>,
-        guard: Option<&ScheduleGuard>,
+        schedule: Schedule<'_>,
     ) -> Result<ScheduledAudit, String> {
-        let portfolio = self.evaluate(today, Run::Scheduled(expected))?;
+        let guard = schedule.guard(today, self.profiles().map(|(_, scope)| scope))?;
+        if guard.as_ref().is_some_and(|g| !g.scope.matches()) {
+            return Err("portfolio scope changed".into());
+        }
+        let mut ownership = schedule.require_ownership.then(RequiredOwnership::default);
+        let portfolio = self.evaluate(
+            today,
+            Run::Scheduled(schedule.expected_date, ownership.as_mut()),
+        )?;
         if guard.is_some_and(|g| portfolio.subscriptions.iter().any(|s| g.count_mismatch(s))) {
             return Err(
                 "subscription inventory counts changed; verify the complete rosters".into(),
             );
+        }
+        if let Some(check) = ownership {
+            check.validate()?;
         }
         let report = self.summary_document(portfolio, today)?;
         let summary_json =
@@ -591,7 +628,7 @@ impl<'a> Workspace<'a> {
     fn evaluate(&self, today: Date, run: Run<'_>) -> Result<Portfolio, String> {
         let window = match run {
             Run::Audit | Run::Review(_, None) => InventoryWindow::Historical,
-            Run::Scheduled(expected) => InventoryWindow::Fresh { expected },
+            Run::Scheduled(expected, _) => InventoryWindow::Fresh { expected },
             Run::Preview(_) | Run::Review(_, Some(_)) => InventoryWindow::Fresh { expected: None },
         };
         let mut inventories = Inventories::new();
@@ -613,10 +650,11 @@ impl<'a> Workspace<'a> {
         inventories: &Inventories<'_>,
         run: Run<'_>,
     ) -> Result<Portfolio, EvaluationError> {
-        let (selected, proposals, mut ids) = match run {
-            Run::Audit | Run::Scheduled(_) => (None, None, None),
-            Run::Preview(records) => (Some(records), None, None),
-            Run::Review(rows, ids) => (None, Some(rows), ids),
+        let (selected, proposals, mut ids, ownership) = match run {
+            Run::Audit => (None, None, None, None),
+            Run::Scheduled(_, ownership) => (None, None, None, ownership),
+            Run::Preview(records) => (Some(records), None, None, None),
+            Run::Review(rows, ids) => (None, Some(rows), ids, None),
         };
         let mut mapped = Vec::new();
         let mut people = Vec::new();
@@ -697,7 +735,7 @@ impl<'a> Workspace<'a> {
                 selected: *records,
             })
             .collect();
-        super::evaluate(&inputs, &native, proposals)
+        super::evaluate(&inputs, &native, proposals, ownership)
     }
 
     fn summary_document(

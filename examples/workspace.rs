@@ -10,7 +10,7 @@ use seatwise::{
         evidence::{Classification, Owner},
         grants::Blocker,
         portfolio::{
-            History, Proposal, Workspace,
+            History, Proposal, Schedule, Workspace,
             decisions::{Decision, DecisionSheet},
         },
     },
@@ -58,6 +58,12 @@ fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
     };
     let snapshot = with_grants(grants.as_bytes())?;
     assert!(snapshot.ownership(day)?.mapped_reconciled());
+    let strict = Schedule {
+        require_ownership: true,
+        ..Schedule::default()
+    };
+    assert!(snapshot.check_schedule(day, strict)?.ready());
+    assert!(snapshot.run_schedule(day, strict)?.needs_attention);
     let review = snapshot.review(day)?;
     assert!(matches!(
         review.proposals["workshop"].as_slice(),
@@ -77,6 +83,7 @@ fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
     let changed = with_grants(shared.as_bytes())?;
     let comparison = changed.ownership(day)?;
     assert!(!comparison.mapped_reconciled());
+    assert!(changed.run_schedule(day, strict).is_err());
     assert_eq!(
         comparison.checked["workshop"].counts.blocked[&Blocker::Shared],
         1

@@ -817,8 +817,8 @@ impl Grants {
             ..Ownership::default()
         };
         for row in rows {
-            match (row.owner, row.grant) {
-                (Some(owner), Some(kind)) => {
+            match row.corroborated_route() {
+                Some((owner, kind)) => {
                     *summary
                         .matched
                         .entry(owner)
@@ -826,7 +826,7 @@ impl Grants {
                         .entry(kind)
                         .or_default() += 1;
                 }
-                _ => {
+                None => {
                     let (reason, source) = self.blocked_source((row.email, row.license));
                     *summary.blocked.entry(reason).or_default() += 1;
                     records.blocked.push(BlockedRecord {

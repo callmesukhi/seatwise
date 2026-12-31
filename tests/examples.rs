@@ -189,6 +189,61 @@ fn scheduled_check_reports_all_delivery_issues_without_evaluating_a_subset() {
 }
 
 #[test]
+fn strict_schedules_check_current_grants_even_for_retained_users() {
+    use seatwise::apps::portfolio::{CheckBlocker, Schedule};
+    let day = jiff::civil::date(2026, 1, 31);
+    let profile = (
+        "seatwise.d/workshop.toml",
+        include_str!("../examples/connector.toml"),
+    );
+    let settings = workspace(&[profile]).unwrap();
+    let joined = settings
+        .import_report(
+            "workshop",
+            seatwise::apps::SourceKind::Collector,
+            include_bytes!("../examples/connector.roster.csv"),
+            include_bytes!("../examples/connector.signals.csv"),
+            day,
+            120,
+        )
+        .unwrap();
+    let roster = ("joined.csv", std::str::from_utf8(&joined).unwrap());
+    let grants = include_str!("../examples/connector.grants.csv");
+    let files = [profile, roster, ("examples/connector.grants.csv", grants)];
+    let saved = workspace(&files).unwrap();
+    let strict = Schedule {
+        require_ownership: true,
+        ..Schedule::default()
+    };
+    assert!(saved.check_schedule(day, strict).unwrap().ready());
+    assert_eq!(
+        saved.run_schedule(day, strict).unwrap().summary_json,
+        saved.scheduled(day).unwrap().summary_json
+    );
+    let invalid = Schedule {
+        expect_counts: true,
+        ..strict
+    };
+    assert!(saved.check_schedule(day, invalid).is_err());
+    assert!(saved.run_schedule(day, invalid).is_err());
+    let stale = day.tomorrow().unwrap().tomorrow().unwrap();
+    assert!(saved.check_schedule(stale, strict).unwrap().json()["mapped_reconciled"].is_null());
+    assert!(saved.run_schedule(stale, strict).is_err());
+
+    let reused = format!(
+        "{}\n2026-01-31,custom,other,demo-other,u7,kit@example.com,pro,okta,group,demo-idp,group-pro\n",
+        grants.trim_end()
+    );
+    for changed in [reused, grants.replace("app-9", "other")] {
+        let current = workspace(&[profile, roster, (files[2].0, &changed)]).unwrap();
+        assert!(current.scheduled(day).is_ok());
+        let check = current.check_schedule(day, strict).unwrap();
+        assert_eq!(check.scheduled_attention, Err(CheckBlocker::Ownership));
+        assert!(current.run_schedule(day, strict).is_err());
+    }
+}
+
+#[test]
 fn scheduled_counts_compare_each_subscription_to_the_latest_trusted_run() {
     use seatwise::apps::portfolio::{CheckBlocker, History, InputStatus};
     let day = jiff::civil::date(2026, 12, 20);

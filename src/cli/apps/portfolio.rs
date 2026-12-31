@@ -24,8 +24,8 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     portfolio::{
-        Costs, History, InputStatus, PortfolioOwnership, Prepaid, Proposal, ScheduleGuard, Totals,
-        Trend,
+        Costs, History, InputStatus, PortfolioOwnership, Prepaid, Proposal, RequiredOwnership,
+        ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -370,6 +370,7 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct Coverage {
     agreements: Option<super::Agreements>,
+    ownership: Option<RequiredOwnership>,
     pub(super) grants: super::grants::Exports,
     pub(super) subscriptions: agreement::SubscriptionIndex,
     snapshots: BTreeMap<String, Snapshot>,
@@ -646,6 +647,9 @@ fn collect(
     }
     coverage.check(key, p, p.account.as_deref(), as_of, bytes)?;
     let evaluation = evaluate_bytes(p, bytes, as_of, coverage)?;
+    if let Some(check) = &mut coverage.ownership {
+        check.observe(p.scope(), &evaluation.rows);
+    }
     if let Some((ui, show)) = display {
         super::display_rows(ui, &evaluation.rows, show)?;
     }
@@ -665,6 +669,13 @@ fn consolidate<'a>(summaries: impl Iterator<Item = &'a Summary> + Clone) -> Resu
     Ok((version, totals(summaries, version)?))
 }
 
+#[derive(Default)]
+pub(in crate::cli) struct ScheduleFiles<'a> {
+    pub expected_date: Option<Date>,
+    pub reference: Option<(&'a Path, bool)>,
+    pub require_ownership: bool,
+}
+
 fn schedule_guard(
     (path, counts): (&Path, bool),
     date: Date,
@@ -682,13 +693,18 @@ fn schedule_guard(
 pub(in crate::cli) fn run(
     ui: &mut Terminal<'_>,
     only: &[String],
-    window: InventoryWindow,
-    reference: Option<(&Path, bool)>,
+    schedule: Option<ScheduleFiles<'_>>,
     show: Option<Show>,
     export: Option<&Path>,
     level: ReportDetails,
 ) -> Result<ExitCode> {
-    let scheduled = matches!(window, InventoryWindow::Fresh { .. });
+    let scheduled = schedule.is_some();
+    let window = match &schedule {
+        Some(s) => InventoryWindow::Fresh {
+            expected: s.expected_date,
+        },
+        None => InventoryWindow::Historical,
+    };
     let date = today();
     let entries = if only.is_empty() {
         profiles()?
@@ -705,7 +721,9 @@ pub(in crate::cli) fn run(
     if entries.is_empty() {
         return Err("no application profiles; run `seatwise app` first".into());
     }
-    let guard = reference
+    let guard = schedule
+        .as_ref()
+        .and_then(|s| s.reference)
         .map(|r| schedule_guard(r, date, &entries))
         .transpose()?;
     if let Some(change) = guard.as_ref().map(|g| &g.scope).filter(|s| !s.matches()) {
@@ -714,7 +732,12 @@ pub(in crate::cli) fn run(
             change.missing, change.unexpected
         ).into());
     }
-    let mut coverage = Coverage::default();
+    let mut coverage = Coverage {
+        ownership: schedule
+            .is_some_and(|s| s.require_ownership)
+            .then(RequiredOwnership::default),
+        ..Coverage::default()
+    };
     let mut reports = BTreeMap::new();
     let mut output = Vec::new();
     let mut screen = Terminal {
@@ -753,6 +776,9 @@ pub(in crate::cli) fn run(
             writeln!(screen.out, "Renewal notice due by {deadline}.")?;
         }
         reports.insert(key, entry);
+    }
+    if let Some(check) = coverage.ownership {
+        check.validate()?;
     }
     let (version, totals) = consolidate(reports.values().map(|entry| &entry.summary))?;
     let portfolio = Portfolio {

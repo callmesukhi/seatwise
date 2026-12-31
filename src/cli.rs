@@ -126,7 +126,7 @@ pub enum Command {
     /// Audit a named application, or a standalone Figma People CSV, without changing seats.
     #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app","all"]).multiple(true)),
               group(clap::ArgGroup::new("dated").args(["as_of","inbox","app","all"]).multiple(true)),
-              group(clap::ArgGroup::new("batch").args(["scheduled","expect_date","expect_scope","expect_counts"]).multiple(true)
+              group(clap::ArgGroup::new("batch").args(["scheduled","expect_date","expect_scope","expect_counts","require_ownership"]).multiple(true)
                   .conflicts_with_all(["show","report_details","departments"])))]
     Audit {
         /// Audit saved profiles together, offline. Detailed or scheduled portfolios use JSON.
@@ -174,6 +174,10 @@ pub enum Command {
         #[arg(long, requires_all = ["expect_scope", "scheduled", "all"],
             conflicts_with_all = ["only", "app", "csv", "inbox", "as_of", "directory", "activity"])]
         expect_counts: bool,
+        /// Require independent grants for every mapped assignment in a full scheduled audit.
+        #[arg(long, requires_all = ["scheduled", "all"],
+            conflicts_with_all = ["only", "app", "csv", "inbox", "as_of", "directory", "activity"])]
+        require_ownership: bool,
     },
     /// Review a fresh export in a terminal. Offline unless you specify --live.
     Monthly(Monthly),
@@ -503,7 +507,6 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             return apps::portfolio::run(
                 ui,
                 only,
-                InventoryWindow::Historical,
                 None,
                 None,
                 export.as_deref(),
@@ -613,6 +616,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             expect_date,
             expect_scope,
             expect_counts,
+            require_ownership,
         } => {
             let window = if *scheduled {
                 ui.input = None;
@@ -636,8 +640,11 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 return apps::portfolio::run(
                     ui,
                     only,
-                    window,
-                    expect_scope.as_deref().map(|path| (path, *expect_counts)),
+                    scheduled.then_some(apps::portfolio::ScheduleFiles {
+                        expected_date: *expect_date,
+                        reference: expect_scope.as_deref().map(|path| (path, *expect_counts)),
+                        require_ownership: *require_ownership,
+                    }),
                     *show,
                     export.as_deref(),
                     report_details.unwrap_or_default(),

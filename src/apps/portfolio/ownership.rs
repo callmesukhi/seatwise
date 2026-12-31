@@ -13,6 +13,9 @@ use crate::apps::{
     grants::{Grants, Ownership, OwnershipRecords},
 };
 
+pub(super) const NO_MAPPED_PROFILES: &str =
+    "ownership requires at least one mapped profile; check Figma separately";
+
 /// One independently checked inventory. Record numbers refer to these files only.
 #[derive(Debug)]
 pub struct AssignmentComparison {
@@ -120,9 +123,7 @@ impl PortfolioOwnership {
             authorities.push((scope, Some(grants)));
         }
         if authorities.is_empty() {
-            return Err(
-                "ownership requires at least one mapped profile; check Figma separately".into(),
-            );
+            return Err(NO_MAPPED_PROFILES.into());
         }
         // Include declarations without exports: another authority may claim them.
         Grants::check_coverage(authorities.iter().map(|(s, g)| (*s, g.as_ref())))?;

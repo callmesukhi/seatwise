@@ -1,12 +1,80 @@
 //! Scheduled audit diagnostics shared by in-memory and filesystem hosts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{ScheduleGuard, Scope, ScopeChange, Totals, document::Entry};
+use super::{
+    Finding, History, ScheduleGuard, Scope, ScopeChange, Summary, Totals, document::Entry,
+};
+
+/// Additional requirements for [`super::Workspace::check_schedule`] and
+/// [`super::Workspace::run_schedule`]. The default requires fresh exports only.
+#[derive(Clone, Copy, Default)]
+pub struct Schedule<'a> {
+    /// Require this exact export date, still today or yesterday UTC.
+    pub expected_date: Option<Date>,
+    /// Match the application/workspace pairs in this trusted history.
+    pub reference: Option<&'a History>,
+    /// Also match the latest reference's audited, excluded and quarantined counts.
+    /// An error without a reference.
+    pub expect_counts: bool,
+    /// Require at least one mapped subscription and independently reconciled
+    /// grants for every mapped assignment, including keeps. Figma is separate.
+    pub require_ownership: bool,
+}
+
+impl Schedule<'_> {
+    pub(crate) fn guard<'a>(
+        &self,
+        today: Date,
+        profiles: impl Iterator<Item = Scope<'a>>,
+    ) -> Result<Option<ScheduleGuard>, &'static str> {
+        match self.reference {
+            Some(history) => history.guard(today, profiles, self.expect_counts).map(Some),
+            None if self.expect_counts => Err("inventory count checks require a trusted summary"),
+            None => Ok(None),
+        }
+    }
+}
+
+/// Only record unresolved scopes, never retain individual findings or replay a join.
+#[derive(Default)]
+pub(crate) struct RequiredOwnership {
+    mapped: bool,
+    unresolved: BTreeSet<(String, String)>,
+}
+
+impl RequiredOwnership {
+    pub(crate) fn observe(&mut self, scope: Scope<'_>, rows: &[Finding]) {
+        // The audit already rejects grant-only assignments and conflicting
+        // authority exports. A declared owner alone never supplies a grant.
+        self.mapped = true;
+        if rows.is_empty() || rows.iter().any(|r| r.corroborated_route().is_none()) {
+            self.unresolved
+                .insert((scope.application.to_owned(), scope.workspace.to_owned()));
+        }
+    }
+
+    fn unresolved(&self, summary: &Summary) -> bool {
+        self.unresolved
+            .contains(&(summary.application.clone(), summary.workspace.clone()))
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if !self.mapped {
+            return Err(super::ownership::NO_MAPPED_PROFILES);
+        }
+        if !self.unresolved.is_empty() {
+            return Err(
+                "unresolved mapped ownership; run `seatwise app ownership --all` before scheduling",
+            );
+        }
+        Ok(())
+    }
+}
 
 /// Status of a saved profile in a scheduled input check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -33,6 +101,8 @@ pub enum InputStatus {
     InvalidEvidence,
     /// Audited, excluded or quarantined counts differ from the trusted summary.
     CountMismatch,
+    /// Independent grants are missing or do not resolve every assignment.
+    UnresolvedOwnership,
 }
 
 /// Why a scheduled check could not predict the outcome of a complete audit.
@@ -44,6 +114,8 @@ pub enum CheckBlocker {
     Scope,
     /// At least one subscription's inventory counts changed.
     Counts,
+    /// No mapped profiles or at least one unresolved assignment.
+    Ownership,
     /// An input or a cross-subscription check failed.
     Inputs,
     /// Combined pricing or aggregate validation failed.
@@ -63,6 +135,7 @@ pub struct ScheduledCheck {
     pub(crate) today: Date,
     pub(crate) scope_requested: bool,
     pub(crate) counts_requested: bool,
+    pub(crate) ownership_requested: bool,
 }
 
 impl ScheduledCheck {
@@ -71,7 +144,8 @@ impl ScheduledCheck {
         self.scheduled_attention.is_ok()
     }
 
-    /// The `app check --all --json` format (v3 with counts, v2 with scope alone, else v1).
+    /// The `app check --all --json` format (v4 with ownership, v3 with counts,
+    /// v2 with scope alone, else v1).
     pub fn json(&self) -> Value {
         let mut report = json!({
             "kind":"portfolio_check", "version":1, "run_date":self.today.to_string(),
@@ -85,8 +159,16 @@ impl ScheduledCheck {
         if self.counts_requested {
             report["version"] = json!(3);
             report["counts_match"] = match self.scheduled_attention {
-                Ok(_) => json!(true),
+                Ok(_) | Err(CheckBlocker::Ownership) => json!(true),
                 Err(CheckBlocker::Counts) => json!(false),
+                Err(_) => Value::Null,
+            };
+        }
+        if self.ownership_requested {
+            report["version"] = json!(4);
+            report["mapped_reconciled"] = match self.scheduled_attention {
+                Ok(_) => json!(true),
+                Err(CheckBlocker::Ownership) => json!(false),
                 Err(_) => Value::Null,
             };
         }
@@ -97,9 +179,12 @@ impl ScheduledCheck {
         entry: &Entry<L>,
         today: Date,
         guard: Option<&ScheduleGuard>,
+        ownership: Option<&RequiredOwnership>,
     ) -> Result<InputStatus, &'static str> {
         Ok(if guard.is_some_and(|g| g.count_mismatch(&entry.summary)) {
             InputStatus::CountMismatch
+        } else if ownership.is_some_and(|o| o.unresolved(&entry.summary)) {
+            InputStatus::UnresolvedOwnership
         } else if entry.needs_attention(today)? {
             InputStatus::Attention
         } else {
@@ -110,9 +195,13 @@ impl ScheduledCheck {
     pub(crate) fn attention(
         profiles: &BTreeMap<String, InputStatus>,
         totals: &Totals,
+        ownership: Option<&RequiredOwnership>,
     ) -> Result<bool, CheckBlocker> {
         if profiles.values().any(|s| *s == InputStatus::CountMismatch) {
             return Err(CheckBlocker::Counts);
+        }
+        if let Some(check) = ownership {
+            check.validate().map_err(|_| CheckBlocker::Ownership)?;
         }
         Ok(profiles.values().any(|s| *s == InputStatus::Attention)
             || totals.agreements.values().any(|a| a.billing.is_none()))
