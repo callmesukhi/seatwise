@@ -925,6 +925,15 @@ pub(super) fn evaluate_for(
                         Outcome::Review,
                         "Docker browser sign-in alone does not establish Desktop or other product use",
                     )
+                } else if membership == Some(super::membership::Membership::Clickup)
+                    && observations
+                        .iter()
+                        .any(|s| s.column == "last_workspace_work" && s.recent == Some(false))
+                {
+                    (
+                        Outcome::Review,
+                        "recent ClickUp activity alone does not confirm work in this Workspace",
+                    )
                 } else if membership == Some(super::membership::Membership::Calendly)
                     && observations
                         .iter()

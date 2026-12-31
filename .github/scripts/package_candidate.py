@@ -200,6 +200,19 @@ def check_evidence(directory, run):
     if "proposals: 0 | reviews: 3 | keeps: 1" not in audit or "Inactive: 1 |" not in audit or "@" in audit:
         raise SystemExit("Unexpected Zendesk agent classification or disclosure")
 
+    example = guide.split("### ClickUp Workspace members\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "clickup", "--plan", "enterprise", "--account", "7001",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("clickup", "clickup", "cu-members.csv", example.split("```csv\n")[1].split("```")[0])
+    (directory / "cu-snapshot.json").write_text(example.split("```json\n")[1].split("```")[0], encoding="ascii")
+    run("app", "import", "clickup", "--format", "clickup", "--roster", "cu-members.csv",
+        "--report", "cu-snapshot.json", "--as-of", "2026-12-20", "--period", "120", "--out", "cu.csv")
+    audit = run("audit", "--app", "clickup", "cu.csv", "--as-of", "2026-12-20", "--export", "cu.json")
+    summary = json.loads((directory / "cu.json").read_bytes())["summary"]
+    if ("@" in audit or summary["changes"] or summary["reviews"] != 2 or summary["keeps"] != 1
+            or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
+        raise SystemExit("Unexpected ClickUp member reviews, charges or disclosure")
+
     example = guide.split("### Freshdesk full-time agents\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "freshdesk", "--plan", "pro", "--account", "help",
         "--recommended", "--coverage-days", "120")

@@ -488,6 +488,77 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
 }
 
 #[test]
+fn clickup_separates_member_usage_from_missing_or_out_of_membership_activity() {
+    use seatwise::apps::{
+        SourceKind,
+        collector::Scope,
+        evidence::{Classification, Outcome},
+        find,
+    };
+    let scope = Scope {
+        application: "clickup",
+        workspace: "design",
+        account: Some("7001"),
+    };
+    let app = find(scope.application).unwrap();
+    let max = app.recommended_policy_for("max").unwrap();
+    assert!(
+        scope
+            .sources(&max)
+            .unwrap()
+            .iter()
+            .all(|s| !matches!(s.kind, SourceKind::Native(_)))
+    );
+    let mut policy = app.recommended_policy_for("enterprise").unwrap();
+    policy.coverage_days = Some(120);
+    let native = app.capabilities(&policy.plan).native_format.unwrap();
+    let date = jiff::civil::date(2026, 12, 20);
+    let roster = b"account,user_id,email,license,protected,assigned_on,member_status,member_role,active_seats,guest_seats,last_workspace_work\n\
+        7001,10,lee@example.com,seat,true,2025-01-01,active,owner,2,0,\n\
+        7001,11,jo@example.com,seat,false,2025-01-01,active,member,2,0,2026-01-01\n";
+    let snapshot = serde_json::json!({
+        "team_id":"7001","as_of":"2026-12-20",
+        "seats":{"members":{"filled_members_seats":2,"total_member_seats":2,"empty_member_seats":0},
+                 "guests":{"filled_guest_seats":0}},
+        "users":[{"member":{"user":{"id":10,"role":1,"email":"lee@example.com","date_joined":"1735689600000"}}},
+                 {"member":{"user":{"id":11,"role":3,"email":"jo@example.com","date_joined":"1735689600000","last_active":"TIME"}}}]
+    }).to_string();
+    for invalid in ["1735689599999", "1797811200000", "1767225600", "invalid"] {
+        let input = snapshot.replace("TIME", invalid);
+        let inventory = native
+            .import(scope, &policy, roster, input.as_bytes(), date, 120)
+            .unwrap();
+        let rows = scope
+            .evaluate(inventory.as_slice(), &policy, date, None)
+            .unwrap();
+        assert_eq!(rows[1].observations[0].last, None);
+        assert_eq!(rows[1].classification, Classification::InsufficientEvidence);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+    }
+    let recent = snapshot.replace("TIME", "1797292800000");
+    let rejoined = recent.replace("1735689600000", "1797292800000");
+    assert!(
+        native
+            .import(scope, &policy, roster, rejoined.as_bytes(), date, 120)
+            .is_err()
+    );
+    let inventory = native
+        .import(scope, &policy, roster, recent.as_bytes(), date, 120)
+        .unwrap();
+    let rows = scope
+        .evaluate(inventory.as_slice(), &policy, date, None)
+        .unwrap();
+    assert!(rows[1].reason.contains("alone does not confirm"));
+    let mapped = String::from_utf8(inventory)
+        .unwrap()
+        .replace(",2026-01-01,", ",2026-12-15,");
+    let rows = scope
+        .evaluate(mapped.as_bytes(), &policy, date, None)
+        .unwrap();
+    assert_eq!(rows[1].outcome, Outcome::Keep);
+}
+
+#[test]
 fn paid_workspaces_bind_collectors_to_the_complete_membership_not_just_active_people() {
     use seatwise::apps::{
         Availability, SourceKind, Support,

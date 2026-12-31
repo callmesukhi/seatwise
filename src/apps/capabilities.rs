@@ -134,17 +134,21 @@ impl Application {
         ];
         let options: &[ManualOption] = match (self.id, plan) {
             ("figma", _) => return None,
-            ("linear" | "calendly", _) if Membership::for_plan(self.id, plan).is_some() => &[
-                ManualOption {
-                    license: Some("seat"),
-                    ..KEEP
-                },
-                ManualOption {
-                    license: Some("seat"),
-                    ..REVIEW
-                },
-            ],
-            ("linear" | "calendly", _) => &[KEEP],
+            ("linear" | "calendly" | "clickup", _)
+                if Membership::for_plan(self.id, plan).is_some() =>
+            {
+                &[
+                    ManualOption {
+                        license: Some("seat"),
+                        ..KEEP
+                    },
+                    ManualOption {
+                        license: Some("seat"),
+                        ..REVIEW
+                    },
+                ]
+            }
+            ("linear" | "calendly" | "clickup", _) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
                 ManualOption {
                     license: Some("team"),
@@ -396,6 +400,7 @@ impl Application {
             "onepassword" => &["business"],
             "freshdesk" => super::FRESHDESK_PLANS,
             "linear" => super::membership::LINEAR,
+            "clickup" => super::membership::CLICKUP,
             "calendly" => super::membership::CALENDLY,
             "zendesk" => super::ZENDESK_PLANS,
             "docker" => super::DOCKER_PLANS,
@@ -538,6 +543,14 @@ impl Application {
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Clickup) => (
+                Unsupported,
+                Some(if plan == "enterprise" {
+                    "Offline v2 Get User and Get Workspace seats JSON with a verified Workspace ID and export date. Confirm API access and independently reconcile all filled member seats."
+                } else {
+                    "Owner or admin: map the People export and independent Workspace work. Confirm member and guest counts separately. No Max API importer."
+                }),
+            ),
             Collection::Mapped if membership == Some(Membership::Linear) => (
                 Unsupported,
                 Some(if plan == "enterprise" {
@@ -627,6 +640,7 @@ impl Application {
             "box" if plan_keys.contains(&plan) => Some(NativeReport::Box),
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "outreach" => Some(NativeReport::Outreach),
+            "clickup" if plan == "enterprise" => Some(NativeReport::Clickup),
             "zendesk" if plan_keys.contains(&plan) => Some(NativeReport::Zendesk),
             "docker" if plan == "business" => Some(NativeReport::Docker),
             "webex" if plan == "suite" => Some(NativeReport::Webex),
@@ -673,6 +687,7 @@ impl Application {
                     | "webex"
                     | "smartsheet"
                     | "zendesk"
+                    | "clickup"
                     | "docker"
                     | "salesforce"
             ) && plan == "unknown"
@@ -688,6 +703,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "clickup" if membership.is_some() => Some(
+                    "seat: review only. Include the protected owner and admins and all standard members in active_seats. Count filled guest seats separately. No limited members or pending invites.",
+                ),
                 "linear" if membership.is_some() => Some(
                     "seat: review only. Bind one workspace, include guests in active_seats and reconcile guest_seats separately.",
                 ),
@@ -830,7 +848,7 @@ impl Application {
                     .licenses
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
-            "outreach" | "zoominfo" | "linear" | "calendly" => {
+            "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

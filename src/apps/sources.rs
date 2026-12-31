@@ -295,6 +295,7 @@ impl Scope<'_> {
                 | NativeReport::Box
                 | NativeReport::GithubCopilot
                 | NativeReport::Outreach
+                | NativeReport::Clickup
                 | NativeReport::Zendesk
                 | NativeReport::Webex
                 | NativeReport::Smartsheet

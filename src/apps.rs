@@ -51,7 +51,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 30;
+pub const CATALOG_VERSION: u32 = 31;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -166,7 +166,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
-            "docker" => &[],
+            "docker" | "clickup" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -191,6 +191,9 @@ impl Application {
             "docker" => {
                 Err("Docker product assignments cannot establish billed organization seats")
             }
+            "clickup" => Err(
+                "ClickUp guest demand can require open paid seats; reconcile billing separately",
+            ),
             "hubspot" => hubspot::validate_pricing(self, plan, contract),
             "linear" | "calendly" => membership::validate_pricing(self, plan, contract),
             "onepassword" => onepassword::validate_pricing(self, plan, contract),
@@ -362,6 +365,11 @@ impl Application {
                 Conditional,
                 "Confirm SAML just-in-time provisioning and any IdP-specific Box API sync separately. Sign-in can create an account.",
                 "https://docs.box.com/en/box-admin-tools/box-security/setting-up-single-sign-on-sso-for-your-organization",
+            ),
+            "clickup" if self.plan_keys().contains(&plan) => (
+                Conditional,
+                "Verify Okta SSO and SCIM role mapping. Unset ClickUp roles can default to member. Entra provisioning requires a custom application.",
+                "https://help.clickup.com/hc/en-us/articles/6305052795287-Okta-SCIM-ClickUp-configuration-guide",
             ),
             "linear" | "calendly" => (
                 match plan {
@@ -744,13 +752,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://linear.app/docs/billing-and-plans",
         signals: &["last_contribution", "last_workspace_use"],
     },
-    template(
-        PROJECTS,
-        "clickup",
-        "ClickUp",
-        "https://clickup.com/",
-        "Review spaces, automations and guest access.",
-    ),
+    Application {
+        category: PROJECTS,
+        id: "clickup",
+        name: "ClickUp",
+        collection: Collection::Mapped,
+        activity: "Map Last Active and independently dated work in this Workspace. Enterprise can import saved v2 Get User responses and Workspace seat counts. A timestamp alone does not establish paid feature use.",
+        actions: "Review only. Count joined owners, admins and standard members. Exclude mixed or pending populations. Permission controlled guests can require open member seats; no automatic pricing.",
+        source: "https://help.clickup.com/hc/en-us/articles/6303244318999-Pricing-per-user-role-and-plan",
+        signals: &["last_active", "last_workspace_work"],
+    },
     Application {
         id: "zendesk",
         category: SUPPORT,

@@ -179,6 +179,11 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Clickup
+                && !self.account.is_some_and(super::usage::numeric_id)
+            {
+                return Err("bind the numeric ClickUp Workspace ID with --account");
+            }
             if self.account.is_none() {
                 return Err("bind the paid workspace or organization with --account");
             }

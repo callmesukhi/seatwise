@@ -30,6 +30,7 @@ The extracted CLI generates header-only assignment rosters for mapped, external 
 The Zendesk example must flag stale work despite recent API activity, count suspended agents and propose no changes.
 The Freshdesk example must retain four full-time assignments and attribute renewal opportunity only to the unused fifth seat.
 Linear must bill all three users, including the guest. Calendly must retain three assignments, flag the booking-only case for review and withhold estimates when invitations are pending.
+ClickUp must reconcile three standard assignments and two guest seats, with two reviews, one inactive member and no pricing or changes.
 The filtered Zoom directory example must keep the nested grant in review even though the parent application isn't selected.
 The shared quantity example must show USD 240 annual renewal opportunity with both downgrades and USD 180 when West is held unchanged. Replay the pooled report in history.
 The Docker Business example must match the assigned product roster and distinguish inactivity from browser-only use and missing analytics without pricing the assignments.

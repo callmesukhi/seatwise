@@ -40,6 +40,8 @@ For [Freshdesk](applications.md#freshdesk-full-time-agents), reconcile active fu
 
 For [Linear](applications.md#linear-workspace-members), verify that paid guests count once, protected roles remain and omitting a guest stops the audit. For [Calendly](applications.md#calendly-organization-seats), confirm owner, admin and team privileges separately. Test recent bookings with stale host work and a pending invitation. The booking alone must not establish inactivity and the invitation must suppress estimates.
 
+For [ClickUp](applications.md#clickup-workspace-members), match the request Workspace ID and date to every response. Independently compare filled members and guests with the roster. Test a missing member, a custom role, an unprotected admin, a pre-join timestamp and a recent last-active date without recent work. No empty seat should generate a savings estimate. Max must not offer the Enterprise JSON import.
+
 For [Webex Suite](applications.md#webex-suite), verify the selected site, full `TRUE` population and email-to-ID bindings independently. Include two sites, a pending user, automatic service access and recent paid use despite an old service date. A partial roster must stop the import. No finding can release a license.
 
 For [Smartsheet](applications.md#smartsheet-paid-members), confirm the seat model, last daily refresh, plan, activity timestamp format and every paid Member against Admin Center. Check a provisional conversion, missing user, administrator and recent viewer with stale paid activity. Confirm underutilization never reduces projected assignments.

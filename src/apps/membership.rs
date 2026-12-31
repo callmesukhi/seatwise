@@ -3,6 +3,7 @@
 use super::{Application, contracts::Contract};
 
 pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
+pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
 pub(super) const CALENDLY: &[&str] = &[
     "free",
     "professional",
@@ -17,6 +18,7 @@ pub(super) const CALENDLY: &[&str] = &[
 pub(super) enum Membership {
     Linear,
     Calendly,
+    Clickup,
 }
 
 impl Membership {
@@ -25,13 +27,14 @@ impl Membership {
             (_, "free") => None,
             ("linear", _) if LINEAR.contains(&plan) => Some(Self::Linear),
             ("calendly", _) if CALENDLY.contains(&plan) => Some(Self::Calendly),
+            ("clickup", _) if CLICKUP.contains(&plan) => Some(Self::Clickup),
             _ => None,
         }
     }
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
-            Self::Linear => &[
+            Self::Linear | Self::Clickup => &[
                 "member_status",
                 "member_role",
                 "active_seats",
@@ -71,9 +74,9 @@ impl Population {
             .parse()
             .map_err(|_| "include the independently confirmed active_seats on each row")?;
         let other = match product {
-            Membership::Linear => get("guest_seats")
+            Membership::Linear | Membership::Clickup => get("guest_seats")
                 .parse()
-                .map_err(|_| "include the separate Linear guest_seats count")?,
+                .map_err(|_| "include the separate guest_seats count")?,
             Membership::Calendly => get("pending_invites")
                 .parse()
                 .map_err(|_| "include the separate Calendly pending_invites count")?,
@@ -86,14 +89,15 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
-            (Membership::Linear, "member") | (Membership::Calendly, "user") => false,
+            (Membership::Linear | Membership::Clickup, "member")
+            | (Membership::Calendly, "user") => false,
             (Membership::Linear, "guest") if plan != "basic" => {
                 self.guests += 1;
                 false
             }
             (Membership::Linear, "team-owner") if plan != "basic" => true,
             (Membership::Calendly, "manager") => true,
-            (_, "owner") if product == Membership::Calendly || plan == "enterprise" => {
+            (_, "owner") if product != Membership::Linear || plan == "enterprise" => {
                 self.owners += 1;
                 true
             }
@@ -103,6 +107,9 @@ impl Population {
             }
             _ => return Err("invalid member_role for this workspace and plan"),
         };
+        if product == Membership::Clickup && !super::usage::numeric_id(get("user_id")) {
+            return Err("expected a numeric ClickUp user ID");
+        }
         if privileged && protected != "true" {
             return Err("protect workspace owners, administrators and team or group managers");
         }
@@ -133,6 +140,12 @@ impl Population {
                 };
                 if administrators == 0 {
                     return Err("include the Linear workspace administrators or Enterprise owners");
+                }
+                Ok(None)
+            }
+            Membership::Clickup => {
+                if self.owners != 1 {
+                    return Err("include exactly one ClickUp Workspace owner");
                 }
                 Ok(None)
             }

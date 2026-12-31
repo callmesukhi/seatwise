@@ -173,6 +173,8 @@ pub(super) fn configure(
             "Verified Freshdesk helpdesk label (required for full-time agent review):"
         } else if app.id == "linear" && capabilities.preset.is_some() {
             "Verified Linear workspace ID (required, not a team ID):"
+        } else if app.id == "clickup" && capabilities.preset.is_some() {
+            "Numeric ClickUp Workspace ID (team_id, required):"
         } else if app.id == "calendly" && capabilities.preset.is_some() {
             "Verified Calendly organization ID (required, not a team or personal link):"
         } else if app.id == "docker" && capabilities.preset.is_some() {

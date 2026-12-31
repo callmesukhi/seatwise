@@ -280,7 +280,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v30 contains 60 named products and `custom`. **28 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v31 contains 60 named products and `custom`. **27 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -716,6 +716,53 @@ tiers.seat = { monthly_cents = 1200 }
 ```
 
 Run `seatwise audit --app linear members.csv --as-of 2026-12-20`. One guest needs review, but all three seats still cost USD 36 per month together. Use monthly equivalents for annual agreements. This does not model prorated credits, future invoice adjustments or AI credits. Check [Enterprise SCIM](https://linear.app/docs/scim), team ownership and integrations before any manual decision. Suspension cuts access and can revoke OAuth authorizations. It is never a Seatwise proposal here.
+
+### ClickUp Workspace members
+
+Use `enterprise` or `max` for one confirmed Workspace. An owner or admin can [export People](https://help.clickup.com/hc/en-us/articles/20498390242583-Export-a-file-of-the-people-in-your-Workspace) and map **Last Active** to `last_active` as a UTC date. The export includes invitees. **Invited By is not the member's ID.** Verify each numeric `user_id`, email, current assignment date and [role](https://help.clickup.com/hc/en-us/articles/25710132309655-Owner-admin-and-member-type-user-roles) independently. Add `last_workspace_work` from other verified activity, such as an authored task update, not just an assignment. Leave uncertain dates blank. Never include task text, shared items or authentication details.
+
+For either plan use a mapped roster or `signals-v1`. Other plans are keep-only. The offline JSON option below is **Enterprise only**: the [Get User API reference](https://developer.clickup.com/reference/getuser) explicitly names Enterprise. Don't infer API eligibility from the People export or SCIM availability.
+
+```sh
+seatwise app add clickup --plan enterprise --account 7001 --recommended --coverage-days 120
+seatwise app roster clickup --source clickup --out members.csv
+```
+
+Include **all** filled member seats, one joined `owner`, every `admin` and each standard `member`. Protect the owner and admins. Stop if pending invitations, limited members, custom roles or other assignments prevent an exact match. `active_seats` counts filled member seats, not people with recent activity. Record filled guest seats separately as `guest_seats` on every row. Do not include guests as members.
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,guest_seats,last_workspace_work
+lee@example.com,seat,2025-01-01,true,7001,101,active,owner,3,2,
+jo@example.com,seat,2025-01-01,false,7001,102,active,member,3,2,2026-01-01
+kim@example.com,seat,2025-01-01,false,7001,103,active,member,3,2,2026-01-01
+```
+
+For `--format clickup`, prepare `snapshot.json` locally. Put the [Get Workspace seats](https://developer.clickup.com/reference/getworkspaceseats) response in `seats` and one Get User response per member in `users` (`include_shared=false`). The outer object is a **Seatwise wrapper**, not a vendor response. The responses alone don't prove the Workspace or date. Verify the request paths against the numeric [Workspace ID](https://developer.clickup.com/docs/faq) and supply `team_id` and the UTC snapshot date `as_of`. Do not combine accounts or dates. This synthetic example shows just the relevant fields:
+
+```json
+{
+  "team_id": "7001",
+  "as_of": "2026-12-20",
+  "seats": {
+    "members": {"filled_members_seats": 3, "total_member_seats": 4, "empty_member_seats": 1},
+    "guests": {"filled_guest_seats": 2, "total_guest_seats": 25, "empty_guest_seats": 23}
+  },
+  "users": [
+    {"member":{"user":{"id":103,"email":"kim@example.com","role":3,"date_joined":"1735689600000","last_active":"1797292800000"}}},
+    {"member":{"user":{"id":101,"email":"lee@example.com","role":1,"date_joined":"1735689600000","last_active":null}}},
+    {"member":{"user":{"id":102,"email":"jo@example.com","role":3,"date_joined":"1735689600000","last_active":"1767225600000"}}}
+  ]
+}
+```
+
+```sh
+seatwise app import clickup --format clickup --roster members.csv --report snapshot.json --as-of 2026-12-20 --period 120 --out joined.csv
+seatwise audit --app clickup joined.csv --as-of 2026-12-20
+```
+
+The importer reads [UTC milliseconds](https://developer.clickup.com/docs/general-time) as strings. Missing, malformed, future or pre-join activity cannot establish inactivity. Independent work dated before the user joined stops the import. Confirm the actual coverage independently; a last-active timestamp doesn't guarantee 120 days of history. Expect two reviews: Jo has stale evidence on both signals, while Kim's recent activity alone doesn't establish Workspace work. The protected owner stays assigned.
+
+No pricing or access changes: [permission controlled guests can require an extra paid member seat](https://help.clickup.com/hc/en-us/articles/6303244318999-Pricing-per-user-role-and-plan) even if it appears empty. Check automations and the authoritative role mapping, including [Okta](https://help.clickup.com/hc/en-us/articles/6305052795287-Okta-SCIM-ClickUp-configuration-guide) or [custom SAML with Entra](https://help.clickup.com/hc/en-us/articles/23249507200791-Custom-SAML-SCIM-configuration-guide).
 
 ### Calendly organization seats
 

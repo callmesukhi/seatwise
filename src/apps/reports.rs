@@ -14,6 +14,7 @@ use crate::UserEmail;
 mod atlassian;
 mod box_users;
 mod chatgpt;
+mod clickup;
 mod docker;
 mod gemini;
 mod github_copilot;
@@ -54,6 +55,8 @@ pub enum NativeReport {
     Salesforce,
     /// Counted Outreach REST v2 users JSON for unlocked seats.
     Outreach,
+    /// ClickUp Enterprise Workspace seats and Get User snapshot.
+    Clickup,
     /// Zendesk Support Show Many Users responses for an independently counted seat roster.
     Zendesk,
     /// Docker Business Desktop Insights CSV for assigned product licenses.
@@ -278,6 +281,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             return Err("configure the Webex site label as the account before import");
         }
         NativeReport::Chatgpt
+        | NativeReport::Clickup
         | NativeReport::Zendesk
         | NativeReport::Atlassian
         | NativeReport::Webex
@@ -353,6 +357,7 @@ impl NativeReport {
             Self::GithubCopilot => "github-copilot",
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
+            Self::Clickup => "clickup",
             Self::Zendesk => "zendesk",
             Self::Docker => "docker",
             Self::Gemini => "gemini",
@@ -381,6 +386,7 @@ impl NativeReport {
             | Self::Box
             | Self::GithubCopilot
             | Self::Outreach
+            | Self::Clickup
             | Self::Zendesk
             | Self::Gemini
             | Self::Webex
@@ -399,7 +405,7 @@ impl NativeReport {
             Self::Atlassian => Some("user"),
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
-            Self::Outreach => Some("seat"),
+            Self::Outreach | Self::Clickup => Some("seat"),
             Self::Zendesk => Some("agent"),
             Self::Docker => Some("desktop"),
             Self::Gemini => Some("expanded"),
@@ -438,6 +444,7 @@ impl NativeReport {
                 if matches!(
                     self,
                     Self::Outreach
+                        | Self::Clickup
                         | Self::Zendesk
                         | Self::Docker
                         | Self::Gemini
@@ -504,6 +511,12 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
+            Self::Clickup => clickup::parse(
+                report,
+                roster,
+                scope.account.ok_or("missing ClickUp Workspace ID")?,
+                date,
+            )?,
             Self::Docker => docker::parse(report, roster, policy, date)?,
             Self::Zendesk => zendesk::parse(
                 report,
@@ -552,6 +565,7 @@ impl NativeReport {
                 | Self::GithubCopilot
                 | Self::Salesforce
                 | Self::Outreach
+                | Self::Clickup
                 | Self::Zendesk
                 | Self::Docker
                 | Self::Webex
@@ -590,6 +604,7 @@ impl NativeReport {
                     | Self::Box
                     | Self::Salesforce
                     | Self::Outreach
+                    | Self::Clickup
                     | Self::Zendesk
                     | Self::Docker
                     | Self::Gemini

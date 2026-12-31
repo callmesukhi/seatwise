@@ -3535,6 +3535,133 @@ fn freshdesk_counts_only_active_full_time_support_agents_and_never_releases_a_se
 }
 
 #[test]
+fn clickup_enterprise_matches_standard_members_and_does_not_price_empty_seats() {
+    let dir = Workspace::new("clickup");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |plan: &str, account: &str| {
+        run(&[
+            "app",
+            "add",
+            "clickup",
+            "--plan",
+            plan,
+            "--account",
+            account,
+            "--recommended",
+            "--coverage-days",
+            "120",
+        ])
+    };
+    assert!(!add("unknown", "7001").status.success());
+    assert!(!add("enterprise", "studio").status.success());
+    assert!(add("enterprise", "7001").status.success());
+    let profile = dir.0.join("seatwise.d/clickup.toml");
+    let config = fs::read_to_string(&profile).unwrap();
+    for bad in [
+        config.replace("review", "unassign"),
+        config.replace("last_workspace_work", "last_login"),
+        format!(
+            "{config}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.seat={{monthly_cents=1000,purchased=5}}\n"
+        ),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert!(!run(&["app", "check", "clickup"]).status.success());
+    }
+    let roster = "account,user_id,email,license,protected,assigned_on,member_status,member_role,active_seats,guest_seats,last_workspace_work\n\
+        7001,101,lee@example.com,seat,true,2025-01-01,active,owner,4,2,\n\
+        7001,102,jo@example.com,seat,false,2025-01-01,active,member,4,2,2026-01-01\n\
+        7001,103,kim@example.com,seat,false,2025-01-01,active,member,4,2,2026-01-01\n\
+        7001,104,sam@example.com,seat,false,2025-01-01,active,member,4,2,2026-01-01\n";
+    let user = |id: u64, name: &str, last: Option<&str>| {
+        serde_json::json!({"member":{"user":{
+            "id":id,"email":format!("{name}@example.com"),"role":if id == 101 {1} else {3},
+            "username":"private","date_joined":"1735689600000","last_active":last
+        }}})
+    };
+    let report = serde_json::json!({
+        "team_id":"7001","as_of":"2026-12-20",
+        "seats":{"members":{"filled_members_seats":4,"total_member_seats":5,"empty_member_seats":1},
+                 "guests":{"filled_guest_seats":2,"total_guest_seats":"Infinity","empty_guest_seats":"Infinity"}},
+        "users":[user(104,"sam",None),user(102,"JO",Some("1767225600000")),
+                 user(101,"lee",None),user(103,"kim",Some("1797292800000"))]
+    }).to_string();
+    let joined = dir.0.join("activity.csv");
+    let import = |inventory: &str, json: &str| {
+        fs::write(dir.0.join("members.csv"), inventory).unwrap();
+        fs::write(dir.0.join("snapshot.json"), json).unwrap();
+        run(&[
+            "app",
+            "import",
+            "clickup",
+            "--format",
+            "clickup",
+            "--roster",
+            "members.csv",
+            "--report",
+            "snapshot.json",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "120",
+            "--out",
+            "activity.csv",
+        ])
+    };
+    fs::write(&profile, config.replace("enterprise", "max")).unwrap();
+    assert!(run(&["app", "check", "clickup"]).status.success());
+    assert!(!import(roster, &report).status.success());
+    fs::write(&profile, config).unwrap();
+    for invalid in [
+        report.replace("7001", "7002"),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace("\"empty_member_seats\":1", "\"empty_member_seats\":2"),
+        report.replace("\"filled_guest_seats\":2", "\"filled_guest_seats\":0"),
+        report.replace("\"role\":3", "\"role\":2"),
+        report.replace("\"role\":3", "\"role\":3,\"custom_role\":{\"id\":42}"),
+        report.replace("\"1735689600000\"", "null"),
+        report.replace("JO@", "other@"),
+        report.replace("\"id\":102", "\"id\":104"),
+    ] {
+        let result = import(roster, &invalid);
+        assert!(
+            !result.status.success() && !joined.exists() && !text(&result.stderr).contains('@')
+        );
+    }
+    for invalid in [
+        roster.replace(",true,", ",false,"),
+        roster.replace(",owner,", ",admin,"),
+        roster.replace(",active,", ",pending,"),
+        roster.replace(",member,", ",guest,"),
+        roster.replace(",4,2,", ",5,2,"),
+        roster.replace("7001,102,", "7001,0102,"),
+    ] {
+        assert!(!import(&invalid, &report).status.success() && !joined.exists());
+    }
+    let result = import(roster, &report);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let data = fs::read_to_string(&joined).unwrap();
+    assert!(!data.contains("private") && data.contains(",2026-12-15"));
+    let audit = run(&[
+        "audit",
+        "--app",
+        "clickup",
+        "activity.csv",
+        "--as-of",
+        "2026-12-20",
+        "--export",
+        "audit.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    assert!(!text(&audit.stdout).contains('@'));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("audit.json")).unwrap()).unwrap();
+    assert_eq!(saved["summary"]["changes"], 0);
+    assert_eq!(saved["summary"]["reviews"], 3);
+    assert_eq!(saved["summary"]["opportunities"]["inactive"], 1);
+    assert!(saved["summary"]["billing"].is_null());
+}
+
+#[test]
 fn zendesk_reconciles_paid_agents_and_distinguishes_token_access_from_work() {
     let dir = Workspace::new("zendesk");
     let run = |args: &[&str]| run_in(&dir.0, args);
