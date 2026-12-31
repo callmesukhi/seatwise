@@ -177,6 +177,73 @@ fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
 }
 
 #[test]
+fn scheduled_summaries_require_fresh_inputs_and_include_the_notice_boundary() {
+    use seatwise::apps::portfolio::History;
+    let day = jiff::civil::date(2026, 12, 20);
+    let next = day.tomorrow().unwrap();
+    let profile = "version=1\napplication='custom'\nworkspace='sample'\n\
+        csv='paid.csv'\nas_of='2026-12-20'\npolicy.licenses.pro.inactive='keep'\n\
+        renewal={date='2027-04-20',notice_days=30}";
+    let csv = "email,license,assigned_on,protected,last_active\n\
+        jo@example.com,pro,2025-01-01,false,2026-12-18\n";
+    let saved = workspace(&[("seatwise.d/product.toml", profile), ("paid.csv", csv)]).unwrap();
+    let first = saved.scheduled(day).unwrap();
+    let second = saved.scheduled(next).unwrap();
+    assert!(!first.needs_attention);
+    assert!(second.needs_attention);
+    let stale = next.tomorrow().unwrap();
+    assert!(saved.audit(stale).is_ok());
+    assert!(saved.scheduled(stale).is_err());
+    assert!(saved.scheduled(day.yesterday().unwrap()).is_err());
+    let raw = std::str::from_utf8(&first.summary_json).unwrap();
+    for private in ["records", "review_id", "@", "2026-12-18", "paid.csv"] {
+        assert!(!raw.contains(private));
+    }
+    let report: serde_json::Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(
+        report["reports"]["product"]["notice_deadline"],
+        "2027-03-21"
+    );
+    let mut history = History::new(next);
+    history.add(&second.summary_json).unwrap();
+    assert!(History::new(day).add(&second.summary_json).is_err());
+    let duplicate = raw.replace(
+        "\"product\": {",
+        r#""product":{"detail_level":"emails","records":[{"email":"private@example.com"}]},"product": {"#,
+    );
+    let positional = serde_json::json!([
+        report["version"],
+        report["kind"],
+        report["run_date"],
+        report["detail_level"],
+        report["reports"],
+        report["totals"]
+    ]);
+    for invalid in [
+        duplicate,
+        positional.to_string(),
+        raw.replace("\"keeps\": 1", "\"keeps\": 0, \"keeps\": 1"),
+        raw.replace("\"sample\"", "\"other\""),
+        raw.replace("\"summary\": {", "\"records\": [], \"summary\": {"),
+        raw.replace("\"keeps\": 1", "\"keeps\": 2"),
+    ] {
+        assert!(history.add(invalid.as_bytes()).is_err());
+        assert!(history.subscriptions(day).is_none());
+    }
+    history.add(&first.summary_json).unwrap();
+    assert!(history.add(&first.summary_json).is_err());
+    assert_eq!(
+        history
+            .runs()
+            .map(|(date, totals)| (date, totals.keeps))
+            .collect::<Vec<_>>(),
+        [(day, 1), (next, 1)]
+    );
+    let (key, summary) = history.subscriptions(next).unwrap().next().unwrap();
+    assert_eq!((key, summary.as_of.as_str()), ("product", "2026-12-20"));
+}
+
+#[test]
 fn offline_mixed_decisions_require_mapped_cases_and_bind_even_a_quiet_figma_profile() {
     let day = jiff::civil::date(2026, 12, 20);
     let mapped = (
@@ -374,6 +441,12 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
     ])
     .unwrap();
     let later = jiff::civil::date(2027, 1, 1);
+    let run = saved.scheduled(day).unwrap();
+    let mut history = seatwise::apps::portfolio::History::new(day);
+    history.add(&run.summary_json).unwrap();
+    let (_, totals) = history.runs().next().unwrap();
+    assert_eq!(totals.currencies["USD"].current_monthly_cents, 3300);
+    assert_eq!(totals.agreements["suite"].subscriptions, 2);
     let all = saved.audit(later).unwrap();
     assert_eq!(all.totals.currencies["USD"].next_month_savings_cents, 2000);
     let historical = saved.review(later).unwrap();
@@ -384,6 +457,7 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
         serde_json::to_value(&all).unwrap()
     );
     assert!(saved.preview(later, &[("first", &[2])]).is_err());
+    assert!(saved.scheduled(later).is_err());
     let selection = saved.preview(day, &[("first", &[2])]).unwrap();
     assert_eq!((selection.totals.changes, selection.totals.keeps), (1, 1));
     let usd = &selection.totals.currencies["USD"];

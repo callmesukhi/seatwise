@@ -9,6 +9,12 @@ use sha2::{Digest, Sha256};
 
 use super::{Agreement, Summary, Totals};
 use crate::apps::{CATALOG_VERSION, Profile};
+use crate::people::parse_export_date;
+
+pub(crate) const NOTICE_WINDOW: u16 = 90;
+pub(crate) const VERSION: u8 = 5;
+pub(crate) const SUMMARY_LIMIT_MIB: u64 = 16;
+pub(crate) const SUMMARY_LIMIT: usize = SUMMARY_LIMIT_MIB as usize * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +29,22 @@ pub(crate) struct Entry<Level> {
     pub(crate) records: Option<Vec<Value>>,
 }
 
+impl<Level> Entry<Level> {
+    pub(crate) fn due_notice(&self, date: Date) -> Result<Option<&str>, &'static str> {
+        let Some(deadline) = self.notice_deadline.as_deref() else {
+            return Ok(None);
+        };
+        Ok(
+            ((parse_export_date(deadline)? - date).get_days() <= i32::from(NOTICE_WINDOW))
+                .then_some(deadline),
+        )
+    }
+
+    pub(crate) fn needs_attention(&self, date: Date) -> Result<bool, &'static str> {
+        Ok(self.summary.needs_attention() || self.due_notice(date)?.is_some())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document<Level> {
@@ -32,6 +54,17 @@ pub(crate) struct Document<Level> {
     pub(crate) detail_level: Level,
     pub(crate) reports: BTreeMap<String, Entry<Level>>,
     pub(crate) totals: Totals,
+}
+
+impl<Level> Document<Level> {
+    pub(crate) fn needs_attention(&self, date: Date) -> Result<bool, &'static str> {
+        for entry in self.reports.values() {
+            if entry.needs_attention(date)? {
+                return Ok(true);
+            }
+        }
+        Ok(self.totals.agreements.values().any(|a| a.billing.is_none()))
+    }
 }
 
 pub(crate) fn notice_deadline(

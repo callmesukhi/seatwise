@@ -1971,6 +1971,8 @@ Counts are **assignments, not unique people**. Each entry retains its own eviden
 
 Portfolio JSON version 3 adds `renewal_split` to each priced subscription and its currency total, alongside version 2's `prepaid` and `growth` subtotals. The version of individual audit entries is unchanged. History also reads versions 1 and 2, reconstructing capacity and growth totals from recorded data if necessary. Older reports have no renewal breakdown. Seatwise never substitutes current prices or profiles.
 
+The CLI and [offline Rust library](../CONTRIBUTING.md#use-the-audit-library) exchange the same aggregate JSON (versions 1-5, up to 16 MiB per report). History rejects repeated JSON keys, positional records, unexpected financial fields and inconsistent totals before showing any run. Verify the source separately: a consistent file does not prove that the supplied inventory or prices were accurate.
+
 For [one-shot scheduling](reports.md#schedule-an-offline-audit) use a new summary filename every run. All inputs must be from today or yesterday UTC. No network calls, prompts, writes to vendors or automatic handoffs. Exit 3 means proposals, reviews, evidence gaps, withheld estimates or a notice deadline needing attention. Missing inputs, duplicate coverage or a stale scheduled export fail the batch without a partial report. Use `app history` with one aggregate report per UTC run date and the same set of subscriptions. It displays counts and financial projections in date order, not realized savings.
 
 ### Check all scheduled audit inputs

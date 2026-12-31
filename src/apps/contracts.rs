@@ -284,6 +284,7 @@ impl Tier {
 
 /// Per-tier counts. Capacity is not an invoice reduction.
 #[derive(Debug, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Stock {
     /// Assigned now, including retained and review-only grants.
     pub assigned: usize,
@@ -311,6 +312,7 @@ pub struct RenewalSplit<T = i64> {
 
 /// Financial scenarios, never evidence of realized savings.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Projection {
     /// Original contract currency.
     pub currency: String,

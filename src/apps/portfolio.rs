@@ -3,16 +3,18 @@
 
 pub mod decisions;
 pub(crate) mod document;
+mod history;
 mod notices;
 mod proposals;
 mod totals;
 mod workspace;
 
+pub use history::History;
 pub use notices::{Notice, Notices};
 pub use proposals::{Proposal, Review};
-pub use workspace::Workspace;
 #[cfg(feature = "cli")]
 pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
+pub use workspace::{ScheduledAudit, Workspace};
 
 use std::collections::BTreeMap;
 
@@ -32,8 +34,6 @@ use super::{
     grants::Grants,
 };
 use crate::report::{self, Impact, Report};
-#[cfg(feature = "cli")]
-pub(crate) use totals::INVALID;
 pub use totals::{Combined, Costs, Growth, Prepaid, Totals};
 pub(crate) use totals::{report_versions, totals};
 

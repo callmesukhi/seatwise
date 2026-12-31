@@ -3,12 +3,12 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::{Portfolio, Prepaid, Result, decimal};
+use super::{Document, Portfolio, Prepaid, Result, decimal};
 use crate::cli::write_private_file;
 
-pub(super) fn dashboard<'a>(
+pub(super) fn dashboard<'a, Level: 'a>(
     path: &Path,
-    series: impl IntoIterator<Item = &'a Portfolio>,
+    series: impl IntoIterator<Item = &'a Document<Level>>,
 ) -> Result<()> {
     if !path.extension().is_some_and(|s| s == "html") {
         return Err("choose a new .html dashboard path".into());

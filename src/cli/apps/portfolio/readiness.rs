@@ -7,9 +7,7 @@ use std::process::ExitCode;
 use serde::Serialize;
 use serde_json::json;
 
-use super::{
-    Coverage, Inventory, ReportDetails, Result, Terminal, collect, consolidate, due_notice, load,
-};
+use super::{Coverage, Inventory, ReportDetails, Result, Terminal, collect, consolidate, load};
 use crate::apps::portfolio::ROOT;
 use crate::cli::apps::profile_keys;
 use crate::people::today;
@@ -93,7 +91,7 @@ pub(in crate::cli::apps) fn check_all(ui: &mut Terminal<'_>, json: bool) -> Resu
             checks.insert(key, Status::InvalidEvidence);
             continue;
         };
-        let status = if entry.summary.needs_attention() || due_notice(&entry, date)?.is_some() {
+        let status = if entry.needs_attention(date)? {
             Status::Attention
         } else {
             Status::Checked

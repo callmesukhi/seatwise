@@ -22,9 +22,11 @@ use super::{
 use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
-    find,
-    portfolio::{INVALID, Prepaid, Proposal, Totals, figma, report_versions, totals},
-    valid_key,
+    portfolio::{
+        History, Prepaid, Proposal, Totals,
+        document::{Document, SUMMARY_LIMIT_MIB},
+        figma, report_versions, totals,
+    },
 };
 use crate::cli::{
     config_text,
@@ -36,9 +38,9 @@ use crate::cli::{
 use crate::people::{fresh_export, today};
 use crate::report::{Report, Transition};
 
-pub(super) use crate::apps::portfolio::document::notice_deadline;
+pub(super) use crate::apps::portfolio::document::{VERSION, notice_deadline};
 type Entry = crate::apps::portfolio::document::Entry<ReportDetails>;
-pub(super) type Portfolio = crate::apps::portfolio::document::Document<ReportDetails>;
+pub(super) type Portfolio = Document<ReportDetails>;
 
 impl Portfolio {
     pub(super) fn proposals(bytes: &[u8]) -> Result<Self> {
@@ -85,9 +87,7 @@ impl Portfolio {
     }
 }
 
-pub(super) const VERSION: u8 = 5;
-
-fn display(ui: &mut Terminal<'_>, portfolio: &Portfolio) -> Result<()> {
+fn display<Level>(ui: &mut Terminal<'_>, portfolio: &Document<Level>) -> Result<()> {
     let t = &portfolio.totals;
     writeln!(
         ui.out,
@@ -604,16 +604,6 @@ fn collect(
     })
 }
 
-fn due_notice(entry: &Entry, date: Date) -> Result<Option<&str>> {
-    let Some(deadline) = entry.notice_deadline.as_deref() else {
-        return Ok(None);
-    };
-    Ok(
-        ((parse_date(deadline)? - date).get_days() <= i32::from(super::NOTICE_WINDOW))
-            .then_some(deadline),
-    )
-}
-
 fn consolidate<'a>(summaries: impl Iterator<Item = &'a Summary> + Clone) -> Result<(u8, Totals)> {
     let (version, _) = report_versions(summaries.clone());
     Ok((version, totals(summaries, version)?))
@@ -651,7 +641,6 @@ pub(in crate::cli) fn run(
         input: None,
         color: ui.color,
     };
-    let mut attention = false;
     for (key, p) in entries {
         writeln!(screen.out, "\n{key} / {}", p.application)?;
         let inventory =
@@ -676,15 +665,12 @@ pub(in crate::cli) fn run(
         if s.activity_gaps {
             writeln!(screen.out, "Incomplete activity coverage.")?;
         }
-        attention |= s.needs_attention();
-        if let Some(deadline) = due_notice(&entry, date)? {
+        if let Some(deadline) = entry.due_notice(date)? {
             writeln!(screen.out, "Renewal notice due by {deadline}.")?;
-            attention = true;
         }
         reports.insert(key, entry);
     }
     let (version, totals) = consolidate(reports.values().map(|entry| &entry.summary))?;
-    attention |= totals.agreements.values().any(|a| a.billing.is_none());
     let portfolio = Portfolio {
         version,
         kind: "portfolio".into(),
@@ -693,14 +679,17 @@ pub(in crate::cli) fn run(
         totals,
         reports,
     };
+    let attention = scheduled && portfolio.needs_attention(date)?;
     if let Some(path) = export {
         if level == ReportDetails::Summary && !scheduled {
             match path.extension().and_then(|s| s.to_str()) {
                 Some("html") => executive::dashboard(path, [&portfolio])?,
                 Some("csv") => executive::table(path, &portfolio)?,
-                Some("json") => export_json(path, &portfolio)?,
+                Some("json") => super::write_json(path, &portfolio, Some(SUMMARY_LIMIT_MIB))?,
                 _ => return Err("use .json, .html or .csv for aggregate portfolio reports".into()),
             }
+        } else if scheduled {
+            super::write_json(path, &portfolio, Some(SUMMARY_LIMIT_MIB))?;
         } else {
             export_json(path, &portfolio)?;
         }
@@ -708,7 +697,7 @@ pub(in crate::cli) fn run(
     display(ui, &portfolio)?;
     ui.out.write_all(&output)?;
     writeln!(ui.out, "No licenses changed.")?;
-    Ok(if scheduled && attention {
+    Ok(if attention {
         ExitCode::from(3)
     } else {
         ExitCode::SUCCESS
@@ -720,78 +709,18 @@ pub(super) fn history(
     files: &[PathBuf],
     dashboard: Option<&Path>,
 ) -> Result<()> {
-    let mut series = BTreeMap::new();
-    let mut scope = None;
+    let mut history = History::new(today());
     for path in files {
-        let mut p: Portfolio =
-            serde_json::from_slice(&read_artifact(path, "portfolio summary", 16)?)
-                .map_err(|_| INVALID)?;
-        let date = parse_date(&p.run_date)?;
-        if !(1..=VERSION).contains(&p.version)
-            || p.kind != "portfolio"
-            || p.detail_level != ReportDetails::Summary
-            || p.reports.is_empty()
-            || date > today()
-        {
-            return Err(INVALID.into());
-        }
-        let computed = totals(p.reports.values().map(|entry| &entry.summary), p.version)?;
-        if p.version == 1 {
-            // Legacy portfolios kept these scenarios only in each subscription.
-            for (code, old) in &mut p.totals.currencies {
-                if old.prepaid.is_some() || old.growth.is_some() {
-                    return Err(INVALID.into());
-                }
-                let current = computed.currencies.get(code).ok_or(INVALID)?;
-                old.prepaid = current.prepaid;
-                old.growth = current.growth;
-            }
-        }
-        if p.totals != computed {
-            return Err(INVALID.into());
-        }
-        let mut subscriptions = BTreeSet::new();
-        for (key, e) in &p.reports {
-            let s = &e.summary;
-            if let Some(share) = &s.agreement {
-                let deadline = share
-                    .terms
-                    .renewal
-                    .as_ref()
-                    .map(|r| r.deadline())
-                    .transpose()?;
-                if e.notice_deadline != deadline.map(|d| d.to_string()) {
-                    return Err(INVALID.into());
-                }
-            }
-            if !valid_key(key)
-                || e.version != 1
-                || e.detail_level != ReportDetails::Summary
-                || e.records.is_some()
-                || e.review_id.is_some()
-                || !valid_key(&s.workspace)
-                || find(&s.application).is_none()
-                || parse_date(&s.as_of)? > date
-                || e.notice_deadline
-                    .as_deref()
-                    .is_some_and(|d| parse_date(d).is_err())
-                || !subscriptions.insert((s.application.clone(), s.workspace.clone()))
-            {
-                return Err(INVALID.into());
-            }
-        }
-        if scope
-            .replace(subscriptions.clone())
-            .is_some_and(|previous| previous != subscriptions)
-            || series.insert(date, p).is_some()
-        {
-            return Err("compare the same portfolio with one report per run date".into());
-        }
+        history.add(&read_artifact(
+            path,
+            "portfolio summary",
+            SUMMARY_LIMIT_MIB,
+        )?)?;
     }
     if let Some(path) = dashboard {
-        executive::dashboard(path, series.values().rev())?;
+        executive::dashboard(path, history.series.values().rev())?;
     }
-    for p in series.values() {
+    for p in history.series.values() {
         display(ui, p)?;
     }
     Ok(())

@@ -16,7 +16,7 @@ use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
 use crate::apps::portfolio::{
-    Agreements, Bindings, Notices, Proposal, ROOT, Summary, figma_tenant,
+    Agreements, Bindings, Notices, Proposal, ROOT, Summary, document::NOTICE_WINDOW, figma_tenant,
 };
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
@@ -2146,8 +2146,6 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
     }
     Ok(())
 }
-
-const NOTICE_WINDOW: u16 = 90;
 
 pub(super) fn renewals(
     ui: &mut Terminal<'_>,

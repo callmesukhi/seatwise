@@ -7,8 +7,10 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Agreement, Figma, Mapped, Portfolio, Review, SubscriptionIndex, document::ReviewId,
-    figma_tenant, proposals::BySubscription,
+    Agreement, Figma, Mapped, Portfolio, Review, SubscriptionIndex,
+    document::{Document, Entry, ReviewId, notice_deadline},
+    figma_tenant,
+    proposals::BySubscription,
 };
 use crate::Config;
 use crate::apps::collector::Scope;
@@ -138,6 +140,27 @@ pub struct Workspace<'a> {
     profiles: Bindings,
 }
 
+/// A completed, read-only portfolio run. No file has been written.
+pub struct ScheduledAudit {
+    /// Private aggregate JSON for `seatwise app history`. No individual records
+    /// or review bindings. The host is responsible for safe, create-new storage.
+    pub summary_json: Vec<u8>,
+    /// Equivalent to exit 3 after a successful `audit --all --scheduled` save.
+    /// Includes findings, evidence gaps, withheld quotes and notices due within
+    /// 90 days, including overdue notices. This is not an execution error.
+    pub needs_attention: bool,
+}
+
+enum Run<'a> {
+    Audit,
+    Scheduled,
+    Preview(BTreeMap<&'a str, &'a [usize]>),
+    Review(
+        &'a mut BySubscription,
+        Option<&'a mut BTreeMap<String, String>>,
+    ),
+}
+
 impl<'a> Workspace<'a> {
     /// Load versioned `seatwise.d/KEY.toml` and `seatwise.d/agreements/ID.toml`
     /// from unique, relative names. Include the CSVs, Figma policy and all
@@ -221,7 +244,24 @@ impl<'a> Workspace<'a> {
     /// Audit every saved subscription. Fixed exports may be historical; inboxes
     /// require a delivery on the supplied UTC day or the preceding day.
     pub fn audit(&self, today: Date) -> Result<Portfolio, String> {
-        self.evaluate(today, None, None, None)
+        self.evaluate(today, Run::Audit)
+    }
+
+    /// Produce the CLI's aggregate scheduled report from a complete snapshot.
+    /// All inventories must be from today or yesterday UTC. Invalid inputs fail
+    /// the whole run; no partial report or manual worklist is returned.
+    pub fn scheduled(&self, today: Date) -> Result<ScheduledAudit, String> {
+        let portfolio = self.evaluate(today, Run::Scheduled)?;
+        let report = self.summary_document(portfolio, today)?;
+        let summary_json =
+            serde_json::to_vec_pretty(&report).map_err(|_| "cannot encode portfolio summary")?;
+        if summary_json.len() > super::document::SUMMARY_LIMIT {
+            return Err("portfolio summary exceeds 16 MiB".into());
+        }
+        Ok(ScheduledAudit {
+            needs_attention: report.needs_attention(today)?,
+            summary_json,
+        })
     }
 
     /// List proposals without exposing emails, user IDs or activity dates.
@@ -237,7 +277,7 @@ impl<'a> Workspace<'a> {
         ids: Option<&mut BTreeMap<String, String>>,
     ) -> Result<Review, String> {
         let mut by_scope = BySubscription::new();
-        let portfolio = self.evaluate(today, None, Some(&mut by_scope), ids)?;
+        let portfolio = self.evaluate(today, Run::Review(&mut by_scope, ids))?;
         let mut proposals = BTreeMap::new();
         for (key, (profile, _)) in &self.profiles {
             let scope = (profile.application.clone(), profile.workspace.clone());
@@ -266,7 +306,7 @@ impl<'a> Workspace<'a> {
                 return Err("select each known profile at most once".into());
             }
         }
-        self.evaluate(today, Some(selected), None, None)
+        self.evaluate(today, Run::Preview(selected))
     }
 
     fn file(&self, path: &Path) -> Result<&'a [u8], &'static str> {
@@ -348,22 +388,22 @@ impl<'a> Workspace<'a> {
         }))
     }
 
-    fn evaluate(
-        &self,
-        today: Date,
-        selected: Option<BTreeMap<&str, &[usize]>>,
-        proposals: Option<&mut BySubscription>,
-        mut ids: Option<&mut BTreeMap<String, String>>,
-    ) -> Result<Portfolio, String> {
+    fn evaluate(&self, today: Date, run: Run<'_>) -> Result<Portfolio, String> {
+        let require_fresh = !matches!(run, Run::Audit | Run::Review(_, None));
+        let (selected, proposals, mut ids) = match run {
+            Run::Audit | Run::Scheduled => (None, None, None),
+            Run::Preview(records) => (Some(records), None, None),
+            Run::Review(rows, ids) => (None, Some(rows), ids),
+        };
         let mut mapped = Vec::new();
         let mut people = Vec::new();
         for (key, (p, terms)) in &self.profiles {
             let (as_of, inventory) = self
                 .inventory(p, today)
                 .map_err(|e| format!("profile {key}: {e}"))?;
-            if (selected.is_some() || ids.is_some()) && !fresh_export(as_of, today) {
+            if require_fresh && !fresh_export(as_of, today) {
                 return Err(format!(
-                    "profile {key}: preview needs today's or yesterday's UTC inventory"
+                    "profile {key}: this operation needs today's or yesterday's UTC inventory"
                 ));
             }
             let records = selected
@@ -440,22 +480,13 @@ impl<'a> Workspace<'a> {
         Ok(super::evaluate(&inputs, &native, proposals)?)
     }
 
-    pub(super) fn decision_review(
+    fn summary_document(
         &self,
-        today: Date,
+        portfolio: Portfolio,
         run_date: Date,
-    ) -> Result<super::decisions::DecisionReview, String> {
-        use super::decisions::{Decision, DecisionReview, DecisionSheet, Item, MAX_SIZE, Movement};
-        use super::document::{Document, Entry, notice_deadline};
-        let mut ids = BTreeMap::new();
-        let Review {
-            portfolio,
-            mut proposals,
-        } = self.review_with_ids(today, Some(&mut ids))?;
+    ) -> Result<Document<&'static str>, &'static str> {
         let (version, _) = super::report_versions(portfolio.subscriptions.iter());
         let mut reports = BTreeMap::new();
-        let mut pending = Vec::new();
-        let mut held = 0;
         // The engine groups by connector, while audit files use local key order.
         let mut summaries: BTreeMap<_, _> = portfolio
             .subscriptions
@@ -467,10 +498,46 @@ impl<'a> Workspace<'a> {
                 .remove(&(profile.application.clone(), profile.workspace.clone()))
                 .ok_or("missing subscription summary")?;
             if parse_export_date(&summary.as_of)? > run_date {
-                return Err(
-                    "proposal audit does not match the current inventory scope or date".into(),
-                );
+                return Err("audit does not match the current inventory scope or date");
             }
+            reports.insert(
+                key.clone(),
+                Entry {
+                    version: 1,
+                    notice_deadline: notice_deadline(profile, &summary)?,
+                    summary,
+                    detail_level: "summary",
+                    review_id: None,
+                    records: None,
+                },
+            );
+        }
+        Ok(Document {
+            version,
+            kind: "portfolio".into(),
+            run_date: run_date.to_string(),
+            detail_level: "summary",
+            reports,
+            totals: portfolio.totals,
+        })
+    }
+
+    pub(super) fn decision_review(
+        &self,
+        today: Date,
+        run_date: Date,
+    ) -> Result<super::decisions::DecisionReview, String> {
+        use super::decisions::{Decision, DecisionReview, DecisionSheet, Item, MAX_SIZE, Movement};
+        let mut ids = BTreeMap::new();
+        let Review {
+            portfolio,
+            mut proposals,
+        } = self.review_with_ids(today, Some(&mut ids))?;
+        let mut audit = self.summary_document(portfolio, run_date)?;
+        audit.detail_level = "proposals";
+        let mut pending = Vec::new();
+        let mut held = 0;
+        for (key, entry) in &mut audit.reports {
             let rows = proposals
                 .remove(key)
                 .ok_or("missing reviewed subscription")?;
@@ -487,30 +554,15 @@ impl<'a> Workspace<'a> {
                     reference: None,
                 });
             }
-            reports.insert(
-                key.clone(),
-                Entry {
-                    version: 1,
-                    notice_deadline: notice_deadline(profile, &summary)?,
-                    summary,
-                    detail_level: "proposals",
-                    review_id: Some(ids.remove(key).ok_or("missing review binding")?),
-                    records: Some(records),
-                },
-            );
+            entry.detail_level = audit.detail_level;
+            entry.review_id = Some(ids.remove(key).ok_or("missing review binding")?);
+            entry.records = Some(records);
         }
-        if pending.is_empty() || pending.len() + held != portfolio.totals.changes {
+        if pending.is_empty() || pending.len() + held != audit.totals.changes {
             return Err("expected a complete set of mapped proposals to review".into());
         }
-        let audit_json = serde_json::to_vec_pretty(&Document {
-            version,
-            kind: "portfolio".into(),
-            run_date: run_date.to_string(),
-            detail_level: "proposals",
-            reports,
-            totals: portfolio.totals,
-        })
-        .map_err(|_| "cannot encode proposal audit")?;
+        let audit_json =
+            serde_json::to_vec_pretty(&audit).map_err(|_| "cannot encode proposal audit")?;
         if audit_json.len() > MAX_SIZE {
             return Err("proposal audit exceeds 64 MiB".into());
         }

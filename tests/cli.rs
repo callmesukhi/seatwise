@@ -11290,6 +11290,17 @@ fn executive_exports_and_history_remain_local_and_aggregate_only() {
     assert!(costs.get("growth").is_none());
     assert_eq!(tampered["version"], 3);
     assert_eq!(costs["renewal_split"]["from_changes_cents"], 10800);
+    for field in [
+        "/reports/training/summary/billing",
+        "/reports/training/summary/billing/inventory/pro",
+    ] {
+        let mut expanded = tampered.clone();
+        expanded.pointer_mut(field).unwrap()["email"] = serde_json::json!("private@example.com");
+        fs::write(dir.0.join("extra.json"), expanded.to_string()).unwrap();
+        let rejected = run(&["app", "history", "extra.json", "--dashboard", "extra.html"]);
+        assert!(!rejected.status.success() && !dir.0.join("extra.html").exists());
+        assert!(rejected.stdout.is_empty() && !text(&rejected.stderr).contains('@'));
+    }
     let mut inconsistent = tampered.clone();
     let bad = serde_json::json!({"without_changes_cents":27000, "from_changes_cents":37800});
     inconsistent["reports"]["training"]["summary"]["billing"]["renewal_split"] = bad.clone();
@@ -12197,6 +12208,43 @@ fn all_profile_check_rehearses_the_same_mixed_inputs_and_attention_as_scheduling
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), before);
     let scheduled = |file| run_in(&dir.0, &["audit", "--all", "--scheduled", "--export", file]);
     assert_eq!(scheduled("actual.json").status.code(), Some(3));
+    let inputs = review_inputs(
+        &dir,
+        [
+            "seatwise.d/figma.toml",
+            "seatwise.toml",
+            "people.csv",
+            "seatwise.d/training.toml",
+            "examples/licenses.sample.csv",
+        ],
+    );
+    let workspace = seatwise::apps::portfolio::Workspace::from_files(
+        inputs.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let today = day.parse().unwrap();
+    let offline = workspace.scheduled(today).unwrap();
+    assert_eq!(data["scheduled_attention"], offline.needs_attention);
+    assert_eq!(
+        fs::read(dir.0.join("actual.json")).unwrap(),
+        offline.summary_json
+    );
+    let mut history = seatwise::apps::portfolio::History::new(today);
+    history.add(&offline.summary_json).unwrap();
+    assert_eq!(
+        history.runs().next().unwrap().1,
+        &workspace.audit(today).unwrap().totals
+    );
+    assert!(
+        history
+            .add(
+                &workspace
+                    .decision_template_holding_figma(today)
+                    .unwrap()
+                    .audit_json
+            )
+            .is_err()
+    );
     let second = dir.0.join("seatwise.d/second.toml");
     fs::write(&second, format!("version=1\napplication='figma'\nworkspace='second'\nconfig='seatwise.toml'\ncsv='people.csv'\nas_of='{day}'\n")).unwrap();
     let blocked = check();

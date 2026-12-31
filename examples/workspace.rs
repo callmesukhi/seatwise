@@ -8,7 +8,7 @@ use seatwise::{
         contracts::invoices,
         evidence::Classification,
         portfolio::{
-            Proposal, Workspace,
+            History, Proposal, Workspace,
             decisions::{Decision, DecisionSheet},
         },
     },
@@ -34,8 +34,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let workspace = Workspace::from_files(design_files.into_iter().chain(training_files))?;
     let today = "2026-12-20".parse()?;
+    let scheduled = workspace.scheduled(today)?;
+    assert!(scheduled.needs_attention);
+    let mut history = History::new(today);
+    history.add(&scheduled.summary_json)?;
     let review = workspace.review(today)?;
     let report = review.portfolio;
+    let (_, totals) = history.runs().next().ok_or("missing scheduled report")?;
+    assert_eq!(*totals, report.totals);
     assert_eq!((report.totals.audited, report.totals.changes), (17, 5));
     // Choose two specific proposals from this synthetic snapshot, not row offsets.
     let training = review.proposals["training"]
