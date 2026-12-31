@@ -1349,10 +1349,20 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "16" => {
                 let input = ui.prompt("Monthly invoice CSV (Enter to cancel):")?;
                 if !input.is_empty() {
+                    let first =
+                        ui.prompt("First UTC month (YYYY-MM, Enter for submitted months only):")?;
+                    let last;
+                    let months = if first.is_empty() {
+                        None
+                    } else {
+                        last = ui.prompt("Last UTC month, inclusive (YYYY-MM):")?;
+                        Some(first.as_str()..=last.as_str())
+                    };
                     let output = ui.prompt("New private JSON path (Enter for screen only):")?;
                     invoices::reconcile(
                         ui,
                         Path::new(&input),
+                        months,
                         (!output.is_empty()).then(|| Path::new(&output)),
                     )?;
                 }

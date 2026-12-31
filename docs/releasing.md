@@ -29,6 +29,7 @@ The extracted CLI generates header-only assignment rosters for mapped, external 
 
 The Zendesk example must flag stale work despite recent API activity, count suspended agents and propose no changes.
 The Docker Business example must match the assigned product roster and distinguish inactivity from browser-only use and missing analytics without pricing the assignments.
+For explicit invoice periods, check a month with no records and a partial currency total. The shared invoice must count once per month and pending amounts must not enter the confirmed total.
 
 Both workflows build [v0.2.0](https://github.com/callmesukhi/seatwise/commit/fa7a88445b5ed92648a5b6d87fd1fd788bedf433) from pinned source in a separate target directory. Each ordinary CI job tests its debug archive; each release job must pass the same upgrade and rollback checks with the **extracted optimized candidate** before upload. The packaging command requires `--upgrade-from target/previous` for retained archives.
 

@@ -11,18 +11,23 @@ use super::valid_key;
 use crate::config::BillingModel;
 
 pub(crate) mod agreement;
-pub(crate) mod invoices;
+pub use agreement::Agreement;
+pub mod invoices;
 mod true_up;
 pub use true_up::{Frequency, PeakRate, Settlement, TrueUp};
 
+/// Renewal date and advance notice for a subscription or shared agreement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Renewal {
+pub struct Renewal {
+    /// Calendar date in `YYYY-MM-DD` format.
     pub date: String,
+    /// Required advance notice in calendar days, at most 730.
     pub notice_days: u16,
 }
 
 impl Renewal {
+    /// Last day to give notice, accounting for calendar boundaries.
     pub fn deadline(&self) -> Result<Date, &'static str> {
         let date = self
             .date

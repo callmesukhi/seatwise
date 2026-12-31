@@ -23,6 +23,8 @@ Run `cargo run --locked --example audit` from the checkout to try the [Rust exam
 
 To integrate another directory, see the [provider SDK](docs/providers.md#custom-providers) and run `cargo run --locked --example provider`. Keep the audit engine provider-independent. Resolving a group does not prove that moving a member preserves access.
 
+Use `seatwise::apps::contracts::invoices::reconcile` with a complete slice of `Subscription`s, a [paid invoice CSV](docs/applications.md#reconcile-paid-invoices) reader, today's UTC date and either `None` or an inclusive month range such as `Some("2025-01"..="2025-03")`. Include unpriced subscriptions with no currency and supply identical `Agreement` terms on every shared member. The library validates scope without loading profiles or accessing credentials. Invoice evidence is independent of activity forecasts.
+
 ### Extend the application catalog
 
 Start with `seatwise::apps::find` and `seatwise::apps::collector::Scope` for mapped applications. Use `Scope::template` and `Scope::import` with the [signals-v1 format](docs/applications.md#external-activity-collectors), then `Scope::evaluate` with the inventory, policy, UTC date and optional scoped grants. It returns per-assignment `Finding`s, never write handles. The unscoped `evidence::evaluate` is for plain normalized input only. Keep the v1 columns and unknown-date semantics compatible; give breaking formats a new name. Use `app catalog --json` for versioned discovery. A new built-in entry needs an official source, explicit plan limits or unknowns, synthetic coverage and a catalog version bump. Keep application reads explicit, fixed-host and separate from Figma identity providers. Do not turn a mapped proposal into an executable command.

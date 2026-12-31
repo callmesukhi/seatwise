@@ -1153,3 +1153,13 @@ Use a like-for-like baseline for the same period adjusted for unrelated changes.
 For each month present in the CSV, `invoice_reconciliation` JSON v2 counts `configured`, `confirmed`, `pending` and `missing` subscriptions in **every currently configured currency**, even one without a row that month. `unpriced` counts profiles outside those groups. A partial total covers only the confirmed subset. If none are confirmed the amount fields are absent, not zero. In the example, February has USD 18.00 in confirmed savings and March has no confirmed amount. Seatwise doesn't infer skipped months or which contracts existed historically.
 
 With [shared agreements](#shared-commercial-agreements), use `agreement,suite,2025-02,USD,19000,16000,true` for one confirmed consolidated invoice. Do not supply rows for its members. JSON v3 counts **invoices**, not profiles, in each monthly coverage group. `agreements` counts consolidated contracts and `shared_subscriptions` counts the profiles they cover. A missing member profile, conflicting currency or duplicate invoice stops reconciliation rather than reporting a partial agreement.
+
+To check a full quarter, enter the first and last months in menu option 16, or run:
+
+```sh
+seatwise contracts reconcile --invoices paid.csv --from-month 2025-01 --through-month 2025-03 --export quarter.json
+```
+
+Both endpoints are inclusive and must be completed UTC months. Supply only invoices within that period. With an explicit period, a file containing just the seven headers reports all invoices as missing. A blank file, unmatched invoice or out-of-period row is an error, not a filter. Without dates, the original submitted-month behavior is unchanged.
+
+JSON v4 adds `period.from`, `period.through` and `period.currencies`. With just the sample subscription, January has one missing invoice, February one confirmed and March one pending. The USD period total is **1 of 3 confirmed**, with USD 123.00 baseline, USD 105.00 paid and USD 18.00 realized savings for February only. Missing and pending amounts never count as zero spend. Each shared agreement counts once per month. Only use a period across which today's billing scope applies; split the exercise if subscriptions or currencies changed.

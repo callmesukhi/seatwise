@@ -6672,6 +6672,63 @@ fn invoice_reconciliation_requires_closed_matched_periods_and_omits_pending_spen
 }
 
 #[test]
+fn invoice_period_includes_empty_months_and_never_filters_unexpected_rows() {
+    let dir = shared_agreement("invoice-period");
+    let header = "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n";
+    let path = dir.0.join("period.json");
+    let run = |csv: &str, args: &[&str]| {
+        fs::write(dir.0.join("paid.csv"), csv).unwrap();
+        let mut command = vec![
+            "contracts",
+            "reconcile",
+            "--invoices",
+            "paid.csv",
+            "--export",
+            "period.json",
+        ];
+        command.extend_from_slice(args);
+        run_in(&dir.0, &command)
+    };
+    let window = ["--from-month", "2024-11", "--through-month", "2025-03"];
+    let csv = format!(
+        "{header}agreement,suite,2024-12,USD,9500,7300,true\n\
+         agreement,suite,2025-02,USD,9500,9900,true\n\
+         agreement,suite,2025-03,USD,9500,1500,false\n"
+    );
+    for args in [
+        &window[..2],
+        &window[2..],
+        &["--from-month", "2024-11", "--through-month", "2025-02"],
+        &["--from-month", "2025-01", "--through-month", "2025-03"],
+        &["--from-month", "2025-03", "--through-month", "2024-11"],
+        &["--from-month", "2024-11", "--through-month", "2025-3"],
+    ] {
+        let out = run(&csv, args);
+        assert!(!out.status.success() && out.stdout.is_empty() && !path.exists());
+    }
+    let out = run(&csv, &window);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains(
+        "Total 2024-11 through 2025-03 | USD | 2/5 confirmed | 1 pending | 2 missing | partial: baseline 190.00 | paid 172.00 | realized savings 18.00"
+    ));
+    let saved = fs::read_to_string(path).unwrap();
+    assert!(!saved.contains("suite") && !saved.contains("1500"));
+    let report: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(report["version"], 4);
+    assert_eq!(report["months"].as_object().unwrap().len(), 5);
+    assert_eq!(
+        report["period"]["currencies"]["USD"]["realized_savings_cents"],
+        1800
+    );
+    for missing in ["2024-11", "2025-01"] {
+        assert_eq!(
+            report["months"][missing]["USD"],
+            serde_json::json!({"configured":1,"confirmed":0,"pending":0,"missing":1})
+        );
+    }
+}
+
+#[test]
 fn invoice_coverage_includes_absent_currencies_and_distinguishes_zero_from_unknown() {
     let dir = mapped_workspace("invoice-coverage");
     let profiles = dir.0.join("seatwise.d");

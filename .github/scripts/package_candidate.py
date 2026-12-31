@@ -538,6 +538,15 @@ def check_agreement(directory, run):
     if (report["version"] != 3 or report["shared_subscriptions"] != 2 or report["agreements"] != 1
             or feb["configured"] != 2 or feb["confirmed"] != 2 or feb["realized_savings_cents"] != 4800):
         raise SystemExit("Joint invoice was not counted once alongside the independent subscription")
+    run("contracts", "reconcile", "--invoices", "paid.csv", "--from-month", "2025-01",
+        "--through-month", "2025-04", "--export", "quarter-plus.json")
+    report = json.loads((directory / "quarter-plus.json").read_bytes())
+    total = report["period"]["currencies"]["USD"]
+    if (report["version"] != 4 or report["months"]["2025-01"]["USD"] !=
+            {"configured": 2, "confirmed": 0, "pending": 0, "missing": 2}
+            or total != {"configured": 8, "confirmed": 3, "pending": 1, "missing": 4,
+                         "baseline_cents": 41800, "paid_cents": 37000, "realized_savings_cents": 4800}):
+        raise SystemExit("Invoice window lost a missing month or included pending amounts")
 
 
 def check_peaks(directory, run):

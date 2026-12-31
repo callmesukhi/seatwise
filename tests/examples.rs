@@ -557,6 +557,115 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 }
 
 #[test]
+fn invoice_scope_counts_each_agreement_once_and_rejects_ambiguous_bindings() {
+    use seatwise::apps::contracts::{
+        Agreement,
+        invoices::{Subscription, reconcile},
+    };
+
+    let terms: Agreement =
+        toml::from_str("id='suite'\ncurrency='USD'\nmembers=['custom/east','custom/west']")
+            .unwrap();
+    let member = |name: &str| Subscription {
+        application: "custom".into(),
+        workspace: name.into(),
+        account: Some(name.into()),
+        plan: "unknown".into(),
+        currency: Some("USD".into()),
+        agreement: Some(terms.clone()),
+    };
+    let check = |subscriptions: &[Subscription]| {
+        let csv = b"application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n\
+                    agreement,suite,2025-01,USD,19000,16000,true\n";
+        reconcile(subscriptions, &csv[..], jiff::civil::date(2025, 2, 1), None)
+    };
+    let report = check(&[member("east"), member("west")]).unwrap();
+    let month = &report.months["2025-01"]["USD"];
+    assert_eq!((month.configured, month.confirmed), (1, 1));
+    assert_eq!(month.amounts.as_ref().unwrap().realized_savings_cents, 3000);
+    assert!(check(&[member("east")]).is_err());
+    assert!(check(&[member("east"), member("east")]).is_err());
+    for invalid in [
+        Subscription {
+            currency: None,
+            ..member("west")
+        },
+        Subscription {
+            currency: Some("CAD".into()),
+            ..member("west")
+        },
+        Subscription {
+            account: Some("EAST".into()),
+            ..member("west")
+        },
+        Subscription {
+            agreement: None,
+            ..member("west")
+        },
+        Subscription {
+            agreement: Some(Agreement {
+                fixed_monthly_cents: 1,
+                ..terms.clone()
+            }),
+            ..member("west")
+        },
+    ] {
+        assert!(check(&[member("east"), invalid]).is_err());
+    }
+    let extra = Subscription {
+        application: "docker".into(),
+        plan: "business".into(),
+        agreement: None,
+        ..member("other")
+    };
+    assert!(check(&[member("east"), member("west"), extra]).is_err());
+}
+
+#[test]
+fn explicit_invoice_window_requires_a_valid_header_and_separates_missing_currencies() {
+    use seatwise::apps::contracts::invoices::{Subscription, reconcile};
+
+    let scope = |key: &str, currency: &str| Subscription {
+        application: "custom".into(),
+        workspace: key.into(),
+        account: None,
+        plan: "unknown".into(),
+        currency: Some(currency.into()),
+        agreement: None,
+    };
+    let subscriptions = [scope("east", "USD"), scope("west", "CAD")];
+    let today = jiff::civil::date(2024, 3, 1);
+    let window = Some("2024-02"..="2024-02");
+    let header = "month,application,workspace,currency,paid_cents,baseline_cents,confirmed\n";
+    for bad in ["", "not,an,invoice\n", &header.replace("currency", "month")] {
+        assert!(reconcile(&subscriptions, bad.as_bytes(), today, window.clone()).is_err());
+    }
+    for invalid in [
+        None,
+        Some("2024-02"..="2024-03"),
+        Some("2024-00"..="2024-02"),
+    ] {
+        assert!(reconcile(&subscriptions, header.as_bytes(), today, invalid).is_err());
+    }
+    let missing = reconcile(&subscriptions, header.as_bytes(), today, window.clone()).unwrap();
+    assert_eq!(missing.months.len(), 1);
+    assert_eq!(missing.months["2024-02"]["USD"].missing, 1);
+    let csv = format!("{header}2024-02,custom,east,USD,1200,1200,true\n");
+    let report = reconcile(&subscriptions, csv.as_bytes(), today, window).unwrap();
+    let totals = report.period.unwrap().currencies;
+    assert_eq!(
+        totals["USD"]
+            .amounts
+            .as_ref()
+            .unwrap()
+            .realized_savings_cents,
+        0
+    );
+    assert_eq!(totals["CAD"].missing, 1);
+    assert!(totals["CAD"].amounts.is_none());
+}
+
+#[test]
 fn example_config_is_valid_and_shows_the_defaults() {
     let config = Config::from_toml_str(EXAMPLE_CONFIG).expect("example config is valid");
     assert_eq!(config, Config::default());

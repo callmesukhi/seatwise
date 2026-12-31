@@ -6,16 +6,23 @@ use serde::{Deserialize, Serialize};
 
 use super::{Contract, Projection, Renewal, RenewalSplit, valid_key};
 
+/// One commercial invoice covering distinct, independently inventoried subscriptions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Agreement {
+pub struct Agreement {
+    /// Local agreement key used as the workspace in `agreement` invoice rows.
     pub id: String,
+    /// Shared three-letter uppercase billing currency.
     pub currency: String,
+    /// Distinct `application/workspace` pairs, not local profile names.
     pub members: Vec<String>,
+    /// Monthly charge added once after applying the minimum, in hundredths.
     #[serde(default)]
     pub fixed_monthly_cents: u32,
+    /// Minimum combined monthly spend before fixed fees, in hundredths.
     #[serde(default)]
     pub minimum_monthly_cents: u32,
+    /// A single renewal for all members, when known.
     pub renewal: Option<Renewal>,
 }
 
@@ -36,6 +43,7 @@ pub(crate) struct Estimate {
 }
 
 impl Agreement {
+    /// Validate the terms themselves, not the presence of the named subscriptions.
     pub fn validate(&self) -> Result<(), &'static str> {
         if !valid_key(&self.id)
             || self.currency.len() != 3
@@ -59,7 +67,7 @@ impl Agreement {
     }
 
     // Membership and uniqueness are checked by groups before combining components.
-    pub fn project<'a>(
+    pub(crate) fn project<'a>(
         &self,
         components: impl Iterator<Item = (&'a str, Option<&'a Projection>)>,
     ) -> Result<Option<Estimate>, &'static str> {
@@ -101,7 +109,7 @@ impl Agreement {
         }))
     }
 
-    pub fn check_pricing(contract: &Contract) -> Result<(), &'static str> {
+    pub(crate) fn check_pricing(contract: &Contract) -> Result<(), &'static str> {
         if contract.fixed_monthly_cents != 0
             || contract.minimum_monthly_cents != 0
             || contract.true_up.is_some()

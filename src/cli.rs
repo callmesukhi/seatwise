@@ -484,8 +484,22 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             return apps::handoff::verify(ui, options);
         }
         Command::Contracts {
-            command: Some(ContractCommand::Reconcile { invoices, export }),
-        } => apps::invoices::reconcile(ui, invoices, export.as_deref()),
+            command:
+                Some(ContractCommand::Reconcile {
+                    invoices,
+                    from_month,
+                    through_month,
+                    export,
+                }),
+        } => apps::invoices::reconcile(
+            ui,
+            invoices,
+            from_month
+                .as_deref()
+                .zip(through_month.as_deref())
+                .map(|(first, last)| first..=last),
+            export.as_deref(),
+        ),
         Command::Contracts {
             command: Some(ContractCommand::Agreement { id }),
         } => apps::agreements::manage(ui, id),
