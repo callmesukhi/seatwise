@@ -6205,7 +6205,7 @@ fn middleware_reviews_bind_one_authority_to_the_original_application_subjects() 
             .iter()
             .any(|s| work.to_string().contains(s))
     );
-    let verify = |file, out| {
+    let verify = |file, out, mode, evidence| {
         run(&[
             "verify",
             "--app",
@@ -6214,8 +6214,8 @@ fn middleware_reviews_bind_one_authority_to_the_original_application_subjects() 
             file,
             "--before",
             "roster.csv",
-            "--observed",
-            "observed.csv",
+            mode,
+            evidence,
             "--as-of",
             &today,
             "--export",
@@ -6227,14 +6227,67 @@ fn middleware_reviews_bind_one_authority_to_the_original_application_subjects() 
         custom,ops,orgA,{today},app-1,lee@example.com,pro,false,true,false\n"
     );
     fs::write(dir.0.join("observed.csv"), observed).unwrap();
-    let result = verify("work.json", "receipt.json");
+    let verify_access = |file, out| verify(file, out, "--observed", "observed.csv");
+    let result = verify_access("work.json", "receipt.json");
     assert!(result.status.success(), "{}", text(&result.stderr));
     assert_eq!(load("receipt.json")["matched"], 1);
+    let simulation = |file, out| verify(file, out, "--dry-run", "simulation.json");
+    let mut forecast = serde_json::json!({
+        "kind":"middleware_dry_run", "version":1, "complete":true,
+        "worklist_sha256":load("receipt.json")["worklist_sha256"], "as_of":today,
+        "application":"custom", "account":"orgA", "workspace":"ops", "authority_id":"flowA",
+        "effects":[{"user_id":"app-1","license":"pro","grant_id":"rule1",
+            "action":"unassign","target":null,"access_active":true,"admin":false}]
+    });
+    let path = dir.0.join("simulation.json");
+    fs::write(&path, forecast.to_string()).unwrap();
+    let result = simulation("work.json", "dry-run.json");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("Simulation only"));
+    let receipt = load("dry-run.json");
+    assert_eq!(receipt["kind"], "middleware_dry_run_comparison");
+    assert_eq!(receipt["exact_match"], true);
+    assert_eq!(receipt["records"]["2"], "matches");
+    assert!(!simulation("manual.json", "rejected.json").status.success());
+    let mut extra = forecast["effects"][0].clone();
+    extra["user_id"] = serde_json::json!("unexpected-user");
+    forecast["effects"].as_array_mut().unwrap().push(extra);
+    fs::write(&path, forecast.to_string()).unwrap();
+    let result = simulation("work.json", "extra.json");
+    assert_eq!(result.status.code(), Some(3));
+    let receipt = load("extra.json");
+    assert_eq!(receipt["exact_match"], false);
+    assert_eq!(receipt["matched"], 1);
+    assert_eq!(receipt["unexpected_effects"], serde_json::json!([2]));
+    for output in [text(&result.stdout), receipt.to_string()] {
+        assert!(
+            !["orgA", "app-1", "flowA", "rule1", "unexpected-user"]
+                .iter()
+                .any(|id| output.contains(id))
+        );
+    }
+    forecast["complete"] = serde_json::json!(false);
+    fs::write(&path, forecast.to_string()).unwrap();
+    assert_eq!(
+        simulation("work.json", "rejected.json").status.code(),
+        Some(1)
+    );
+    forecast["complete"] = serde_json::json!(true);
+    fs::write(&path, forecast.to_string()).unwrap();
     work["items"][0]["user_id"] = serde_json::json!("app-2");
     fs::write(dir.0.join("edited.json"), work.to_string()).unwrap();
-    assert!(!verify("edited.json", "rejected.json").status.success());
+    assert!(
+        !verify_access("edited.json", "rejected.json")
+            .status
+            .success()
+    );
+    assert!(!simulation("edited.json", "rejected.json").status.success());
     fs::write(&grants, effects.replace("rule1", "another")).unwrap();
-    assert!(!verify("work.json", "rejected.json").status.success());
+    assert!(!verify_access("work.json", "rejected.json").status.success());
+    assert_eq!(
+        simulation("work.json", "rejected.json").status.code(),
+        Some(1)
+    );
     assert!(
         !review("audit.json", "2", "rejected.json", &["--middleware"])
             .status

@@ -1249,6 +1249,100 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 }
 
 #[test]
+fn middleware_simulations_compare_all_effects_against_the_exact_selection() {
+    use seatwise::apps::{middleware::compare_dry_run, verification::Status};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+
+    let day = jiff::civil::date(2026, 12, 20);
+    let request = json!({
+        "kind":"middleware_review_only","version":1,"review_id":"a".repeat(64),
+        "application":"custom","workspace":"ops","account":"orgA","authority_id":"workflow",
+        "as_of":"2026-12-20","profile":"ops","instructions":"Dry run only",
+        "items":[
+            {"record":2,"user_id":"u1","grant_id":"g1","license":"pro","action":"downgrade","target":"basic"},
+            {"record":7,"user_id":"u2","grant_id":"g2","license":"extra","action":"remove_addon","target":null}
+        ]
+    }).to_string();
+    let mut digest = String::new();
+    for byte in Sha256::digest(request.as_bytes()) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    let mut response = json!({
+        "kind":"middleware_dry_run","version":1,"complete":true,
+        "application":"custom","workspace":"ops","account":"orgA","authority_id":"workflow",
+        "worklist_sha256":digest,"as_of":"2026-12-20",
+        "effects":[
+            {"user_id":"u2","grant_id":"g2","license":"extra","action":"remove_addon","target":null,"access_active":true,"admin":false},
+            {"user_id":"u1","grant_id":"g1","license":"pro","action":"downgrade","target":"basic","access_active":true,"admin":false}
+        ]
+    });
+    let compare = |response: &serde_json::Value| {
+        compare_dry_run(request.as_bytes(), response.to_string().as_bytes(), day)
+    };
+    assert!(compare(&response).unwrap().exact_match());
+    assert!(
+        compare_dry_run(
+            format!("{request}\n").as_bytes(),
+            response.to_string().as_bytes(),
+            day
+        )
+        .is_err()
+    );
+    for (key, value) in [
+        ("complete", json!(false)),
+        ("authority_id", json!("Workflow")),
+        ("account", json!("orgB")),
+        ("workspace", json!("elsewhere")),
+        ("application", json!("gong")),
+        ("as_of", json!("2026-12-19")),
+        ("version", json!(2)),
+        ("unreported", json!(true)),
+    ] {
+        let mut changed = response.clone();
+        changed[key] = value;
+        assert!(compare(&changed).is_err(), "{key}");
+    }
+    let mut duplicate = response.clone();
+    duplicate["effects"][0] = response["effects"][1].clone();
+    assert!(compare(&duplicate).is_err());
+    let mut missing = response.clone();
+    missing["effects"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("target");
+    assert!(compare(&missing).is_err());
+    for (key, value) in [
+        ("action", json!("deactivate")),
+        ("target", json!("free")),
+        ("grant_id", json!("g2")),
+        ("access_active", json!(false)),
+        ("admin", json!(true)),
+    ] {
+        let mut changed = response.clone();
+        changed["effects"][1][key] = value;
+        let result = compare(&changed).unwrap();
+        assert!(!result.exact_match());
+        assert_eq!(result.records[&2], Status::Differs);
+        assert_eq!(result.records[&7], Status::Matches);
+    }
+    response["effects"][0]["user_id"] = json!("U2");
+    let result = compare(&response).unwrap();
+    assert_eq!(result.records[&7], Status::Incomplete);
+    assert_eq!(result.unexpected, [1]);
+    response["effects"] = json!([]);
+    let result = compare(&response).unwrap();
+    assert!(!result.exact_match());
+    assert!(
+        result
+            .records
+            .values()
+            .all(|status| *status == Status::Incomplete)
+    );
+}
+
+#[test]
 fn bound_flat_joins_application_subjects_across_licenses_and_directory_routes() {
     use seatwise::apps::{
         collector::Scope,
@@ -1326,6 +1420,29 @@ fn bound_flat_joins_application_subjects_across_licenses_and_directory_routes() 
     assert_eq!(rows[0].outcome, Outcome::Propose(Action::Unassign));
     assert_eq!(rows[2].owner, Some(Owner::Okta));
     assert_eq!(rows[2].grant, Some(GrantKind::Group));
+    for replacement in [" orgA,U1", "orgA,U1 "] {
+        let padded = csv.replace("orgA,U1", replacement);
+        assert!(
+            scope
+                .evaluate(padded.as_bytes(), &policy, date, Some(&mixed))
+                .is_err()
+        );
+    }
+    let other = directory()
+        .with_bound_flat_grants(effects.replace("custom,ops,", "custom,other,").as_bytes())
+        .unwrap();
+    let only_directory = "account,email,license,assigned_on,protected,last_active,authority_id,directory_user_id\n\
+        orgA,jo@example.com,pro,2025-01-01,false,2026-01-01,dir,D1\n";
+    assert!(
+        scope
+            .evaluate(only_directory.as_bytes(), &policy, date, Some(&other))
+            .is_err()
+    );
+    assert!(
+        scope
+            .evaluate(only_directory.as_bytes(), &policy, date, Some(&directory()))
+            .is_ok()
+    );
     for account in [None, Some("orga")] {
         let wrong = Scope { account, ..scope };
         assert!(Grants::check_coverage([(wrong, Some(&mixed))]).is_err());

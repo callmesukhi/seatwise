@@ -280,9 +280,9 @@ fn grant_key(authority: &str, grant: &str) -> GrantId {
 
 #[derive(PartialEq)]
 enum Layout {
-    Flat,
+    Flat { bound: bool },
     Directory,
-    Mixed,
+    Mixed { bound: bool },
 }
 
 /// Per-subscription view of an organization-wide assignment export.
@@ -374,7 +374,7 @@ impl Grants {
         let mut grants = BTreeMap::<GrantId, FlatGrant>::new();
         let mut selected = Vec::new();
         let stamp = date.to_string();
-        let mut result = Self::empty(application, workspace, date, Layout::Flat);
+        let mut result = Self::empty(application, workspace, date, Layout::Flat { bound });
         for (index, row) in input.deserialize::<Row>().enumerate() {
             let mut row = row.map_err(|_| "invalid assignment dependency export")?;
             if row.as_of != stamp
@@ -679,7 +679,7 @@ impl Grants {
         for (key, binding) in flat.assignments {
             self.bind(key, binding.route, binding.source);
         }
-        self.layout = Layout::Mixed;
+        self.layout = Layout::Mixed { bound };
         Ok(())
     }
 
@@ -862,8 +862,18 @@ impl Grants {
     ) -> bool {
         match self.directory_ids.get(&(email.clone(), license.to_owned())) {
             Some((expected, id)) => expected == authority && id == user,
-            None => self.layout != Layout::Mixed || (authority.is_empty() && user.is_empty()),
+            None => {
+                !matches!(self.layout, Layout::Mixed { .. })
+                    || (authority.is_empty() && user.is_empty())
+            }
         }
+    }
+
+    pub(super) fn requires_subjects(&self) -> bool {
+        matches!(
+            self.layout,
+            Layout::Flat { bound: true } | Layout::Mixed { bound: true }
+        )
     }
 
     pub(super) fn matches_scope(&self, scope: Scope<'_>) -> bool {

@@ -254,7 +254,44 @@ seatwise review --app ops --from ops-audit.json --record 2 --middleware --export
 
 `--middleware` creates a private `middleware_review_only` v1 JSON file for **one profile and one workflow authority**. It identifies the audit, account, workspace, workflow and date. Each selected item has the record number, application user ID, grant ID, license, proposed action and optional target. It omits email, activity and costs. Use opaque IDs, not addresses or secrets. Only confirmed middleware routes with declared coverage and no access loss qualify. Do not combine this option with `--all`, `--emails` or `--include-access-loss`. The single-profile guided review also offers this export; declining keeps the usual manual worklist without IDs.
 
-This file is **not approval**. Seatwise sends nothing and never runs the workflow. Ask its owner to check the mapping and dry run, independently approve any action, snapshot the original state and verify effective access. Keep the original files. Use [manual verification](#compare-the-outcome-of-manual-work) with `--app ops --worklist dry-run.json --before ops.csv` and independent observations. Seatwise rebuilds the selection and checks the exact identifiers before comparing results.
+This file is **not approval**. Seatwise sends nothing and never runs the workflow. Keep the original files. Even if the bound export only lists other applications, a mixed roster still needs the configured application account and `user_id` column. Don't pad either ID with whitespace.
+
+### Compare a middleware dry run
+
+Before anyone acts, ask the workflow owner to simulate the exact request without making changes. Have them report **every effect**, including unexpected users or licenses, not just the intersection with your selection. Never populate effects by copying proposals. If the workflow affects other accounts, applications or identity-provider access, or cannot represent every effect, stop and mark the response incomplete.
+
+Here is a synthetic `effects.json` for the example above. Replace the placeholder with the lowercase SHA-256 of the **original bytes of `dry-run.json`**, including any final newline, not the audit ID. Use the actual UTC simulation date. The owner can compute the digest with `shasum -a 256 dry-run.json` on macOS, `sha256sum dry-run.json` on Linux or `(Get-FileHash .\dry-run.json -Algorithm SHA256).Hash.ToLowerInvariant()` in PowerShell.
+
+```json
+{
+  "kind": "middleware_dry_run",
+  "version": 1,
+  "worklist_sha256": "SHA256_OF_ORIGINAL_REQUEST",
+  "application": "custom",
+  "workspace": "ops",
+  "account": "orgA",
+  "authority_id": "workflow-A",
+  "as_of": "2026-12-20",
+  "complete": true,
+  "effects": [
+    {"user_id": "app-1", "grant_id": "rule-pro", "license": "pro",
+     "action": "unassign", "target": null, "access_active": true, "admin": false}
+  ]
+}
+```
+
+Use one effect per application user ID and source license, in any order. `target` is the new license for `downgrade`, explicitly `null` for `unassign` and `remove_addon`. Report the resulting access and administrator state. Preserve case and omit personal details. Keep both files private.
+
+```sh
+seatwise verify --app ops --worklist dry-run.json --before ops.csv \
+  --dry-run effects.json --as-of YYYY-MM-DD --export simulation-check.json
+```
+
+Home option **22** runs the same offline comparison. The original inventory and simulation must be from today or yesterday UTC, in that order or the same day. Seatwise rebuilds the selection from the original evidence. It rejects malformed, duplicate, incomplete or incorrectly bound input (exit 1, no receipt). Use one profile, not `--all`. The response limit is 16 MiB.
+
+The private `middleware_dry_run_comparison` v1 receipt lists results by original CSV record. `matches` requires the same grant, action and destination with active, non-admin access. `differs` indicates a conflict. `incomplete` means a selected effect was missing. `unexpected_effects` gives **one-based positions** in the response, not roster records. A different user or source license can produce both a missing and an unexpected effect. Check `exact_match`, not just `matched`: any difference or extra effect returns exit 3. Investigate and repeat the review.
+
+Exit 0 means the reported effects match, **not** that the report is authentic, complete in reality, approved or executed. Check provenance separately. Obtain independent approval and snapshot the original state before any external action. After synchronization, use [manual verification](#compare-the-outcome-of-manual-work) with `--app ops --worklist dry-run.json --before ops.csv` and `--observed` evidence from the application, never a simulation.
 
 ### Compare assignment owners
 

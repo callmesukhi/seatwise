@@ -84,7 +84,7 @@ pub enum Command {
     App(AppMenu),
     /// Review a profile, preview a selection or export manual instructions. Never applies changes.
     Review(Handoff),
-    /// Prepare a blank observation CSV or compare a manual worklist with independent evidence.
+    /// Prepare a blank observation CSV, compare effective access or check a middleware dry run.
     Verify(Verify),
     /// Manage contracts, save billing scopes, estimate overages or reconcile invoices.
     Contracts {

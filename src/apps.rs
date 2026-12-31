@@ -14,6 +14,7 @@ pub mod grants;
 pub(crate) mod graph;
 mod hubspot;
 mod membership;
+pub mod middleware;
 pub(crate) mod onepassword;
 mod reports;
 pub use reports::{NativeReport, Periods};

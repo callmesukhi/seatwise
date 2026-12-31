@@ -245,6 +245,23 @@ def check_evidence(directory, run):
             or any(value in output for value in ("@", "app-1", "orgA", "rule-pro"))
             or b"@" in private.read_bytes() or (os.name != "nt" and private.stat().st_mode & 0o077)):
         raise SystemExit("Unexpected middleware selection or disclosure")
+    sample = guide.split("### Compare a middleware dry run\n", 1)[1].split("```json\n", 1)[1].split("```", 1)[0]
+    report = json.loads(sample.replace("2026-12-20", today).replace(
+        "SHA256_OF_ORIGINAL_REQUEST", hashlib.sha256(private.read_bytes()).hexdigest()))
+    for extra in (False, True):
+        if extra:
+            report["effects"].append(dict(report["effects"][0], user_id="extra-user"))
+        (directory / "effects.json").write_text(json.dumps(report), encoding="ascii")
+        receipt = directory / ("extra.json" if extra else "simulation-check.json")
+        output = run("verify", "--app", "ops", "--worklist", private.name, "--before", "ops.csv",
+                     "--as-of", today, "--dry-run", "effects.json", "--export", receipt.name,
+                     expected=3 if extra else 0)
+        data = json.loads(receipt.read_bytes())
+        if (data["kind"] != "middleware_dry_run_comparison" or data["exact_match"] != (not extra)
+                or data["records"] != {"2": "matches"} or data["unexpected_effects"] != ([2] if extra else [])
+                or any(value in output + str(data) for value in ("app-1", "extra-user", "orgA", "rule-pro"))
+                or (os.name != "nt" and receipt.stat().st_mode & 0o077)):
+            raise SystemExit("Incorrect or identifying middleware simulation comparison")
     (directory / "ops.csv").write_text(roster.replace("app-1", "app-2"), encoding="ascii")
     if json.loads(run("app", "ownership", "ops", "--json", expected=3))["counts"]["blocked"] != {"mismatch": 1}:
         raise SystemExit("Recycled email must not identify a middleware assignment")

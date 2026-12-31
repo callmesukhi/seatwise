@@ -18,6 +18,7 @@ use super::{
     source, summarize, write_private_file,
 };
 use crate::apps::evidence::{Finding, Outcome, Owner, retain_proposals};
+use crate::apps::middleware;
 use crate::apps::verification::{self, Status};
 use crate::cli::export_source;
 use crate::cli::managed::{hex_digest, read_artifact};
@@ -76,7 +77,7 @@ pub struct Handoff {
 /// Offline comparison of a manual selection, not approval or execution.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("scope").required(true).args(["app", "all"])))]
-#[command(group(clap::ArgGroup::new("mode").required(true).args(["observed", "template"])))]
+#[command(group(clap::ArgGroup::new("mode").required(true).args(["observed", "template", "dry_run"])))]
 pub struct Verify {
     /// Original mapped profile key, including for a portfolio worklist.
     #[arg(long)]
@@ -93,10 +94,13 @@ pub struct Verify {
     /// Independent effective entitlement CSV, or its directory with --all.
     #[arg(long)]
     observed: Option<PathBuf>,
+    /// Compare a workflow owner's complete simulation JSON, not observed access.
+    #[arg(long, requires = "app", conflicts_with = "all")]
+    dry_run: Option<PathBuf>,
     /// Prepare blank observations for selected users instead of comparing evidence.
     #[arg(long)]
     template: bool,
-    /// UTC date of the observations.
+    /// UTC date of the observations or middleware dry run.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
     /// New private JSON receipt, or with --template a new .csv file (new directory for --all).
@@ -325,22 +329,11 @@ struct Selection<'a> {
     middleware: bool,
 }
 
-const MIDDLEWARE: &str = "middleware_review_only";
-
-fn middleware_review(
-    key: &str,
-    profile: &Profile,
-    date: Date,
-    evaluation: &Evaluation,
-) -> Result<Value> {
+fn middleware_review(key: &str, profile: &Profile, evaluation: &Evaluation) -> Result<Value> {
     let grants = evaluation
         .grants
         .as_ref()
         .ok_or("middleware review requires bound-flat grants")?;
-    let account = profile
-        .account
-        .as_deref()
-        .ok_or("middleware review requires an application account")?;
     if profile
         .policy
         .as_ref()
@@ -349,40 +342,14 @@ fn middleware_review(
     {
         return Err("confirm activity coverage before preparing a middleware review".into());
     }
-    let mut authority = None;
-    let mut items = Vec::new();
-    for row in &evaluation.rows {
-        let Outcome::Propose(action) = row.outcome else {
-            continue;
-        };
-        if action.access_risk() {
-            return Err("access loss is not eligible for middleware review".into());
-        }
-        let subject = grants
-            .middleware_subject(row)
-            .ok_or("select only middleware assignments confirmed by bound-flat grants")?;
-        if authority
-            .replace(&subject.authority_id)
-            .is_some_and(|prior| prior != &subject.authority_id)
-        {
-            return Err("prepare a separate review for each middleware authority".into());
-        }
-        if subject.authority_id.contains('@') || subject.grant_id.contains('@') {
-            return Err(
-                "use opaque middleware authority and grant IDs, not email addresses".into(),
-            );
-        }
-        items.push(json!({
-            "record":row.record, "user_id":subject.user_id, "grant_id":subject.grant_id,
-            "license":row.license, "action":action, "target":row.target,
-        }));
-    }
-    Ok(json!({
-        "kind":MIDDLEWARE, "version":1, "review_id":evaluation.id, "profile":key,
-        "application":profile.application, "workspace":profile.workspace, "account":account,
-        "as_of":date.to_string(), "authority_id":authority, "items":items,
-        "instructions":instructions(Owner::Middleware)?,
-    }))
+    Ok(serde_json::to_value(middleware::Review::selected(
+        key,
+        &evaluation.id,
+        profile.scope(),
+        grants,
+        &evaluation.rows,
+        instructions(Owner::Middleware)?,
+    )?)?)
 }
 
 fn worklist(
@@ -399,7 +366,7 @@ fn worklist(
     retain_proposals(&mut evaluation.rows, options.records, policy.max_changes)?;
     if options.middleware {
         return Ok((
-            middleware_review(key, profile, date, evaluation)?,
+            middleware_review(key, profile, evaluation)?,
             summarize(profile, date, evaluation),
         ));
     }
@@ -498,7 +465,7 @@ pub(super) fn guided(
     let Some((records, include_access_loss)) = select(ui, &evaluation.rows, limit)? else {
         return Ok(());
     };
-    let (work, scenario) = worklist(
+    let (mut work, scenario) = worklist(
         key,
         &profile,
         date,
@@ -516,7 +483,7 @@ pub(super) fn guided(
         records.len()
     )?;
     super::display_estimate(ui, &scenario)?;
-    let work = if !include_access_loss
+    if !include_access_loss
         && profile
             .grants
             .as_ref()
@@ -526,14 +493,16 @@ pub(super) fn guided(
             .iter()
             .filter(|r| matches!(r.outcome, Outcome::Propose(_)))
             .all(|r| r.owner == Some(Owner::Middleware))
-        && ui.confirm(
-            "Save a middleware dry-run review with private account, user and grant IDs instead?",
-            false,
-        )? {
-        middleware_review(key, &profile, date, &evaluation)?
-    } else {
-        work
-    };
+    {
+        match middleware_review(key, &profile, &evaluation) {
+            Ok(private) if ui.confirm(
+                "Save a middleware dry-run review with private account, user and grant IDs instead?",
+                false,
+            )? => work = private,
+            Ok(_) => (),
+            Err(err) => writeln!(ui.out, "Middleware export unavailable: {err}. Manual worklist only.")?,
+        }
+    }
     let dest = ui.prompt("New private worklist without emails (.json, Enter to cancel):")?;
     if !dest.is_empty() {
         reviewed(
@@ -767,32 +736,43 @@ fn select(
     }
 }
 
-pub(super) fn guided_verify(ui: &mut Terminal<'_>, template: bool) -> Result<()> {
-    ui.step(if template {
-        "Prepare private templates with stable user IDs. No observed states will be filled in."
-    } else {
-        "Compare effective licenses offline. This does not authorize or apply changes."
+pub(super) enum Check {
+    Template,
+    Observed,
+    DryRun,
+}
+
+pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
+    ui.step(match mode {
+        Check::Template => "Prepare private templates with stable user IDs. No observed states will be filled in.",
+        Check::Observed => "Compare effective licenses offline. This does not authorize or apply changes.",
+        Check::DryRun => "Compare a middleware simulation offline. This is not approval or verification of effective access.",
     })?;
-    let app =
-        ui.prompt("Mapped profile key or * for an entire manual bundle (Enter to cancel):")?;
+    let template = matches!(mode, Check::Template);
+    let dry_run = matches!(mode, Check::DryRun);
+    let app = ui.prompt(if dry_run {
+        "Middleware profile key (Enter to cancel):"
+    } else {
+        "Mapped profile key or * for an entire manual bundle (Enter to cancel):"
+    })?;
     if app.is_empty() {
         return Ok(());
     }
-    let all = app == "*";
+    let all = !dry_run && app == "*";
     if !all && load(&app)?.policy.is_none() {
         return Err("use provider verification for Figma".into());
     }
     let options = Verify {
         app: (!all).then_some(app),
         all,
-        worklist: ui.prompt("Manual worklist JSON:")?.into(),
+        worklist: ui.prompt(if dry_run { "Private middleware review JSON:" } else { "Manual worklist JSON:" })?.into(),
         before: ui.prompt(if all {
             "Original roster directory (one PROFILE.csv per selected profile with stable user_id values):"
         } else {
             "Original roster CSV with stable user_id values:"
         })?.into(),
         template,
-        observed: if template {
+        observed: if template || dry_run {
             None
         } else {
             Some(ui.prompt(if all {
@@ -801,7 +781,12 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, template: bool) -> Result<()>
                 "Independent effective license CSV:"
             })?.into())
         },
-        as_of: parse_date(&ui.prompt("UTC observation date YYYY-MM-DD:")?)?,
+        dry_run: if dry_run {
+            Some(ui.prompt("Complete workflow dry-run JSON:")?.into())
+        } else {
+            None
+        },
+        as_of: parse_date(&ui.prompt(if dry_run { "UTC dry-run date YYYY-MM-DD:" } else { "UTC observation date YYYY-MM-DD:" })?)?,
         export: ui.prompt(match (template, all) {
             (true, true) => "New private template directory (Enter to cancel):",
             (true, false) => "New private template (.csv, Enter to cancel):",
@@ -888,9 +873,53 @@ fn verification_entries<'a>(
 pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<ExitCode> {
     let original = read_artifact(&options.worklist, "manual worklist", 64)?;
     let saved: Value = serde_json::from_slice(&original).map_err(|_| "invalid manual worklist")?;
-    let digest = hex_digest(Sha256::digest(original));
-    if !fresh_export(options.as_of, today()) {
-        return Err("observations must be from today or yesterday UTC".into());
+    let digest = hex_digest(Sha256::digest(&original));
+    let now = today();
+    if !fresh_export(options.as_of, now) {
+        return Err("observations or dry runs must be from today or yesterday UTC".into());
+    }
+    if let Some(path) = &options.dry_run {
+        let key = options
+            .app
+            .as_deref()
+            .ok_or("expected one middleware profile")?;
+        if saved["kind"] != middleware::REVIEW {
+            return Err("use the original review --middleware export, not a manual bundle".into());
+        }
+        let (_, evaluation, date) = rebuild_entry(options, key, &saved, &mut Coverage::default())?;
+        if !fresh_export(date, now) {
+            return Err("re-audit fresh inventory before comparing a middleware dry run".into());
+        }
+        let simulation = read_artifact(path, "middleware dry run", 16)?;
+        let comparison = middleware::compare_dry_run(&original, &simulation, options.as_of)?;
+        let matched = comparison
+            .records
+            .values()
+            .filter(|s| **s == Status::Matches)
+            .count();
+        let pending = comparison.records.len() - matched;
+        let extra = comparison.unexpected.len();
+        export_json(
+            &options.export,
+            &json!({
+                "kind":"middleware_dry_run_comparison", "version":1, "profile":key,
+                "review_id":evaluation.id, "worklist_sha256":digest,
+                "dry_run_sha256":hex_digest(Sha256::digest(simulation)),
+                "inventory_date":date.to_string(), "dry_run_date":options.as_of.to_string(),
+                "exact_match":comparison.exact_match(), "matched":matched,
+                "needs_review":pending, "records":comparison.records,
+                "unexpected_effects":comparison.unexpected,
+            }),
+        )?;
+        writeln!(
+            ui.out,
+            "{matched} matched | {pending} need review | {extra} unexpected effects. Simulation only, not approval or evidence of execution."
+        )?;
+        return Ok(if comparison.exact_match() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(3)
+        });
     }
     let entries = verification_entries(options, &saved)?;
     let mut coverage = Coverage::default();
@@ -1029,7 +1058,7 @@ fn rebuild_entry(
     work: &Value,
     coverage: &mut Coverage,
 ) -> Result<(Profile, Evaluation, Date)> {
-    let middleware = work["kind"] == MIDDLEWARE && options.app.is_some();
+    let middleware = work["kind"] == middleware::REVIEW && options.app.is_some();
     if (!middleware && work["kind"] != "manual_review_only")
         || work["version"] != 1
         || work["profile"] != key

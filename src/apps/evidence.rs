@@ -486,6 +486,8 @@ pub fn evaluate(
 }
 
 /// Audit a normalized roster with independent, organization-wide grant evidence.
+/// This derives the account from the grants. Use [`Scope::evaluate`] with an
+/// independently configured account for bound exports, including mixed sources.
 pub fn evaluate_with_grants(
     reader: impl Read,
     policy: &Policy,
@@ -531,8 +533,13 @@ pub(super) fn inspect(
     if dependencies.is_some_and(|map| map.date != as_of) {
         return Err("assignment authority export date does not match inventory");
     }
+    let bound = dependencies.is_some_and(Grants::requires_subjects);
     let mut csv = csv::ReaderBuilder::new()
-        .trim(csv::Trim::All)
+        .trim(if bound {
+            csv::Trim::Headers
+        } else {
+            csv::Trim::All
+        })
         .from_reader(reader);
     let mut headers = BTreeMap::new();
     for (i, h) in csv
@@ -547,6 +554,11 @@ pub(super) fn inspect(
     }
     if !headers.contains_key(&policy.email) || !headers.contains_key(&policy.license) {
         return Err("missing mapped identity or license column");
+    }
+    if bound && (profile.and_then(|p| p.account).is_none() || !headers.contains_key("user_id")) {
+        return Err(
+            "bound-flat grants require a scoped account and a roster with stable user_id values",
+        );
     }
     let collector = headers.contains_key("seatwise_collector");
     if collector {
@@ -638,7 +650,20 @@ pub(super) fn inspect(
     }
     let mut licenses_used = None;
     for (i, row) in csv.records().enumerate() {
-        let row = row.map_err(|_| "malformed application CSV record")?;
+        let mut row = row.map_err(|_| "malformed application CSV record")?;
+        if bound {
+            // Never silently change the application identity to make a grant match.
+            for key in ["account", "user_id"] {
+                if headers
+                    .get(key)
+                    .and_then(|&i| row.get(i))
+                    .is_some_and(|id| id.trim() != id)
+                {
+                    return Err("bound roster IDs must not contain surrounding whitespace");
+                }
+            }
+            row.trim();
+        }
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
         if account.is_some_and(|account| get("account") != account) {
             return Err("inventory account does not match the configured account");
