@@ -92,6 +92,17 @@ def write_notices(bundle, metadata):
 
 
 def check_evidence(directory, run):
+    def complete_roster(profile, source, name, inventory):
+        run("app", "roster", profile, "--source", source, "--out", name)
+        path = directory / name
+        with path.open(encoding="ascii", newline="") as f:
+            headers, = csv.reader(f)
+        rows = csv.DictReader(inventory.splitlines())
+        if sorted(headers) != sorted(rows.fieldnames):
+            raise SystemExit(f"Unexpected {profile} starter roster columns for {source}")
+        with path.open("a", encoding="ascii", newline="") as f:
+            csv.DictWriter(f, fieldnames=headers).writerows(rows)
+
     run("app", "add", "miro", "--plan", "enterprise-flp", "--account", "987654321",
         "--recommended", "--coverage-days", "90")
     guide = run("app", "check", "miro", "--json")
@@ -99,9 +110,9 @@ def check_evidence(directory, run):
     if ("987654321" in guide or reader["supplied"] != ["last_miro_activity"]
             or reader["roster_activity"] != ["last_active"]):
         raise SystemExit("Incorrect reader inputs or unexpected account disclosure")
-    (directory / "boards.csv").write_text(
+    complete_roster("miro", "api", "boards.csv",
         "account,user_id,email,license,assigned_on,protected,last_active\n"
-        "987654321,111,jo@example.com,full,2025-01-01,false,\n", encoding="ascii"
+        "987654321,111,jo@example.com,full,2025-01-01,false,\n"
     )
     check = run("app", "fetch", "miro", "--roster", "boards.csv", "--check-only",
                 "--as-of", datetime.now(timezone.utc).date().isoformat())
@@ -167,18 +178,17 @@ def check_evidence(directory, run):
     ):
         example = guide.split(f"### {section}\n", 1)[1].split("\n### ", 1)[0]
         roster = example.split("```csv\n", 1)[1].split("```", 1)[0]
-        (directory / f"{app}-roster.csv").write_text(roster, encoding="ascii")
         run("app", "add", app, *options, "--recommended", "--coverage-days", "120")
+        complete_roster(app, "mapped", f"{app}-roster.csv", roster)
         audit = run("audit", "--app", app, f"{app}-roster.csv", "--as-of", "2026-12-20")
         if (f"proposals: 0 | reviews: {reviews} | keeps: 1" not in audit
                 or "Inactive: 1 |" not in audit or "@" in audit):
             raise SystemExit(f"Unexpected {app} license count, activity classification or disclosure")
 
     example = guide.split("### Outreach unlocked seats\n", 1)[1].split("\n### ", 1)[0]
-    for name, kind in (("outreach-seats.csv", "csv"), ("users.json", "json")):
-        contents = example.split(f"```{kind}\n", 1)[1].split("```", 1)[0]
-        (directory / name).write_text(contents, encoding="ascii")
     run("app", "add", "outreach", "--account", "team-1", "--recommended", "--coverage-days", "120")
+    complete_roster("outreach", "outreach", "outreach-seats.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    (directory / "users.json").write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
     run("app", "import", "outreach", "--format", "outreach", "--roster", "outreach-seats.csv",
         "--report", "users.json", "--as-of", "2026-12-20", "--period", "120", "--out", "outreach.csv")
     audit = run("audit", "--app", "outreach", "outreach.csv", "--as-of", "2026-12-20")
@@ -198,10 +208,10 @@ def check_evidence(directory, run):
             or "Inactive: 1 |" not in audit or "@" in audit):
         raise SystemExit("Unexpected Salesforce review or disclosure")
 
-    (directory / "roster.csv").write_text(
+    complete_roster("demo", "signals-v1", "roster.csv",
         "user_id,email,license,assigned_on,protected\n"
         "u1,lee@example.com,pro,2025-01-01,false\n"
-        "u2,jo@example.com,pro,2025-01-01,false\n", encoding="ascii"
+        "u2,jo@example.com,pro,2025-01-01,false\n"
     )
     source = ["--roster", "roster.csv", "--as-of", "2026-12-20", "--period", "120"]
     run("app", "template", "demo", *source, "--out", "template.csv")

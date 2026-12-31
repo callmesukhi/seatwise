@@ -224,6 +224,15 @@ For explicit, suggested Seatwise policies use `seatwise app add zoom --recommend
 
 Run `seatwise app check PROFILE --json` before preparing an export. In `application_check` version 1, `capabilities` describes the declared plan. **Use `sources` for the saved mapping**: each path lists the base `roster` fields, `roster_activity` to collect independently, `supplied` columns to omit from the input roster, and the UTC date to use. Keep ownership, grants and impact evidence separately as required. The command shows configured column names but not the vendor account value, file paths or roster contents. Figma uses its own People workflow (`sources: null`).
 
+To start with just the required headers, choose **Prepare, import or fetch activity evidence** then **Create a blank assignment roster**, or copy the command from `seatwise app check PROFILE`. For example, with the `training` profile:
+
+```sh
+seatwise app roster training --out inventory.csv
+seatwise app roster training --source signals-v1 --out assignments.csv
+```
+
+Choose one path. The default `mapped` file includes the activity columns for a direct audit. For `signals-v1`, fill the trusted assignments first, then use `app template` to prepare the separate collector file. For a native report use its format key (for example `--source outreach`); for an eligible reader use `--source api`. These rosters omit dates supplied by that source but include any independent activity columns. No roster data, dates, protection flags or credentials are filled in. Use a new private `.csv` path, populate every assignment from trusted records and include stable `user_id` values for later verification. Rename formula-like headers before export.
+
 For imports, `periods.one_of` lists accepted `--period` values; `periods.range` gives inclusive limits. **An accepted report may still be too short to show inactivity.** Check each source's `history.kind`:
 
 - `bounded_events`: Only dates inside the report count. `window_days` applies to the supplied signal. `first_stale_period` is the shortest accepted period that can contain an event at least that old. A null value means no supported period can do so. `maximum_days` is the import limit or fixed reader period, not a guarantee of complete data.

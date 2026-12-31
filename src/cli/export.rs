@@ -356,11 +356,14 @@ fn csv_report(out: impl Write, data: &Export<'_>) -> Result<()> {
 }
 
 // CSV quoting alone doesn't prevent spreadsheets from interpreting text as a formula.
-fn csv_email(email: &str) -> Cow<'_, str> {
-    if email.starts_with([
+pub(super) fn formula_like(value: &str) -> bool {
+    value.starts_with([
         '=', '+', '-', '@', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}', '\u{feff}',
-    ]) || email.starts_with(char::is_control)
-    {
+    ]) || value.starts_with(char::is_control)
+}
+
+fn csv_email(email: &str) -> Cow<'_, str> {
+    if formula_like(email) {
         Cow::Owned(format!("'{email}"))
     } else {
         Cow::Borrowed(email)

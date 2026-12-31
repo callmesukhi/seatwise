@@ -43,7 +43,7 @@ seatwise renewals --export renewals.ics
 seatwise renewals --scheduled --export deadlines.json
 ```
 
-After the catalog search these commands assume a configured `sales` profile and saved inputs. Before collecting data, use [`seatwise app check sales --json`](docs/applications.md#choose-a-source-for-a-saved-profile) to see which roster fields, activity dates and reporting periods fit that profile. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
+After the catalog search these commands assume a configured `sales` profile and saved inputs. Before collecting data, use [`seatwise app check sales`](docs/applications.md#choose-a-source-for-a-saved-profile) to see which fields, activity dates and reporting periods fit that profile. `seatwise app roster sales --out roster.csv` creates an empty mapped CSV with those headers. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
 
 If your organization already collects usage separately, use [`app template` and `app import --format signals-v1`](docs/applications.md#external-activity-collectors) to match those dates to a trusted assignment roster.
 

@@ -80,6 +80,17 @@ pub enum AppCommand {
         /// Local profile key.
         profile: String,
     },
+    /// Write a header-only assignment CSV without reading inventory or credentials.
+    Roster {
+        /// Local mapped profile key.
+        profile: String,
+        /// mapped, signals-v1, api or a native report format listed by app check.
+        #[arg(long, default_value = "mapped")]
+        source: String,
+        /// New private .csv file.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Create a private, blank signals-v1 CSV from a trusted assignment roster.
     Template(ImportSource),
     /// Join offline activity to a trusted assignment inventory.
@@ -467,8 +478,46 @@ fn warn_event_limit(ui: &mut Terminal<'_>, period: u32, window: u32) -> Result<(
     Ok(())
 }
 
-fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
-    let label = match source.kind {
+fn roster_key(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Mapped => "mapped",
+        SourceKind::Collector => "signals-v1",
+        SourceKind::Native(format) => format.key(),
+        SourceKind::Api => "api",
+    }
+}
+
+fn write_roster(ui: &mut Terminal<'_>, source: &apps::Source<'_>, out: &Path) -> Result<()> {
+    if !out.extension().is_some_and(|e| e == "csv") {
+        return Err("use a new .csv path for the assignment roster".into());
+    }
+    let headers = source.roster.iter().chain(&source.roster_activity);
+    if headers.clone().any(|h| super::export::formula_like(h)) {
+        return Err("rename formula-like mapped headers before exporting a roster".into());
+    }
+    write_private_file(out, "assignment roster", |file| {
+        let mut csv = csv::Writer::from_writer(file);
+        csv.write_record(headers)?;
+        csv.flush()?;
+        csv.get_ref().sync_all()?;
+        Ok(())
+    })?;
+    writeln!(
+        ui.out,
+        "Blank {} roster saved. Fill one row per assignment from the complete inventory.",
+        roster_key(source.kind)
+    )?;
+    if !source.roster.contains(&"user_id") {
+        writeln!(
+            ui.out,
+            "Add a stable user_id column if you will verify manual changes."
+        )?;
+    }
+    Ok(())
+}
+
+fn source_label(kind: SourceKind) -> &'static str {
+    match kind {
         SourceKind::Mapped => "Mapped CSV",
         SourceKind::Collector => "External collector (--format signals-v1)",
         SourceKind::Native(NativeReport::Graph) => "Offline Graph CSV import (--format graph)",
@@ -486,7 +535,10 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
             "GitHub Copilot organization activity (--format github-copilot)"
         }
         SourceKind::Api => "Optional reader (app fetch)",
-    };
+    }
+}
+
+fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
     let date = match source.date {
         EvidenceDate::Export => "export date",
         EvidenceDate::Refresh => "report refresh date",
@@ -495,7 +547,7 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
         EvidenceDate::Yesterday => "yesterday (last completed day)",
         EvidenceDate::Today => "today",
     };
-    writeln!(ui.out, "{label} | UTC {date}")?;
+    writeln!(ui.out, "{} | UTC {date}", source_label(source.kind))?;
     writeln!(ui.out, "  Roster: {}", source.roster.join(", "))?;
     if let Some(license) = source.license {
         writeln!(ui.out, "  One {license} assignment per user.")?;
@@ -659,6 +711,11 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         writeln!(ui.out, "Available with this profile:")?;
         for source in &sources {
             show_source(ui, source)?;
+            writeln!(
+                ui.out,
+                "  Starter CSV: seatwise app roster {key} --source {} --out roster.csv",
+                roster_key(source.kind)
+            )?;
         }
         if !sources.iter().any(|s| s.kind == SourceKind::Collector) {
             writeln!(
@@ -764,6 +821,19 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         }
         Some(AppCommand::Check { profile, json }) => check(ui, profile, *json),
         Some(AppCommand::Edit { profile }) => wizard::edit(ui, profile),
+        Some(AppCommand::Roster {
+            profile,
+            source,
+            out,
+        }) => {
+            let p = load(profile)?;
+            let sources = p.sources()?;
+            let path = sources
+                .iter()
+                .find(|s| roster_key(s.kind) == source)
+                .ok_or("source not available for this profile; see `seatwise app check PROFILE`")?;
+            write_roster(ui, path, out)
+        }
         Some(AppCommand::Template(source)) => import(ui, source, None),
         Some(AppCommand::Import {
             source,
@@ -1196,9 +1266,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "4  Review optional API reader and local credential options"
         )?;
     }
-    if collector.is_none() && native.is_none() && !reader {
-        return Ok(());
-    }
+    writeln!(ui.out, "5  Create a blank assignment roster")?;
     let choice = ui.prompt("Choose a number (Enter to cancel):")?;
     let (format, source) = match (choice.as_str(), collector, native) {
         ("", ..) => return Ok(()),
@@ -1206,6 +1274,27 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         ("2", Some(s), _) => (Some(ImportFormat::SignalsV1), s),
         ("3", _, Some((format, s))) => (Some(native_import(format)), s),
         ("4", ..) if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
+        ("5", ..) => {
+            for (i, source) in sources.iter().enumerate() {
+                writeln!(ui.out, "{}  {}", i + 1, source_label(source.kind))?;
+            }
+            let selected = ui.prompt("Roster source number (Enter to cancel):")?;
+            if selected.is_empty() {
+                return Ok(());
+            }
+            let source = selected
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| sources.get(i))
+                .ok_or("choose an available roster source")?;
+            show_source(ui, source)?;
+            let out = ui.prompt("New private roster .csv path (Enter to cancel):")?;
+            if out.is_empty() {
+                return Ok(());
+            }
+            return write_roster(ui, source, Path::new(&out));
+        }
         _ => return Err("choose an available activity source".into()),
     };
     show_source(ui, source)?;

@@ -881,6 +881,103 @@ fn offline_check_distinguishes_vendor_provisioning_from_read_eligibility() {
 }
 
 #[test]
+fn starter_rosters_match_the_selected_source_and_never_copy_account_data() {
+    let dir = Workspace::new("rosters");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = run(&[
+        "app",
+        "add",
+        "github-copilot",
+        "--plan",
+        "business",
+        "--account",
+        "sample-org",
+        "--recommended",
+        "--days",
+        "60",
+        "--coverage-days",
+        "90",
+        "--email-column",
+        "User, email",
+        "--assignments",
+        "missing.csv",
+        "--memberships",
+        "missing-members.csv",
+    ]);
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    let roster = |source: &str, path: &str| {
+        run(&[
+            "app",
+            "roster",
+            "github-copilot",
+            "--source",
+            source,
+            "--out",
+            path,
+        ])
+    };
+    for (source, expected) in [
+        (
+            "github-copilot",
+            "account,user_id,github_login,pending_cancellation,authority_id,directory_user_id,last_active",
+        ),
+        (
+            "api",
+            "account,user_id,authority_id,directory_user_id,last_active",
+        ),
+        (
+            "mapped",
+            "account,authority_id,directory_user_id,last_copilot_activity,last_active",
+        ),
+        (
+            "signals-v1",
+            "account,user_id,authority_id,directory_user_id",
+        ),
+    ] {
+        let file = format!("{source}.csv");
+        let result = roster(source, &file);
+        assert!(
+            result.status.success() && !text(&result.stdout).contains("sample-org"),
+            "{}",
+            text(&result.stderr)
+        );
+        let path = dir.0.join(&file);
+        let contents = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            contents,
+            format!("\"User, email\",license,assigned_on,protected,{expected}\n")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+    }
+    assert!(!roster("graph", "wrong.csv").status.success());
+    assert!(!dir.0.join("wrong.csv").exists());
+    assert!(!roster("mapped", "wrong.txt").status.success());
+    assert!(!dir.0.join("wrong.txt").exists());
+    assert!(!roster("api", "mapped.csv").status.success());
+    assert!(
+        fs::read_to_string(dir.0.join("mapped.csv"))
+            .unwrap()
+            .contains("last_copilot_activity")
+    );
+
+    assert!(
+        run(&["app", "add", "custom", "--signal", "=formula"])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["app", "roster", "custom", "--out", "unsafe.csv"])
+            .status
+            .success()
+    );
+    assert!(!dir.0.join("unsafe.csv").exists());
+}
+
+#[test]
 fn profile_sources_match_the_configured_reader_without_opening_the_roster_or_printing_account_ids()
 {
     let dir = Workspace::new("profile-sources");
