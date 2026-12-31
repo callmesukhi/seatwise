@@ -42,7 +42,22 @@ Run `./seatwise --version` on Linux or macOS, or `.\seatwise.exe --version` in P
 
 ### Install the verified CLI for your user
 
-In archives built with the new installers, double-click `install.command` on macOS, run `./install.command` on Linux, or double-click `install.cmd` on Windows (requires Windows PowerShell). They install just the adjacent CLI into `~/.local/bin` or `%LOCALAPPDATA%\Seatwise\bin`, without administrator rights, network calls, profile edits or overwriting another installation. Add that directory to your user `PATH` if needed. Keep the extracted guides and examples separately. To update, verify the new archive, move the existing executable aside and run the new installer. To remove, delete only the installed executable after the logout steps below. Older archives, including v0.2.0, don't include installers.
+From a **verified** archive with `BINARY.sha256`, double-click `install.command` on macOS or `install.cmd` on Windows. From a terminal use `./seatwise install` on Linux or macOS, or `.\seatwise.exe install` on Windows. Older archives, including v0.2.0, don't include installers.
+
+The installer checks the executable and its staged copy against `BINARY.sha256`. This detects copy errors; it cannot authenticate the program you just ran. It installs only the CLI into `~/.local/bin` or `%LOCALAPPDATA%\Seatwise\bin` and refuses to overwrite an existing file. No administrator rights, network calls or shell edits are needed. Use a trusted per-user directory on a filesystem that supports hard links. Add it to your user `PATH` if needed. Save the printed **executable** SHA-256 for upgrades and keep the extracted guides and examples separately.
+
+### Upgrade or roll back an archive installation
+
+Stop Seatwise jobs and [verify the new archive](#verify-a-prerelease-archive) in a fresh directory. From that directory, replace `OLD_SHA256` below with the previous **executable** digest, not the archive checksum. Use the recorded value or hash the executable from a separately verified copy of the old archive (`shasum -a 256 seatwise`, `sha256sum seatwise` or `Get-FileHash .\seatwise.exe`). Don't just trust whatever is currently on `PATH`.
+
+| Operation | Linux or macOS | Windows PowerShell |
+|---|---|---|
+| Upgrade | `./seatwise install --upgrade-from OLD_SHA256` | `.\seatwise.exe install --upgrade-from OLD_SHA256` |
+| Undo that upgrade | `./seatwise install --rollback-to OLD_SHA256` | `.\seatwise.exe install --rollback-to OLD_SHA256` |
+
+Upgrade checks the installed file, reserves `seatwise.previous` (`seatwise.previous.exe` on Windows) beside it, then replaces the executable. It won't overwrite a backup. Keep that copy until you have checked the new version and your existing policies. Move the backup to private storage before another upgrade. If replacement fails, inspect both files before retrying.
+
+For rollback, run the second command from the **same new archive**. It restores the backup in place only if the backup matches the old digest and the installation still matches that archive. Neither command changes policies, credentials or reports. Use the original package manager for other installations.
 
 ## Prerequisites
 
@@ -85,6 +100,6 @@ Substitute the executable path for `seatwise` in the guides. Use an absolute pat
 
 ## Update or remove
 
-To update, review the [changes](../CHANGELOG.md). Verify a new archive in a fresh directory, or check out the revision you want and repeat the locked install. Recheck `seatwise --version` and `seatwise doctor` with your existing private policy. Generate new previews rather than carrying plans across builds.
+To update, review the [changes](../CHANGELOG.md). Follow the [archive upgrade steps](#upgrade-or-roll-back-an-archive-installation), or check out the revision you want and repeat the locked install. Recheck `seatwise --version` and `seatwise doctor` with your existing private policy. Generate new previews rather than carrying plans across builds.
 
-Before removing Seatwise, use the `logout` commands in your [provider guide](../README.md#choose-a-seat-owner) to forget any locally stored credentials. Include separate `--figma` entries, `app logout PROFILE` for each application reader, `activity logout` and `notify logout` if configured. Do this before changing connection settings. Revoke upstream access separately. Remove the extracted archive directory or run `cargo uninstall seatwise` for a Cargo install. Neither removes credentials or private files stored elsewhere. Retain or delete policies, exports and execution history according to your organization's policy.
+Before removing Seatwise, use the `logout` commands in your [provider guide](../README.md#choose-a-seat-owner) to forget any locally stored credentials. Include separate `--figma` entries, `app logout PROFILE` for each application reader, `activity logout` and `notify logout` if configured. Do this before changing connection settings. Revoke upstream access separately. Remove the installed executable, any rollback copy and the extracted archive directory, or run `cargo uninstall seatwise` for a Cargo install. Neither removes credentials or private files stored elsewhere. Retain or delete policies, exports and execution history according to your organization's policy.

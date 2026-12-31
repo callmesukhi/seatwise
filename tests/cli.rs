@@ -49,6 +49,7 @@ fn help_lists_every_subcommand() {
     assert!(output.status.success());
     let stdout = text(&output.stdout);
     for subcommand in [
+        "install",
         "audit",
         "init",
         "doctor",
@@ -810,6 +811,17 @@ fn no_arguments_shows_help_and_fails() {
 
 #[test]
 fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
+    use sha2::{Digest, Sha256};
+
+    fn sha256(bytes: &[u8]) -> String {
+        use std::fmt::Write;
+        let mut hex = String::new();
+        for byte in Sha256::digest(bytes) {
+            write!(hex, "{byte:02x}").unwrap();
+        }
+        hex
+    }
+
     let dir = Workspace::new("installer with spaces");
     let (script, binary, bin) = if cfg!(windows) {
         ("install.cmd", "seatwise.exe", "Seatwise/bin")
@@ -834,9 +846,19 @@ fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
             .unwrap()
     };
     assert!(!install().status.success() && !dest.exists());
-    fs::write(dir.0.join("REVISION"), "example").unwrap();
+    let revision = dir.0.join("REVISION");
+    let checksum = dir.0.join("BINARY.sha256");
+    let hash = sha256(&fs::read(dir.0.join(binary)).unwrap());
+    fs::write(&revision, "example").unwrap();
+    fs::write(&checksum, format!("{hash}  {binary}\n")).unwrap();
+    assert!(!install().status.success() && !dest.exists());
+    fs::write(&revision, format!("{}\r\n", "ab".repeat(20))).unwrap();
+    fs::write(&checksum, format!("{hash}  unrelated\n")).unwrap();
+    assert!(!install().status.success() && !dest.exists());
+    fs::write(&checksum, format!("{hash}  {binary}\n")).unwrap();
     let result = install();
     assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains(&hash));
     let output = Command::new(&dest).arg("--version").output().unwrap();
     assert_eq!(
         text(&output.stdout).trim(),
@@ -845,6 +867,41 @@ fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
     fs::write(&dest, "existing").unwrap();
     assert!(!install().status.success());
     assert_eq!(fs::read_to_string(&dest).unwrap(), "existing");
+    let previous = sha256(b"existing");
+    let backup = dest.with_file_name(format!("seatwise.previous{}", std::env::consts::EXE_SUFFIX));
+    let replace = |option: &str, expected: &str| {
+        Command::new(dir.0.join(binary))
+            .args(["install", option, expected])
+            .env("HOME", &dir.0)
+            .env("LOCALAPPDATA", &dir.0)
+            .current_dir(&dir.0)
+            .output()
+            .unwrap()
+    };
+    let upgrade = |expected: &str| replace("--upgrade-from", expected);
+    let rollback = |expected: &str| replace("--rollback-to", expected);
+    assert!(!upgrade(&"0".repeat(64)).status.success());
+    assert!(!backup.exists());
+    fs::write(&backup, "older").unwrap();
+    assert!(!upgrade(&previous).status.success());
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "existing");
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "older");
+    fs::remove_file(&backup).unwrap();
+    let result = upgrade(&previous.to_ascii_uppercase());
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "existing");
+    assert_eq!(sha256(&fs::read(&dest).unwrap()), hash);
+    assert!(!dest.with_file_name(".seatwise-install.tmp").exists());
+    assert!(!rollback(&"0".repeat(64)).status.success());
+    fs::write(&dest, "changed").unwrap();
+    assert!(!rollback(&previous).status.success());
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "changed");
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "existing");
+    fs::copy(dir.0.join(binary), &dest).unwrap();
+    let result = rollback(&previous);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "existing");
+    assert!(!backup.exists());
 }
 
 #[test]

@@ -37,7 +37,7 @@ def verify(directory, version, revision, target):
         raise ValueError(f"Wrong checksum or name for {target}")
     binary = "seatwise.exe" if windows else "seatwise"
     files = (*FILES, binary, "install.cmd" if windows else "install.command",
-             "REVISION", "THIRD-PARTY-NOTICES.txt", "RUST-STD-NOTICES.html")
+             "REVISION", "BINARY.sha256", "THIRD-PARTY-NOTICES.txt", "RUST-STD-NOTICES.html")
     expected = {f"{root}/{name}" for name in files}
     folders = {root, f"{root}/docs", f"{root}/examples"}
     # Inspect members in place, never extract or execute a candidate here.
@@ -57,16 +57,24 @@ def verify(directory, version, revision, target):
                     raise ValueError("Expected a regular ZIP member")
             elif not item.isfile() or (name == f"{root}/{binary}" and not item.mode & 0o111):
                 raise ValueError("Expected regular files and an executable CLI")
-            if name in (f"{root}/REVISION", f"{root}/{binary}"):
+            if name in (f"{root}/REVISION", f"{root}/BINARY.sha256", f"{root}/{binary}"):
                 with (archive.open(item) if windows else archive.extractfile(item)) as stream:
                     data = stream.read(4096)
+                    if name == f"{root}/{binary}":
+                        executable = hashlib.sha256(data)
+                        for chunk in iter(lambda: stream.read(65536), b""):
+                            executable.update(chunk)
                 if name.endswith("/REVISION"):
                     if data not in (f"{revision}\n".encode(), f"{revision}\r\n".encode()):
                         raise ValueError(f"Wrong source revision for {target}")
+                elif name.endswith("/BINARY.sha256"):
+                    binary_checksum = data
                 elif not matches_target(target, data):
                     raise ValueError(f"Wrong executable format for {target}")
     if expected:
         raise ValueError(f"Missing files for {target}: {sorted(expected)}")
+    if binary_checksum != f"{executable.hexdigest()}  {binary}\n".encode("ascii"):
+        raise ValueError(f"Wrong executable checksum for {target}")
     return f"{REPO}/releases/download/v{version}/{path.name}", digest, root
 
 
@@ -106,7 +114,7 @@ def generate(directory, version, revision, output):
 
   def install
     bin.install "seatwise"
-    doc.install "LICENSE", "THIRD-PARTY-NOTICES.txt", "RUST-STD-NOTICES.html", "REVISION"
+    doc.install "LICENSE", "THIRD-PARTY-NOTICES.txt", "RUST-STD-NOTICES.html", "REVISION", "BINARY.sha256"
     pkgshare.install "examples"
   end
 

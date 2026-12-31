@@ -60,6 +60,8 @@ After separately approved manual work, use [`verify --template`](docs/applicatio
 
 Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for prerelease downloads. To try one without Rust, [verify and extract the archive](docs/install.md#verify-a-prerelease-archive), then run the [sample audit](docs/first-audit.md#try-the-sample). Binaries are unsigned and not notarized.
 
+Development archives with `BINARY.sha256` support [per-user installation, upgrade and rollback](docs/install.md#install-the-verified-cli-for-your-user). Run `./seatwise install` or `.\seatwise.exe install` from the verified archive. This command is not in v0.2.0.
+
 To **build from source**, you'll need Git and Rust 1.85 or newer. Linux also needs `pkg-config` and OpenSSL development headers. See [installation](docs/install.md#prerequisites) for platform prerequisites and `PATH` help.
 
 ```sh

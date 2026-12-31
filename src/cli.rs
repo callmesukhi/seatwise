@@ -8,6 +8,7 @@ mod entra;
 mod export;
 mod figma;
 mod history;
+mod install;
 mod managed;
 mod notify;
 mod okta;
@@ -70,6 +71,15 @@ pub struct Cli {
 /// Subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
+    /// Install the CLI for this user from a verified, extracted release archive.
+    Install {
+        /// Replace only an existing executable with this SHA-256, keeping a rollback copy.
+        #[arg(long, value_name = "SHA256")]
+        upgrade_from: Option<String>,
+        /// Restore this previous executable only if the installed CLI still matches this archive.
+        #[arg(long, value_name = "SHA256", conflicts_with = "upgrade_from")]
+        rollback_to: Option<String>,
+    },
     /// Choose an application, browse capabilities or configure a local workspace.
     App(AppMenu),
     /// Review a profile, preview a selection or export manual instructions. Never applies changes.
@@ -278,6 +288,7 @@ impl Command {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Command::Install { .. } => "install",
             Command::App(_) => "app",
             Command::Review(_) => "review",
             Command::Verify(_) => "verify",
@@ -437,6 +448,15 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     };
     let config = || config_at(&cli.config);
     match &cli.command {
+        Command::Install {
+            upgrade_from,
+            rollback_to,
+        } => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("install does not use --config".into());
+            }
+            install::run(ui, upgrade_from.as_deref(), rollback_to.as_deref())
+        }
         Command::App(menu) => apps::run(ui, &cli.config, menu),
         Command::Report { all, only, export } => {
             if !all || cli.config != Path::new(DEFAULT_FILE_NAME) {

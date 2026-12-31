@@ -28,7 +28,7 @@ class PackageDrafts(unittest.TestCase):
         for target in self.headers:
             self.bundle(target)
 
-    def bundle(self, target, revision=None, header=None):
+    def bundle(self, target, revision=None, header=None, modified=False):
         windows = target == packages.WINDOWS
         name = f"seatwise-{self.version}-{self.revision[:12]}-{target}"
         folder = self.root / name
@@ -38,7 +38,10 @@ class PackageDrafts(unittest.TestCase):
             (folder / entry).write_bytes(b"fixture")
         (folder / "REVISION").write_text((revision or self.revision) + "\n", encoding="ascii")
         binary = folder / ("seatwise.exe" if windows else "seatwise")
-        binary.write_bytes(header or self.headers[target])
+        payload = (header or self.headers[target]) + bytes(8192)
+        binary.write_bytes(payload + (b"changed" if modified else b""))
+        checksum = hashlib.sha256(payload).hexdigest()
+        (folder / "BINARY.sha256").write_bytes(f"{checksum}  {binary.name}\n".encode("ascii"))
         binary.chmod(0o755)
         path = Path(shutil.make_archive(str(folder), "zip" if windows else "gztar", self.root, name))
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -73,6 +76,14 @@ class PackageDrafts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "executable"):
             self.generate()
         self.assertFalse(self.output.exists())
+
+    def test_executable_must_match_the_inner_digest_even_when_archive_checksum_matches(self):
+        for target in (packages.WINDOWS, packages.LINUX):
+            self.bundle(target, modified=True)
+            with self.assertRaisesRegex(ValueError, "executable checksum"):
+                self.generate()
+            self.assertFalse(self.output.exists())
+            self.bundle(target)
 
 
 if __name__ == "__main__":

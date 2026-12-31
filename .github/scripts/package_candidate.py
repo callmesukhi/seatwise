@@ -516,7 +516,7 @@ def smoke_test(directory, binary, version):
     print(output)
 
 
-def check_upgrade(previous, installed, command, directory, env):
+def check_upgrade(previous, installed, directory, env):
     """Use only a locally built v0.2.0 CLI and its own sample in an isolated home."""
     workspace = Path(env["HOME"]) / "existing workspace"
     workspace.mkdir()
@@ -546,11 +546,14 @@ def check_upgrade(previous, installed, command, directory, env):
     sample = ["people.csv", "--as-of", "2026-12-20"]
     before = audit("before", *sample)
     originals = {p: p.read_bytes() for p in workspace.iterdir()}
-    backup = installed.with_name("previous-" + installed.name)
-    installed.rename(backup)
-    subprocess.run(command, cwd=directory, env=env, check=True)
-    if installed.read_bytes() != (directory / installed.name).read_bytes():
-        raise SystemExit("Upgrade did not install the candidate")
+    backup = installed.with_name("seatwise.previous" + installed.suffix)
+    old_digest = hashlib.sha256(installed.read_bytes()).hexdigest()
+    candidate = directory / installed.name
+    subprocess.run([candidate, "install", "--upgrade-from", old_digest],
+                   cwd=workspace, env=env, check=True)
+    if (installed.read_bytes() != candidate.read_bytes()
+            or hashlib.sha256(backup.read_bytes()).hexdigest() != old_digest):
+        raise SystemExit("Upgrade did not install the candidate and preserve the previous CLI")
     if audit("after", *sample) != before:
         raise SystemExit("Existing Figma policy produced different results after upgrade")
     run("app", "add", "figma", "--config", "seatwise.toml", "--csv", *sample)
@@ -560,8 +563,10 @@ def check_upgrade(previous, installed, command, directory, env):
     html = (workspace / "history.html").read_text(encoding="utf-8")
     if "2026-12-20" not in html or "example.com" in html:
         raise SystemExit("Unexpected dashboard for the previous summary")
-    installed.unlink()
-    backup.rename(installed)
+    subprocess.run([candidate, "install", "--rollback-to", old_digest],
+                   cwd=workspace, env=env, check=True)
+    if backup.exists() or hashlib.sha256(installed.read_bytes()).hexdigest() != old_digest:
+        raise SystemExit("Rollback did not restore the previous executable")
     if audit("rollback", *sample) != before or any(p.read_bytes() != b for p, b in originals.items()):
         raise SystemExit("Upgrade or rollback changed existing Figma data")
     print("v0.2.0 upgrade and rollback preserved policy, Figma decisions and history")
@@ -588,6 +593,8 @@ def package(target, metadata, bin_dir, output, previous_source=None):
             (bundle / installer).chmod(0o755)
         write_notices(bundle, metadata)
         shutil.copy2(installed, bundle / binary)
+        binary_digest = hashlib.sha256((bundle / binary).read_bytes()).hexdigest()
+        (bundle / "BINARY.sha256").write_bytes(f"{binary_digest}  {binary}\n".encode("ascii"))
         (bundle / "REVISION").write_text(revision + "\n", encoding="ascii")
         archive = Path(
             shutil.make_archive(
@@ -600,6 +607,9 @@ def package(target, metadata, bin_dir, output, previous_source=None):
         directory = Path(temp) / name
         if (directory / "REVISION").read_text(encoding="ascii").strip() != revision:
             raise SystemExit("Unexpected revision in archive")
+        extracted = hashlib.sha256((directory / binary).read_bytes()).hexdigest()
+        if (directory / "BINARY.sha256").read_bytes() != f"{extracted}  {binary}\n".encode("ascii"):
+            raise SystemExit("Unexpected executable checksum in archive")
         smoke_test(directory, binary, version)
         with TemporaryDirectory(prefix="seatwise test ") as home:
             env = dict(os.environ, HOME=home, LOCALAPPDATA=home)
@@ -623,7 +633,7 @@ def package(target, metadata, bin_dir, output, previous_source=None):
             with TemporaryDirectory(prefix="seatwise upgrade ") as home:
                 env = dict(os.environ, HOME=home, LOCALAPPDATA=home)
                 installed = Path(home) / ("Seatwise" if windows else ".local") / "bin" / binary
-                check_upgrade(previous_source, installed, command, directory, env)
+                check_upgrade(previous_source, installed, directory, env)
 
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = f"{digest}  {archive.name}\n"
