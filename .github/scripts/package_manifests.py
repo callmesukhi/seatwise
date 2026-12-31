@@ -11,10 +11,50 @@ from verify_download import MAC_ARM, MAC_INTEL, LINUX, WINDOWS, TARGETS, publish
 
 
 REPO = "https://github.com/callmesukhi/seatwise"
+WINGET_SCHEMA = "1.28.0"
+
+
+def write_winget(output, version, url, digest, root):
+    directory = output / "manifests/c/callmesukhi/Seatwise" / version
+    directory.mkdir(parents=True)
+
+    def write(kind, suffix, fields):
+        schema = f"https://aka.ms/winget-manifest.{kind.lower()}.{WINGET_SCHEMA}.schema.json"
+        manifest = f'''# yaml-language-server: $schema={schema}
+
+PackageIdentifier: callmesukhi.Seatwise
+PackageVersion: "{version}"
+{fields}
+ManifestType: {kind}
+ManifestVersion: {WINGET_SCHEMA}
+'''
+        (directory / f"callmesukhi.Seatwise{suffix}.yaml").write_bytes(manifest.encode("utf-8"))
+
+    write("version", "", "DefaultLocale: en-US")
+    write("defaultLocale", ".locale.en-US", f'''PackageLocale: en-US
+Publisher: callmesukhi
+PackageName: Seatwise
+PackageUrl: {REPO}
+License: MIT
+LicenseUrl: {REPO}/blob/v{version}/LICENSE
+ShortDescription: Audit application licenses and estimate reusable capacity locally.''')
+    write("installer", ".installer", f'''Commands:
+  - seatwise
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: '{root}\\seatwise.exe'
+        PortableCommandAlias: seatwise
+    InstallerUrl: {url}
+    InstallerSha256: "{digest.upper()}"''')
 
 
 def generate(directory, version, revision, output, allowed_signers=None):
     require_release(version)
+    if len(version) > 128:
+        raise ValueError("WinGet package versions cannot exceed 128 characters")
     sources = reviewed_files(revision)
     if source_version(sources) != version:
         raise ValueError("Draft version differs from the reviewed Cargo.toml")
@@ -69,33 +109,9 @@ def generate(directory, version, revision, output, allowed_signers=None):
   end
 end
 '''
-    url, digest, root = packages[WINDOWS]
-    manifest = f'''PackageIdentifier: callmesukhi.Seatwise
-PackageVersion: "{version}"
-PackageLocale: en-US
-Publisher: callmesukhi
-PackageName: Seatwise
-PackageUrl: {REPO}
-License: MIT
-LicenseUrl: {REPO}/blob/v{version}/LICENSE
-ShortDescription: Audit application licenses and estimate reusable capacity locally.
-Commands:
-  - seatwise
-Installers:
-  - Architecture: x64
-    InstallerType: zip
-    NestedInstallerType: portable
-    NestedInstallerFiles:
-      - RelativeFilePath: '{root}\\seatwise.exe'
-        PortableCommandAlias: seatwise
-    InstallerUrl: {url}
-    InstallerSha256: "{digest.upper()}"
-ManifestType: singleton
-ManifestVersion: 1.9.0
-'''
     output.mkdir()
+    write_winget(output, version, *packages[WINDOWS])
     (output / "seatwise.rb").write_bytes(formula.encode("utf-8"))
-    (output / "callmesukhi.Seatwise.yaml").write_bytes(manifest.encode("utf-8"))
 
 
 if __name__ == "__main__":

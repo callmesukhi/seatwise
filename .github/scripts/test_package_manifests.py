@@ -9,7 +9,7 @@ import sys
 import tarfile
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -62,6 +62,8 @@ class PackageDrafts(unittest.TestCase):
         self.evidence = Path(temp.name) / "evidence"
         self.evidence.mkdir()
         self.output = self.root / "drafts"
+        self.winget = self.output / "manifests/c/callmesukhi/Seatwise" / self.version
+        self.installer = self.winget / "callmesukhi.Seatwise.installer.yaml"
         self.archives = {}
         self.sources = {name: f"fixture {name}\n".encode() for name in review.SOURCES}
         self.sources["Cargo.toml"] = f'[package]\nversion = "{self.version}"\n'.encode()
@@ -94,7 +96,10 @@ class PackageDrafts(unittest.TestCase):
         checksum = hashlib.sha256(payload).hexdigest()
         (folder / "BINARY.sha256").write_bytes(f"{checksum}  {binary.name}\n".encode("ascii"))
         binary.chmod(0o755)
-        path = Path(shutil.make_archive(str(folder), "zip" if windows else "gztar", self.root, name))
+        # Windows cannot set POSIX executable bits on the staged Mac/Linux fixtures.
+        path = self.root / (name + (".zip" if windows else ".tar.gz"))
+        path.unlink(missing_ok=True)
+        candidate.write_archive(folder, path)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         self.archives[target] = path, digest
         Path(str(path) + ".sha256").write_bytes(f"{digest}  {path.name}\n".encode())
@@ -241,7 +246,7 @@ class PackageDrafts(unittest.TestCase):
         path.write_bytes(saved)
         sidecar.write_bytes(saved_checksum)
         self.generate(signers)
-        self.assertIn(saved_checksum[:64].upper(), (self.output / "callmesukhi.Seatwise.yaml").read_bytes())
+        self.assertIn(saved_checksum[:64].upper(), self.installer.read_bytes())
 
         # A user needs only one download, not the source checkout or the other targets.
         script = shutil.copy(Path(__file__).with_name("verify_download.py"), self.evidence)
@@ -289,7 +294,7 @@ class PackageDrafts(unittest.TestCase):
     def test_drafts_pin_archive_urls_hashes_and_nested_executable(self):
         self.generate()
         formula = (self.output / "seatwise.rb").read_text()
-        manifest = (self.output / "callmesukhi.Seatwise.yaml").read_text()
+        manifest = self.installer.read_text()
         for target, (path, digest) in self.archives.items():
             text = manifest if target == packages.WINDOWS else formula
             self.assertIn(f"/releases/download/v1.2.3/{path.name}", text)
@@ -297,6 +302,46 @@ class PackageDrafts(unittest.TestCase):
         self.assertIn(self.archives[packages.WINDOWS][0].stem + "\\seatwise.exe", manifest)
         with self.assertRaises(FileExistsError):
             self.generate()
+
+    @unittest.skipUnless(shutil.which("ruby"), "requires Ruby's YAML parser")
+    def test_winget_resolves_one_portable_command_inside_the_reviewed_zip(self):
+        self.generate()
+        version = self.winget / "callmesukhi.Seatwise.yaml"
+        locale = self.winget / "callmesukhi.Seatwise.locale.en-US.yaml"
+        self.assertEqual(set(self.winget.iterdir()), {version, locale, self.installer})
+        parsed = subprocess.check_output([
+            "ruby", "-ryaml", "-rjson", "-e",
+            "puts JSON.generate(ARGV.map { |path| YAML.safe_load(File.read(path)) })",
+            version, locale, self.installer,
+        ], timeout=30)
+        release, metadata, manifest = json.loads(parsed)
+        for record, kind in [(release, "version"), (metadata, "defaultLocale"), (manifest, "installer")]:
+            self.assertEqual(record["PackageIdentifier"], "callmesukhi.Seatwise")
+            self.assertEqual(record["PackageVersion"], self.version)
+            self.assertEqual(record["ManifestType"], kind)
+            self.assertEqual(record["ManifestVersion"], packages.WINGET_SCHEMA)
+        self.assertEqual(release["DefaultLocale"], metadata["PackageLocale"])
+        self.assertEqual(metadata["PackageLocale"], "en-US")
+        self.assertEqual(metadata["LicenseUrl"], f"{packages.REPO}/blob/v{self.version}/LICENSE")
+        archive, digest = self.archives[packages.WINDOWS]
+        installer, = manifest["Installers"]
+        self.assertEqual(installer["InstallerUrl"], f"{packages.REPO}/releases/download/v{self.version}/{archive.name}")
+        self.assertEqual(installer["InstallerSha256"], digest.upper())
+        self.assertEqual((installer["Architecture"], installer["InstallerType"],
+                          installer["NestedInstallerType"]), ("x64", "zip", "portable"))
+        nested, = installer["NestedInstallerFiles"]
+        self.assertEqual(manifest["Commands"], ["seatwise"])
+        self.assertEqual(nested["PortableCommandAlias"], "seatwise")
+        executable = PureWindowsPath(nested["RelativeFilePath"])
+        self.assertEqual(executable.parts, (archive.stem, "seatwise.exe"))
+        with zipfile.ZipFile(archive) as payload:
+            self.assertEqual(payload.read(executable.as_posix()), self.headers[packages.WINDOWS] + bytes(8192))
+
+    @unittest.skipUnless(sys.platform == "win32" and shutil.which("winget"), "requires Windows and WinGet")
+    def test_winget_client_validates_the_manifest_directory(self):
+        self.generate()
+        subprocess.run(["winget", "validate", "--manifest", self.winget, "--disable-interactivity"],
+                       stdin=subprocess.DEVNULL, check=True, timeout=60)
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("brew"), "requires Homebrew on macOS")
     def test_homebrew_selects_and_stages_the_correct_archive_for_each_platform(self):

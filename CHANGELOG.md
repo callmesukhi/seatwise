@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [WinGet drafts](docs/releasing.md#prepare-package-manager-drafts-offline) now use the community repository's three-file 1.28 format. Validate the version directory instead of a singleton YAML file. No package was submitted.
 - [Scheduled portfolio audits](docs/applications.md#check-all-scheduled-audit-inputs) can compare mapped assignments to a separately reviewed `--expect-mapped-pin` even when counts and grants still match. Capture with `app check --all --show-mapped-pin`. Opt-in readiness JSON v5 and the offline Rust API exclude Figma from pinning. Ordinary audit files are unchanged.
 - Catalog v46 adds [Salesloft package reviews](docs/applications.md#salesloft-package-seats). Replace generic Salesloft rules with one verified Advanced or Premier team roster, remove pricing and change rules, and regenerate detailed reviews. Available invitations, registration, login and human work are separate evidence.
 - The [Homebrew draft](docs/releasing.md#prepare-package-manager-drafts-offline) now tests the installed sample audit. macOS CI rehearses archive selection and staging for both Mac architectures and Linux x64 with synthetic files. No tap or package is published.

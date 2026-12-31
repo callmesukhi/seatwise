@@ -88,6 +88,11 @@ jobs:
         run: |
           command -v brew
           python3 -B .github/scripts/test_package_manifests.py -k test_homebrew
+      - name: Check WinGet manifests and ZIP command, using the native validator when available
+        if: matrix.os == 'windows-latest'
+        run: |
+          Get-Command ruby -ErrorAction Stop
+          python -B .github/scripts/test_package_manifests.py -v -k test_winget
       - name: Check out the v0.2.0 upgrade baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
