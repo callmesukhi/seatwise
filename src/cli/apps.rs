@@ -415,14 +415,13 @@ impl CompareConnector {
         Ok(files)
     }
 
-    fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
+    fn run(&self, ui: &mut Terminal<'_>, profile: &Profile) -> Result<ExitCode> {
         use super::managed::read_artifact;
         use apps::{ConnectorComparison, ConnectorInput, grants::schema};
 
         if self.as_of > crate::people::today() {
             return Err("use a non-future export date".into());
         }
-        let profile = load(&self.profile)?;
         if self.period.is_some()
             && (self.format == schema::BOUND_FLAT.key || self.format == schema::DIRECTORY)
         {
@@ -1615,7 +1614,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             (None, None) => grants::formats(ui, *json),
             _ => Err("use --template and --out together".into()),
         },
-        Some(AppCommand::CompareConnector(args)) => return args.run(ui),
+        Some(AppCommand::CompareConnector(args)) => return args.run(ui, &load(&args.profile)?),
         Some(AppCommand::Ownership {
             profile,
             csv,
@@ -2133,6 +2132,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "29" => portfolio::delivery::guided(ui)?,
             "30" => guided_jetbrains(ui)?,
+            "31" => discovery::compare_connector(ui)?,
             "10" => {
                 let key = ui.prompt("Profile key (Enter to cancel):")?;
                 if !key.is_empty() {
@@ -2225,6 +2225,16 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
         }
     }
+}
+
+fn report_period(input: &str, source: &apps::Source<'_>) -> Result<u32> {
+    let days = input
+        .parse::<u32>()
+        .map_err(|_| "expected a whole number of days")?;
+    if !source.periods.as_ref().is_some_and(|p| p.accepts(days)) {
+        return Err("choose a report period matching the displayed coverage requirements".into());
+    }
+    Ok(days)
 }
 
 fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
@@ -2394,13 +2404,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "UTC export date (YYYY-MM-DD):"
         },
     )?)?;
-    let period = ui
-        .prompt("Continuous coverage in days:")?
-        .parse::<u32>()
-        .map_err(|_| "expected a whole number of days")?;
-    if !source.periods.as_ref().is_some_and(|p| p.accepts(period)) {
-        return Err("choose a report period matching the displayed coverage requirements".into());
-    }
+    let period = report_period(&ui.prompt("Continuous coverage in days:")?, source)?;
     let out = ui.prompt(if report.is_some() && p.inbox.is_some() {
         "New private CSV path, :check to validate or :deliver to send to the saved inbox (Enter to cancel):"
     } else if report.is_some() {

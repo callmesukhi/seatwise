@@ -1,7 +1,10 @@
 //! Offline application and task selection for interactive sessions.
 
-use super::{CATALOG, Profile, Result, Terminal, matches_query};
-use crate::apps::{Application, Collection, find};
+use super::{
+    CATALOG, CompareConnector, Profile, Result, Terminal, load, matches_query, parse_date,
+    roster_key, show_source,
+};
+use crate::apps::{Application, Collection, SourceKind, find, grants::schema};
 
 const START: &[(&str, &str)] = &[
     ("1", "Connect an application"),
@@ -24,6 +27,7 @@ const EVIDENCE: &[(&str, &str)] = &[
     ("28", "Check all scheduled audit inputs"),
     ("20", "Compare inventory and assignment owners"),
     ("21", "Prepare assignment evidence templates"),
+    ("31", "Compare connector outputs"),
     ("30", "Analyze JetBrains License Vault usage"),
 ];
 const REVIEW: &[(&str, &str)] = &[
@@ -93,6 +97,140 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
             _ => writeln!(ui.out, "Choose a task number or a saved profile key.")?,
         }
     }
+}
+
+pub(super) fn compare_connector(ui: &mut Terminal<'_>) -> Result<()> {
+    let key = ui.prompt("Mapped profile key (Enter to cancel):")?;
+    if key.is_empty() {
+        return Ok(());
+    }
+    let profile = load(&key)?;
+    if let Some(args) = comparison(ui, key, &profile)? {
+        if args.run(ui, &profile)? == std::process::ExitCode::SUCCESS {
+            writeln!(
+                ui.out,
+                "Normalized outputs match. Check source coverage separately."
+            )?;
+        } else {
+            writeln!(
+                ui.out,
+                "Outputs differ. Investigate before switching connectors."
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn comparison(
+    ui: &mut Terminal<'_>,
+    key: String,
+    profile: &Profile,
+) -> Result<Option<CompareConnector>> {
+    if profile.policy.is_none() {
+        writeln!(ui.out, "Use a mapped profile, not a Figma People export.")?;
+        return Ok(None);
+    }
+    let sources = profile.sources()?;
+    let mut options: Vec<_> = sources
+        .iter()
+        .filter(|s| matches!(s.kind, SourceKind::Collector | SourceKind::Native(_)))
+        .map(|s| (roster_key(s.kind), super::source_label(s.kind)))
+        .collect();
+    if profile.account.is_some() {
+        options.push((
+            schema::BOUND_FLAT.key,
+            "Bound grants with stable application user IDs",
+        ));
+    }
+    if matches!(profile.grants, Some(super::GrantSource::Directory { .. })) {
+        options.push((
+            schema::DIRECTORY,
+            "Directory grants and effective memberships",
+        ));
+    }
+    if options.is_empty() {
+        writeln!(
+            ui.out,
+            "No compatible file comparisons. Check the profile's mapping and account."
+        )?;
+        return Ok(None);
+    }
+    ui.step("Compare two exports from the same frozen source. No files or licenses will change.")?;
+    for (index, (_, label)) in options.iter().enumerate() {
+        writeln!(ui.out, "{}  {label}", index + 1)?;
+    }
+    let choice = ui.prompt("Source number (Enter to cancel):")?;
+    if choice.is_empty() {
+        return Ok(None);
+    }
+    let &(format, _) = choice
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|n| options.get(n))
+        .ok_or("choose an available connector source")?;
+    let folders = format == schema::DIRECTORY;
+    let period = if let Some(source) = sources.iter().find(|s| roster_key(s.kind) == format) {
+        show_source(ui, source)?;
+        let days = ui.prompt("Continuous days covered by both reports (Enter to cancel):")?;
+        if days.is_empty() {
+            return Ok(None);
+        }
+        Some(super::report_period(&days, source)?)
+    } else {
+        if folders {
+            let files = profile
+                .directory_inputs()?
+                .into_iter()
+                .map(|file| format!("{}.csv", file.key))
+                .collect::<Vec<_>>();
+            writeln!(
+                ui.out,
+                "Each folder must contain only: {}",
+                files.join(", ")
+            )?;
+            writeln!(
+                ui.out,
+                "Include authority_id and directory_user_id on the roster."
+            )?;
+        } else {
+            writeln!(
+                ui.out,
+                "Include account and user_id on the roster. Use complete bound-flat exports."
+            )?;
+        }
+        None
+    };
+    let date = ui.prompt("Roster date matching both sources (UTC YYYY-MM-DD, Enter to cancel):")?;
+    if date.is_empty() {
+        return Ok(None);
+    }
+    let as_of = parse_date(&date)?;
+    let roster = ui.prompt("Trusted roster CSV (Enter to cancel):")?;
+    if roster.is_empty() {
+        return Ok(None);
+    }
+    let kind = if folders { "folder" } else { "file" };
+    let reference = ui.prompt(&format!(
+        "Independently checked reference {kind} (Enter to cancel):"
+    ))?;
+    if reference.is_empty() {
+        return Ok(None);
+    }
+    let candidate = ui.prompt(&format!("Separate candidate {kind} (Enter to cancel):"))?;
+    if candidate.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(CompareConnector {
+        profile: key,
+        format: format.into(),
+        period,
+        as_of,
+        roster: roster.into(),
+        reference: reference.into(),
+        candidate: candidate.into(),
+        json: false,
+    }))
 }
 
 fn source_label(app: &Application) -> &'static str {
@@ -215,6 +353,57 @@ mod tests {
         assert_eq!(id, None);
         assert!(screen.contains("No matches") && screen.contains("Unverified template"));
         assert_eq!(pick("absent application\ncustom\n").0, Some("custom"));
+    }
+
+    #[test]
+    fn comparisons_use_profile_sources_and_only_ask_for_coverage_on_reports() {
+        let choose = |settings: &str, answers: &str| {
+            let profile = Profile::parse("ops", settings).unwrap();
+            let mut screen = Vec::new();
+            let request = comparison(
+                &mut Terminal {
+                    input: Some(&mut answers.as_bytes()),
+                    out: &mut screen,
+                    color: false,
+                },
+                "ops".into(),
+                &profile,
+            )
+            .unwrap();
+            (request, String::from_utf8(screen).unwrap())
+        };
+        let workshop = include_str!("../../../examples/connector.toml");
+        let (report, screen) = choose(
+            workshop,
+            "1\n120\n2026-01-31\nroster.csv\nref.csv\nnew.csv\n",
+        );
+        let report = report.unwrap();
+        assert_eq!(
+            (report.format.as_str(), report.period),
+            ("signals-v1", Some(120))
+        );
+        assert!(screen.contains("last_export") && !screen.contains("demo-team"));
+        assert!(
+            choose(workshop, "2\n2026-01-31\nroster.csv\nref.csv\n\n")
+                .0
+                .is_none()
+        );
+        let (grants, screen) = choose(workshop, "2\n2026-01-31\nroster.csv\nref.csv\nnew.csv\n");
+        let grants = grants.unwrap();
+        assert_eq!(
+            (grants.format.as_str(), grants.period),
+            ("bound-flat", None)
+        );
+        assert!(!screen.contains("Continuous days"));
+        let (directory, screen) = choose(
+            "version=1\napplication='custom'\nworkspace='ops'\n\
+             grants={assignments='roles.csv',memberships='effective.csv',group_links='groups.csv'}\n\
+             [policy]\nowner='hybrid'\nlicenses.pro.inactive='keep'",
+            "2\n2026-01-31\nroster.csv\nref\nnew\n",
+        );
+        assert_eq!(directory.unwrap().format, "directory");
+        assert!(screen.contains("assignments.csv, memberships.csv, group-links.csv"));
+        assert!(!screen.contains("Bound grants") && !screen.contains("roles.csv"));
     }
 
     #[test]

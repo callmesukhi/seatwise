@@ -828,6 +828,8 @@ The second workspace doesn't need a profile: the extra grant alone shows why rem
 
 ### Compare connector outputs
 
+For guided comparison, run `seatwise`, press `?`, then choose **31**. Select a mapped profile and a compatible file source. The menu shows report coverage requirements or the required grant files. Enter the same snapshot date for both exports and supply one trusted roster, then two separate files or folders. Press Enter at a blank prompt to cancel. Differences return you to the menu after a warning. Use the scripted commands below for exit codes.
+
 An adapter upgrade can change a protected user's activity date or a grant ID without changing any audit totals. Run both versions against **the same frozen source**. Keep the checked output separate from the candidate. With the `workshop` profile above, compare your adapter's two files to the synthetic references:
 
 ```sh
