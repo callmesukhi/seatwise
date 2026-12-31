@@ -296,8 +296,9 @@ mod tests {
 
         fn run(&self, answers: &str) -> Result<String> {
             let mut out = Vec::new();
+            let mut input = answers.as_bytes();
             let mut ui = Terminal {
-                input: Some(&mut answers.as_bytes()),
+                input: Some(&mut input),
                 out: &mut out,
                 color: false,
             };
