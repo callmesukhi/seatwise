@@ -202,6 +202,8 @@ pub(super) fn configure(
             "GitHub.com enterprise slug (required, not an organization login):"
         } else if app.id == "jetbrains" && capabilities.preset.is_some() {
             "Numeric JetBrains Account customer code (required, not a team or license ID):"
+        } else if app.id == "mural" && capabilities.preset.is_some() {
+            "Verified Mural company ID (required, not a workspace ID):"
         } else if app.id == "intercom" && capabilities.preset.is_some() {
             "Verified Intercom workspace app ID (required, not the contract ID):"
         } else if app.id == "mailchimp" && capabilities.preset.is_some() {
@@ -575,7 +577,7 @@ fn contract_terms(
 ) -> Result<(Contract, Option<PathBuf>)> {
     let mut contract = pricing(ui, app, policy, shared_currency)?;
     let usage = if shared_currency.is_none()
-        && !matches!(app.id, "freshdesk" | "linear" | "calendly")
+        && !matches!(app.id, "freshdesk" | "linear" | "calendly" | "mural")
         && ui.confirm("Include monthly active-user or consumption charges?", false)?
     {
         let path = ui.prompt("Usage CSV for the month before the inventory:")?;
@@ -1113,6 +1115,7 @@ fn pricing(
             .to_ascii_uppercase()
     };
     let hubspot = app.id == "hubspot";
+    let mural = app.id == "mural";
     let business = app.id == "onepassword";
     let zendesk = app.id == "zendesk";
     let freshdesk = app.id == "freshdesk";
@@ -1125,6 +1128,14 @@ fn pricing(
         ui.step("Enter purchased full-time agent seats only. Exclude occasional day passes, service accounts and add-ons.")?;
     } else if zendesk {
         ui.step("Enter purchased agent seats, not just seats used. Suspended agents still occupy seats.")?;
+    } else if mural {
+        if shared_currency.is_some()
+            || !policy.licenses.contains_key("full")
+            || !policy.licenses.contains_key("limited")
+        {
+            return Err("price Mural separately with both full and limited rules".into());
+        }
+        ui.step("Use only confirmed prepaid Full licenses with Limited Members covered without a cap. Enter the platform fee separately.")?;
     } else if hubspot {
         ui.step("HubSpot uses prepaid stock. Include contracted minimums. Releasing a seat does not lower the current bill.")?;
     } else if business {
@@ -1148,6 +1159,8 @@ fn pricing(
     let discount_bps = number(ui, "Discount in basis points", Some(0), 0..=10000)? as u16;
     let fixed_monthly_cents = if shared_currency.is_some() {
         0
+    } else if mural {
+        number(ui, "Monthly platform fee in hundredths", None, 1..=u32::MAX)?
     } else {
         number(ui, "Fixed monthly fee in hundredths", Some(0), 0..=u32::MAX)?
     };
@@ -1155,6 +1168,7 @@ fn pricing(
     for key in policy.licenses.keys() {
         ui.step(&format!("Terms / {key}"))?;
         let view_only = hubspot && key == "view-only";
+        let limited = mural && key == "limited";
         if hubspot
             && !view_only
             && !ui.confirm(
@@ -1164,7 +1178,10 @@ fn pricing(
         {
             continue;
         }
-        let monthly_cents = if view_only {
+        let monthly_cents = if limited {
+            ui.step("Limited Members are covered by the platform fee.")?;
+            0
+        } else if view_only {
             ui.step("View-Only is free and unlimited.")?;
             0
         } else {
@@ -1172,10 +1189,11 @@ fn pricing(
                 ui,
                 "Monthly unit price in hundredths",
                 None,
-                u32::from(business || membership)..=u32::MAX,
+                u32::from(business || membership || mural)..=u32::MAX,
             )?
         };
         let unlimited = view_only
+            || limited
             || (!hubspot
                 && !zendesk
                 && !freshdesk
@@ -1858,6 +1876,29 @@ mod tests {
         assert_eq!(contract.tiers["guest"].monthly_cents, 300);
         assert_eq!(contract.tiers["member"].included, None);
         assert_eq!(contract.tiers["member"].monthly_cents, 800);
+    }
+
+    #[test]
+    fn mural_prices_prepaid_full_licenses_without_charging_limited_members_again() {
+        let app = crate::apps::find("mural").unwrap();
+        let policy = app.recommended_policy_for("enterprise-tiered").unwrap();
+        let mut answers = &b"USD\n0\n5000\n2000\n5\n3\nn\nn\n"[..];
+        let mut out = Vec::new();
+        let (contract, usage) = contract_terms(
+            &mut Terminal {
+                input: Some(&mut answers),
+                out: &mut out,
+                color: false,
+            },
+            app,
+            &policy,
+            None,
+        )
+        .unwrap();
+        assert!(usage.is_none());
+        assert_eq!(contract.fixed_monthly_cents, 5000);
+        assert_eq!(contract.tiers["full"].purchased, Some(5));
+        assert!(contract.tiers["limited"].unlimited);
     }
 
     #[test]

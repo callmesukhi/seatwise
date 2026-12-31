@@ -263,6 +263,22 @@ impl Application {
                 },
             ],
             ("hubspot", _) => &[KEEP],
+            ("mural", super::mural::TIERED) => &[
+                ManualOption {
+                    license: Some("limited"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("full"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("full"),
+                    target: Some("limited"),
+                    ..DOWNGRADE
+                },
+            ],
+            ("mural", _) => &[KEEP],
             ("zoominfo", _) => &[KEEP, REVIEW],
             ("box", _) => &[
                 KEEP,
@@ -396,6 +412,13 @@ impl Application {
             "docusign" => super::membership::DOCUSIGN,
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
+            "mural" => &[
+                "free",
+                "team-plus",
+                "business",
+                "enterprise",
+                super::mural::TIERED,
+            ],
             "miro" => &[
                 "free",
                 "starter",
@@ -724,6 +747,12 @@ impl Application {
                     "System Admin: current Seat type report CSV and independently verified paid Member roster for the same plan",
                 ),
             ),
+            Collection::Mapped if self.id == "mural" && plan == super::mural::TIERED => (
+                Unsupported,
+                Some(
+                    "Company admin: map active Full and Limited Members from the company dashboard, reconcile counts and supplement the Members report through the inventory date",
+                ),
+            ),
             Collection::Mapped if self.id == "hubspot" && plan_keys.contains(&plan) => (
                 Unsupported,
                 Some(
@@ -953,6 +982,9 @@ impl Application {
                 "hubspot" if plan_keys.contains(&plan) => Some(
                     "core, sales, service or revenue -> view-only: verify the purchased Hub, account, coverage, active status, non-admin and view_only_ready",
                 ),
+                "mural" if plan == super::mural::TIERED => Some(
+                    "full -> limited: require last_activity, independent last_full_work, complete activity_through and confirmed limited_ready",
+                ),
                 "miro" if plan == "enterprise-flp" => Some(
                     "full or collaborate -> free-restricted: require last_miro_activity and last_active",
                 ),
@@ -1059,11 +1091,11 @@ impl Application {
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));
             }
-            "miro" | "hubspot" => {
+            "miro" | "hubspot" | "mural" => {
                 let manual = capabilities
                     .manual_policy
                     .ok_or("missing downgrade policy")?;
-                let premium = if self.id == "hubspot" {
+                let premium = if matches!(self.id, "hubspot" | "mural") {
                     policy.signals.pop()
                 } else {
                     None

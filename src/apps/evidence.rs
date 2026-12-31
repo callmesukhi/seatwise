@@ -624,12 +624,23 @@ pub(super) fn inspect(
     let membership =
         profile.and_then(|p| super::membership::Membership::for_plan(p.application, &policy.plan));
     let mut population = super::membership::Population::default();
+    let mut mural = profile
+        .filter(|p| p.mural_tiered(policy))
+        .map(|_| super::mural::Population::default());
     let mut business = profile
         .filter(|p| p.onepassword_business(policy))
         .map(|_| super::onepassword::Population::default());
-    if business.is_some() || zendesk || freshdesk || docker || membership.is_some() {
+    if business.is_some()
+        || zendesk
+        || freshdesk
+        || docker
+        || membership.is_some()
+        || mural.is_some()
+    {
         let fields: &[&str] = if let Some(product) = membership {
             product.fields()
+        } else if mural.is_some() {
+            super::mural::FIELDS
         } else if docker {
             &["licenses_assigned", "desktop_coverage", "docker_id"]
         } else if zendesk {
@@ -651,6 +662,7 @@ pub(super) fn inspect(
                 "account" | "user_id" | "owner" | "authority_id" | "directory_user_id"
             ) && !mapped.contains(&header)
                 && !policy.signals.contains(header)
+                && !(mural.is_some() && header == "last_full_work")
                 && !fields.contains(&header.as_str())
                 && !(membership == Some(super::membership::Membership::Github)
                     && !enriched
@@ -660,7 +672,9 @@ pub(super) fn inspect(
                     && header == "jetbrains_license_id")
                 && !super::collector::MARKERS.contains(&header.as_str())
             {
-                return Err(if membership.is_some() {
+                return Err(if mural.is_some() {
+                    "unexpected Mural column; map only the required roster and activity evidence"
+                } else if membership.is_some() {
                     "unexpected workspace column; use only the starter roster, never issue or meeting contents"
                 } else if docker {
                     "unexpected Docker column; use only the starter roster"
@@ -723,6 +737,8 @@ pub(super) fn inspect(
             population.record(product, &policy.plan, license, get(&policy.protected), get)?;
             (product == super::membership::Membership::Jetbrains && get("offline_code") == "true")
                 .then_some("JetBrains offline activation code generated; verify use independently")
+        } else if let Some(population) = &mut mural {
+            population.record(license, get(&policy.protected), as_of, get)?
         } else if let Some(population) = &mut business {
             if (license != "member" || get("team_status") != "active")
                 && !get("last_sign_in_or_use").is_empty()
@@ -1051,19 +1067,27 @@ pub(super) fn inspect(
             ),
             _ => (Outcome::Review, "missing or invalid protection evidence"),
         };
-        let (outcome, reason) = if hubspot && outcome == Outcome::Propose(Action::Downgrade) {
-            match super::hubspot::eligibility(
+        let eligibility = if hubspot {
+            super::hubspot::eligibility(
                 account,
                 policy.coverage_days,
                 get("hubspot_status"),
                 get("super_admin"),
                 get("view_only_ready"),
-            ) {
-                Some(blocker) => (Outcome::Review, blocker),
-                None => (outcome, reason),
-            }
+            )
+        } else if mural.is_some() {
+            status_review.or_else(|| {
+                policy
+                    .coverage_days
+                    .is_none()
+                    .then_some("confirm continuous Mural activity coverage")
+            })
         } else {
-            (outcome, reason)
+            None
+        };
+        let (outcome, reason) = match (outcome, eligibility) {
+            (Outcome::Propose(Action::Downgrade), Some(blocker)) => (Outcome::Review, blocker),
+            _ => (outcome, reason),
         };
         if outcome == Outcome::Propose(Action::Downgrade) {
             let target = rule
@@ -1167,11 +1191,15 @@ pub(super) fn inspect(
         || freshdesk
         || smartsheet_members
         || hubspot
+        || mural.is_some()
         || membership.is_some()
         || business.is_some();
     if strict_ids {
         let identities = super::collector::identities(&result)?;
         if let Some(population) = business {
+            population.reconcile(identities.len())?;
+        }
+        if let Some(population) = &mural {
             population.reconcile(identities.len())?;
         }
         if let Some(product) = membership {
@@ -1216,15 +1244,17 @@ pub(super) fn inspect(
             // Never rely on another proposal being selected or successfully completed.
             let conflict = if hubspot && grant_counts[&item.email] > 1 {
                 Some("resolve multiple HubSpot seat assignments before considering View-Only")
-            } else if hubspot
+            } else if (hubspot || mural.is_some())
                 && dependencies.is_none()
                 && item
                     .owner
                     .is_some_and(|o| !matches!(o, Owner::Manual | Owner::Direct))
             {
-                Some(
-                    "verify upstream HubSpot grants and permission sets before considering View-Only",
-                )
+                Some(if hubspot {
+                    "verify upstream HubSpot grants and permission sets before considering View-Only"
+                } else {
+                    "verify upstream Mural grants before considering Limited membership"
+                })
             } else if !required_bases.is_empty()
                 && required_bases.contains(&(item.email.clone(), item.license.clone()))
             {

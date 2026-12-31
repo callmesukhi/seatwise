@@ -636,7 +636,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v44 contains 60 named products and `custom`. **18 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v45 contains 60 named products and `custom`. **17 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -701,6 +701,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
 | `smartsheet` | [Seat type CSV](#smartsheet-paid-members) separates general and paid use. Only paid Members count in the roster. |
 | `hubspot` | Map [current seats](#hubspot-seats), active status, eligibility for View-Only and dates for both general and paid use. |
+| `mural` | Reconcile [tiered Members](#mural-tiered-members) across one company, including Limited Members, and verify coverage through the report lag. |
 | `onepassword` | Map [Business adoption](#1password-business) for active members only. Last login includes use. Count guests separately. |
 | `google-workspace` | [Reconcile an edition offline](#google-workspace-editions) or use the optional [Directory reader](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) for `last_login` only. Verify service activity separately. |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
@@ -930,6 +931,47 @@ tiers.view-only = { monthly_cents = 0, unlimited = true }
 ```
 
 Run `seatwise audit --app hubspot seats.csv --as-of 2026-12-20`. Lee has recent general use but stale paid use, so the preset proposes View-Only for manual review. Kim needs investigation; Jo and Pat keep their seats. One unused Core seat plus Lee's potential release would leave two reusable seats. There is **no current invoice reduction**. At renewal, USD 300 per year comes from existing spare capacity and a further USD 300 depends on the proposal. A billing administrator must separately arrange a reduction within the contract minimums. A reassignment can cancel a scheduled reduction.
+
+### Mural tiered Members
+
+Use `enterprise-tiered` only after confirming [tiered Member pricing](https://support.mural.co/s/article/Murals-evolved-Member-pricing). This is a Seatwise key, not another [Mural edition](https://www.mural.co/pricing). Free, Team+ (`team-plus`), Business, unconfirmed Enterprise and unknown plans allow only keep rules, without pricing. Remove old template change rules and pricing before switching. There is no live reader, native file import or automated conversion.
+
+```sh
+seatwise app add mural --plan enterprise-tiered --account studio --recommended --coverage-days 120
+seatwise app roster mural --out members.csv
+```
+
+Map the **whole company**, not each workspace. Reconcile the [Members report](https://support.mural.co/s/article/Core-reports) with the current company dashboard. Include each active internal member once, by Member ID and email. Verify the license assignment date independently, not account creation or last status change. Repeat the two independently confirmed member counts, company ID, tiered scope and UTC inventory date on every row. Stop for trials, pending assignments, other license types or conflicting counts. Exclude guests and visitors. Protect company and workspace administrators, content owners and services (`company-admin`, `workspace-admin`, `owner`, `service`); use `company-admin` first for overlapping roles.
+
+Example `members.csv` with synthetic evidence:
+
+```csv
+email,license,assigned_on,protected,account,user_id,product_scope,snapshot_date,member_status,member_role,trial,pending_invites,full_count,limited_count,activity_through,limited_ready,last_activity,last_full_work
+lee@example.com,full,2025-01-01,false,studio,m1,enterprise-tiered,2026-12-20,active,member,false,0,4,1,2026-12-20,true,2026-12-15,2026-07-01
+jo@example.com,full,2025-01-01,false,studio,m2,enterprise-tiered,2026-12-20,active,member,false,0,4,1,2026-12-18,true,2026-07-01,2026-06-01
+kim@example.com,full,2025-01-01,false,studio,m3,enterprise-tiered,2026-12-20,active,member,false,0,4,1,2026-12-20,false,2026-12-15,2026-12-10
+pat@example.com,full,2025-01-01,true,studio,m4,enterprise-tiered,2026-12-20,active,company-admin,false,0,4,1,2026-12-20,false,,
+sam@example.com,limited,2025-01-01,false,studio,m5,enterprise-tiered,2026-12-20,active,member,false,0,4,1,2026-12-20,false,,
+```
+
+Map **Last Activity Date** across all workspaces to `last_activity`. It can include dashboard use. Supply `last_full_work` independently from verified [Full-only work](https://support.mural.co/s/article/Limited-Member-vs-Full-Member), including facilitation, publishing and creation. A view, login or edit alone doesn't establish a need for Full. For `signals-v1`, supply those two dates in the collector instead. Leave unknown dates blank. The preset checks Full-only use separately; mapping both dates as ordinary signals instead requires both to be stale.
+
+[Reports can lag 24-48 hours](https://support.mural.co/s/article/Get-started-with-Reports). `activity_through` is the last UTC day with **complete** evidence for both signals, not the report generation date. Confirm continuous coverage through `snapshot_date` independently, supplementing missing days, or leave it blank. Set `limited_ready=true` only after checking future duties, ownership, required features, permissions and automatic licensing. Incomplete evidence holds potential downgrades for investigation. Upstream ownership also requires independent [grants](#manual-handoff-and-ownership).
+
+Optional fictional terms for `seatwise.d/mural.toml`, only for a standalone prepaid contract with an explicit platform fee and no cap or additional charge for Limited Members:
+
+```toml
+[contract]
+currency = "USD"
+model = "prepaid"
+fixed_monthly_cents = 5000
+tiers.full = { monthly_cents = 2000, purchased = 5, minimum = 3 }
+tiers.limited = { monthly_cents = 0, unlimited = true }
+```
+
+Run `seatwise audit --app mural members.csv --as-of 2026-12-20 --show follow-ups`. Lee is active without recent Full-only work. Jo needs review because coverage ends early. The other three keep their licenses. Monthly cost remains USD 150 including the USD 50 platform fee. At renewal, one existing spare Full license accounts for USD 240 per year and the proposal could free another USD 240. Neither is realized savings.
+
+For approved direct changes, a company admin can [convert to Limited Member](https://support.mural.co/s/article/Upgrade-or-downgrade-Limited-Members-and-Full-Members) under **Manage company > Members**. Permissions remain saved but features may stop working. Never convert to Guest, deactivate, remove app access or change a shared group. For upstream control, verify the authoritative assignment and recheck the effective license after sync.
 
 ### Smartsheet paid Members
 

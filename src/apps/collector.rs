@@ -98,6 +98,10 @@ impl Scope<'_> {
         self.application == "hubspot" && super::hubspot::PLANS.contains(&policy.plan.as_str())
     }
 
+    pub(super) fn mural_tiered(&self, policy: &Policy) -> bool {
+        self.application == "mural" && policy.plan == super::mural::TIERED
+    }
+
     pub(super) fn onepassword_business(&self, policy: &Policy) -> bool {
         self.application == "onepassword" && policy.plan == "business"
     }
@@ -286,6 +290,33 @@ impl Scope<'_> {
             if invalid_fixed_mapping(&super::onepassword::FIELDS) {
                 return Err(
                     "map only 1Password Adoption Report last_sign_in_or_use and reserve team_status, member_count and guest_count",
+                );
+            }
+        }
+        if self.mural_tiered(policy) {
+            if self.account.is_none() || uses_reserved(super::mural::FIELDS) {
+                return Err(
+                    "bind the Mural company with --account and reserve the company roster fields",
+                );
+            }
+            let full = policy.licenses.get("full");
+            let dates_match = match full.and_then(|r| r.premium_activity.as_deref()) {
+                Some("last_full_work") => policy.signals == ["last_activity"],
+                Some(_) => false,
+                None => {
+                    policy.signals == app.signals
+                        || (full.is_none_or(|r| r.inactive == evidence::Action::Keep)
+                            && policy.signals == ["last_activity"])
+                }
+            };
+            if !dates_match
+                || policy
+                    .licenses
+                    .values()
+                    .any(|r| !r.bundled_activity.is_empty() || r.requires.is_some())
+            {
+                return Err(
+                    "Mural downgrades require last_activity and independent last_full_work",
                 );
             }
         }

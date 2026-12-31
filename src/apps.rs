@@ -15,6 +15,7 @@ mod hubspot;
 pub mod jetbrains;
 mod membership;
 pub mod middleware;
+mod mural;
 pub(crate) mod onepassword;
 pub mod portfolio;
 mod reports;
@@ -55,7 +56,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 44;
+pub const CATALOG_VERSION: u32 = 45;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -193,6 +194,8 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
+            "mural" if plan == mural::TIERED => &[Prepaid],
+            "mural" => &[],
             "github" if self.plan_keys().contains(&plan) => &[],
             "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor"
             | "intercom" | "mailchimp" | "docusign" | "jetbrains" => &[],
@@ -246,6 +249,7 @@ impl Application {
                 "reconcile Airtable billing cycles, unused seats and negotiated terms separately",
             ),
             "hubspot" => hubspot::validate_pricing(self, plan, contract),
+            "mural" => mural::validate_pricing(plan, contract),
             "linear" | "calendly" => membership::validate_pricing(self, plan, contract),
             "onepassword" => onepassword::validate_pricing(self, plan, contract),
             "freshdesk" | "zendesk" => {
@@ -322,6 +326,11 @@ impl Application {
                 Conditional,
                 "Check automatic licensing and inherited organizational unit settings. Directory access alone does not establish a Workspace assignment.",
                 "https://knowledge.workspace.google.com/admin/billing/about-automatic-licensing-for-organizational-units",
+            ),
+            "mural" if matches!(plan, "enterprise" | mural::TIERED) => (
+                Conditional,
+                "Enterprise SCIM and reporting are separate from tiered membership. Verify company defaults and who controls the license. Never remove app access to change tiers.",
+                "https://developers.mural.co/",
             ),
             "miro" => (
                 match plan {
@@ -721,13 +730,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://developers.miro.com/reference/enterprise-get-organization-members",
         signals: &["last_miro_activity", "last_active"],
     },
-    template(
-        DESIGN,
-        "mural",
-        "Mural",
-        "https://www.mural.co/",
-        "Review facilitator duties and workspace ownership.",
-    ),
+    Application {
+        id: "mural",
+        category: DESIGN,
+        name: "Mural",
+        collection: Collection::Mapped,
+        activity: "Enterprise tiered: map company Members across all workspaces. Reports can lag 24-48 hours. Verify coverage and Full-only work separately.",
+        actions: "Only confirmed enterprise-tiered: manually review Full to Limited, never Guest. Check ownership, facilitation and permissions. Limited is covered by the platform fee.",
+        source: "https://support.mural.co/s/article/Upgrade-or-downgrade-Limited-Members-and-Full-Members",
+        signals: &["last_activity", "last_full_work"],
+    },
     template(
         DESIGN,
         "canva",

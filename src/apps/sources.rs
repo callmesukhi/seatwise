@@ -249,6 +249,7 @@ impl Scope<'_> {
             });
         let members = self.smartsheet_members(policy);
         let hubspot = self.hubspot_seats(policy);
+        let mural = self.mural_tiered(policy);
         let onepassword = self.onepassword_business(policy);
         let agents = self.zendesk_agents(policy);
         let freshdesk = self.freshdesk_agents(policy);
@@ -261,6 +262,7 @@ impl Scope<'_> {
             || freshdesk
             || members
             || hubspot
+            || mural
             || policy
                 .licenses
                 .values()
@@ -293,6 +295,8 @@ impl Scope<'_> {
                 roster.push("assigned_members");
             } else if hubspot {
                 roster.extend(super::hubspot::FIELDS);
+            } else if mural {
+                roster.extend(super::mural::FIELDS);
             } else if onepassword {
                 roster.extend(super::onepassword::FIELDS);
             }

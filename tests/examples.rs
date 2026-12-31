@@ -1763,6 +1763,38 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         ),
         ("gitlab", "ultimate", "user", Action::Suspend, None, false),
         (
+            "mural",
+            "enterprise",
+            "full",
+            Action::Downgrade,
+            Some("limited"),
+            false,
+        ),
+        (
+            "mural",
+            "enterprise-tiered",
+            "full",
+            Action::Downgrade,
+            Some("limited"),
+            true,
+        ),
+        (
+            "mural",
+            "enterprise-tiered",
+            "full",
+            Action::Downgrade,
+            Some("guest"),
+            false,
+        ),
+        (
+            "mural",
+            "enterprise-tiered",
+            "full",
+            Action::Deactivate,
+            None,
+            false,
+        ),
+        (
             "miro",
             "enterprise",
             "full",
@@ -1825,7 +1857,7 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
             workspace: "example",
             account: matches!(
                 application,
-                "onepassword" | "zendesk" | "freshdesk" | "docker"
+                "onepassword" | "zendesk" | "freshdesk" | "docker" | "mural"
             )
             .then_some("demo"),
         };
@@ -1853,6 +1885,126 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
             "{application} / {plan}"
         );
     }
+}
+
+#[test]
+fn mural_counts_every_internal_member_and_requires_complete_full_feature_evidence() {
+    use seatwise::apps::{
+        collector::Scope,
+        evidence::{Action, Classification, Outcome, Owner},
+        find,
+    };
+    let app = find("mural").unwrap();
+    let scope = Scope {
+        application: "mural",
+        workspace: "design",
+        account: Some("studio"),
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    for plan in ["free", "team-plus", "business", "enterprise", "unknown"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+        assert!(app.capabilities(plan).pricing_models.is_empty());
+    }
+    let mut policy = app.recommended_policy_for("enterprise-tiered").unwrap();
+    assert!(
+        Scope {
+            account: None,
+            ..scope
+        }
+        .validate_policy(&policy)
+        .is_err()
+    );
+    let roster = "email,license,assigned_on,protected,account,user_id,product_scope,snapshot_date,member_status,member_role,trial,pending_invites,full_count,limited_count,activity_through,limited_ready\n\
+        lee@example.com,full,2025-01-01,false,studio,m1,enterprise-tiered,2026-12-20,active,member,false,0,2,1,2026-12-20,true\n\
+        pat@example.com,full,2025-01-01,true,studio,m2,enterprise-tiered,2026-12-20,active,company-admin,false,0,2,1,,false\n\
+        sam@example.com,limited,2025-01-01,false,studio,m3,enterprise-tiered,2026-12-20,active,member,false,0,2,1,,false\n";
+    let report = String::from_utf8(
+        scope
+            .template(&policy, roster.as_bytes(), day, 120)
+            .unwrap(),
+    )
+    .unwrap()
+    .replace(
+        "m1,lee@example.com,full,,",
+        "m1,lee@example.com,full,2026-12-15,2026-07-01",
+    );
+    let joined = scope
+        .import(&policy, roster.as_bytes(), report.as_bytes(), day, 120)
+        .unwrap();
+    let rows = |policy: &_, data: &[u8]| scope.evaluate(data, policy, day, None).unwrap();
+    assert_eq!(rows(&policy, &joined)[0].outcome, Outcome::Review);
+    policy.coverage_days = Some(120);
+    let findings = rows(&policy, &joined);
+    assert_eq!(findings[0].outcome, Outcome::Propose(Action::Downgrade));
+    assert_eq!(findings[0].classification, Classification::Underutilized);
+    assert_eq!(findings[0].target.as_deref(), Some("limited"));
+    assert!(findings[1..].iter().all(|r| r.outcome == Outcome::Keep));
+    let terms = "currency='USD'\nmodel='prepaid'\nfixed_monthly_cents=5000\n\
+        tiers.full={monthly_cents=2000,purchased=3,minimum=1}\n\
+        tiers.limited={monthly_cents=0,unlimited=true}";
+    let forecast = |terms: &str, selected: Option<&[usize]>| {
+        use seatwise::apps::portfolio::{Mapped, audit};
+        let contract = toml::from_str(terms).unwrap();
+        let mut member = Mapped::new(scope, day, &joined, &policy);
+        member.contract = Some(&contract);
+        member.selected = selected;
+        audit(&[member], &[])
+    };
+    let proposed = forecast(terms, None).unwrap();
+    let bill = proposed.subscriptions[0].billing.as_ref().unwrap();
+    assert_eq!(bill.current_monthly_cents, 11000);
+    assert_eq!(bill.next_month_savings_cents, 0);
+    assert_eq!(bill.renewal_annual_savings_cents, 48000);
+    let held = forecast(terms, Some(&[])).unwrap();
+    assert_eq!(
+        held.subscriptions[0]
+            .billing
+            .as_ref()
+            .unwrap()
+            .renewal_annual_savings_cents,
+        24000
+    );
+    assert!(forecast(&terms.replace("5000", "0"), None).is_err());
+    assert!(forecast(&terms.replace("unlimited=true", "purchased=1"), None).is_err());
+    let joined = String::from_utf8(joined).unwrap();
+    for incomplete in [
+        joined.replace("2026-12-20,true,", "2026-12-18,true,"),
+        joined.replace("2026-12-20,true,", "2026-12-20,false,"),
+        joined.replace("2026-07-01", ""),
+        joined.replace("2026-07-01", "2024-12-31"),
+    ] {
+        let held = &rows(&policy, incomplete.as_bytes())[0];
+        assert_eq!(held.outcome, Outcome::Review);
+        assert_eq!(held.target, None);
+    }
+    for invalid in [
+        roster.replace("limited,", "guest,"),
+        roster.replace("company-admin", "member"),
+        roster.replace("true,studio,m2", "false,studio,m2"),
+        roster.replace("member,false,0", "member,true,0"),
+        roster.replace("member,false,0", "member,false,1"),
+        roster.replace("2,1,", "1,2,"),
+        roster.replace("m3,", "m2,"),
+        roster
+            .replace("sam@example.com,limited", "lee@example.com,limited")
+            .replace("m3,", "m1,"),
+        roster.replace(
+            "enterprise-tiered,2026-12-20",
+            "enterprise-tiered,2026-12-19",
+        ),
+        roster.replace("enterprise-tiered,", "enterprise,"),
+        roster.lines().take(3).collect::<Vec<_>>().join("\n"),
+    ] {
+        assert!(
+            scope
+                .evaluate(invalid.as_bytes(), &policy, day, None)
+                .is_err()
+        );
+    }
+    policy.owner = Owner::Okta;
+    assert_eq!(rows(&policy, joined.as_bytes())[0].outcome, Outcome::Review);
+    policy.licenses.get_mut("full").unwrap().premium_activity = None;
+    assert!(scope.validate_policy(&policy).is_err());
 }
 
 #[test]

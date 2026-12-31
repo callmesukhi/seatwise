@@ -487,6 +487,23 @@ def check_evidence(directory, run):
             or bill["renewal_split"] != {"without_changes_cents": 30000, "from_changes_cents": 30000}):
         raise SystemExit("Unexpected HubSpot eligibility, capacity, renewal estimate or disclosure")
 
+    example = guide.split("### Mural tiered Members\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "mural", "--plan", "enterprise-tiered", "--account", "studio",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("mural", "mapped", "mural.csv", example.split("```csv\n")[1].split("```")[0])
+    with (directory / "seatwise.d/mural.toml").open("a", encoding="ascii") as profile:
+        profile.write("\n" + example.split("```toml\n")[1].split("```")[0])
+    audit = run("audit", "--app", "mural", "mural.csv", "--as-of", "2026-12-20",
+                "--show", "follow-ups", "--export", "mural.json")
+    bill = json.loads((directory / "mural.json").read_bytes())["summary"]["billing"]
+    if ("proposals: 1 | reviews: 1 | keeps: 3" not in audit or "@" in audit
+            or "Record 3: full" not in audit or "reports can lag" not in audit
+            or bill["current_monthly_cents"] != 15000 or bill["next_month_savings_cents"] != 0
+            or bill["inventory"]["limited"]["projected"] != 2
+            or bill["inventory"]["full"]["reusable_after"] != 2
+            or bill["renewal_split"] != {"without_changes_cents": 24000, "from_changes_cents": 24000}):
+        raise SystemExit("Unexpected Mural membership, activity coverage or renewal opportunity")
+
     example = guide.split("### Smartsheet paid Members\n", 1)[1].split("\n### ", 1)[0]
     members, seats = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     run("app", "add", "smartsheet", "--plan", "business", "--account", "team-1",
@@ -790,7 +807,7 @@ def check_evidence(directory, run):
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
                      "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv",
                      "outreach.csv", "gemini.csv", "webex.csv", "sheets.csv", "hubspot.csv", "hubspot.json",
-                     "cursor.csv", "cursor.json", "follow-ups.json"):
+                     "cursor.csv", "cursor.json", "mural.csv", "mural.json", "follow-ups.json"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 
