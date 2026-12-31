@@ -151,6 +151,8 @@ pub(super) fn configure(
             "Numeric Box enterprise ID (required for User Details, Enter to skip):"
         } else if app.id == "salesforce" {
             "18-character Salesforce organization ID (required for SOQL imports, Enter to skip):"
+        } else if app.id == "outreach" {
+            "Confirmed Outreach account label (required for offline users JSON, Enter to skip):"
         } else if matches!(app.id, "jira" | "confluence") {
             "Exact site label from the Cloud app access column (Enter to skip):"
         } else {
