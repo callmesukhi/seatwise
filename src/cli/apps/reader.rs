@@ -77,7 +77,7 @@ impl<'a> Reader<'a> {
             }
         }
         let input = fs::read(roster).map_err(|_| "cannot read the trusted roster")?;
-        let prepared = adapter.prepare(self.policy, &input, as_of)?;
+        let prepared = adapter.prepare(&self.profile.workspace, self.policy, &input, as_of)?;
         prepared.require_columns(self.profile.ownership_columns())?;
         if let Some(days) = adapter.event_period() {
             super::warn_event_limit(ui, days, self.policy.window_for(adapter.signal()))?;

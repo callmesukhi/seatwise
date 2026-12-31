@@ -559,6 +559,96 @@ fn clickup_separates_member_usage_from_missing_or_out_of_membership_activity() {
 }
 
 #[test]
+fn monday_counts_guest_blocks_and_reviews_uncertain_account_days() {
+    use seatwise::apps::{
+        Availability, SourceKind, Support,
+        collector::Scope,
+        evidence::{Classification, Outcome},
+        find,
+    };
+    let app = find("monday").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "work",
+        account: Some("42"),
+    };
+    for plan in ["free", "unknown", "trial"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+        assert_ne!(app.capabilities(plan).activity_api, Support::Conditional);
+    }
+    let date = jiff::civil::date(2026, 12, 20);
+    for (plan, guests, used) in [
+        ("basic", 0, 2),
+        ("standard", 3, 2),
+        ("standard", 4, 3),
+        ("standard", 7, 3),
+        ("standard", 8, 4),
+        ("pro", 8, 2),
+        ("enterprise", 8, 2),
+    ] {
+        let edition = app.plans().find(|p| p.plan == plan).unwrap();
+        assert_eq!(
+            matches!(edition.provisioning.status, Availability::Documented),
+            plan == "enterprise"
+        );
+        assert_eq!(edition.capabilities.changes, Support::Unsupported);
+        assert!(edition.capabilities.pricing_models.is_empty());
+        let mut p = app.recommended_policy_for(plan).unwrap();
+        p.coverage_days = Some(120);
+        let sources = scope.sources(&p).unwrap();
+        let api = sources.iter().find(|s| s.kind == SourceKind::Api).unwrap();
+        assert_eq!(api.supplied, ["last_account_day"]);
+        assert_eq!(api.roster_activity, ["last_board_work"]);
+        let roster = format!(
+            "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,active_guests,active_viewers,seats_used,pending_invites,product_scope\n\
+             jo@example.com,seat,2025-01-01,true,42,1,active,admin,2,{guests},1,{used},0,work-management-only\n\
+             lee@example.com,seat,2025-01-01,false,42,2,active,member,2,{guests},1,{used},0,work-management-only\n"
+        );
+        let template =
+            String::from_utf8(scope.template(&p, roster.as_bytes(), date, 120).unwrap()).unwrap();
+        let report = template.replace(",seat,,", ",seat,2026-09-20,2026-01-01");
+        let csv = String::from_utf8(
+            scope
+                .import(&p, roster.as_bytes(), report.as_bytes(), date, 120)
+                .unwrap(),
+        )
+        .unwrap();
+        let audit = |input: &str| {
+            scope
+                .evaluate(input.as_bytes(), &p, date, None)
+                .unwrap()
+                .remove(1)
+        };
+        let inactive = audit(&csv);
+        assert_eq!(inactive.outcome, Outcome::Review);
+        assert_eq!(inactive.classification, Classification::Inactive);
+        for boundary in ["2026-09-21", "2026-09-22", "2025-01-01"] {
+            let uncertain = audit(&csv.replace("2026-09-20", boundary));
+            assert_eq!(uncertain.observations[0].recent, None);
+            assert_eq!(
+                uncertain.classification,
+                Classification::InsufficientEvidence
+            );
+            assert!(uncertain.reason.contains("cutoff"));
+        }
+        assert_eq!(
+            audit(&csv.replace("2026-01-01", "2026-12-01")).outcome,
+            Outcome::Keep
+        );
+        let wrong_count = roster.replace(&format!(",{used},0,work-"), ",9,0,work-");
+        assert!(
+            scope
+                .template(&p, wrong_count.as_bytes(), date, 120)
+                .is_err()
+        );
+        if plan == "basic" {
+            let mixed = roster.replace(",2,0,1,2,", ",2,1,1,2,");
+            assert!(scope.template(&p, mixed.as_bytes(), date, 120).is_err());
+        }
+    }
+}
+
+#[test]
 fn paid_workspaces_bind_collectors_to_the_complete_membership_not_just_active_people() {
     use seatwise::apps::{
         Availability, SourceKind, Support,

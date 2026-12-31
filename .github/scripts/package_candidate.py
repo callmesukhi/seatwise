@@ -218,6 +218,15 @@ def check_evidence(directory, run):
             or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
         raise SystemExit("Unexpected ClickUp member reviews, charges or disclosure")
 
+    example = guide.split("### monday Work Management\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "monday", "--plan", "standard", "--account", "7002",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("monday", "api", "work.csv", example.split("```csv\n")[1].split("```")[0])
+    check = run("app", "fetch", "monday", "--roster", "work.csv", "--check-only",
+                "--as-of", datetime.now(timezone.utc).date().isoformat())
+    if "3 assignments checked locally" not in check or "activity on 1." not in check or "@" in check:
+        raise SystemExit("Unexpected monday.com roster preflight or disclosure")
+
     example = guide.split("### Freshdesk full-time agents\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "freshdesk", "--plan", "pro", "--account", "help",
         "--recommended", "--coverage-days", "120")

@@ -843,6 +843,11 @@ pub(super) fn inspect(
                 .and_then(|i| i.start(last?));
             let recent = last
                 .filter(|&day| assigned.is_none_or(|start| day >= start))
+                .filter(|&day| {
+                    membership != Some(super::membership::Membership::Monday)
+                        || column != "last_account_day"
+                        || super::membership::unambiguous_day(day, assigned, as_of, window_days)
+                })
                 .map(|day| recent(day, as_of, window_days))
                 .filter(|&within| {
                     period_start.is_none_or(|day| recent(day, as_of, window_days) == within)
@@ -941,6 +946,15 @@ pub(super) fn inspect(
                         Outcome::Review,
                         "Docker browser sign-in alone does not establish Desktop or other product use",
                     )
+                } else if membership == Some(super::membership::Membership::Monday)
+                    && observations
+                        .iter()
+                        .any(|s| s.column == "last_board_work" && s.recent == Some(false))
+                {
+                    (
+                        Outcome::Review,
+                        "recent monday.com account activity alone does not confirm board work",
+                    )
                 } else if membership == Some(super::membership::Membership::Clickup)
                     && observations
                         .iter()
@@ -987,6 +1001,17 @@ pub(super) fn inspect(
                 }
             }
             ("false", Some(_), None, ..) => (Outcome::Review, "no rule for this license"),
+            ("false", Some(_), _, None, _)
+                if membership == Some(super::membership::Membership::Monday)
+                    && observations.iter().any(|s| {
+                        s.column == "last_account_day" && s.last.is_some() && s.recent.is_none()
+                    }) =>
+            {
+                (
+                    Outcome::Review,
+                    "monday.com account day may cross the assignment or inactivity cutoff",
+                )
+            }
             ("false", Some(_), _, None, _)
                 if observations
                     .iter()

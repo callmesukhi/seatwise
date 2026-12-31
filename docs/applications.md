@@ -293,7 +293,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v31 contains 60 named products and `custom`. **27 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v32 contains 60 named products and `custom`. **26 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -338,6 +338,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | Key | Source or limitation |
 |---|---|
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
+| `monday` | [Work Management](#monday-work-management) account day and independent board work. Confirm the single-product scope and reconcile guest groups separately. |
 | `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
 | `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
@@ -1110,7 +1111,7 @@ seatwise app logout office
 
 Use **Check a roster offline without a token** or `--check-only` instead of `--out` before login. This checks the inventory date, mapped headers, account and stable identity relationships. It reports the number of assignments missing independent activity, not names or dates. Missing activity values remain unknown. It neither opens the credential store nor writes a file. A live fetch repeats these checks before reading the token. Neither operation establishes that the roster is complete, grants are safe or the evidence covers the policy window.
 
-Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the normal required columns and `last_active`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
+Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the independent activity columns shown by `app check PROFILE`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
 
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
 - Slack: `--account T... --plan pro` or `business-plus`, workspace user token with the broad `admin` scope. Use offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
@@ -1148,6 +1149,33 @@ For an explicitly authorized read, use `app login zoom` with an [account-level O
 `last_host_period_end` is the last day of the newest range with a positive meeting count. No positive range or a range starting before assignment leaves it blank. In a Zoom profile, this column always uses the same intervals, even for local CSVs. The oldest period ends 96 days before the inventory date, so choose a hosting window of 30-96 days. At a 90-day cutoff, a range spanning ages 72-95 days needs review. Detailed JSON gives `period_start`, `period_end` and `last: null`; `recent` is null for a range crossing the cutoff. The aggregate `last_active` is blank unless an exact latest date is known.
 
 Recent hosting alone does not prove paid-feature use. The only suggested change is a **manual** `licensed` to `basic` transition. Confirm [Meetings Basic permissions](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0064911), the 40-minute limit, dependent webinars, recordings and scheduled meetings. Unassigned users cannot host. Never substitute unlinking, deactivation or deletion.
+
+### monday Work Management
+
+Use `monday` only after confirming **one paid Work Management product** on Basic, Standard, Pro or Enterprise. Account [user types](https://support.monday.com/hc/en-us/articles/360002144900-User-types-explained) don't establish product assignments on a multi-product account. Exclude trials, mixed products, custom roles and accounts with pending invitations from this workflow. Confirm scope independently; the API cannot do this for you.
+
+```sh
+seatwise app add monday --plan standard --account 7002 --recommended --coverage-days 120
+seatwise app roster monday --source api --out members.csv
+seatwise app fetch monday --roster members.csv --as-of YYYY-MM-DD --check-only
+```
+
+Fill the roster before the offline check. Use today's UTC date, the numeric account and user IDs, and one `seat` row per active paid member or admin. Protect admins, automation owners and exceptions. Repeat the independent counts from administration and billing on every row:
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,active_guests,active_viewers,seats_used,pending_invites,product_scope,last_board_work
+lee@example.com,seat,2025-01-01,true,7002,101,active,admin,3,7,2,4,0,work-management-only,
+jo@example.com,seat,2025-01-01,false,7002,102,active,member,3,7,2,4,0,work-management-only,2026-01-01
+kim@example.com,seat,2025-01-01,false,7002,103,active,member,3,7,2,4,0,work-management-only,2026-01-01
+```
+
+`active_seats` counts the three individuals, not the purchased block. Count guests and viewers separately, never as additional rows. Under [guest pricing](https://support.monday.com/hc/en-us/articles/360000305419-Pricing-for-guests), Basic has no guests, Pro and Enterprise add no guest units, and Standard adds one unit per complete group of four. Seven guests make `seats_used` four in this example. An eighth makes it five. Neither number establishes a price or an invoice reduction.
+
+For offline audits use `--source mapped` and also supply `last_account_day`, or send both dates via `signals-v1`. `last_board_work` is independently dated, attributable work such as an authored board update. The [Activity Log export](https://support.monday.com/hc/en-us/articles/115005310745-The-Activity-Log) omits some actions. Do not use an empty log to infer inactivity. Account use without recent board work needs review. Missing, malformed or future dates stay unknown. The account day has no time zone, so Seatwise also asks for review when either adjacent UTC day would change recency or cross assignment.
+
+For an explicitly authorized read, use `app login monday` with an [OAuth 2.1](https://developer.monday.com/apps/docs/oauth-2-1) **access token** with `users:read` and full account visibility, not a refresh token. Replace `--check-only` with `--out joined.csv` and audit that file with the same date. No automatic token renewal. The reader posts only a GraphQL query and page parameters to `https://api.monday.com/v2`, pinned to [2026-10](https://developer.monday.com/api-reference/docs/api-versioning). It requests active and pending [users](https://developer.monday.com/api-reference/reference/users) including guest and viewer identities, in pages of 200. The final short or empty page must arrive within 100 requests. Version drift, query errors, warnings, unconfirmed users, unexpected kinds or inconsistent identities and counts stop the read. Only the roster, binding columns and the calendar date of `last_activity` (`YYYY-MM-DDT00:00:00`) are saved.
+
+No changes or pricing. Before any separate manual decision check board ownership, automations and the upstream owner. [Enterprise SCIM](https://support.monday.com/hc/en-us/articles/360021861660-SCIM-Provisioning-Custom-Setup) deprovisioning can deactivate the account.
 
 ### Miro Enterprise
 

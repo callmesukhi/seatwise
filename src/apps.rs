@@ -46,12 +46,14 @@ pub enum Collection {
     GongDaily,
     /// Miro Enterprise active organization membership and last activity.
     MiroMembers,
+    /// monday Work Management account activity, not board edits.
+    MondayUsers,
     /// Zoom active and inactive host reports for completed date ranges.
     ZoomHosts,
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 31;
+pub const CATALOG_VERSION: u32 = 32;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -166,7 +168,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
-            "docker" | "clickup" => &[],
+            "docker" | "clickup" | "monday" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -194,6 +196,7 @@ impl Application {
             "clickup" => Err(
                 "ClickUp guest demand can require open paid seats; reconcile billing separately",
             ),
+            "monday" => Err("monday.com seat blocks and guest groups require separate pricing"),
             "hubspot" => hubspot::validate_pricing(self, plan, contract),
             "linear" | "calendly" => membership::validate_pricing(self, plan, contract),
             "onepassword" => onepassword::validate_pricing(self, plan, contract),
@@ -365,6 +368,15 @@ impl Application {
                 Conditional,
                 "Confirm SAML just-in-time provisioning and any IdP-specific Box API sync separately. Sign-in can create an account.",
                 "https://docs.box.com/en/box-admin-tools/box-security/setting-up-single-sign-on-sso-for-your-organization",
+            ),
+            "monday" => (
+                match plan {
+                    "enterprise" => Documented,
+                    _ if self.plan_keys().contains(&plan) => Unsupported,
+                    _ => Unknown,
+                },
+                "Enterprise SCIM requires both administrators. Deprovisioning deactivates the account, not just a Work Management assignment.",
+                "https://support.monday.com/hc/en-us/articles/360021861660-SCIM-Provisioning-Custom-Setup",
             ),
             "clickup" if self.plan_keys().contains(&plan) => (
                 Conditional,
@@ -735,13 +747,16 @@ pub const CATALOG: &[Application] = &[
         "https://asana.com/",
         "Check project ownership and recurring tasks.",
     ),
-    template(
-        PROJECTS,
-        "monday",
-        "Monday.com",
-        "https://monday.com/",
-        "Check board automations and purchased seat blocks.",
-    ),
+    Application {
+        category: PROJECTS,
+        id: "monday",
+        name: "monday.com Work Management",
+        collection: Collection::MondayUsers,
+        activity: "Compare account activity with independently dated board work. The optional users query does not establish product membership or editing activity.",
+        actions: "Review only. Confirm a single paid Work Management product, standard roles and no pending invites. Protect admins. Check board owners, automations, guest groups and seat blocks separately.",
+        source: "https://developer.monday.com/api-reference/reference/users",
+        signals: &["last_account_day", "last_board_work"],
+    },
     Application {
         category: PROJECTS,
         id: "linear",

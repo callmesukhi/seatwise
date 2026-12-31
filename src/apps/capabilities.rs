@@ -134,21 +134,17 @@ impl Application {
         ];
         let options: &[ManualOption] = match (self.id, plan) {
             ("figma", _) => return None,
-            ("linear" | "calendly" | "clickup", _)
-                if Membership::for_plan(self.id, plan).is_some() =>
-            {
-                &[
-                    ManualOption {
-                        license: Some("seat"),
-                        ..KEEP
-                    },
-                    ManualOption {
-                        license: Some("seat"),
-                        ..REVIEW
-                    },
-                ]
-            }
-            ("linear" | "calendly" | "clickup", _) => &[KEEP],
+            _ if Membership::for_plan(self.id, plan).is_some() => &[
+                ManualOption {
+                    license: Some("seat"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("seat"),
+                    ..REVIEW
+                },
+            ],
+            ("linear" | "calendly" | "clickup" | "monday", _) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
                 ManualOption {
                     license: Some("team"),
@@ -401,6 +397,7 @@ impl Application {
             "freshdesk" => super::FRESHDESK_PLANS,
             "linear" => super::membership::LINEAR,
             "clickup" => super::membership::CLICKUP,
+            "monday" => super::membership::MONDAY,
             "calendly" => super::membership::CALENDLY,
             "zendesk" => super::ZENDESK_PLANS,
             "docker" => super::DOCKER_PLANS,
@@ -448,6 +445,16 @@ impl Application {
                 },
                 Some(
                     "Zoom account-level OAuth admin in UTC: user:read:user:admin and report:read:list_users:admin; numeric account number, licensed roster, 120 completed days",
+                ),
+            ),
+            Collection::MondayUsers => (
+                match plan {
+                    "free" => Unsupported,
+                    _ if membership.is_some() => Conditional,
+                    _ => Unknown,
+                },
+                Some(
+                    "monday.com GraphQL 2026-10: OAuth 2.1 users:read with full account visibility; numeric account ID, paid Work Management only",
                 ),
             ),
             Collection::MiroMembers => (
@@ -703,6 +710,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "monday" if membership.is_some() => Some(
+                    "seat: review only. Count paid members and protected admins in active_seats. Reconcile viewers, guests and seats_used independently. Standard counts each full group of four guests as one seat.",
+                ),
                 "clickup" if membership.is_some() => Some(
                     "seat: review only. Include the protected owner and admins and all standard members in active_seats. Count filled guest seats separately. No limited members or pending invites.",
                 ),
@@ -848,7 +858,7 @@ impl Application {
                     .licenses
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
-            "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" => {
+            "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

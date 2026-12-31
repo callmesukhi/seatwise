@@ -16,6 +16,7 @@ use crate::{UserEmail, http};
 
 mod gong;
 mod miro;
+mod monday;
 pub(super) mod zoom;
 
 #[derive(Clone, Copy)]
@@ -73,6 +74,7 @@ pub(crate) enum Adapter<'a> {
     Gitlab(&'a str),
     Gong(&'a str),
     Miro(&'a str),
+    Monday(&'a str),
     Zoom(&'a str),
 }
 
@@ -530,6 +532,7 @@ impl<'a> Adapter<'a> {
             Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
             Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
+            Collection::MondayUsers if numeric_id(account) => Self::Monday(account),
             Collection::ZoomHosts if numeric_id(account) => {
                 zoom::validate_policy(p)?;
                 Self::Zoom(account)
@@ -588,6 +591,7 @@ impl<'a> Adapter<'a> {
             Self::Gitlab(_) => "last_gitlab_activity",
             Self::Gong(_) => "last_gong_activity",
             Self::Miro(_) => "last_miro_activity",
+            Self::Monday(_) => "last_account_day",
             Self::Zoom(_) => zoom::HOSTS.signal,
             Self::Copilot(_) | Self::MicrosoftCopilot(_) => "last_copilot_activity",
         }
@@ -608,6 +612,7 @@ impl<'a> Adapter<'a> {
             Self::Gitlab(_) => "gitlab",
             Self::Gong(_) => "gong",
             Self::Miro(_) => "miro",
+            Self::Monday(_) => "monday",
             Self::Zoom(_) => "zoom",
             Self::Copilot(_) => "github-copilot",
             Self::MicrosoftCopilot(_) => "microsoft-365-copilot",
@@ -626,6 +631,7 @@ impl<'a> Adapter<'a> {
                 | Self::MicrosoftCopilot(_)
                 | Self::Copilot(_)
                 | Self::Miro(_)
+                | Self::Monday(_)
                 | Self::Zoom(_)
         ) && ids.len() != rows.len()
         {
@@ -634,7 +640,9 @@ impl<'a> Adapter<'a> {
         for &id in ids.keys() {
             let valid = match self {
                 Self::MicrosoftCopilot(_) => ObjectId::try_from(id.to_owned())?.as_str() == id,
-                Self::Gitlab(_) | Self::Copilot(_) | Self::Miro(_) => numeric_id(id),
+                Self::Gitlab(_) | Self::Copilot(_) | Self::Miro(_) | Self::Monday(_) => {
+                    numeric_id(id)
+                }
                 Self::Gong(_) => gong::valid_id(id),
                 Self::Zoom(_) => zoom::valid_id(id),
                 Self::Slack(_) | Self::Google(_) => id.bytes().all(|b| b.is_ascii_alphanumeric()),
@@ -689,20 +697,26 @@ impl<'a> Adapter<'a> {
         self.check_identities(rows)
     }
 
-    pub(crate) fn prepare(&self, p: &Policy, input: &[u8], as_of: Date) -> Result<Roster<'_>> {
-        let original = evidence::evaluate(input, p, as_of)?;
+    pub(crate) fn prepare(
+        &self,
+        workspace: &str,
+        p: &Policy,
+        input: &[u8],
+        as_of: Date,
+    ) -> Result<Roster<'_>> {
         let mut csv = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .from_reader(input);
         let headers = csv.headers().map_err(|_| "invalid roster")?.clone();
         let id = column(&headers, "user_id")?;
-        let tenant = column(&headers, "account")?;
+        column(&headers, "account")?;
         let protected = column(&headers, &p.protected)?;
         let license = column(&headers, &p.license)?;
         let assigned = column(&headers, &p.assigned)?;
         let account = match self {
             Self::Google(a)
             | Self::Miro(a)
+            | Self::Monday(a)
             | Self::Zoom(a)
             | Self::Gong(a)
             | Self::Slack(a)
@@ -712,28 +726,24 @@ impl<'a> Adapter<'a> {
         };
         if headers
             .iter()
-            .any(|h| h == self.signal() || matches!(h, "seatwise_app" | "seatwise_as_of"))
+            .any(|h| h == self.signal() || super::collector::MARKERS.contains(&h))
             || p.columns()
                 .any(|h| h != self.signal() && column(&headers, h).is_err())
         {
             return Err("omit the API column and include independent signals in the input roster");
         }
+        let scope = super::collector::Scope {
+            application: self.application(),
+            workspace,
+            account: Some(account),
+        };
+        let original = scope.evaluate(input, p, as_of, None)?;
         let mut records = vec![];
         self.check_identities(&original)?;
         let mut ids = BTreeMap::new();
         let mut missing_activity = 0;
         for (row, person) in csv.records().zip(original) {
             let row = row.map_err(|_| "invalid roster")?;
-            if &row[tenant] != account {
-                return Err("roster account does not match the reader");
-            }
-            if matches!(self, Self::Zoom(_)) {
-                zoom::HOSTS.check_dates(
-                    as_of,
-                    evidence::date(&row[assigned], as_of),
-                    &person.observations,
-                )?;
-            }
             if person
                 .observations
                 .iter()
@@ -767,7 +777,8 @@ impl<'a> Adapter<'a> {
         input: &[u8],
         as_of: Date,
     ) -> Result<Vec<u8>> {
-        self.prepare(p, input, as_of)?.enrich(agent, token)
+        self.prepare(self.application(), p, input, as_of)?
+            .enrich(agent, token)
     }
 }
 
@@ -788,9 +799,9 @@ impl Roster<'_> {
         let Self {
             adapter,
             as_of,
-            headers,
-            records,
-            ids,
+            ref headers,
+            ref records,
+            ref ids,
             id,
             protected,
             license,
@@ -801,7 +812,8 @@ impl Roster<'_> {
         let users = match adapter {
             Adapter::Google(a) => google(agent, &auth, a, as_of)?,
             Adapter::Slack(a) => slack(agent, &auth, a, as_of)?,
-            Adapter::Zoom(a) => zoom::fetch(agent, &auth, a, as_of, &ids)?,
+            Adapter::Zoom(a) => zoom::fetch(agent, &auth, a, as_of, ids)?,
+            Adapter::Monday(a) => monday::fetch(agent, &auth, a, &self)?,
             Adapter::Miro(a) => {
                 let roster = records
                     .iter()
@@ -820,7 +832,7 @@ impl Roster<'_> {
                 }
                 billed
             }
-            Adapter::MicrosoftCopilot(a) => microsoft_copilot(agent, &auth, a, &ids, as_of)?,
+            Adapter::MicrosoftCopilot(a) => microsoft_copilot(agent, &auth, a, ids, as_of)?,
             Adapter::Copilot(a) => {
                 let seats = copilot(agent, &auth, a, as_of)?;
                 if !ids.keys().eq(seats.keys()) {
@@ -835,7 +847,7 @@ impl Roster<'_> {
         output
             .write_record(headers.iter().chain(adapter.columns()))
             .map_err(|_| failed)?;
-        for row in &records {
+        for row in records {
             let usage = users.get(&row[id]);
             if usage
                 .and_then(|u| u.email.as_ref())

@@ -3535,6 +3535,84 @@ fn freshdesk_counts_only_active_full_time_support_agents_and_never_releases_a_se
 }
 
 #[test]
+fn monday_reconciles_paid_work_management_before_reading_credentials() {
+    let dir = Workspace::new("monday");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |id: &str| {
+        run(&[
+            "app",
+            "add",
+            "monday",
+            "--plan",
+            "standard",
+            "--account",
+            id,
+            "--recommended",
+            "--coverage-days",
+            "120",
+        ])
+    };
+    assert!(!add("0042").status.success());
+    assert!(add("32456").status.success());
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let check = |csv: &str| {
+        fs::write(dir.0.join("work.csv"), csv).unwrap();
+        run(&[
+            "app",
+            "fetch",
+            "monday",
+            "--roster",
+            "work.csv",
+            "--check-only",
+            "--as-of",
+            &today,
+        ])
+    };
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,active_guests,active_viewers,seats_used,pending_invites,product_scope,last_board_work\n\
+        jo@example.com,seat,2025-01-01,true,32456,101,active,admin,2,7,1,3,0,work-management-only,\n\
+        lee@example.com,seat,2025-01-01,false,32456,102,active,member,2,7,1,3,0,work-management-only,2025-02-01\n";
+    let output = check(roster);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let summary = text(&output.stdout);
+    assert!(
+        summary.contains("2 assignments checked locally") && summary.contains("activity on 1.")
+    );
+    assert!(!summary.contains('@') && !summary.contains("32456"));
+    for bad in [
+        roster.replace(",true,", ",false,"),
+        roster.replace(",admin,", ",member,"),
+        roster.replace(",member,", ",owner,"),
+        roster.replace(",active,", ",pending,"),
+        roster.replace(",0,work-", ",1,work-"),
+        roster.replace(",2,7,", ",3,7,"),
+        roster.replace(",7,1,3,", ",8,1,3,"),
+        roster.replacen(",7,1,", ",7,2,", 1),
+        roster.replace("work-management-only", "multiple"),
+        roster.replace("102,", "101,"),
+        roster.replace("last_board_work", "board_titles"),
+    ] {
+        let rejected = check(&bad);
+        assert_eq!(rejected.status.code(), Some(1), "{bad}");
+        assert!(rejected.stdout.is_empty() && !text(&rejected.stderr).contains('@'));
+    }
+    let profile = dir.0.join("seatwise.d/monday.toml");
+    let config = fs::read_to_string(&profile).unwrap();
+    for bad in [
+        config.replace("review", "unassign"),
+        config.replace("last_board_work", "last_login"),
+        format!(
+            "{config}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.seat={{monthly_cents=1000,purchased=5}}\n"
+        ),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert!(!run(&["app", "check", "monday"]).status.success());
+    }
+}
+
+#[test]
 fn clickup_enterprise_matches_standard_members_and_does_not_price_empty_seats() {
     let dir = Workspace::new("clickup");
     let run = |args: &[&str]| run_in(&dir.0, args);

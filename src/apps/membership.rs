@@ -1,9 +1,13 @@
 //! Paid organization rosters with independent counts, not activity-report populations.
 
+use jiff::civil::Date;
+
 use super::{Application, contracts::Contract};
+use crate::audit::recent;
 
 pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
 pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
+pub(super) const MONDAY: &[&str] = &["free", "basic", "standard", "pro", "enterprise"];
 pub(super) const CALENDLY: &[&str] = &[
     "free",
     "professional",
@@ -19,6 +23,17 @@ pub(super) enum Membership {
     Linear,
     Calendly,
     Clickup,
+    Monday,
+}
+
+// The monday.com calendar day has no offset. Its earliest and latest possible
+// UTC dates must give the same answer, including at assignment boundaries.
+pub(super) fn unambiguous_day(day: Date, assigned: Option<Date>, as_of: Date, window: u32) -> bool {
+    let (Ok(first), Ok(last)) = (day.yesterday(), day.tomorrow()) else {
+        return false;
+    };
+    assigned.is_none_or(|start| first >= start)
+        && recent(first, as_of, window) == recent(last.min(as_of), as_of, window)
 }
 
 impl Membership {
@@ -28,12 +43,23 @@ impl Membership {
             ("linear", _) if LINEAR.contains(&plan) => Some(Self::Linear),
             ("calendly", _) if CALENDLY.contains(&plan) => Some(Self::Calendly),
             ("clickup", _) if CLICKUP.contains(&plan) => Some(Self::Clickup),
+            ("monday", _) if MONDAY.contains(&plan) => Some(Self::Monday),
             _ => None,
         }
     }
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Monday => &[
+                "member_status",
+                "member_role",
+                "active_seats",
+                "active_guests",
+                "active_viewers",
+                "seats_used",
+                "pending_invites",
+                "product_scope",
+            ],
             Self::Linear | Self::Clickup => &[
                 "member_status",
                 "member_role",
@@ -56,6 +82,7 @@ pub(super) struct Population {
     owners: usize,
     admins: usize,
     guests: usize,
+    viewers: Option<usize>,
 }
 
 impl Population {
@@ -70,10 +97,36 @@ impl Population {
         if license != "seat" || get("member_status") != "active" {
             return Err("include only active paid workspace users with license seat");
         }
-        let total = get("active_seats")
+        let total: usize = get("active_seats")
             .parse()
             .map_err(|_| "include the independently confirmed active_seats on each row")?;
         let other = match product {
+            Membership::Monday => {
+                if get("product_scope") != "work-management-only" || get("pending_invites") != "0" {
+                    return Err("confirm Work Management only and zero pending invitations");
+                }
+                let guests: usize = get("active_guests")
+                    .parse()
+                    .map_err(|_| "include active_guests, not guest billing units")?;
+                let viewers = get("active_viewers")
+                    .parse()
+                    .map_err(|_| "include the active_viewers count")?;
+                if self.viewers.replace(viewers).is_some_and(|n| n != viewers) {
+                    return Err("inconsistent monday.com viewer counts");
+                }
+                let guest_units = match plan {
+                    "basic" if guests > 0 => return Err("Basic does not support guests"),
+                    "standard" => guests / 4,
+                    _ => 0,
+                };
+                let used = get("seats_used")
+                    .parse()
+                    .map_err(|_| "include seats_used, not the purchased seat block")?;
+                if total.checked_add(guest_units) != Some(used) {
+                    return Err("reconcile seats_used against active members and guest groups");
+                }
+                guests
+            }
             Membership::Linear | Membership::Clickup => get("guest_seats")
                 .parse()
                 .map_err(|_| "include the separate guest_seats count")?,
@@ -89,7 +142,7 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
-            (Membership::Linear | Membership::Clickup, "member")
+            (Membership::Linear | Membership::Clickup | Membership::Monday, "member")
             | (Membership::Calendly, "user") => false,
             (Membership::Linear, "guest") if plan != "basic" => {
                 self.guests += 1;
@@ -97,6 +150,7 @@ impl Population {
             }
             (Membership::Linear, "team-owner") if plan != "basic" => true,
             (Membership::Calendly, "manager") => true,
+            (Membership::Monday, "owner") => return Err("use only monday.com admins and members"),
             (_, "owner") if product != Membership::Linear || plan == "enterprise" => {
                 self.owners += 1;
                 true
@@ -109,6 +163,9 @@ impl Population {
         };
         if product == Membership::Clickup && !super::usage::numeric_id(get("user_id")) {
             return Err("expected a numeric ClickUp user ID");
+        }
+        if product == Membership::Monday && !super::usage::numeric_id(get("user_id")) {
+            return Err("expected a numeric monday.com user ID");
         }
         if privileged && protected != "true" {
             return Err("protect workspace owners, administrators and team or group managers");
@@ -129,6 +186,12 @@ impl Population {
             );
         }
         match product {
+            Membership::Monday => {
+                if self.admins == 0 {
+                    return Err("include the protected monday.com account administrators");
+                }
+                Ok(None)
+            }
             Membership::Linear => {
                 if other != self.guests {
                     return Err("Linear guest_seats must match all paid guests in the roster");

@@ -131,6 +131,8 @@ pub(super) fn configure(
     if capabilities.activity_api == Support::Conditional && (!zoom || app.reader_configured(&p)) {
         let account = ui.prompt(if app.collection == crate::apps::Collection::GongDaily {
             "Gong API company label us-<digits> (Enter for offline only):"
+        } else if app.collection == crate::apps::Collection::MondayUsers {
+            "Numeric monday.com account ID (required even for offline Work Management review):"
         } else if zoom {
             "Numeric Zoom account number for host periods:"
         } else if app.collection == crate::apps::Collection::CopilotSeats {
