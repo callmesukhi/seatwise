@@ -80,7 +80,7 @@ pub enum AppCommand {
     /// Check one profile's settings or rehearse all scheduled audit inputs offline.
     Check {
         /// Local profile key. Checks settings without opening inventories.
-        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date"])]
+        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date", "expect_scope"])]
         profile: Option<String>,
         /// Check all saved inventories and dependencies. Exit 3 if blocked. No report written.
         #[arg(long)]
@@ -88,6 +88,9 @@ pub enum AppCommand {
         /// Require all inventories to match this fresh UTC date, just like audit --scheduled.
         #[arg(long, requires = "all", value_name = "YYYY-MM-DD", value_parser = parse_date)]
         expect_date: Option<Date>,
+        /// Compare all application/workspace pairs with a trusted full portfolio summary.
+        #[arg(long, requires = "all", value_name = "JSON")]
+        expect_scope: Option<PathBuf>,
         /// Print source requirements for one profile, or input status by key with --all.
         #[arg(long)]
         json: bool,
@@ -1313,13 +1316,14 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             profile,
             json,
             expect_date,
+            expect_scope,
             ..
         }) => match profile {
             Some(key) => check(ui, key, *json),
             None if config != Path::new(crate::config::DEFAULT_FILE_NAME) => {
                 return Err("portfolio checks use each profile's own configuration".into());
             }
-            None => return portfolio::check_all(ui, *json, *expect_date),
+            None => return portfolio::check_all(ui, *json, *expect_date, expect_scope.as_deref()),
         },
         Some(AppCommand::Deliver {
             profile,
@@ -1632,6 +1636,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 InventoryWindow::Historical,
                 None,
                 None,
+                None,
                 ReportDetails::Summary,
             ) {
                 writeln!(
@@ -1677,6 +1682,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     &[],
                     InventoryWindow::Historical,
                     None,
+                    None,
                     dest.as_deref(),
                     ReportDetails::Summary,
                 )?;
@@ -1713,7 +1719,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 check(ui, &key, false)?;
             }
             "28" => {
-                let _ = portfolio::check_all(ui, false, None)?;
+                let _ = portfolio::check_all(ui, false, None, None)?;
             }
             "29" => portfolio::delivery::guided(ui)?,
             "10" => {
@@ -2062,6 +2068,7 @@ pub(super) fn audit_profile(
             activity: None,
             command: Command::Audit {
                 expect_date: None,
+                expect_scope: None,
                 all: key.is_none(),
                 only: vec![],
                 app: key,

@@ -126,7 +126,7 @@ pub enum Command {
     /// Audit a named application, or a standalone Figma People CSV, without changing seats.
     #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app","all"]).multiple(true)),
               group(clap::ArgGroup::new("dated").args(["as_of","inbox","app","all"]).multiple(true)),
-              group(clap::ArgGroup::new("batch").args(["scheduled","expect_date"]).multiple(true)
+              group(clap::ArgGroup::new("batch").args(["scheduled","expect_date","expect_scope"]).multiple(true)
                   .conflicts_with_all(["show","report_details","departments"])))]
     Audit {
         /// Audit saved profiles together, offline. Detailed or scheduled portfolios use JSON.
@@ -165,6 +165,11 @@ pub enum Command {
         /// Require every selected inventory to match this fresh UTC day. Never overrides its date.
         #[arg(long, requires = "scheduled", value_name = "YYYY-MM-DD", value_parser = parse_date)]
         expect_date: Option<Date>,
+        /// Require the same application/workspace pairs as a trusted full portfolio summary.
+        // Clap can waive a required --all when a conflicting source was supplied.
+        #[arg(long, requires_all = ["scheduled", "all"], value_name = "JSON",
+            conflicts_with_all = ["only", "app", "csv", "inbox", "as_of", "directory", "activity"])]
+        expect_scope: Option<PathBuf>,
     },
     /// Review a fresh export in a terminal. Offline unless you specify --live.
     Monthly(Monthly),
@@ -496,6 +501,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 only,
                 InventoryWindow::Historical,
                 None,
+                None,
                 export.as_deref(),
                 ReportDetails::Summary,
             );
@@ -601,6 +607,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             departments,
             scheduled,
             expect_date,
+            expect_scope,
         } => {
             let window = if *scheduled {
                 ui.input = None;
@@ -625,6 +632,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                     ui,
                     only,
                     window,
+                    expect_scope.as_deref(),
                     *show,
                     export.as_deref(),
                     report_details.unwrap_or_default(),

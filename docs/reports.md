@@ -80,7 +80,7 @@ Open the dashboard locally or put **only that file** behind authenticated HTTPS 
 
 ## Schedule an offline audit
 
-For multiple saved profiles, first [check the entire workspace](applications.md#check-all-scheduled-audit-inputs) with `seatwise app check --all`. This does not write a report. Exit 3 from the **check** means blocked inputs, unlike exit 3 from the **audit** below.
+For multiple saved profiles, first [check the entire workspace](applications.md#check-all-scheduled-audit-inputs) with `seatwise app check --all`. This does not write a report. Exit 3 from the **check** means blocked inputs, unlike exit 3 from the **audit** below. Add `--expect-scope approved.json` to both the check and `audit --all --scheduled` to stop if any application/workspace pair differs from a trusted full summary.
 
 Use cron, launchd or Task Scheduler to run `audit --scheduled` **once per completed export**. Seatwise doesn't install a job, fetch data, read credentials or contact providers, even in a live management mode. It requires the CSV, the actual UTC export date (**today or yesterday**) and a new report path. It never prompts and rejects both `--show` and `--report-details`.
 

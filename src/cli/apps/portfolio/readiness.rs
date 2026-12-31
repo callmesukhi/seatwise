@@ -54,6 +54,7 @@ pub(in crate::cli::apps) fn check_all(
     ui: &mut Terminal<'_>,
     json: bool,
     expected: Option<Date>,
+    expect_scope: Option<&Path>,
 ) -> Result<ExitCode> {
     let date = today();
     let keys = profile_keys(Path::new(ROOT))?;
@@ -71,9 +72,14 @@ pub(in crate::cli::apps) fn check_all(
             }
         }
     }
+    let scope = expect_scope
+        .filter(|_| checks.is_empty())
+        .map(|path| super::compare_scope(path, date, &profiles))
+        .transpose()?;
+    let changed = scope.as_ref().is_some_and(|s| !s.matches());
     // Ownership checks read all configured grant sources. Never evaluate
     // against a partial set of profile declarations or a failed join's indexes.
-    let mut can_evaluate = checks.is_empty();
+    let mut can_evaluate = checks.is_empty() && !changed;
     let mut summaries = Vec::new();
     for (key, profile) in profiles {
         let inventory = match Inventory::read(&profile, date, InventoryWindow::Fresh { expected }) {
@@ -107,7 +113,9 @@ pub(in crate::cli::apps) fn check_all(
         summaries.push(entry.summary);
     }
 
-    let (blocked_at, scheduled_attention) = if summaries.len() != checks.len() {
+    let (blocked_at, scheduled_attention) = if changed {
+        (Some("scope"), None)
+    } else if summaries.len() != checks.len() {
         (Some("inputs"), None)
     } else {
         match consolidate(summaries.iter()) {
@@ -121,20 +129,34 @@ pub(in crate::cli::apps) fn check_all(
     };
     let ready = blocked_at.is_none();
     if json {
-        let report = json!({
+        let mut report = json!({
             "kind":"portfolio_check", "version":1, "run_date":date.to_string(),
             "ready":ready, "blocked_at":blocked_at, "scheduled_attention":scheduled_attention,
             "profiles":checks,
         });
+        if expect_scope.is_some() {
+            report["version"] = json!(2);
+            report["scope"] = json!(scope);
+        }
         writeln!(ui.out, "{report}")?;
     } else {
         writeln!(ui.out, "Scheduled audit inputs | {date} UTC")?;
+        if let Some(scope) = scope {
+            writeln!(
+                ui.out,
+                "Subscriptions: {} missing, {} unexpected.",
+                scope.missing, scope.unexpected
+            )?;
+        }
         for (key, status) in checks {
             writeln!(ui.out, "{key} | {}", status.message(&key))?;
         }
         let outcome = match scheduled_attention {
             Some(true) => "Ready to audit. Expect findings, a due notice or withheld pricing.",
             Some(false) => "Ready to audit.",
+            None if changed => {
+                "Blocked. Compare configured applications and workspaces with the trusted summary."
+            }
             None if blocked_at == Some("totals") => {
                 "Blocked. Check combined totals and shared agreements."
             }

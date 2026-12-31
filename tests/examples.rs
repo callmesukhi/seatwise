@@ -213,7 +213,17 @@ fn scheduled_summaries_require_fresh_inputs_and_include_the_notice_boundary() {
         "2027-03-21"
     );
     let mut history = History::new(next);
+    let scopes = || saved.profiles().map(|(_, scope)| scope);
+    assert!(history.compare_scope(scopes()).is_err());
     history.add(&second.summary_json).unwrap();
+    assert!(history.compare_scope(scopes()).unwrap().matches());
+    assert!(history.compare_scope(scopes().chain(scopes())).is_err());
+    let mut changed = scopes().next().unwrap();
+    changed.application = "figma";
+    let delta = history.compare_scope([changed]).unwrap();
+    assert_eq!((delta.missing, delta.unexpected), (1, 1));
+    let extra = history.compare_scope(scopes().chain([changed])).unwrap();
+    assert_eq!((extra.missing, extra.unexpected), (0, 1));
     assert!(History::new(day).add(&second.summary_json).is_err());
     let duplicate = raw.replace(
         "\"product\": {",

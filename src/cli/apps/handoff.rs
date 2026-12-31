@@ -703,6 +703,7 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
         &keys,
         InventoryWindow::Historical,
         None,
+        None,
         Some(report),
         ReportDetails::Proposals,
     )?;

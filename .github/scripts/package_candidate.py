@@ -1174,6 +1174,17 @@ def smoke_test(directory, binary, version):
     if (not result["ready"] or not result["scheduled_attention"]
             or result["profiles"] != {"trial": "attention"} or "@" in checked or inbox.name in checked):
         raise SystemExit("Unexpected scheduled audit check or disclosure")
+    run("audit", "--all", "--scheduled", "--export", "reference.json", expected=3)
+    guard = ("--expect-scope", "reference.json", "--expect-date", stamp)
+    if not json.loads(run(*check, *guard))["ready"]:
+        raise SystemExit("Matching subscriptions and delivery should be ready")
+    run("app", "add", "custom", "--name", "unexpected")
+    changed = json.loads(run(*check, *guard, expected=3))
+    run("audit", "--all", "--scheduled", *guard, "--export", "drift.json", expected=1)
+    if (changed["blocked_at"] != "scope" or changed["scope"] != {"missing": 0, "unexpected": 1}
+            or (directory / "drift.json").exists()):
+        raise SystemExit("An unexpected subscription must block the scheduled report")
+    (directory / "seatwise.d/unexpected.toml").unlink()
     (directory / "seatwise.d/trial.toml").unlink()
     delivery.unlink()
     inbox.rmdir()

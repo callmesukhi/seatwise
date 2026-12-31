@@ -12541,6 +12541,150 @@ fn all_profile_check_rehearses_the_same_mixed_inputs_and_attention_as_scheduling
 }
 
 #[test]
+fn scheduled_scope_tracks_application_and_workspace_before_saving_any_report() {
+    use serde_json::{Value, json};
+    let (dir, day) = mixed_workspace("expected-scope");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let check = || {
+        run(&[
+            "app",
+            "check",
+            "--all",
+            "--json",
+            "--expect-scope",
+            "baseline.json",
+        ])
+    };
+    let job = || {
+        run(&[
+            "audit",
+            "--all",
+            "--scheduled",
+            "--expect-scope",
+            "baseline.json",
+            "--expect-date",
+            &day,
+            "--export",
+            "daily.json",
+        ])
+    };
+    let baseline = dir.0.join("baseline.json");
+    let daily = dir.0.join("daily.json");
+    assert_eq!(check().status.code(), Some(1));
+    assert!(
+        run(&["audit", "--all", "--export", "baseline.json"])
+            .status
+            .success()
+    );
+    let root = dir.0.join("seatwise.d");
+    let renamed = root.join("renamed.toml");
+    fs::rename(root.join("figma.toml"), &renamed).unwrap();
+    let pass = check();
+    assert!(pass.status.success(), "{}", text(&pass.stderr));
+    let ready: Value = serde_json::from_slice(&pass.stdout).unwrap();
+    assert_eq!(ready["version"], 2);
+    assert_eq!(ready["scope"], json!({"missing":0,"unexpected":0}));
+    assert_eq!(ready["scheduled_attention"], true);
+    assert_eq!(job().status.code(), Some(3));
+    assert!(daily.exists());
+    fs::remove_file(&daily).unwrap();
+
+    let original = fs::read_to_string(&renamed).unwrap();
+    fs::remove_file(&renamed).unwrap();
+    assert!(run(&["app", "check", "--all"]).status.success());
+    for unexpected in [0, 1] {
+        if unexpected == 1 {
+            fs::write(
+                &renamed,
+                original.replace("workspace = \"figma\"", "workspace = \"private-tenant\""),
+            )
+            .unwrap();
+        }
+        let blocked = check();
+        assert_eq!(blocked.status.code(), Some(3));
+        let report: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+        assert_eq!(
+            report["scope"],
+            json!({"missing":1,"unexpected":unexpected})
+        );
+        assert_eq!(report["blocked_at"], "scope");
+        assert_eq!(report["ready"], false);
+        assert_eq!(report["profiles"]["training"], "input_only");
+        assert!(report["scheduled_attention"].is_null());
+        assert!(!text(&blocked.stdout).contains("private-tenant") && blocked.stderr.is_empty());
+        let failed = job();
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(text(&failed.stderr).contains("portfolio scope changed"));
+        assert!(failed.stdout.is_empty() && !daily.exists());
+    }
+    fs::write(&renamed, original).unwrap();
+    fs::write(&baseline, b"{\"private@example.com\":true}").unwrap();
+    for invalid in [check(), job()] {
+        assert_eq!(invalid.status.code(), Some(1));
+        assert!(!text(&invalid.stderr).contains('@') && invalid.stdout.is_empty());
+    }
+    assert!(!daily.exists());
+}
+
+#[test]
+fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
+    let dir = Workspace::new("scope-flags");
+    for args in [
+        &["app", "check", "demo"][..],
+        &["audit", "--all", "--export", "out.json"],
+        &[
+            "audit",
+            "--all",
+            "--scheduled",
+            "--only",
+            "demo",
+            "--export",
+            "out.json",
+        ],
+        &[
+            "audit",
+            "--app",
+            "demo",
+            "--scheduled",
+            "--export",
+            "out.json",
+        ],
+        &[
+            "audit",
+            "--scheduled",
+            "--inbox",
+            "input",
+            "--export",
+            "out.json",
+        ],
+        &[
+            "audit",
+            "--scheduled",
+            "file.csv",
+            "--as-of",
+            "2026-12-20",
+            "--export",
+            "out.json",
+        ],
+        &[
+            "audit",
+            "--all",
+            "--report-details",
+            "summary",
+            "--export",
+            "out.json",
+        ],
+    ] {
+        let result = run_in(
+            &dir.0,
+            &[args, &["--expect-scope", "approved.json"]].concat(),
+        );
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+    }
+    assert!(!dir.0.join("out.json").exists());
+}
+
+#[test]
 fn scheduled_date_checks_use_the_newest_delivery_and_never_redate_an_inventory() {
     use serde_json::{Value, json};
     let dir = Workspace::new("expected-day");

@@ -11,7 +11,7 @@ use super::{
     document::{Document, SUMMARY_LIMIT, VERSION},
     totals::{INVALID, totals},
 };
-use crate::apps::{find, valid_key};
+use crate::apps::{collector::Scope, find, valid_key};
 use crate::people::parse_export_date;
 
 // Derived structs also accept positional arrays, and maps keep the last value
@@ -79,6 +79,23 @@ pub struct History {
     today: Date,
     scope: BTreeSet<(String, String)>,
     pub(crate) series: BTreeMap<Date, Document<String>>,
+}
+
+/// Subscription membership compared with a trusted aggregate, not a comparison
+/// of vendor accounts, policies, assignments or license counts.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ScopeChange {
+    /// Application/workspace pairs in history but not in the current profiles.
+    pub missing: usize,
+    /// Application/workspace pairs in the current profiles but not in history.
+    pub unexpected: usize,
+}
+
+impl ScopeChange {
+    /// True only when both sets of subscriptions match exactly.
+    pub fn matches(&self) -> bool {
+        self.missing == 0 && self.unexpected == 0
+    }
 }
 
 impl History {
@@ -164,6 +181,29 @@ impl History {
         self.scope = subscriptions;
         self.series.insert(date, p);
         Ok(())
+    }
+
+    /// Compare all current application/workspace pairs with this history before
+    /// scheduling. Local filenames may change. A trusted reference is required;
+    /// profile account IDs are not in summaries and must be verified separately.
+    pub fn compare_scope<'a>(
+        &self,
+        profiles: impl IntoIterator<Item = Scope<'a>>,
+    ) -> Result<ScopeChange, &'static str> {
+        if self.scope.is_empty() {
+            return Err("load a trusted portfolio summary before comparing subscriptions");
+        }
+        let mut current = BTreeSet::new();
+        for scope in profiles {
+            scope.validate()?;
+            if !current.insert((scope.application.to_owned(), scope.workspace.to_owned())) {
+                return Err("duplicate subscription in current profiles");
+            }
+        }
+        Ok(ScopeChange {
+            missing: self.scope.difference(&current).count(),
+            unexpected: current.difference(&self.scope).count(),
+        })
     }
 
     /// Reconciled totals in ascending UTC run-date order.

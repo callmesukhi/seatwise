@@ -134,7 +134,8 @@ pub(crate) fn billing_scope<E: From<&'static str>>(
 /// Paths are only keys into the supplied bytes. No file, credential, environment
 /// variable or service is consulted. The host must supply the whole workspace,
 /// verify source trust and use the actual UTC date when evaluating freshness.
-/// A missing profile not referenced by any input cannot be discovered.
+/// Use [`super::History::compare_scope`] with a trusted summary to detect
+/// missing or unexpected subscriptions, even when no other profile refers to them.
 pub struct Workspace<'a> {
     files: BTreeMap<&'a Path, &'a [u8]>,
     profiles: Bindings,

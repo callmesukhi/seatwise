@@ -40,6 +40,8 @@ For an offline scheduled run, `let run = workspace.scheduled(today)?;` requires 
 
 Use `workspace.scheduled_for(today, expected)?` for a batch that must match one export day (`--expect-date`). Supply the actual UTC run date as `today`. A mismatched fixed date or newest delivery fails the whole run, even when both dates are fresh.
 
+For `--expect-scope` behavior, first add an independently checked complete portfolio summary to `History`. Require `history.compare_scope(workspace.profiles().map(|(_, scope)| scope))?.matches()` before scheduling that same workspace. `ScopeChange` counts missing and unexpected application/workspace pairs, not filenames, accounts or people. Empty history and duplicate pairs are errors.
+
 Use `let mut history = seatwise::apps::portfolio::History::new(today);` and `history.add(&run.summary_json)?;` for each independently trusted [aggregate report](docs/applications.md#portfolio-audits). `history.runs()` yields dates and totals in date order. `history.subscriptions(date)` returns that day's local keys and summaries. Compare by application and workspace, not local filename. History checks consistency, not authenticity or realized savings. It does not read profiles, infer missing runs or reprice older invoices.
 
 `history.trends()` compares [consecutive supplied runs](docs/applications.md#compare-portfolio-runs), later minus earlier. A currency with changed pricing coverage has a `None` entry, not a zero change. Keep the `unchanged_dates` and `older_dates` counts visible to distinguish run dates from inventory dates.

@@ -2099,9 +2099,22 @@ seatwise audit --all --scheduled --expect-date YYYY-MM-DD --export reports/new.j
 
 The date must still be today or yesterday UTC. The check reports `invalid_date` for a mismatch. The audit fails without writing a report, even if the check previously succeeded. Seatwise compares the saved date or newest delivery; it never relabels data or searches for an older match. Omit `--expect-date` if different subscriptions legitimately report on different days.
 
+To detect a **missing or unexpected subscription**, keep an independently reviewed full `audit --all` summary in a private, trusted location. Compare it with your application inventory before enabling the job. Pass the same reference to both commands:
+
+```sh
+seatwise app check --all --expect-scope approved.json --json &&
+seatwise audit --all --scheduled --expect-scope approved.json --export reports/new.json
+```
+
+Seatwise matches the exact set of application and workspace pairs, not the number of profiles or their filenames. Renaming a profile file alone is fine. Changing its workspace blocks the run even if the total count stays the same. Use `--expect-date` alongside this check if needed. `--only` and single-app audits cannot use `--expect-scope`.
+
+Use a [history-compatible summary](#compare-portfolio-runs), not a detailed report, preview or decision sheet. Never refresh the reference automatically. Replace it only after reviewing intentional changes. Seatwise cannot authenticate the file or tell whether the original run omitted subscriptions. This comparison doesn't check vendor account IDs, plans, prices or assigned users. Without a reference, the job audits the profiles it finds.
+
 **Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
 
 The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null`), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice.
+
+With `--expect-scope` the check returns v2. `scope` contains `missing` and `unexpected` counts, or is `null` when invalid profiles prevent comparison. A mismatch sets `blocked_at` to `scope` and exits 3 without evaluating assignments. An unreadable or invalid reference prevents comparison (exit 1). The scheduled audit repeats the comparison and exits 1 without saving a report on failure.
 
 | Profile status | Meaning |
 |---|---|
@@ -2109,7 +2122,7 @@ The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`input
 | `invalid_profile`, `missing_source` | Repair settings or save a dated CSV or inbox. |
 | `invalid_date`, `inbox_unavailable`, `unreadable` | Check UTC export dates, inbox contents and local permissions. |
 | `invalid_evidence` | The inventory, policy, dependencies or subscription scope failed reconciliation. Check other profiles for conflicts. |
-| `input_only` | The file was fresh and readable, but invalid profile settings or a prior reconciliation failure prevented checking its contents. |
+| `input_only` | The file was fresh and readable, but invalid settings, changed scope or a prior reconciliation failure prevented checking its contents. |
 
 ## Contracts and deadlines
 

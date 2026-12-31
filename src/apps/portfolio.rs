@@ -9,7 +9,7 @@ mod proposals;
 mod totals;
 mod workspace;
 
-pub use history::{CostChange, History, Trend};
+pub use history::{CostChange, History, ScopeChange, Trend};
 pub use notices::{Notice, Notices};
 pub use proposals::{Proposal, Review};
 #[cfg(feature = "cli")]
