@@ -188,7 +188,7 @@ Use today's or yesterday's UTC observation date, not earlier than the original i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v13 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v14 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -218,8 +218,8 @@ For imports, `periods.one_of` lists accepted `--period` values; `periods.range` 
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
 | `microsoft-365-copilot` | [Copilot usage detail](https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail). Track separately from the base subscription. |
 | `salesforce` | [Login history](https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5): filter successes, include API activity and check actual use. [Freezing](https://help.salesforce.com/s/articleView?id=users_freeze.htm&language=en_US&type=0) does not release a license. |
-| `github` | [Enterprise dormancy](https://docs.github.com/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is not a dated signal. Obtain qualifying activity dates before using a different window. |
-| `github-copilot` | [Organization seats API](https://docs.github.com/en/rest/copilot/copilot-user-management) is in preview. IDE activity depends on telemetry. |
+| `github` | [Enterprise dormancy](https://docs.github.com/en/enterprise-cloud@latest/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is a 30-day classification, not a last-use date. It can miss private Git operations, SSH, token and app access. Check actual usage separately. |
+| `github-copilot` | [Organization activity CSV](#github-copilot-organization-activity) or [organization seats API](https://docs.github.com/en/rest/copilot/copilot-user-management). Both need independent evidence. |
 | `gitlab` | [Billable group members](https://docs.gitlab.com/api/group_members/#list-all-billable-group-members) include subgroup and project access. Check every role: [Guest is normally billable on Premium, but not on Ultimate if it is the only role](https://docs.gitlab.com/subscriptions/manage_seats/). Verify custom permissions separately. |
 | `jira`, `confluence` | [Cloud directory CSV](#atlassian-cloud-directory) per product and site, plus independent evidence. Never substitute the organization-wide date. |
 | `chatgpt-enterprise` | [Workspace user reports](#chatgpt-workspace-analytics) measure messages, not every use of a seat. Check the actual workspace and plan. |
@@ -376,6 +376,38 @@ aaaaaaaa-1111-4111-8111-000000000001,2026-07-01,2026-12-20,bbbbbbbb-2222-4222-82
 Use lowercase, hyphenated UUIDs. The importer checks unique IDs and emails across the whole file, excludes `page_guest`, then requires a one-to-one match of all remaining identities. Only `member` rows with consistent positive activity and an in-range timestamp supply a UTC date. Other roles, missing timestamps, contradictory counts and zero activity stay unknown. The example needs review until rules are configured.
 
 Only `keep` and, for `member` on Plus, Business or Enterprise, guarded `remove_access` review are available. Never assume a guest retains member access. Check private pages, ownership and [SCIM scope](https://www.notion.com/help/provision-users-and-groups-with-scim) separately. [Released capacity](https://www.notion.com/help/billing) can normally be reused until the next billing cycle, not refunded mid-cycle. Confirm negotiated terms.
+
+### GitHub Copilot organization activity
+
+Download the [organization activity report](https://docs.github.com/en/copilot/how-tos/administer-copilot/download-activity-report), not an enterprise rollup or a usage metrics export. Use one Business or Enterprise organization and the UTC day of `report_time`. The report has **no organization, immutable ID, email or cancellation status**. Independently verify the organization, complete billing roster, login changes and identity bindings before importing. Protect uncertain assignments.
+
+```sh
+seatwise app add github-copilot --plan business --account sample-org \
+  --recommended --days 60 --coverage-days 90
+seatwise app import github-copilot --format github-copilot --roster billed.csv \
+  --report interactions.csv --period 90 --as-of 2026-12-20 --out copilot.csv
+seatwise audit --app github-copilot copilot.csv --as-of 2026-12-20
+```
+
+`billed.csv` needs one `copilot` add-on per numeric GitHub user ID and an independent date of Copilot usage in `last_active`. Only an explicit `false` in `pending_cancellation` allows the report to supply a date.
+
+```csv
+account,user_id,github_login,pending_cancellation,email,license,protected,assigned_on,last_active
+sample-org,101,sample-lee,false,lee@example.com,copilot,false,2025-01-01,2026-10-11
+sample-org,102,sample-jo,false,jo@example.com,copilot,false,2025-01-01,2026-10-11
+```
+
+`interactions.csv` (use UTC timestamps ending in `Z` or `+00:00`):
+
+```csv
+report_time,login,last_authenticated_at,last_activity_at,last_surface_used
+2026-12-20T10:00:00Z,sample-jo,2026-10-09T00:00:00Z,,Unspecified
+2026-12-20T10:00:00Z,sample-lee,2026-12-19T00:00:00Z,2026-10-10T01:00:00Z,IDE
+```
+
+This produces one manual add-on proposal and one missing-evidence review. The importer requires one report timestamp and an exact set of unique logins ignoring ASCII case. It discards both roster-only join fields, authentication times and surface metadata. Only `last_activity_at` records interaction. Blanks, malformed values, dates before assignment and timestamps after generation add no evidence.
+
+GitHub [retains activity for 90 days](https://docs.github.com/en/copilot/reference/metrics-data#copilot-activity-report). Events can take 24 hours to appear, and disabled or incomplete IDE telemetry can hide use. Verify independent coverage, including any reporting lag. Both the CSV importer and seats API accept only the last 90 UTC dates including the inventory day. At the default 90-day cutoff a single snapshot can show recent use **but cannot establish inactivity**. The example uses a 60-day policy, not a vendor recommendation. For longer windows use independently collected, dated history in a mapped CSV.
 
 ### Offline Microsoft Graph reports
 

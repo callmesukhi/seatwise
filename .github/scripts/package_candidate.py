@@ -127,6 +127,26 @@ def check_evidence(directory, run):
             or "Inactive: 1 |" not in audit or "@" in audit):
         raise SystemExit("Unexpected Box activity classification, recovery or disclosure")
 
+    run("app", "add", "github-copilot", "--plan", "business", "--account", "sample-org",
+        "--recommended", "--days", "60", "--coverage-days", "90")
+    (directory / "billed.csv").write_text(
+        "account,user_id,github_login,pending_cancellation,email,license,protected,assigned_on,last_active\n"
+        "sample-org,101,sample-lee,false,lee@example.com,copilot,false,2025-01-01,2026-10-11\n"
+        "sample-org,102,sample-jo,false,jo@example.com,copilot,false,2025-01-01,2026-10-11\n",
+        encoding="ascii"
+    )
+    (directory / "interactions.csv").write_text(
+        "report_time,login,last_authenticated_at,last_activity_at,last_surface_used\n"
+        "2026-12-20T10:00:00Z,sample-jo,2026-10-09T00:00:00Z,,Unspecified\n"
+        "2026-12-20T10:00:00Z,sample-lee,2026-12-19T00:00:00Z,2026-10-10T01:00:00Z,IDE\n",
+        encoding="ascii"
+    )
+    run("app", "import", "github-copilot", "--format", "github-copilot", "--roster", "billed.csv",
+        "--report", "interactions.csv", "--as-of", "2026-12-20", "--period", "90", "--out", "copilot.csv")
+    audit = run("audit", "--app", "github-copilot", "copilot.csv", "--as-of", "2026-12-20")
+    if "proposals: 1 | reviews: 1 | keeps: 0" not in audit or "@" in audit:
+        raise SystemExit("Unexpected GitHub Copilot evidence or disclosure")
+
     (directory / "roster.csv").write_text(
         "user_id,email,license,assigned_on,protected\n"
         "u1,lee@example.com,pro,2025-01-01,false\n"
@@ -216,7 +236,7 @@ def check_evidence(directory, run):
             raise SystemExit(f"Unexpected decisions or disclosure for {app}")
     if os.name != "nt":
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
-                     "deadlines.json", "portfolio.json", "box.csv"):
+                     "deadlines.json", "portfolio.json", "box.csv", "copilot.csv"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 

@@ -14,7 +14,8 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 | Evidence path | Applications |
 |---|---|
 | Native People CSV, optional supplemental activity | Figma |
-| Mapped inventory with optional read-only API enrichment | Google Workspace, Slack, GitHub Copilot, GitLab.com, [Gong daily call stats](docs/applications.md#gong-daily-call-activity), [Miro Enterprise](docs/applications.md#miro-enterprise) |
+| Mapped inventory with optional read-only API enrichment | Google Workspace, Slack, GitLab.com, [Gong daily call stats](docs/applications.md#gong-daily-call-activity), [Miro Enterprise](docs/applications.md#miro-enterprise) |
+| Offline [organization activity report](docs/applications.md#github-copilot-organization-activity) or optional seats API | GitHub Copilot Business and Enterprise (90-day retention) |
 | Mapped roster with offline Graph CSV import | Microsoft 365, Microsoft Teams |
 | Offline Graph CSV import or optional read-only Graph enrichment | Microsoft 365 Copilot (licensed add-on only) |
 | Offline [workspace user report](docs/applications.md#chatgpt-workspace-analytics) plus independent activity | ChatGPT Enterprise and Edu (standard ChatGPT seats) |

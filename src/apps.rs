@@ -45,7 +45,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 13;
+pub const CATALOG_VERSION: u32 = 14;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -207,7 +207,7 @@ impl Application {
                     _ => Unknown,
                 },
                 "Organization Copilot seats API, not SCIM. Requires owner access; do not remove organization membership.",
-                self.source,
+                "https://docs.github.com/en/rest/copilot/copilot-user-management",
             ),
             "gitlab" => (
                 match plan {
@@ -388,7 +388,7 @@ pub const CATALOG: &[Application] = &[
         category: ENGINEERING,
         name: "GitHub Enterprise Cloud",
         collection: Collection::Mapped,
-        activity: "Mapped CSV. Use dated enterprise activity; a dormant flag alone cannot establish a longer window.",
+        activity: "Mapped CSV. The 30-day dormant flag misses private Git operations, SSH, token and app access. Use independent dated enterprise activity.",
         actions: "Manual only. Check outside collaborators, automation, repository ownership and managed accounts.",
         source: "https://docs.github.com/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users",
         signals: &["last_enterprise_activity"],
@@ -398,9 +398,9 @@ pub const CATALOG: &[Application] = &[
         category: AI,
         name: "GitHub Copilot",
         collection: Collection::CopilotSeats,
-        activity: "Mapped CSV or opt-in organization seats API (business or enterprise, owner). IDE telemetry gaps require independent evidence.",
+        activity: "Organization activity CSV or opt-in seats API. Last interaction, not authentication. Rolling 90 days; allow 24 hours for updates and corroborate IDE use independently. Blank dates need review.",
         actions: "Manual only. Review the add-on and assignment source, never remove organization membership.",
-        source: "https://docs.github.com/en/rest/copilot/copilot-user-management",
+        source: "https://docs.github.com/en/copilot/reference/metrics-data#copilot-activity-report",
         signals: &["last_copilot_activity", "last_active"],
     },
     Application {

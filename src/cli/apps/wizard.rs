@@ -101,6 +101,8 @@ pub(super) fn configure(
     if capabilities.activity_api == Support::Conditional {
         let account = ui.prompt(if app.collection == crate::apps::Collection::GongDaily {
             "Gong API company label us-<digits> (Enter for offline only):"
+        } else if app.collection == crate::apps::Collection::CopilotSeats {
+            "GitHub organization login for the activity CSV or optional API (Enter for mapped CSV only):"
         } else {
             "Vendor account ID for optional activity reads (Enter for offline only):"
         })?;

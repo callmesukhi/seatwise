@@ -1760,6 +1760,165 @@ fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() 
 }
 
 #[test]
+fn github_copilot_report_matches_current_logins_and_never_infers_expired_activity() {
+    let dir = Workspace::new("copilot-activity");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = run(&[
+        "app",
+        "add",
+        "github-copilot",
+        "--plan",
+        "business",
+        "--account",
+        "sample-org",
+        "--recommended",
+        "--days",
+        "60",
+        "--coverage-days",
+        "90",
+        "--csv",
+        "joined.csv",
+        "--as-of",
+        "2026-12-20",
+    ]);
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    let guide = run(&["app", "check", "github-copilot", "--json"]);
+    assert!(!text(&guide.stdout).contains("sample-org"));
+    let data: serde_json::Value = serde_json::from_slice(&guide.stdout).unwrap();
+    let sources = data["sources"].as_array().unwrap();
+    let native = sources.iter().find(|s| s["kind"] == "native").unwrap();
+    assert_eq!(native["format"], "github-copilot");
+    assert_eq!(native["periods"]["one_of"], serde_json::json!([90]));
+    assert_eq!(
+        native["roster_activity"],
+        serde_json::json!(["last_active"])
+    );
+    assert!(native["roster"].as_array().unwrap().ends_with(&[
+        serde_json::json!("github_login"),
+        serde_json::json!("pending_cancellation")
+    ]));
+    assert!(
+        sources
+            .iter()
+            .any(|s| s["kind"] == "api" && !s["roster"].to_string().contains("github_login"))
+    );
+    let roster = "account,user_id,github_login,pending_cancellation,email,license,protected,assigned_on,last_active\n\
+        sample-org,101,sample-lee,false,lee@example.com,copilot,false,2025-01-01,2026-10-11\n\
+        sample-org,102,sample-jo,false,jo@example.com,copilot,false,2025-01-01,2026-10-11\n\
+        sample-org,103,sample-sam,false,sam@example.com,copilot,false,2025-01-01,2026-10-11\n";
+    let report = "report_time,login,last_authenticated_at,last_activity_at,last_surface_used\n\
+        2026-12-20T10:00:00Z,sample-sam,2026-09-22T00:00:00Z,,private\n\
+        2026-12-20T10:00:00Z,sample-jo,,2026-12-18T00:00:00Z,private\n\
+        2026-12-20T10:00:00Z,SAMPLE-LEE,2026-12-19T00:00:00Z,2026-10-10T01:00:00Z,private\n";
+    let joined = dir.0.join("joined.csv");
+    let import = |assignments: &str, activity: &str, days: &str| {
+        fs::write(dir.0.join("roster.csv"), assignments).unwrap();
+        fs::write(dir.0.join("report.csv"), activity).unwrap();
+        run(&[
+            "app",
+            "import",
+            "github-copilot",
+            "--format",
+            "github-copilot",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "report.csv",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            days,
+            "--out",
+            "joined.csv",
+        ])
+    };
+    let profile = dir.0.join("seatwise.d/github-copilot.toml");
+    let original = fs::read_to_string(&profile).unwrap();
+    for bad in [
+        original.replace("business", "free"),
+        original.replace("sample-org", "bad--org"),
+        original.replace("days = 60", "days = 91"),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert!(!import(roster, report, "90").status.success() && !joined.exists());
+    }
+    fs::write(&profile, original).unwrap();
+    for period in ["60", "91"] {
+        assert!(!import(roster, report, period).status.success() && !joined.exists());
+    }
+    for bad in [
+        roster.replace("sample-sam", "Sample-Jo"),
+        roster.replace("101,", "0101,"),
+        roster.replace("pending_cancellation", "unknown"),
+        roster.replace("sample-org", "other"),
+        roster.replace("copilot,", "member,"),
+    ] {
+        assert!(!import(&bad, report, "90").status.success() && !joined.exists());
+    }
+    for bad in [
+        report.replace("last_activity_at", "last_authenticated_at"),
+        report.replace("sample-sam", "sample-lee"),
+        report.replace("sample-jo", "other"),
+        report.replace("12-20T10", "12-19T10"),
+        report.replacen("T10:", "T11:", 1),
+        report.lines().take(3).collect::<Vec<_>>().join("\n"),
+        format!("{report}2026-12-20T10:00:00Z,extra,,,\n"),
+    ] {
+        assert!(!import(roster, &bad, "90").status.success() && !joined.exists());
+    }
+    let audit = || run(&["audit", "--app", "github-copilot"]);
+    for (input, activity) in [
+        (
+            roster.replace("sample-lee,false", "sample-lee,true"),
+            report.to_owned(),
+        ),
+        (
+            roster.replacen("2025-01-01", "2026-10-11", 1),
+            report.to_owned(),
+        ),
+        (
+            roster.to_owned(),
+            report.replace("2026-10-10", "2026-09-21"),
+        ),
+        (
+            roster.to_owned(),
+            report.replace("2026-10-10T01", "2026-12-20T11"),
+        ),
+        (
+            roster.to_owned(),
+            report.replace("2026-10-10T01:00:00Z", "unknown"),
+        ),
+    ] {
+        assert!(import(&input, &activity, "90").status.success());
+        assert!(text(&audit().stdout).contains("proposals: 0 | reviews: 2 | keeps: 1"));
+        fs::remove_file(&joined).unwrap();
+    }
+    let result = import(roster, report, "90");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let csv = fs::read_to_string(&joined).unwrap();
+    assert!(csv.lines().nth(1).unwrap().ends_with(",90,2026-10-10"));
+    assert!(csv.lines().nth(3).unwrap().ends_with(",90,"));
+    assert!(
+        !csv.contains("private")
+            && !csv.contains("sample-lee")
+            && !csv.contains("pending_cancellation")
+    );
+    let screen = text(&audit().stdout);
+    assert!(
+        screen.contains("proposals: 1 | reviews: 1 | keeps: 1") && !screen.contains('@'),
+        "{screen}"
+    );
+    for bad in [
+        csv.replace("2026-10-10", "2026-09-21"),
+        csv.replace(",90,", ",91,"),
+        csv.replace(",101,", ",0101,"),
+    ] {
+        fs::write(&joined, bad).unwrap();
+        assert!(!audit().status.success());
+    }
+}
+
+#[test]
 fn box_user_details_keep_inactive_accounts_billable_and_never_offer_a_handoff() {
     let dir = Workspace::new("box");
     let run = |args: &[&str]| run_in(&dir.0, args);

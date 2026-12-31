@@ -127,6 +127,8 @@ pub enum ImportFormat {
     Atlassian,
     /// Box User Details report for all managed accounts.
     Box,
+    /// GitHub Copilot organization activity report, not usage metrics.
+    GithubCopilot,
     /// External activity dates with exact account, user and entitlement matching.
     SignalsV1,
 }
@@ -139,6 +141,7 @@ impl ImportFormat {
             Self::Notion => Some(NativeReport::Notion),
             Self::Atlassian => Some(NativeReport::Atlassian),
             Self::Box => Some(NativeReport::Box),
+            Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::SignalsV1 => None,
         }
     }
@@ -436,6 +439,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Notion => ImportFormat::Notion,
         NativeReport::Atlassian => ImportFormat::Atlassian,
         NativeReport::Box => ImportFormat::Box,
+        NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
     }
 }
 
@@ -448,6 +452,9 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
         SourceKind::Native(NativeReport::Notion) => "Notion member report (--format notion)",
         SourceKind::Native(NativeReport::Atlassian) => "Cloud directory (--format atlassian)",
         SourceKind::Native(NativeReport::Box) => "Box User Details (--format box)",
+        SourceKind::Native(NativeReport::GithubCopilot) => {
+            "GitHub Copilot organization activity (--format github-copilot)"
+        }
         SourceKind::Api => "Optional reader (app fetch)",
     };
     let date = match source.date {
@@ -495,7 +502,9 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
         writeln!(ui.out, "  --period: {days} days of actual coverage.")?;
         if matches!(
             source.kind,
-            SourceKind::Native(NativeReport::Chatgpt | NativeReport::Notion)
+            SourceKind::Native(
+                NativeReport::Chatgpt | NativeReport::Notion | NativeReport::GithubCopilot
+            )
         ) {
             writeln!(
                 ui.out,
@@ -618,6 +627,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             .any(|s| matches!(s.kind, SourceKind::Native(_)))
         {
             let guidance = match app.id {
+                "github-copilot" => {
+                    "GitHub Copilot imports require Business or Enterprise, an organization login, catalog signals and at most 90 days of Copilot activity."
+                }
                 "box" => {
                     "Box User Details requires Business or above, a numeric enterprise ID and catalog signals. Otherwise use mapped CSV."
                 }

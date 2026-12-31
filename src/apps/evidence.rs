@@ -712,6 +712,7 @@ pub(super) fn evaluate_for(
     if let Some(adapter) = reader_adapter {
         adapter.check_join(
             policy,
+            as_of,
             csv.headers().map_err(|_| "invalid inventory")?,
             &result,
         )?;

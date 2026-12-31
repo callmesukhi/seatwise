@@ -125,6 +125,9 @@ impl Scope<'_> {
             if needs_id || id {
                 roster.push("user_id");
             }
+            if let SourceKind::Native(format) = kind {
+                roster.extend(format.input_only());
+            }
             let roster_activity = columns
                 .iter()
                 .copied()
@@ -166,7 +169,9 @@ impl Scope<'_> {
                 NativeReport::Graph => EvidenceDate::Refresh,
                 NativeReport::Notion => EvidenceDate::CompletedDay,
                 NativeReport::Chatgpt => EvidenceDate::PeriodEnd,
-                NativeReport::Atlassian | NativeReport::Box => EvidenceDate::Export,
+                NativeReport::Atlassian | NativeReport::Box | NativeReport::GithubCopilot => {
+                    EvidenceDate::Export
+                }
             };
             add(
                 SourceKind::Native(format),

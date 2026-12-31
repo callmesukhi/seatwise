@@ -257,7 +257,9 @@ impl Application {
                     "business" | "enterprise" => Conditional,
                     _ => Unknown,
                 },
-                Some("organization owner, Copilot seat read access"),
+                Some(
+                    "organization activity report or organization owner with Copilot seat read access; 90-day retention",
+                ),
             ),
             Collection::CopilotReport => (
                 Conditional,
@@ -308,6 +310,7 @@ impl Application {
             }
             "notion" if plan == "enterprise" => Some(NativeReport::Notion),
             "box" if plan_keys.contains(&plan) => Some(NativeReport::Box),
+            "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
         };
@@ -325,7 +328,7 @@ impl Application {
                 Supported
             } else if matches!(
                 self.id,
-                "chatgpt-enterprise" | "notion" | "jira" | "confluence" | "box"
+                "chatgpt-enterprise" | "notion" | "jira" | "confluence" | "box" | "github-copilot"
             ) && plan == "unknown"
             {
                 Unknown

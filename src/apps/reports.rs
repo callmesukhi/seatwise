@@ -14,6 +14,7 @@ use crate::UserEmail;
 mod atlassian;
 mod box_users;
 mod chatgpt;
+mod github_copilot;
 mod notion;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -39,6 +40,9 @@ pub enum NativeReport {
     Atlassian,
     /// Box managed accounts in an Admin Console User Details report.
     Box,
+    /// GitHub Copilot organization activity, not the usage metrics export.
+    #[serde(rename = "github-copilot")]
+    GithubCopilot,
 }
 
 pub(super) struct Usage {
@@ -127,6 +131,19 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
     if policy.signals != app.signals {
         return Err("use the exact catalog signals for native imports");
     }
+    if policy
+        .columns()
+        .map(String::as_str)
+        .chain([
+            policy.email.as_str(),
+            &policy.protected,
+            &policy.assigned,
+            &policy.license,
+        ])
+        .any(|h| format.input_only().contains(&h))
+    {
+        return Err("mapped column conflicts with a native roster field");
+    }
     let minimum = format
         .activity(policy)
         .iter()
@@ -148,6 +165,16 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
                 return Err("Graph imports cover at most 180 days");
             }
             Periods::OneOf(choices)
+        }
+        NativeReport::GithubCopilot => {
+            if !scope.account.is_some_and(super::usage::github_org)
+                || minimum > super::usage::COPILOT_RETENTION
+            {
+                return Err(
+                    "use a GitHub organization login and at most 90 days for Copilot activity",
+                );
+            }
+            Periods::OneOf(vec![super::usage::COPILOT_RETENTION])
         }
         NativeReport::Notion => {
             if !scope.account.is_some_and(notion::valid_id) || minimum > 365 {
@@ -213,13 +240,14 @@ pub(super) fn check_join(
     }
     // A range export cannot report an event before the range. Last-seen
     // snapshots, in contrast, may legitimately predate the requested coverage.
-    if matches!(format, NativeReport::Notion | NativeReport::Chatgpt)
-        && people.iter().any(|person| {
-            person.observations[0]
-                .last
-                .is_some_and(|day| !crate::audit::recent(day, date, period))
-        })
-    {
+    if matches!(
+        format,
+        NativeReport::Notion | NativeReport::Chatgpt | NativeReport::GithubCopilot
+    ) && people.iter().any(|person| {
+        person.observations[0]
+            .last
+            .is_some_and(|day| !crate::audit::recent(day, date, period))
+    }) {
         return Err("native activity date precedes the report period; import again");
     }
     Ok(())
@@ -233,13 +261,23 @@ impl NativeReport {
             Self::Notion => "notion",
             Self::Atlassian => "atlassian",
             Self::Box => "box",
+            Self::GithubCopilot => "github-copilot",
+        }
+    }
+
+    pub(super) fn input_only(self) -> &'static [&'static str] {
+        match self {
+            Self::GithubCopilot => &["github_login", "pending_cancellation"],
+            _ => &[],
         }
     }
 
     pub(super) fn activity(self, policy: &Policy) -> &[String] {
         match self {
             Self::Graph => &policy.signals,
-            Self::Chatgpt | Self::Notion | Self::Atlassian | Self::Box => &policy.signals[..1],
+            Self::Chatgpt | Self::Notion | Self::Atlassian | Self::Box | Self::GithubCopilot => {
+                &policy.signals[..1]
+            }
         }
     }
 
@@ -250,6 +288,7 @@ impl NativeReport {
             Self::Notion => Some("member"),
             Self::Atlassian => Some("user"),
             Self::Box => Some("managed"),
+            Self::GithubCopilot => Some("copilot"),
         }
     }
 
@@ -271,8 +310,10 @@ impl NativeReport {
                 if self == Self::Notion && !ids.keys().all(|id| notion::valid_id(id)) {
                     return Err("expected lowercase Notion user UUIDs");
                 }
-                if self == Self::Box && !ids.keys().all(|id| super::usage::numeric_id(id)) {
-                    return Err("expected numeric Box user IDs");
+                if matches!(self, Self::Box | Self::GithubCopilot)
+                    && !ids.keys().all(|id| super::usage::numeric_id(id))
+                {
+                    return Err("expected numeric user IDs");
                 }
                 if ids.len() != people.len() || people.iter().any(|p| p.license != license) {
                     return Err("expected one standard workspace assignment per user");
@@ -307,9 +348,15 @@ impl NativeReport {
             .map(|id| column(fields, "account").map(|index| (index, id)))
             .transpose()?;
         let supplied = self.supplied(scope, policy, fields, &people)?;
+        let retained: Vec<_> = fields
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| (!self.input_only().contains(&name)).then_some(i))
+            .collect();
         let users = match self {
             Self::Graph => graph::parse(scope.application, report, date, period)?,
             Self::Box => box_users::parse(report, date)?,
+            Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Chatgpt => chatgpt::parse(
                 report,
                 scope.account.ok_or("missing workspace account")?,
@@ -329,7 +376,11 @@ impl NativeReport {
                 date,
             )?,
         };
-        if matches!(self, Self::Chatgpt | Self::Notion | Self::Box) && users.len() != people.len() {
+        if matches!(
+            self,
+            Self::Chatgpt | Self::Notion | Self::Box | Self::GithubCopilot
+        ) && users.len() != people.len()
+        {
             return Err("roster must match all workspace members in the report");
         }
         if fields.iter().any(|h| supplied.iter().any(|s| s == h)) {
@@ -341,8 +392,9 @@ impl NativeReport {
         let failed = "cannot encode imported roster";
         output
             .write_record(
-                fields
+                retained
                     .iter()
+                    .map(|&i| &fields[i])
                     .chain(MARKERS)
                     .chain(supplied.iter().map(String::as_str)),
             )
@@ -358,7 +410,11 @@ impl NativeReport {
             if let Some(id) = &usage.id {
                 let matches = person.user_id.as_ref().is_some_and(|stable| match self {
                     Self::Graph => id.eq_ignore_ascii_case(stable),
-                    Self::Chatgpt | Self::Notion | Self::Atlassian | Self::Box => stable == id,
+                    Self::Chatgpt
+                    | Self::Notion
+                    | Self::Atlassian
+                    | Self::Box
+                    | Self::GithubCopilot => stable == id,
                 });
                 if !matches {
                     return Err("report user ID and roster principal do not match");
@@ -370,7 +426,9 @@ impl NativeReport {
                 .map(|d| d.map(|v| v.to_string()).unwrap_or_default());
             output
                 .write_record(
-                    row.iter()
+                    retained
+                        .iter()
+                        .map(|&i| &row[i])
                         .chain([scope.application, scope.workspace, &stamp, &days])
                         .map(str::to_owned)
                         .chain(values),

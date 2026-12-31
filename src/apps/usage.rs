@@ -214,6 +214,16 @@ fn slack(agent: &Agent, auth: &HeaderValue, team: &str, today: Date) -> Result<U
     Ok(users)
 }
 
+pub(super) const COPILOT_RETENTION: u32 = 90;
+
+pub(super) fn github_org(name: &str) -> bool {
+    (1..=39).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
 fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<Users> {
     #[derive(Deserialize)]
     struct Page {
@@ -256,7 +266,8 @@ fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<
         for seat in page.seats {
             let usage = Usage {
                 last: match seat.last_activity_at {
-                    Some(t) => utc(t.parse().map_err(|_| INVALID)?, today)?,
+                    Some(t) => utc(t.parse().map_err(|_| INVALID)?, today)?
+                        .filter(|&day| crate::audit::recent(day, today, COPILOT_RETENTION)),
                     None => None,
                 },
                 protected: seat.pending_cancellation_date.is_some(),
@@ -494,12 +505,13 @@ impl<'a> Adapter<'a> {
                 }
                 Self::MicrosoftCopilot(account)
             }
-            Collection::CopilotSeats
-                if account.len() <= 39
-                    && !account.starts_with('-')
-                    && !account.ends_with('-')
-                    && !account.contains("--") =>
-            {
+            Collection::CopilotSeats => {
+                if !github_org(account) || p.window_for("last_copilot_activity") > COPILOT_RETENTION
+                {
+                    return Err(
+                        "use a GitHub organization login and at most 90 days for Copilot activity",
+                    );
+                }
                 Self::Copilot(account)
             }
             _ => {
@@ -576,6 +588,7 @@ impl<'a> Adapter<'a> {
     pub(super) fn check_join(
         &self,
         policy: &Policy,
+        as_of: Date,
         headers: &csv::StringRecord,
         rows: &[evidence::Finding],
     ) -> Result<()> {
@@ -589,6 +602,17 @@ impl<'a> Adapter<'a> {
                 .any(|name| !headers.iter().any(|h| h == name))
         {
             return Err("reader columns do not match the profile; fetch again");
+        }
+        if matches!(self, Self::Copilot(_))
+            && rows.iter().any(|row| {
+                row.observations.iter().any(|s| {
+                    s.column == self.signal()
+                        && s.last
+                            .is_some_and(|d| !crate::audit::recent(d, as_of, COPILOT_RETENTION))
+                })
+            })
+        {
+            return Err("Copilot activity outside the 90-day retention window; fetch again");
         }
         self.check_identities(rows)
     }
@@ -742,6 +766,10 @@ impl Roster<'_> {
             }
             let date = usage
                 .and_then(|u| u.last)
+                .filter(|&day| {
+                    !matches!(adapter, Adapter::Copilot(_))
+                        || evidence::date(&row[assigned], as_of).is_some_and(|start| start <= day)
+                })
                 .map(|d| d.to_string())
                 .unwrap_or_default();
             let fields = row.iter().enumerate().map(|(i, s)| {
@@ -941,19 +969,32 @@ mod tests {
 
     #[test]
     fn copilot_requires_exact_roster_and_does_not_guess_missing_telemetry() {
-        let policy = Policy {
+        let mut policy = Policy {
             plan: "enterprise".into(),
             signals: vec!["last_copilot_activity".into(), "last_active".into()],
+            days: 91,
             ..Policy::default()
         };
+        assert!(Adapter::for_policy("github-copilot", "example", &policy).is_err());
+        policy.days = 90;
         let reader = Adapter::for_policy("github-copilot", "example", &policy).unwrap();
         let requests = Requests::default();
         let seat = json!({"assignee":{"id":42},"last_activity_at":null});
+        let activity = |time: &str| {
+            response(
+                200,
+                json!({
+                    "total_seats":1,"seats":[{"assignee":{"id":42},"last_activity_at":time}]
+                }),
+            )
+        };
         let client = agent(
             "api.github.com",
             "Bearer sample",
             [
                 response(200, json!({"total_seats":1,"seats":[seat]})),
+                activity("2026-09-02T23:00:00Z"),
+                activity("2026-09-03T00:00:00Z"),
                 response(
                     200,
                     json!({"total_seats":1,"seats":[{"assignee":{"id":43}}]}),
@@ -974,11 +1015,25 @@ mod tests {
                 "2026-12-01".parse().unwrap(),
             )
         };
-        assert!(
-            String::from_utf8(fetch().unwrap())
-                .unwrap()
-                .ends_with("github-copilot,2026-12-01,\n")
-        );
+        for _ in 0..2 {
+            assert!(
+                String::from_utf8(fetch().unwrap())
+                    .unwrap()
+                    .ends_with("github-copilot,2026-12-01,\n")
+            );
+        }
+        let joined = String::from_utf8(fetch().unwrap()).unwrap();
+        assert!(joined.ends_with("github-copilot,2026-12-01,2026-09-03\n"));
+        let scope = crate::apps::collector::Scope {
+            application: "github-copilot",
+            workspace: "dev",
+            account: Some("example"),
+        };
+        let audit = |csv: &str| {
+            scope.evaluate(csv.as_bytes(), &policy, "2026-12-01".parse().unwrap(), None)
+        };
+        assert!(audit(&joined).is_ok());
+        assert!(audit(&joined.replace("2026-09-03", "2026-09-02")).is_err());
         for _ in 0..4 {
             assert!(!fetch().unwrap_err().contains("sensitive"));
         }
