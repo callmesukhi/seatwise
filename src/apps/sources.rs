@@ -182,7 +182,9 @@ impl Scope<'_> {
                 interval_days: i.interval_days,
             });
         let members = self.smartsheet_members(policy);
+        let hubspot = self.hubspot_seats(policy);
         let needs_id = members
+            || hubspot
             || policy
                 .licenses
                 .values()
@@ -205,6 +207,8 @@ impl Scope<'_> {
                 roster.extend(["team_status", "licenses_used"]);
             } else if members {
                 roster.push("assigned_members");
+            } else if hubspot {
+                roster.extend(super::hubspot::FIELDS);
             }
             if let SourceKind::Native(format) = kind {
                 roster.extend(format.input_only());

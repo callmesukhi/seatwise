@@ -555,6 +555,7 @@ pub(super) fn evaluate_for(
     let interval = profile.and_then(|p| p.activity_interval(policy));
     let dropbox_team = profile.is_some_and(|p| p.dropbox_team(policy));
     let smartsheet_members = profile.is_some_and(|p| p.smartsheet_members(policy));
+    let hubspot = profile.is_some_and(|p| p.hubspot_seats(policy));
     let mut licenses_used = None;
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
@@ -800,6 +801,20 @@ pub(super) fn evaluate_for(
             ),
             _ => (Outcome::Review, "missing or invalid protection evidence"),
         };
+        let (outcome, reason) = if hubspot && outcome == Outcome::Propose(Action::Downgrade) {
+            match super::hubspot::eligibility(
+                account,
+                policy.coverage_days,
+                get("hubspot_status"),
+                get("super_admin"),
+                get("view_only_ready"),
+            ) {
+                Some(blocker) => (Outcome::Review, blocker),
+                None => (outcome, reason),
+            }
+        } else {
+            (outcome, reason)
+        };
         if outcome == Outcome::Propose(Action::Downgrade) {
             let target = rule
                 .and_then(|r| r.target.clone())
@@ -875,7 +890,7 @@ pub(super) fn evaluate_for(
             &result,
         )?;
     }
-    if !required_bases.is_empty() || collector || smartsheet_members {
+    if !required_bases.is_empty() || collector || smartsheet_members || hubspot {
         super::collector::identities(&result)?;
     }
     for item in &mut result {
@@ -893,7 +908,18 @@ pub(super) fn evaluate_for(
                 continue;
             }
             // Never rely on another proposal being selected or successfully completed.
-            let conflict = if !required_bases.is_empty()
+            let conflict = if hubspot && grant_counts[&item.email] > 1 {
+                Some("resolve multiple HubSpot seat assignments before considering View-Only")
+            } else if hubspot
+                && dependencies.is_none()
+                && item
+                    .owner
+                    .is_some_and(|o| !matches!(o, Owner::Manual | Owner::Direct))
+            {
+                Some(
+                    "verify upstream HubSpot grants and permission sets before considering View-Only",
+                )
+            } else if !required_bases.is_empty()
                 && required_bases.contains(&(item.email.clone(), item.license.clone()))
             {
                 Some("assigned add-on requires this base license; re-audit after verified removal")

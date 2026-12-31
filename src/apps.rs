@@ -12,6 +12,7 @@ pub mod contracts;
 pub mod evidence;
 pub mod grants;
 pub(crate) mod graph;
+mod hubspot;
 mod reports;
 pub use reports::{NativeReport, Periods};
 mod sources;
@@ -48,7 +49,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 23;
+pub const CATALOG_VERSION: u32 = 24;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -156,6 +157,7 @@ impl Application {
         match self.id {
             "gemini" => GEMINI_EXPANDED.contains(&plan),
             "smartsheet" => SMARTSHEET_PLANS.contains(&plan),
+            "hubspot" => hubspot::PLANS.contains(&plan),
             _ => true,
         }
     }
@@ -222,6 +224,11 @@ impl Application {
                 Conditional,
                 "Check Directory Integration first. Okta or Entra group assignments can override local seats. The most privileged group wins and app unassignment can deactivate the user.",
                 "https://help.smartsheet.com/articles/2482731-configure-Okta-SCIM",
+            ),
+            "hubspot" if matches!(plan, "professional-seats" | "enterprise-seats") => (
+                Conditional,
+                "Confirm product eligibility, SSO, verified domains and Okta role to permission-set mapping. SCIM may reassign a seat.",
+                "https://knowledge.hubspot.com/user-management/provision-hubspot-users-with-scim-through-okta",
             ),
             "confluence" | "jira" => (
                 Conditional,
@@ -760,13 +767,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.jamf.com/",
         "Do not infer device usage from administrator activity.",
     ),
-    template(
-        MARKETING,
-        "hubspot",
-        "HubSpot",
-        "https://knowledge.hubspot.com/",
-        "Check CRM owners, automation and product bundles.",
-    ),
+    Application {
+        id: "hubspot",
+        category: MARKETING,
+        name: "HubSpot",
+        collection: Collection::Mapped,
+        activity: "Confirm seats-based pricing, not legacy. Map Last active from Users & Teams / Seats and independently verify the last use of features unavailable on View-Only, including email logging.",
+        actions: "Manual View-Only review for active non-Super Admins only. Check permissions, email logging, editing, record ownership, automation and upstream assignments. Do not unassign the app. Purchased seats remain billed until renewal.",
+        source: "https://knowledge.hubspot.com/account-management/manage-seats",
+        signals: &["last_active", "last_paid_feature"],
+    },
     template(
         MARKETING,
         "marketo",
@@ -972,6 +982,7 @@ impl Profile {
                 if let Some(contract) = &self.contract {
                     contract.validate()?;
                     match app.id {
+                        "hubspot" => hubspot::validate_pricing(app, &policy.plan, contract)?,
                         "gemini"
                             if !app.can_price(&policy.plan)
                                 || contract.tiers.keys().any(|key| key != "expanded") =>

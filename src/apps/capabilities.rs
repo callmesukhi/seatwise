@@ -95,6 +95,11 @@ impl Application {
         const KEEP: ManualOption = ManualOption::new(Action::Keep);
         const REVIEW: ManualOption = ManualOption::new(Action::Review);
         const DOWNGRADE: ManualOption = ManualOption::new(Action::Downgrade);
+        const CORE_TO_VIEW: ManualOption = ManualOption {
+            license: Some("core"),
+            target: Some("view-only"),
+            ..DOWNGRADE
+        };
         const UNASSIGN: ManualOption = ManualOption::new(Action::Unassign);
         const ADDON: ManualOption = ManualOption::new(Action::RemoveAddon);
         const ACCESS: ManualOption = ManualOption::new(Action::RemoveAccess);
@@ -151,6 +156,24 @@ impl Application {
                 },
             ],
             ("smartsheet", _) => &[KEEP],
+            ("hubspot", "starter-seats") => &[KEEP, CORE_TO_VIEW],
+            ("hubspot", "professional-seats" | "enterprise-seats") => &[
+                KEEP,
+                CORE_TO_VIEW,
+                ManualOption {
+                    license: Some("sales"),
+                    ..CORE_TO_VIEW
+                },
+                ManualOption {
+                    license: Some("service"),
+                    ..CORE_TO_VIEW
+                },
+                ManualOption {
+                    license: Some("revenue"),
+                    ..CORE_TO_VIEW
+                },
+            ],
+            ("hubspot", _) => &[KEEP],
             ("zoominfo", _) => &[KEEP, REVIEW],
             ("box", _) => &[
                 KEEP,
@@ -273,6 +296,7 @@ impl Application {
             "gemini" => super::GEMINI_EXPANDED,
             "webex" => &["suite"],
             "smartsheet" => super::SMARTSHEET_PLANS,
+            "hubspot" => super::hubspot::PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["basic", "pro", "business", "education", "enterprise"],
@@ -410,6 +434,12 @@ impl Application {
                     "System Admin: current Seat type report CSV and independently verified paid Member roster for the same plan",
                 ),
             ),
+            Collection::Mapped if self.id == "hubspot" && plan_keys.contains(&plan) => (
+                Unsupported,
+                Some(
+                    "Map a complete roster from Users & Teams / Seats with independent feature and permission evidence; no native import",
+                ),
+            ),
             Collection::Mapped if self.id == "notion" => (
                 Unsupported,
                 Some(
@@ -501,6 +531,12 @@ impl Application {
                 "smartsheet" if native_format.is_some() => Some(
                     "member: review only; include assigned_members from Admin Center and compare last_activity with last_paid_activity",
                 ),
+                "hubspot" if plan == "starter-seats" => Some(
+                    "core -> view-only: confirm account, coverage, active status, non-admin and view_only_ready",
+                ),
+                "hubspot" if plan_keys.contains(&plan) => Some(
+                    "core, sales, service or revenue -> view-only: verify the purchased Hub, account, coverage, active status, non-admin and view_only_ready",
+                ),
                 "miro" if plan == "enterprise-flp" => Some(
                     "full or collaborate -> free-restricted: require last_miro_activity and last_active",
                 ),
@@ -518,7 +554,8 @@ impl Application {
             changes: if matches!(
                 self.id,
                 "box" | "dropbox" | "zoominfo" | "gemini" | "webex" | "smartsheet"
-            ) {
+            ) || (self.id == "hubspot" && !plan_keys.contains(&plan))
+            {
                 Unsupported
             } else if self.collection == Collection::People && plan == "enterprise" {
                 Conditional
@@ -586,8 +623,15 @@ impl Application {
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));
             }
-            "miro" => {
-                let manual = capabilities.manual_policy.ok_or("missing Miro policy")?;
+            "miro" | "hubspot" => {
+                let manual = capabilities
+                    .manual_policy
+                    .ok_or("missing downgrade policy")?;
+                let premium = if self.id == "hubspot" {
+                    policy.signals.pop()
+                } else {
+                    None
+                };
                 for option in manual.options {
                     let (Some(license), Some(target)) = (option.license, option.target) else {
                         continue;
@@ -599,6 +643,7 @@ impl Application {
                         license.into(),
                         Rule {
                             target: Some(target.into()),
+                            premium_activity: premium.clone(),
                             ..Rule::new(Action::Downgrade)
                         },
                     );

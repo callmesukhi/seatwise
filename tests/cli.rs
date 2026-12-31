@@ -2306,6 +2306,156 @@ fn github_copilot_report_matches_current_logins_and_never_infers_expired_activit
 }
 
 #[test]
+fn hubspot_requires_independent_view_only_checks_and_reprices_only_at_renewal() {
+    let dir = Workspace::new("hubspot");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let add = |plan: &str| {
+        run(&[
+            "app",
+            "add",
+            "hubspot",
+            "--plan",
+            plan,
+            "--recommended",
+            "--account",
+            "1042",
+            "--coverage-days",
+            "120",
+            "--csv",
+            "seats.csv",
+            "--as-of",
+            &today,
+        ])
+    };
+    assert!(!add("legacy").status.success());
+    let result = add("professional-seats");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let profile = dir.0.join("seatwise.d/hubspot.toml");
+    let settings = fs::read_to_string(&profile).unwrap()
+        + "\n[contract]\ncurrency='USD'\nmodel='prepaid'\n\
+        tiers.sales={monthly_cents=6000,purchased=6,minimum=4}\n\
+        tiers.view-only={monthly_cents=0,unlimited=true}\n";
+    fs::write(&profile, &settings).unwrap();
+    let seats = dir.0.join("seats.csv");
+    let result = run(&["app", "roster", "hubspot", "--out", "seats.csv"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let header = fs::read_to_string(&seats).unwrap();
+    assert_eq!(
+        header.trim_end(),
+        "email,license,assigned_on,protected,account,user_id,hubspot_status,super_admin,view_only_ready,last_active,last_paid_feature"
+    );
+    let roster = format!(
+        "{header}\
+        lee@example.com,sales,2020-01-01,false,1042,101,active,false,true,{today},2021-01-01\n\
+        ali@example.com,sales,2020-01-01,false,1042,102,active,true,true,{today},2021-01-01\n\
+        kim@example.com,sales,2020-01-01,false,1042,103,pending,false,true,2021-01-01,2021-01-01\n\
+        sam@example.com,sales,2020-01-01,false,1042,104,active,false,,{today},2021-01-01\n\
+        pat@example.com,sales,2020-01-01,false,1042,105,active,false,true,{today},\n\
+        jo@example.com,view-only,2020-01-01,false,1042,106,active,false,false,,\n"
+    );
+    fs::write(&seats, &roster).unwrap();
+    let result = run(&[
+        "audit",
+        "--app",
+        "hubspot",
+        "--report-details",
+        "records",
+        "--export",
+        "review.json",
+    ]);
+    assert!(
+        result.status.success() && !text(&result.stdout).contains('@'),
+        "{}",
+        text(&result.stderr)
+    );
+    let read = |name: &str| {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    let report = read("review.json");
+    assert_eq!(report["summary"]["changes"], 1);
+    assert_eq!(report["summary"]["reviews"], 4);
+    assert_eq!(report["records"][0]["classification"], "underutilized");
+    for item in &report["records"].as_array().unwrap()[1..5] {
+        assert!(item["target"].is_null());
+        assert_eq!(item["classification"], "insufficient_evidence");
+    }
+    let select = |record: &str| {
+        run(&[
+            "review",
+            "--app",
+            "hubspot",
+            "--from",
+            "review.json",
+            "--record",
+            record,
+            "--export",
+            "manual.json",
+        ])
+    };
+    assert!(!select("3").status.success());
+    let result = select("2");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let work = read("manual.json");
+    assert_eq!(work["items"][0]["target"], "view-only");
+    assert!(
+        work["application_guidance"]
+            .as_str()
+            .unwrap()
+            .contains("email logging")
+    );
+    let bill = &work["selected_scenario"]["billing"];
+    assert_eq!(bill["next_month_savings_cents"], 0);
+    assert_eq!(bill["inventory"]["view-only"]["projected"], 2);
+    assert_eq!(bill["inventory"]["view-only"]["additional_needed"], 0);
+    assert_eq!(bill["inventory"]["sales"]["reusable_after"], 2);
+    assert_eq!(bill["renewal_split"]["without_changes_cents"], 72000);
+    assert_eq!(bill["renewal_split"]["from_changes_cents"], 72000);
+    let audit = || run(&["audit", "--app", "hubspot"]);
+    for restricted in [
+        settings.replace("account = \"1042\"", ""),
+        settings.replace("coverage_days = 120", ""),
+        settings.replace("coverage_days = 120", "coverage_days = 89"),
+        settings.replace("owner = \"manual\"", "owner = \"okta\""),
+    ] {
+        fs::write(&profile, restricted).unwrap();
+        assert!(text(&audit().stdout).contains("proposals: 0"));
+    }
+    for invalid in [
+        settings.replace("unlimited=true", "purchased=10"),
+        settings
+            .replace("prepaid", "per_assignment")
+            .replace("purchased=6,", "")
+            .replace(",unlimited=true", ""),
+        settings.replace("last_paid_feature", "last_login"),
+        settings.replace("protected = \"protected\"", "protected = \"super_admin\""),
+        settings.replace("professional-seats", "starter-seats"),
+    ] {
+        fs::write(&profile, invalid).unwrap();
+        assert!(!run(&["app", "check", "hubspot"]).status.success());
+    }
+    fs::write(&profile, settings).unwrap();
+    fs::write(
+        &seats,
+        roster
+            .replace("jo@example.com", "lee@example.com")
+            .replace(",106,", ",101,"),
+    )
+    .unwrap();
+    assert!(text(&audit().stdout).contains("proposals: 0"));
+    for invalid in [
+        roster.replace(",106,", ",101,"),
+        roster.replace(",1042,", ",1043,"),
+    ] {
+        fs::write(&seats, invalid).unwrap();
+        assert!(!audit().status.success());
+    }
+}
+
+#[test]
 fn smartsheet_distinguishes_paid_use_from_views_without_projecting_recovery() {
     let dir = Workspace::new("smartsheet");
     let run = |args: &[&str]| run_in(&dir.0, args);

@@ -67,10 +67,7 @@ pub(super) fn configure(
         writeln!(
             ui.out,
             "Required activity dates: {}",
-            p.columns()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
+            crate::apps::collector::activity_columns(&p).join(", ")
         )?;
         if zoom {
             writeln!(
@@ -166,6 +163,8 @@ pub(super) fn configure(
             "Site label before .webex.com (required for Suite CSV imports, Enter to skip):"
         } else if app.id == "smartsheet" {
             "Verified Smartsheet plan identifier (required for Seat type CSV, Enter to skip):"
+        } else if app.id == "hubspot" {
+            "HubSpot account ID (required for View-Only proposals, Enter for review only):"
         } else if matches!(app.id, "jira" | "confluence") {
             "Exact site label from the Cloud app access column (Enter to skip):"
         } else {
@@ -214,7 +213,7 @@ pub(super) fn configure(
         && app.can_price(&p.plan)
         && ui.confirm("Configure contract pricing?", false)?
     {
-        let (terms, usage) = contract_terms(ui, &p)?;
+        let (terms, usage) = contract_terms(ui, app, &p)?;
         profile.usage = usage;
         profile.contract = Some(terms);
     }
@@ -438,8 +437,12 @@ fn map_roster(ui: &mut Terminal<'_>, policy: &mut Policy) -> Result<()> {
     Ok(())
 }
 
-fn contract_terms(ui: &mut Terminal<'_>, policy: &Policy) -> Result<(Contract, Option<PathBuf>)> {
-    let mut contract = pricing(ui, policy)?;
+fn contract_terms(
+    ui: &mut Terminal<'_>,
+    app: &Application,
+    policy: &Policy,
+) -> Result<(Contract, Option<PathBuf>)> {
+    let mut contract = pricing(ui, app, policy)?;
     let usage = if ui.confirm("Include monthly active-user or consumption charges?", false)? {
         let path = ui.prompt("Usage CSV for the month before the inventory:")?;
         if path.is_empty() {
@@ -581,7 +584,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             )? {
                 return Ok(());
             }
-            let (terms, usage) = contract_terms(ui, policy)?;
+            let (terms, usage) = contract_terms(ui, app, policy)?;
             profile.contract = Some(terms);
             profile.usage = usage;
         }
@@ -915,30 +918,53 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &Application) -> Result<()>
     Ok(())
 }
 
-fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
+fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<Contract> {
     let currency = ui
         .prompt("Three-letter currency code:")?
         .to_ascii_uppercase();
-    let model = match ui
-        .prompt("Billing model (prepaid or per_assignment):")?
-        .as_str()
-    {
-        "prepaid" => BillingModel::Prepaid,
-        "per_assignment" => BillingModel::PerAssignment,
-        _ => return Err("unknown billing model".into()),
+    let hubspot = app.id == "hubspot";
+    let model = if hubspot {
+        ui.step("HubSpot uses prepaid stock. Include contracted minimums. Releasing a seat does not lower the current bill.")?;
+        BillingModel::Prepaid
+    } else {
+        match ui
+            .prompt("Billing model (prepaid or per_assignment):")?
+            .as_str()
+        {
+            "prepaid" => BillingModel::Prepaid,
+            "per_assignment" => BillingModel::PerAssignment,
+            _ => return Err("unknown billing model".into()),
+        }
     };
     let discount_bps = number(ui, "Discount in basis points", Some(0), 0..=10000)? as u16;
     let fixed_monthly_cents = number(ui, "Fixed monthly fee in hundredths", Some(0), 0..=u32::MAX)?;
     let mut tiers = BTreeMap::new();
     for key in policy.licenses.keys() {
         ui.step(&format!("Terms / {key}"))?;
-        let monthly_cents = number(ui, "Monthly unit price in hundredths", None, 0..=u32::MAX)?;
-        let unlimited = model == BillingModel::Prepaid
-            && monthly_cents == 0
-            && ui.confirm(
-                "Is this a free unlimited tier with no purchased stock?",
+        let view_only = hubspot && key == "view-only";
+        if hubspot
+            && !view_only
+            && !ui.confirm(
+                &format!("Does this subscription include {key} seats?"),
                 false,
-            )?;
+            )?
+        {
+            continue;
+        }
+        let monthly_cents = if view_only {
+            ui.step("View-Only is free and unlimited.")?;
+            0
+        } else {
+            number(ui, "Monthly unit price in hundredths", None, 0..=u32::MAX)?
+        };
+        let unlimited = view_only
+            || (!hubspot
+                && model == BillingModel::Prepaid
+                && monthly_cents == 0
+                && ui.confirm(
+                    "Is this a free unlimited tier with no purchased stock?",
+                    false,
+                )?);
         let purchased = if model == BillingModel::Prepaid && !unlimited {
             Some(number(ui, "Purchased", None, 0..=u32::MAX)?)
         } else {
@@ -1431,6 +1457,30 @@ mod tests {
     }
 
     #[test]
+    fn hubspot_prices_only_confirmed_products_and_keeps_view_only_out_of_prepaid_stock() {
+        let app = crate::apps::find("hubspot").unwrap();
+        let policy = app.recommended_policy_for("professional-seats").unwrap();
+        let mut answers = &b"USD\n0\n0\ny\n2500\n6\n2\nn\nn\ny\n4000\n3\n1\nn\nn\nn\n"[..];
+        let mut out = Vec::new();
+        let contract = pricing(
+            &mut Terminal {
+                input: Some(&mut answers),
+                out: &mut out,
+                color: false,
+            },
+            app,
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(contract.model, BillingModel::Prepaid);
+        assert_eq!(contract.tiers.len(), 3);
+        assert_eq!(contract.tiers["core"].purchased, Some(6));
+        assert_eq!(contract.tiers["sales"].purchased, Some(3));
+        assert!(contract.tiers["view-only"].unlimited);
+        assert_eq!(contract.tiers["view-only"].purchased, None);
+    }
+
+    #[test]
     fn guided_pricing_saves_marginal_bands_and_checks_cycle_bounds() {
         let p: Policy = toml::from_str("licenses.pro.inactive = 'unassign'").unwrap();
         let mut answers = &b"usd\nprepaid\n500\n200\n900\n15\n5\ny\n20\ny\n3000\ny\n30\n31\n10\n2\ny\n10\n800\ny\n20\n700\nn\n"[..];
@@ -1441,6 +1491,7 @@ mod tests {
                 out: &mut screen,
                 color: false,
             },
+            crate::apps::find("custom").unwrap(),
             &p,
         )
         .unwrap();

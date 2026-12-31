@@ -36,7 +36,7 @@ const MARKERS: [&str; 5] = [
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-pub(super) fn activity_columns(policy: &Policy) -> Vec<&str> {
+pub(crate) fn activity_columns(policy: &Policy) -> Vec<&str> {
     let mut names: Vec<_> = policy.signals.iter().map(String::as_str).collect();
     let extra: BTreeSet<_> = policy
         .licenses
@@ -90,6 +90,10 @@ impl Scope<'_> {
         self.application == "smartsheet" && super::SMARTSHEET_PLANS.contains(&policy.plan.as_str())
     }
 
+    pub(super) fn hubspot_seats(&self, policy: &Policy) -> bool {
+        self.application == "hubspot" && super::hubspot::PLANS.contains(&policy.plan.as_str())
+    }
+
     pub(super) fn validate(&self) -> Result<&'static super::Application> {
         let app = find(self.application).ok_or("expected a catalog application")?;
         if !valid_key(self.workspace) {
@@ -141,6 +145,14 @@ impl Scope<'_> {
             &policy.assigned,
             &policy.protected,
         ]);
+        if self.hubspot_seats(policy) {
+            if mapped.any(|name| super::hubspot::FIELDS.contains(&name.as_str())) {
+                return Err(
+                    "reserve hubspot_status, super_admin and view_only_ready for HubSpot eligibility",
+                );
+            }
+            super::hubspot::validate_policy(app, policy)?;
+        }
         if self.dropbox_team(policy)
             && mapped.any(|name| matches!(name.as_str(), "team_status" | "licenses_used"))
         {

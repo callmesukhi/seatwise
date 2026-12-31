@@ -228,7 +228,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v23 contains 60 named products and `custom`. **35 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v24 contains 60 named products and `custom`. **34 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -272,6 +272,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
 | `smartsheet` | [Seat type CSV](#smartsheet-paid-members) separates general and paid use. Only paid Members count in the roster. |
+| `hubspot` | Map [current seats](#hubspot-seats), active status, eligibility for View-Only and dates for both general and paid use. |
 | `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
@@ -400,6 +401,39 @@ seatwise audit --app zoominfo sales.csv --as-of 2026-12-20
 With 120 confirmed days of coverage, recent activity retains the first seat despite an older login. The second needs inactivity review; the third lacks evidence. No seat is released. Count neither zero credits nor an empty [credit transactions report](https://www.zoominfo.com/release-notes-hub/unified-credit-report-dashboard) as inactivity. Price usage separately only if your agreement bills for it.
 
 ZoomInfo profiles allow `keep` and `review` only. Check [automatic provisioning](https://help.zoominfo.com/s/article/How-to-Set-Up-Auto-Provisioning-for-Admins) through SCIM or Salesforce subscription sets before relying on the admin console. [Deactivation](https://help.zoominfo.com/s/article/How-to-Manage-Users-from-the-Admin-Portal) removes access. Check every affected product, the user's saved lists, searches and tags, and actual reassignment rights separately.
+
+### HubSpot seats
+
+Confirm [seats-based pricing](https://knowledge.hubspot.com/account-management/manage-seats) first. Use `starter-seats` for Core, or `professional-seats` and `enterprise-seats` for Core plus only the Sales, Service or Revenue seats covered by the corresponding Hub subscriptions. An edition alone does not prove a particular product was purchased. Legacy, unknown and unsuffixed keys allow only `keep`, without pricing. This is a mapped roster or `signals-v1` workflow, not a HubSpot file parser or live integration.
+
+```sh
+seatwise app add hubspot --plan starter-seats --account 1042 --recommended --coverage-days 120
+seatwise app roster hubspot --out seats.csv
+```
+
+Check every assignment in **Users & Teams > Seats** against billing, including pending and deactivated users who still have seats. Supply stable IDs, the current assignment date and independently verified status. Map Last active to `last_active`. For `last_paid_feature`, use the latest verified use of **any** capability lost on View-Only, including editing, managing tools and logging emails. Don't substitute sign-in or guess dates for unused features. Use UTC dates and leave missing evidence blank.
+
+```csv
+email,license,assigned_on,protected,account,user_id,hubspot_status,super_admin,view_only_ready,last_active,last_paid_feature
+lee@example.com,core,2025-01-01,false,1042,101,active,false,true,2026-12-15,2026-07-01
+kim@example.com,core,2025-01-01,false,1042,102,active,true,false,2026-08-01,2026-08-01
+jo@example.com,core,2025-01-01,false,1042,103,active,false,false,2026-12-15,2026-12-14
+pat@example.com,view-only,2025-01-01,false,1042,104,active,false,false,2026-12-12,
+```
+
+Only set `view_only_ready=true` after checking the exact Hub, permission sets, email logging, asset and record ownership, integrations, automations and future responsibilities. View-Only cannot retain Super Admin access. Never remove an admin role, reactivate a user or unassign the application to reclaim a seat. A proposal also requires `hubspot_status=active`, `super_admin=false`, one assignment, a bound account and sufficient declared coverage. For upstream routes supply independent [grant evidence](#manual-handoff-and-ownership). [Okta SCIM](https://knowledge.hubspot.com/user-management/provision-hubspot-users-with-scim-through-okta) can automatically assign a seat based on permissions. Verify the authoritative permission set and effective seat after synchronization.
+
+For the synthetic example, append these fictional terms to `seatwise.d/hubspot.toml`. Guided pricing asks which paid products are contracted and adds the free destination automatically with the preset.
+
+```toml
+[contract]
+currency = "USD"
+model = "prepaid"
+tiers.core = { monthly_cents = 2500, purchased = 4, minimum = 2 }
+tiers.view-only = { monthly_cents = 0, unlimited = true }
+```
+
+Run `seatwise audit --app hubspot seats.csv --as-of 2026-12-20`. Lee has recent general use but stale paid use, so the preset proposes View-Only for manual review. Kim needs investigation; Jo and Pat keep their seats. One unused Core seat plus Lee's potential release would leave two reusable seats. There is **no current invoice reduction**. At renewal, USD 300 per year comes from existing spare capacity and a further USD 300 depends on the proposal. A billing administrator must separately arrange a reduction within the contract minimums. A reassignment can cancel a scheduled reduction.
 
 ### Smartsheet paid Members
 

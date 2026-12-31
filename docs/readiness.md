@@ -24,6 +24,8 @@ For [Webex Suite](applications.md#webex-suite), verify the selected site, full `
 
 For [Smartsheet](applications.md#smartsheet-paid-members), confirm the seat model, last daily refresh, plan, activity timestamp format and every paid Member against Admin Center. Check a provisional conversion, missing user, administrator and recent viewer with stale paid activity. Confirm underutilization never reduces projected assignments.
 
+For [HubSpot](applications.md#hubspot-seats), check the pricing model, purchased Hubs, stable IDs, competing assignments, Super Admin state, email logging and permission-set ownership. Verify that a pending user and a user with unknown paid activity get no proposal. Confirm View-Only consumes no purchased capacity and no reduction appears on the current invoice.
+
 For [Gemini](applications.md#gemini-in-workspace), compare the organization-paid add-on roster with the customer, profile IDs and UTC event range. Include a bundled-only user, an assignment without events and out-of-order use across pages. Confirm that only the paid roster remains, missing dates are unknown and no recommendation releases capacity. Test partial pagination, failed events, impersonation and account drift separately.
 
 For [GitHub Copilot](applications.md#github-copilot-organization-activity), compare the organization activity export against the full billed roster, including pending cancellations. Check renamed logins, older assignments, missing IDE telemetry and the 90-day boundary. Authentication alone must not supply activity or release a seat.

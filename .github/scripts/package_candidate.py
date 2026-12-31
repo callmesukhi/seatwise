@@ -185,6 +185,22 @@ def check_evidence(directory, run):
                 or "Inactive: 1 |" not in audit or "@" in audit):
             raise SystemExit(f"Unexpected {app} license count, activity classification or disclosure")
 
+    example = guide.split("### HubSpot seats\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "hubspot", "--plan", "starter-seats", "--account", "1042",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("hubspot", "mapped", "hubspot.csv", example.split("```csv\n")[1].split("```")[0])
+    with (directory / "seatwise.d/hubspot.toml").open("a", encoding="ascii") as profile:
+        profile.write("\n" + example.split("```toml\n")[1].split("```")[0])
+    audit = run("audit", "--app", "hubspot", "hubspot.csv", "--as-of", "2026-12-20",
+                "--export", "hubspot.json")
+    bill = json.loads((directory / "hubspot.json").read_bytes())["summary"]["billing"]
+    if ("proposals: 1 | reviews: 1 | keeps: 2" not in audit or "@" in audit
+            or bill["next_month_savings_cents"] != 0
+            or bill["inventory"]["view-only"]["additional_needed"] != 0
+            or bill["inventory"]["core"]["reusable_after"] != 2
+            or bill["renewal_split"] != {"without_changes_cents": 30000, "from_changes_cents": 30000}):
+        raise SystemExit("Unexpected HubSpot eligibility, capacity, renewal estimate or disclosure")
+
     example = guide.split("### Smartsheet paid Members\n", 1)[1].split("\n### ", 1)[0]
     members, seats = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     run("app", "add", "smartsheet", "--plan", "business", "--account", "team-1",
@@ -359,7 +375,7 @@ def check_evidence(directory, run):
     if os.name != "nt":
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
                      "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv",
-                     "outreach.csv", "gemini.csv", "webex.csv", "sheets.csv"):
+                     "outreach.csv", "gemini.csv", "webex.csv", "sheets.csv", "hubspot.csv", "hubspot.json"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 
