@@ -53,6 +53,7 @@ seatwise app plans slack
 seatwise app catalog slack --plan business-plus
 seatwise app check sales
 seatwise audit --app sales --export reviewed.json --report-details records
+seatwise audit --all --show follow-ups
 seatwise audit --all --export portfolio.json
 seatwise report --all --export overview.html
 seatwise renewals --within 90
@@ -63,6 +64,8 @@ seatwise renewals --scheduled --export deadlines.json
 Compare [plan capabilities](docs/applications.md#compare-plans-before-setup) offline with `app plans KEY`, or enter `?` at the setup subscription prompt. The commands after the catalog search assume a configured `sales` profile and saved inputs. Before collecting data, use [`seatwise app check sales`](docs/applications.md#choose-a-source-for-a-saved-profile) to see which fields, activity dates and reporting periods fit that profile. `seatwise app roster sales --out roster.csv` creates an empty mapped CSV with those headers. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
 
 If your organization already collects usage separately, use [`app template` and `app import --format signals-v1`](docs/applications.md#external-activity-collectors) to match those dates to a trusted assignment roster.
+
+To [investigate manual reviews](docs/applications.md#investigate-manual-reviews), choose **23** or use `--show follow-ups`. Find the affected records without displaying emails or individual activity dates. These findings are not proposals.
 
 For assignment data from a directory, application or script, run [`seatwise app grant-formats`](docs/applications.md#assignment-connector-files). It lists the CSV columns and can create blank files before you configure any profiles.
 
@@ -106,7 +109,7 @@ seatwise doctor people.csv
 seatwise audit
 ```
 
-The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group mappings, policies and optional billing. `init` defaults to offline audit only; use `init --defaults` to skip the prompts. Neither overwrites an existing policy. `doctor` checks local settings and the import. `audit` asks for the CSV path and its UTC export date. It shows totals first. Individual views include emails and activity.
+The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group mappings, policies and optional billing. `init` defaults to offline audit only; use `init --defaults` to skip the prompts. Neither overwrites an existing policy. `doctor` checks local settings and the import. `audit` asks for the CSV path and its UTC export date. It shows totals first. Choose `f` for follow-ups. Other individual views include emails and activity.
 
 | I want to... | Guide |
 |---|---|

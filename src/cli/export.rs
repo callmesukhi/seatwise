@@ -104,7 +104,7 @@ impl<'a> Export<'a> {
             report
                 .records
                 .iter()
-                .map(|(record, rec)| Row::new(*record, rec, detail_level == ReportDetails::Emails))
+                .filter_map(|(record, rec)| Row::for_report(*record, rec, detail_level))
                 .collect()
         });
         Self {
@@ -122,10 +122,26 @@ impl<'a> Export<'a> {
         headers.extend(["Current", "Target", "Decision", "Confidence", "Evidence"]);
         headers
     }
+
+    fn detail_title(&self) -> &'static str {
+        if self.detail_level == ReportDetails::FollowUps {
+            "Manual follow-ups"
+        } else {
+            "Recommendations"
+        }
+    }
 }
 
 impl<'a> Row<'a> {
-    pub(super) fn new(record: usize, rec: &'a Recommendation, emails: bool) -> Self {
+    pub(super) fn for_report(
+        record: usize,
+        rec: &'a Recommendation,
+        level: ReportDetails,
+    ) -> Option<Self> {
+        let follow_up = level == ReportDetails::FollowUps;
+        if level == ReportDetails::Summary || (follow_up && !rec.needs_human_review()) {
+            return None;
+        }
         let (decision, confidence, evidence) = match rec.decision() {
             Decision::Change { confidence, .. } => (
                 "Change",
@@ -146,22 +162,45 @@ impl<'a> Row<'a> {
                         EvidenceGap::UnknownActivityColumn { .. } => {
                             "unrecognized activity column".to_owned()
                         }
-                        other => gap_text(other),
+                        EvidenceGap::FutureDate { column, .. } if follow_up => {
+                            format!("verify future date in `{column}`")
+                        }
+                        EvidenceGap::FileActivity { .. } if follow_up => {
+                            "file created or duplicated; verify the product and required seat"
+                                .to_owned()
+                        }
+                        EvidenceGap::Directory
+                        | EvidenceGap::ActivityIdentity
+                        | EvidenceGap::NoActivity
+                        | EvidenceGap::FutureDate { .. }
+                        | EvidenceGap::FileActivity { .. }
+                        | EvidenceGap::ColumnMissing { .. }
+                        | EvidenceGap::ValueMissing { .. }
+                        | EvidenceGap::ValueInvalid { .. }
+                        | EvidenceGap::UnknownSeatRequirement { .. }
+                        | EvidenceGap::ConflictingRequirements => gap_text(gap),
                     })
                     .collect::<Vec<_>>()
                     .join("; ");
                 ("Review", None, Cow::Owned(evidence))
             }
         };
-        Self {
+        Some(Self {
             record,
-            email: emails.then(|| rec.user().as_str()),
+            email: (level == ReportDetails::Emails).then(|| rec.user().as_str()),
             current: rec.current_seat(),
             target: rec.proposed_change().map(|change| change.target()),
             decision,
             confidence: confidence.map(|c| format!("{c:?}")),
             evidence,
-        }
+        })
+    }
+
+    pub(super) fn follow_up(&self) -> String {
+        format!(
+            "Record {}: {} | {}",
+            self.record, self.current, self.evidence
+        )
     }
 
     fn cells(&self) -> impl Iterator<Item = &str> {
@@ -223,6 +262,9 @@ fn csv_report(out: impl Write, data: &Export<'_>) -> Result<()> {
     };
     let s = data.summary;
     metric("audit", "as_of", &s.as_of, "", "")?;
+    if data.detail_level == ReportDetails::FollowUps {
+        metric("audit", "detail_level", "follow_ups", "", "")?;
+    }
     metric("audit", "mapping_version", s.mapping_version, "", "")?;
     metric(
         "audit",

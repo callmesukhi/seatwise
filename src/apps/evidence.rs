@@ -344,6 +344,8 @@ pub enum SignalKind {
 pub struct Observation {
     /// Mapped CSV column.
     pub column: String,
+    /// One-based position in this inventory, or `None` if the column is absent.
+    pub csv_column: Option<usize>,
     /// The role of this observation in the policy.
     pub kind: SignalKind,
     /// Effective inactivity threshold for this column.
@@ -860,6 +862,7 @@ pub(super) fn inspect(
                 });
             Observation {
                 column: column.clone(),
+                csv_column: headers.get(column).map(|index| index + 1),
                 kind,
                 window_days,
                 period_start,

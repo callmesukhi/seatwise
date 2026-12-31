@@ -354,9 +354,13 @@ def check_evidence(directory, run):
     (directory / "cursor-usage.json").write_text(cursor_example(example), encoding="ascii")
     run("app", "import", "cursor", "--format", "cursor", "--roster", "cursor-team.csv",
         "--report", "cursor-usage.json", "--period", "31", "--as-of", "2026-12-20", "--out", "cursor.csv")
-    audit = run("audit", "--app", "cursor", "cursor.csv", "--as-of", "2026-12-20", "--export", "cursor.json")
-    summary = json.loads((directory / "cursor.json").read_bytes())["summary"]
-    if ("@" in audit or summary["changes"] or summary["reviews"] != 2 or summary["keeps"]
+    audit = run("audit", "--app", "cursor", "cursor.csv", "--as-of", "2026-12-20",
+                "--report-details", "follow-ups", "--export", "cursor.json")
+    report = json.loads((directory / "cursor.json").read_bytes())
+    summary = report["summary"]
+    if ("@" in audit or "Record " in audit or summary["changes"] or summary["reviews"] != 2 or summary["keeps"]
+            or [r["classification"] for r in report["records"]] != ["inactive", "insufficient_evidence"]
+            or report["records"][0]["unresolved_activity"] or len(report["records"][1]["unresolved_activity"]) != 1
             or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None
             or "903" in (directory / "cursor.csv").read_text(encoding="ascii")):
         raise SystemExit("Unexpected Cursor paid seat reviews, charges or disclosure")
@@ -647,7 +651,7 @@ def check_evidence(directory, run):
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
                      "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv",
                      "outreach.csv", "gemini.csv", "webex.csv", "sheets.csv", "hubspot.csv", "hubspot.json",
-                     "cursor.csv", "cursor.json"):
+                     "cursor.csv", "cursor.json", "follow-ups.json"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 
@@ -937,6 +941,15 @@ def smoke_test(directory, binary, version):
                    "spares_used": 1, "reusable_after": 3, "additional_needed": 1}:
         raise SystemExit("Capacity from different tiers was netted together")
     run("app", "history", "portfolio.json", "--dashboard", "history.html")
+    screen = run("audit", "--all", "--show", "follow-ups", "--export", "follow-ups.json",
+                 "--report-details", "follow-ups")
+    saved = (directory / "follow-ups.json").read_text(encoding="utf-8")
+    follow = json.loads(saved)
+    if (follow["totals"] != totals or "@" in screen + saved or "review_id" in saved
+            or "2026-04-01" in screen + saved or "CSV column 6" not in screen
+            or [r["record"] for r in follow["reports"]["demo"]["records"]] != [4]
+            or [r["record"] for r in follow["reports"]["figma"]["records"]] != [5, 10, 11, 13]):
+        raise SystemExit("Unexpected manual reviews, individual activity or changed portfolio totals")
     run("report", "--all", "--export", "overview.html")
     html = (directory / "overview.html").read_text(encoding="utf-8")
     if "example.com" in html or "USD -4.50" not in html or "default-src 'none'" not in html:

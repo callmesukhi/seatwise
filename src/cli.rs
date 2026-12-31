@@ -137,7 +137,7 @@ pub enum Command {
         /// UTC date the CSV was exported. Prompted for in a terminal if omitted.
         #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
         as_of: Option<Date>,
-        /// Skip the review menu. Only summary omits emails and activity details.
+        /// Skip the menu. Summary and follow-ups omit emails and individual activity dates.
         #[arg(long, value_enum)]
         show: Option<Show>,
         /// Save a new .json report. Portfolios support .html and .csv summaries; single Figma audits also support .md and .xlsx.
@@ -262,6 +262,8 @@ pub enum Show {
     Changes,
     /// Cases that need manual review.
     Reviews,
+    /// Manual reviews by CSV record, without emails or activity dates.
+    FollowUps,
     /// People keeping their current seats.
     Keeps,
     /// All recommendations in export order.
@@ -277,6 +279,8 @@ pub enum ReportDetails {
     /// Aggregate counts and any configured financial estimates.
     #[default]
     Summary,
+    /// Summary plus manual review records and reasons, without emails or activity dates.
+    FollowUps,
     /// Also include CSV record numbers, decisions and evidence.
     Records,
     /// Also include normalized email addresses.
@@ -608,7 +612,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                         "future export or stale scheduled input; check the UTC export date".into(),
                     );
                 }
-                let findings = apps::audit(
+                let summary = apps::audit(
                     ui,
                     profile,
                     &path,
@@ -617,11 +621,13 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                     export.as_deref(),
                     report_details.unwrap_or_default(),
                 )?;
-                return Ok(if *scheduled && findings {
-                    ExitCode::from(3)
-                } else {
-                    ExitCode::SUCCESS
-                });
+                return Ok(
+                    if *scheduled && (summary.needs_attention() || summary.agreement.is_some()) {
+                        ExitCode::from(3)
+                    } else {
+                        ExitCode::SUCCESS
+                    },
+                );
             }
             ui.step(&format!(
                 "Seatwise / Read-only audit\n\n[1/3] Load policies from {}",
@@ -871,7 +877,7 @@ mod tests {
         let saved = fs::read_to_string(&path).unwrap();
         fs::remove_file(path).unwrap();
         assert!(screen.contains("casey@example.com"));
-        assert!(screen.contains("No report written") && screen.contains("Choose s, r or e"));
+        assert!(screen.contains("No report written") && screen.contains("Choose s, f, r or e"));
         assert!(!saved.contains('@') && !saved.contains("recommendations"));
     }
 

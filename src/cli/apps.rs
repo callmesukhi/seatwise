@@ -1572,7 +1572,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n 18  Change agreement members or split an invoice\n 19  Save a billing scope for past invoices\n 20  Compare inventory and assignment owners\n 21  Prepare assignment evidence templates\n 22  Compare a middleware dry run\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n 18  Change agreement members or split an invoice\n 19  Save a billing scope for past invoices\n 20  Compare inventory and assignment owners\n 21  Prepare assignment evidence templates\n 22  Compare a middleware dry run\n 23  Investigate manual reviews without emails\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -1660,6 +1660,20 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 }
             }
             "21" => grants::guided(ui)?,
+            "23" => {
+                let key = ui.prompt("Profile key or * for all profiles (Enter to cancel):")?;
+                if !key.is_empty() {
+                    let path =
+                        ui.prompt("New private follow-up report (.json, Enter for screen only):")?;
+                    let export = (!path.is_empty()).then(|| PathBuf::from(path));
+                    audit_profile(
+                        ui,
+                        (key != "*").then_some(key),
+                        export,
+                        ReportDetails::FollowUps,
+                    )?;
+                }
+            }
             "12" => {
                 let key = ui.prompt("Prepaid profile key (Enter to cancel):")?;
                 if !key.is_empty() {
@@ -1695,7 +1709,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                         continue;
                     }
                 }
-                audit_profile(ui, key, export)?;
+                audit_profile(ui, Some(key), export, ReportDetails::Records)?;
             }
         }
     }
@@ -1925,8 +1939,9 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
 
 pub(super) fn audit_profile(
     ui: &mut Terminal<'_>,
-    key: String,
+    key: Option<String>,
     export: Option<PathBuf>,
+    level: ReportDetails,
 ) -> Result<()> {
     let code = super::execute(
         &Cli {
@@ -1934,14 +1949,14 @@ pub(super) fn audit_profile(
             directory: None,
             activity: None,
             command: Command::Audit {
-                all: false,
+                all: key.is_none(),
                 only: vec![],
-                app: Some(key),
+                app: key,
                 csv: None,
                 as_of: None,
                 inbox: None,
-                show: None,
-                report_details: export.as_ref().map(|_| ReportDetails::Records),
+                show: (level == ReportDetails::FollowUps).then_some(Show::FollowUps),
+                report_details: export.as_ref().map(|_| level),
                 export,
                 departments: false,
                 scheduled: false,
@@ -2216,6 +2231,14 @@ pub(super) struct Summary {
     pub opportunities: Option<Opportunities>,
 }
 
+impl Summary {
+    pub(super) fn needs_attention(&self) -> bool {
+        self.changes + self.reviews + self.quarantined > 0
+            || self.limitation.is_some()
+            || self.activity_gaps
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Opportunities {
@@ -2333,6 +2356,37 @@ fn audit_record(row: &Finding, emails: bool) -> serde_json::Value {
         })
         .collect();
     record
+}
+
+fn unresolved_activity(row: &Finding) -> impl Iterator<Item = &evidence::Observation> {
+    row.observations.iter().filter(|s| s.recent.is_none())
+}
+
+fn follow_up_record(row: &Finding) -> serde_json::Value {
+    let unresolved: Vec<_> = unresolved_activity(row)
+        .map(|s| json!({"kind":s.kind, "csv_column":s.csv_column}))
+        .collect();
+    json!({
+        "record": row.record, "license": row.license, "classification": row.classification,
+        "reason": row.reason, "unresolved_activity": unresolved,
+    })
+}
+
+fn audit_records(rows: &[Finding], level: ReportDetails) -> Option<Vec<serde_json::Value>> {
+    match level {
+        ReportDetails::Summary => None,
+        ReportDetails::FollowUps => Some(
+            rows.iter()
+                .filter(|row| row.outcome == Outcome::Review)
+                .map(follow_up_record)
+                .collect(),
+        ),
+        ReportDetails::Records | ReportDetails::Emails => Some(
+            rows.iter()
+                .map(|row| audit_record(row, level == ReportDetails::Emails))
+                .collect(),
+        ),
+    }
 }
 
 fn decision_counts(changes: usize, reviews: usize, keeps: usize) -> String {
@@ -2527,7 +2581,7 @@ pub(super) fn audit(
     show: Option<Show>,
     export: Option<&Path>,
     level: ReportDetails,
-) -> Result<bool> {
+) -> Result<Summary> {
     let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
     let evaluation = evaluate_bytes(profile, &bytes, date, &mut portfolio::Coverage::default())?;
     let summary = summarize(profile, date, &evaluation);
@@ -2559,12 +2613,11 @@ pub(super) fn audit(
     display_estimate(ui, &summary)?;
     if let Some(file) = export {
         let mut report = json!({"version":1,"summary":summary, "detail_level":level});
-        if level != ReportDetails::Summary {
+        if matches!(level, ReportDetails::Records | ReportDetails::Emails) {
             report["review_id"] = json!(review_id);
-            report["records"] = rows
-                .iter()
-                .map(|r| audit_record(r, level == ReportDetails::Emails))
-                .collect();
+        }
+        if let Some(records) = audit_records(&rows, level) {
+            report["records"] = serde_json::Value::Array(records);
         }
         export_json(file, &report)?;
     }
@@ -2579,10 +2632,7 @@ pub(super) fn audit(
     };
     display_rows(ui, &rows, group)?;
     writeln!(ui.out, "No licenses changed.")?;
-    Ok(summary.changes + summary.reviews > 0
-        || summary.limitation.is_some()
-        || summary.agreement.is_some()
-        || summary.activity_gaps)
+    Ok(summary)
 }
 
 fn display_renewal_split(
@@ -2658,10 +2708,32 @@ fn display_rows(ui: &mut Terminal<'_>, rows: &[Finding], group: Show) -> Result<
     for row in rows.iter().filter(|r| match group {
         Show::Summary => false,
         Show::Changes => matches!(r.outcome, Outcome::Propose(_)),
-        Show::Reviews => r.outcome == Outcome::Review,
+        Show::Reviews | Show::FollowUps => r.outcome == Outcome::Review,
         Show::Keeps => r.outcome == Outcome::Keep,
         Show::All => true,
     }) {
+        if group == Show::FollowUps {
+            writeln!(
+                ui.out,
+                "  Record {}: {} | {}",
+                row.record, row.license, row.reason
+            )?;
+            for signal in unresolved_activity(row) {
+                let kind = match signal.kind {
+                    evidence::SignalKind::Ordinary => "general",
+                    evidence::SignalKind::Premium => "premium",
+                    evidence::SignalKind::Bundled => "bundled",
+                };
+                match signal.csv_column {
+                    Some(n) => writeln!(ui.out, "    Check {kind} activity in CSV column {n}.")?,
+                    None => writeln!(
+                        ui.out,
+                        "    Missing {kind} activity column. Check the profile mapping."
+                    )?,
+                }
+            }
+            continue;
+        }
         write!(
             ui.out,
             "\n  Record {}  {}  |  {}",

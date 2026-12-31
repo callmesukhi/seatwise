@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Investigate manual reviews](docs/applications.md#investigate-manual-reviews) by CSV record and reason without emails or individual activity dates. Use `--show follow-ups`, `--report-details follow-ups`, home option 23 or `f` in the Figma menu. Follow-ups are not worklists.
 - [Check assignments outside the selection](docs/applications.md#check-users-outside-the-selection) with `verify --whole-inventory` for templates and post-change comparisons. Selection-only comparisons now reject contradictory evidence about other users instead of silently reporting success.
 - [Compare a workflow owner's simulation](docs/applications.md#compare-a-middleware-dry-run) using `verify --dry-run` or home option 22. Missing, changed or unexpected effects require investigation. The private comparison is not approval or proof of execution.
 - [Bind flat grants to application account and user IDs](docs/applications.md#middleware-reviews-with-stable-identities) using `--bound-grants`. `review --middleware` saves selected proposals for one workflow owner's dry run without emails, activity, prices or execution authority. `verify --app` can recheck this file. Existing email-only layouts and ordinary manual worklists are unchanged.

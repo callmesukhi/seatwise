@@ -18,6 +18,21 @@ Expect five assignments, two manual proposals, one review and two keeps. For you
 
 Pass a new CSV and `--as-of YYYY-MM-DD` together or configure `inbox` for trusted `people-YYYY-MM-DD.csv` deliveries. A saved date is the **export date**, not a rolling override for a changing file. `audit --app sales --scheduled --export new.json` accepts only fresh inputs, has no network access and returns 3 for findings. Mapped reports are JSON. The screen and file default to totals independently. `--show changes|reviews|keeps|all` reveals personal data; `--report-details records|emails` opts into private detail in the file. A record number is not an identity.
 
+### Investigate manual reviews
+
+Choose **23** in the home menu, then a profile key or `*` for all saved inventories. Leave the output path blank to view the list without saving a file. For the same view in scripts:
+
+```sh
+seatwise audit --app training --show follow-ups
+seatwise audit --all --report-details follow-ups --export investigations.json
+```
+
+In the sample, check **record 4, column 6**: the `last_use` cell is blank. The header is record 1. Count logical CSV records, not lines, and use the exact file audited, including any joined activity columns. A new export can reorder both rows and columns.
+
+The screen and file options are independent. Both keep the full audit totals, including configured estimates. Only manual reviews appear in the individual list. Mapped JSON records include the license, classification, reason and `unresolved_activity`. Each unresolved signal gives its kind and one-based `csv_column` (`null` for an absent column), not its header, value or date. An unresolved date can be invalid, earlier than assignment or ambiguous at a cutoff. A review can also have complete dates: check the reason for concerns about ownership, inactivity or paid-feature use. [Figma follow-ups](reports.md#choose-what-to-save) use the current seat and evidence gaps.
+
+Keep the report private. Record numbers can identify people with the roster. These files omit review IDs and cannot be used for `review --from`, verification, scheduled output or aggregate history. Correct evidence at its source and audit again. No follow-up moves a license or counts as a saving.
+
 ### Update a subscription
 
 Choose **Edit subscription settings** or run `seatwise app edit training` in an interactive terminal. Update one setting at a time: the inventory and its UTC export date, renewal terms, mapped inactivity and handoff limits, pricing or prepaid peak terms. Updating one tier keeps other rates and terms. Replacing pricing rebuilds the entire contract from the policy's license keys, including any meters, and resets peak terms and access-loss release assumptions. Figma pricing and policy remain in the separate Figma configuration.
@@ -1614,7 +1629,7 @@ seatwise app history earlier.json portfolio.json --dashboard history.html
 
 Every profile needs its own saved dated CSV or trusted inbox. `--only` selects specific profile keys. Use a unique workspace per subscription. Duplicate workspaces, vendor accounts or byte-identical inventories within one application stop consolidation. Independently check for overlapping bundles and differently formatted copies: Seatwise cannot discover them. Use single-profile audits for overlapping subscriptions. Never price a bundled add-on twice.
 
-Counts are **assignments, not unique people**. Each entry retains its own evidence date and inventory. The portfolio shows only priced subscriptions in each currency subtotal and counts missing estimates separately. For per-assignment billing the annual equivalent is twelve next-month reductions, not additional savings. For prepaid billing next-month savings can be negative due to top-ups. Review deadlines within 90 days, including overdue notices. `--show changes` reveals individual proposals on screen; JSON stays aggregate-only unless you specify `--report-details records` or `emails`. Detailed portfolios also work as `review --from` inputs for mapped applications. Figma uses its own People engine; use a standalone Figma audit when supplying `--directory` or `--activity`.
+Counts are **assignments, not unique people**. Each entry retains its own evidence date and inventory. The portfolio shows only priced subscriptions in each currency subtotal and counts missing estimates separately. For per-assignment billing the annual equivalent is twelve next-month reductions, not additional savings. For prepaid billing next-month savings can be negative due to top-ups. Review deadlines within 90 days, including overdue notices. `--show changes` reveals individual proposals on screen. JSON defaults to totals. Use `--report-details follow-ups` for manual reviews only, or `records` or `emails` for all records. Only the latter two work as `review --from` inputs for mapped applications. Figma uses its own People engine; use a standalone Figma audit when supplying `--directory` or `--activity`.
 
 **Prepaid capacity** counts each tier separately before adding the counts. In the `training` example, seven purchased seats include two already unused. The proposals free two pro seats but consume one unused basic seat and need one extra basic purchase. That leaves three reusable seats, not four. Surplus pro seats cannot offset the basic purchase. Blank capacity means no prepaid estimate, not zero. **Planned growth** shows the separate monthly cost avoidance only for subscriptions with forecast additions. Do not add it to invoice or renewal savings.
 

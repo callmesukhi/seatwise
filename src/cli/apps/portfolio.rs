@@ -13,7 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Profile, ReportDetails, Result, Show, Summary, Terminal, audit_record, decision_counts,
+    Profile, ReportDetails, Result, Show, Summary, Terminal, audit_records, decision_counts,
     evaluate_bytes, export_json, load, load_config, parse_date, profiles, source, summarize,
 };
 use crate::apps::{
@@ -733,7 +733,6 @@ fn collect(
     }
     let bytes = fs::read(&path).map_err(|_| "cannot read saved inventory")?;
     let detailed = level != ReportDetails::Summary;
-    let emails = level == ReportDetails::Emails;
     let (summary, review_id, records) = if let Some(file) = &p.config {
         let config = load_config(file)?;
         coverage.check(
@@ -751,7 +750,8 @@ fn collect(
                 report
                     .records
                     .iter()
-                    .map(|(n, r)| serde_json::to_value(Row::new(*n, r, emails)))
+                    .filter_map(|(n, r)| Row::for_report(*n, r, level))
+                    .map(serde_json::to_value)
                     .collect::<std::result::Result<_, _>>()?,
             )
         } else {
@@ -764,14 +764,9 @@ fn collect(
         super::display_rows(ui, &evaluation.rows, show)?;
         (
             summarize(p, as_of, &evaluation),
-            detailed.then_some(evaluation.id),
-            detailed.then(|| {
-                evaluation
-                    .rows
-                    .iter()
-                    .map(|r| audit_record(r, emails))
-                    .collect()
-            }),
+            matches!(level, ReportDetails::Records | ReportDetails::Emails)
+                .then_some(evaluation.id),
+            audit_records(&evaluation.rows, level),
         )
     };
     let notice_deadline = p
@@ -848,8 +843,7 @@ pub(in crate::cli) fn run(
         if s.activity_gaps {
             writeln!(screen.out, "Incomplete activity coverage.")?;
         }
-        attention |=
-            s.activity_gaps || s.limitation.is_some() || s.changes + s.reviews + s.quarantined > 0;
+        attention |= s.needs_attention();
         if let Some(deadline) = &entry.notice_deadline {
             if (parse_date(deadline)? - date).get_days() <= i32::from(super::NOTICE_WINDOW) {
                 writeln!(screen.out, "Renewal notice due by {deadline}.")?;

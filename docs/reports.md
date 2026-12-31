@@ -16,8 +16,11 @@ seatwise audit people.csv --as-of YYYY-MM-DD --export reports/review.xlsx --repo
 | `--report-details` | File contents |
 |---|---|
 | `summary` (default) | Counts, proposed moves, assigned and projected seats by tier, and any configured financial estimates. |
+| `follow-ups` | Full summary plus only manual reviews, with record number, current seat and evidence gaps. No email, raw invalid values, unknown header names or individual activity dates. Choose `f` at the export prompt. |
 | `records` | Summary plus logical CSV record number, seat, decision, proposed target if any, confidence and evidence or review gaps. |
 | `emails` | Everything in `records` plus normalized email addresses. |
+
+Use `--show follow-ups` for the same manual reviews on screen. In JSON, `detail_level: "follow_ups"` means `recommendations` contains only the records to investigate. Counts and projections still describe the full audit. For [application profiles and portfolios](applications.md#investigate-manual-reviews), use JSON for follow-ups.
 
 Record 1 is the header. A multiline CSV record counts once; excluded and quarantined records leave gaps. Record numbers can identify people when combined with the source file. Even summaries can contain contract prices. Use a new filename every time. Files are created with mode `0600` on Unix; restrict the parent directory's permissions on Windows. Keep reports out of version control and shared logs.
 

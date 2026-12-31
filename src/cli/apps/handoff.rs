@@ -150,7 +150,7 @@ fn bundle(worklists: BTreeMap<&str, Value>) -> Value {
 
 pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()> {
     if let (Some(key), None, None) = (&options.app, &options.from, &options.export) {
-        return super::audit_profile(ui, key.clone(), None);
+        return super::audit_profile(ui, Some(key.clone()), None, super::ReportDetails::Summary);
     }
     let path = options
         .from
@@ -434,7 +434,7 @@ pub(super) fn guided(
     if date > today() {
         return Err("inventory cannot be from the future".into());
     }
-    super::audit(
+    let summary = super::audit(
         ui,
         profile,
         &path,
@@ -444,6 +444,13 @@ pub(super) fn guided(
         super::ReportDetails::Records,
     )?;
     writeln!(ui.out, "Private audit saved. No changes authorized.")?;
+    if summary.reviews > 0 {
+        follow_up_hint(ui)?;
+    }
+    if summary.changes == 0 {
+        writeln!(ui.out, "No eligible proposals.")?;
+        return Ok(());
+    }
     if !fresh_export(date, today()) {
         writeln!(
             ui.out,
@@ -609,6 +616,9 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
         ui.step(&format!("Review {key}"))?;
         let (profile, _, evaluation) =
             current_entry(ui, None, key, &saved["reports"][key], &mut coverage)?;
+        if evaluation.rows.iter().any(|r| r.outcome == Outcome::Review) {
+            follow_up_hint(ui)?;
+        }
         let limit = profile
             .policy
             .as_ref()
@@ -677,6 +687,14 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
     writeln!(
         ui.out,
         "Worklist bundle saved. No changes authorized or applied."
+    )?;
+    Ok(())
+}
+
+fn follow_up_hint(ui: &mut Terminal<'_>) -> Result<()> {
+    writeln!(
+        ui.out,
+        "Manual reviews are separate from proposals. Use option 23 to investigate by CSV record without emails."
     )?;
     Ok(())
 }

@@ -5805,6 +5805,215 @@ fn mapped_workspace(label: &str) -> Workspace {
 }
 
 #[test]
+fn follow_ups_isolate_manual_records_without_authorizing_handoffs_or_disclosing_activity() {
+    use serde_json::{Value, json};
+    let dir = mapped_workspace("follow-ups");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
+    fs::write(dir.0.join("seatwise.toml"), PREPAID).unwrap();
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "figma",
+            "--csv",
+            "people.csv",
+            "--as-of",
+            "2026-12-20"
+        ])
+        .status
+        .success()
+    );
+    let baseline = run(&["audit", "--all", "--export", "summary.json"]);
+    assert!(baseline.status.success());
+    let reports = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "follow-ups",
+        "--export",
+        "follow.json",
+    ]);
+    assert!(reports.status.success(), "{}", text(&reports.stderr));
+    assert_eq!(reports.stdout, baseline.stdout);
+    let portfolio = read("follow.json");
+    assert_eq!(portfolio["totals"], read("summary.json")["totals"]);
+    assert_eq!(portfolio["detail_level"], "follow_ups");
+    let mapped = &portfolio["reports"]["training"];
+    assert_eq!(
+        mapped["records"],
+        json!([{
+            "record":4, "license":"pro", "reason":"missing, invalid or future activity",
+            "classification":"insufficient_evidence",
+            "unresolved_activity":[{"kind":"ordinary","csv_column":6}]
+        }])
+    );
+    let figma = &portfolio["reports"]["figma"]["records"];
+    assert_eq!(figma.as_array().unwrap().len(), 4);
+    assert!(
+        figma
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["decision"] == "Review")
+    );
+    for restricted in ["@", "2026-04-01", "last_premium", "review_id", "user_id"] {
+        assert!(!portfolio.to_string().contains(restricted), "{restricted}");
+    }
+    let screen = run(&[
+        "audit",
+        "--all",
+        "--show",
+        "follow-ups",
+        "--export",
+        "again.json",
+    ]);
+    let output = text(&screen.stdout);
+    assert!(screen.status.success() && !output.contains('@'));
+    assert_eq!(output.matches("  Record ").count(), 5);
+    assert!(output.contains("CSV column 6") && output.contains("Figma Slides"));
+    assert_eq!(
+        read("again.json")["reports"],
+        read("summary.json")["reports"]
+    );
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let profile = dir.0.join("seatwise.d/training.toml");
+    fs::write(
+        &profile,
+        fs::read_to_string(&profile)
+            .unwrap()
+            .replace("2026-12-20", &today),
+    )
+    .unwrap();
+    assert!(
+        run(&[
+            "audit",
+            "--app",
+            "training",
+            "--report-details",
+            "follow-ups",
+            "--export",
+            "one.json"
+        ])
+        .status
+        .success()
+    );
+    assert!(read("one.json").get("review_id").is_none());
+    let rejected = run(&[
+        "review",
+        "--app",
+        "training",
+        "--from",
+        "one.json",
+        "--record",
+        "3",
+        "--export",
+        "queue.json",
+    ]);
+    assert!(text(&rejected.stderr).contains("--report-details records"));
+    assert!(!dir.0.join("queue.json").exists());
+    let scheduled = run(&[
+        "audit",
+        "--all",
+        "--scheduled",
+        "--report-details",
+        "follow-ups",
+        "--export",
+        "auto.json",
+    ]);
+    assert_eq!(scheduled.status.code(), Some(2));
+    assert!(!dir.0.join("auto.json").exists());
+}
+
+#[test]
+fn follow_ups_locate_missing_and_reordered_signals_without_echoing_untrusted_data() {
+    let dir = mapped_workspace("follow-up-positions");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    fs::write(
+        dir.0.join("mapped.csv"),
+        "last_premium,email,assigned_on,last_use,license,protected\n\
+        bad@example.com,lee@example.com,2025-01-01,2026-03-01,pro,false\n",
+    )
+    .unwrap();
+    let audit = run(&[
+        "audit",
+        "--app",
+        "training",
+        "mapped.csv",
+        "--as-of",
+        "2026-12-20",
+        "--show",
+        "follow-ups",
+        "--export",
+        "mapped.json",
+        "--report-details",
+        "follow-ups",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let displayed = text(&audit.stdout);
+    assert!(
+        displayed.contains("Missing general activity column")
+            && displayed.contains("premium activity in CSV column 1")
+    );
+    let report = fs::read_to_string(dir.0.join("mapped.json")).unwrap();
+    let data: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(
+        data["records"][0]["unresolved_activity"],
+        serde_json::json!([
+            {"kind":"ordinary","csv_column":null},{"kind":"premium","csv_column":1}
+        ])
+    );
+    assert!(!displayed.contains('@') && !report.contains('@'));
+
+    fs::write(dir.0.join("seatwise.toml"), PREPAID).unwrap();
+    let people = fs::read_to_string(SAMPLE).unwrap();
+    for (csv, file, reason) in [
+        (
+            people.replace("2026-12-16T08:30:00Z", "2099-09-17T08:30:00Z"),
+            "future.json",
+            "future date",
+        ),
+        (
+            people
+                .replace("2026-12-16T08:31:00Z", "private@example.com")
+                .replace("2fa_enabled", "last_seen_private@example.com"),
+            "unknown.json",
+            "unrecognized activity column",
+        ),
+    ] {
+        fs::write(dir.0.join("people.csv"), csv).unwrap();
+        let result = run(&[
+            "audit",
+            "people.csv",
+            "--as-of",
+            "2026-12-20",
+            "--show",
+            "follow-ups",
+            "--report-details",
+            "follow-ups",
+            "--export",
+            file,
+        ]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        for output in [
+            text(&result.stdout),
+            fs::read_to_string(dir.0.join(file)).unwrap(),
+        ] {
+            assert!(
+                output.contains(reason) && !output.contains('@') && !output.contains("2099-09-17"),
+                "{output}"
+            );
+        }
+    }
+}
+
+#[test]
 fn external_collector_requires_exact_coverage_and_preserves_roster_protections() {
     let dir = mapped_workspace("signals");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -10320,6 +10529,7 @@ fn every_format_separates_terminal_and_file_consent() {
     for ext in ["json", "csv", "html", "md", "xlsx"] {
         for (level, flags) in [
             ("summary", ["--show", "all"]),
+            ("follow_ups", ["--report-details", "follow-ups"]),
             ("records", ["--report-details", "records"]),
             ("emails", ["--report-details", "emails"]),
         ] {
@@ -10354,6 +10564,14 @@ fn every_format_separates_terminal_and_file_consent() {
                     assert_eq!(json["detail_level"], level);
                     if level == "summary" {
                         assert!(json.get("recommendations").is_none());
+                    } else if level == "follow_ups" {
+                        let records: Vec<_> = json["recommendations"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|row| row["record"].as_u64().unwrap())
+                            .collect();
+                        assert_eq!(records, [5, 10, 11, 13]);
                     } else {
                         let change = &json["recommendations"][2];
                         assert_eq!(change["record"], 4);
@@ -10382,9 +10600,17 @@ fn every_format_separates_terminal_and_file_consent() {
             assert_eq!(saved.contains("@example."), level == "emails", "{name}");
             assert_eq!(
                 saved.contains("Dev Mode use on 2026-12-16"),
-                level != "summary",
+                matches!(level, "records" | "emails"),
                 "{name}"
             );
+            if level == "follow_ups" {
+                assert!(saved.contains("Figma Slides activity"), "{name}");
+                assert!(
+                    saved.contains("Manual follow-ups") || saved.contains("follow_ups"),
+                    "{name}"
+                );
+                assert!(!screen.contains("Figma Slides activity"));
+            }
             assert!(!saved.contains("Casey Example"));
         }
     }

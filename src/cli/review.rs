@@ -118,7 +118,7 @@ impl Review<'_> {
             if first {
                 writeln!(
                     ui.out,
-                    "\nIndividual details include email addresses and activity."
+                    "\nIndividual details include email addresses and activity except in follow-ups."
                 )?;
                 first = false;
             }
@@ -129,12 +129,13 @@ impl Review<'_> {
             };
             loop {
                 let answer = ui.prompt(&format!(
-                    "[c] Changes  [r] Reviews  [k] Keeps  [i] Explain one\n    [x] Exclude  [u] Undo exclusions  [e] Export{select}  [q/Enter] Quit:"
+                    "[c] Changes  [r] Reviews  [f] Follow-ups without emails  [k] Keeps  [i] Explain one\n    [x] Exclude  [u] Undo exclusions  [e] Export{select}  [q/Enter] Quit:"
                 ))?;
                 let group = match answer.to_ascii_lowercase().as_str() {
                     "" | "q" => return Ok(None),
                     "c" => Show::Changes,
                     "r" => Show::Reviews,
+                    "f" => Show::FollowUps,
                     "k" => Show::Keeps,
                     "i" => {
                         if let Some(indices) = record_indices(ui, &report, false)? {
@@ -334,13 +335,15 @@ fn guided_export(ui: &mut Terminal<'_>, report: &Report) -> Result<()> {
         "  Detailed reports include individual decisions and activity evidence."
     )?;
     let level = loop {
-        let choice =
-            ui.prompt("[s/Enter] Totals only  [r] CSV records  [e] Records with emails:")?;
+        let choice = ui.prompt(
+            "[s/Enter] Totals only  [f] Follow-ups only  [r] CSV records  [e] Records with emails:",
+        )?;
         match choice.to_ascii_lowercase().as_str() {
             "" | "s" => break ReportDetails::Summary,
+            "f" => break ReportDetails::FollowUps,
             "r" => break ReportDetails::Records,
             "e" => break ReportDetails::Emails,
-            _ => writeln!(ui.out, "  Choose s, r or e.")?,
+            _ => writeln!(ui.out, "  Choose s, f, r or e.")?,
         }
     };
     match export::save(Path::new(&path), report, level) {
@@ -360,6 +363,7 @@ pub(super) fn details(
     let title = match group {
         Show::Changes => "Proposed changes",
         Show::Reviews => "Manual reviews",
+        Show::FollowUps => "Manual follow-ups",
         Show::Keeps => "Keep current seat",
         Show::All => "All recommendations",
         Show::Summary => return Ok(()),
@@ -368,7 +372,7 @@ pub(super) fn details(
         .iter()
         .filter(|(_, rec)| match group {
             Show::Changes => rec.proposed_change().is_some(),
-            Show::Reviews => rec.needs_human_review(),
+            Show::Reviews | Show::FollowUps => rec.needs_human_review(),
             Show::Keeps => matches!(rec.decision(), Decision::Keep { .. }),
             Show::All => true,
             Show::Summary => false,
@@ -396,7 +400,13 @@ pub(super) fn details(
             ))?;
         }
         for (n, rec) in &selected[start..end] {
-            explanation(ui, *n, rec, live)?;
+            if group == Show::FollowUps {
+                if let Some(row) = export::Row::for_report(*n, rec, ReportDetails::FollowUps) {
+                    writeln!(ui.out, "  {}", row.follow_up())?;
+                }
+            } else {
+                explanation(ui, *n, rec, live)?;
+            }
         }
         if !browse || selected.len() <= PAGE {
             break;
