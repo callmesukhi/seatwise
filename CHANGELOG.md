@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Preview selected Figma and mapped proposals together](docs/applications.md#preview-figma-alongside-mapped-proposals) with `review --preview` or option 14. Figma requires a fresh detailed portfolio and stays out of manual worklists. Previews with Figma use JSON v4; mapped-only formats are unchanged.
 - [Forecast a mixed portfolio offline](CONTRIBUTING.md#use-the-audit-library) with Rust `apps::portfolio::audit`. Combine complete mapped and Figma inventories, model selected proposals, protect linked base licenses and price shared invoices once per currency. Aggregate results omit personal records.
 - Figma profiles with an explicit account now reject a different Figma tenant in the provider settings instead of silently preferring one binding.
 - [Embed the offline Rust library](CONTRIBUTING.md#use-the-audit-library) with `default-features = false`. Recheck saved reader evidence, compare directory exports and calculate Figma seat and billing scenarios without terminal, keychain or HTTP dependencies. The CLI remains enabled by default.

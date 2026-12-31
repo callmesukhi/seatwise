@@ -50,7 +50,7 @@ pub struct Handoff {
     /// New private .json handoff file.
     #[arg(long, requires = "from")]
     export: Option<PathBuf>,
-    /// Reprice the selection without saving a worklist.
+    /// Reprice the selection without saving a worklist. Figma requires a detailed portfolio and is preview-only.
     #[arg(long, requires = "from")]
     preview: bool,
     /// Print aggregate selection estimates in JSON, without individual records.
@@ -160,40 +160,16 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         && saved["version"]
             .as_u64()
             .is_some_and(|v| (1..=u64::from(super::portfolio::VERSION)).contains(&v));
-    let mut coverage = Coverage::default();
-    let mut scenarios = BTreeMap::new();
-    let mut selected = |key: &str, previous: &Value, records: &[usize]| {
-        prepare(
-            ui,
-            Some(options),
-            key,
-            previous,
-            Selection {
-                records,
-                emails: options.emails,
-                include_access_loss: options.include_access_loss,
-                middleware: options.middleware,
-            },
-            &mut coverage,
-        )
-    };
-    let (work, count) = if let Some(key) = options.app.as_deref() {
+    let mut choices = BTreeMap::<_, Vec<usize>>::new();
+    if let Some(key) = options.app.as_deref() {
         if options.record.is_empty() {
             return Err("select at least one proposal with --record".into());
         }
-        let previous = if portfolio {
-            &saved["reports"][key]
-        } else {
-            &saved
-        };
-        let (work, scenario) = selected(key, previous, &options.record)?;
-        scenarios.insert(key, scenario);
-        (work, options.record.len())
+        choices.insert(key, options.record.clone());
     } else {
         if !portfolio || options.select.is_empty() || options.select.len() > PORTFOLIO_LIMIT {
             return Err("select 1-500 profile:record entries from a detailed portfolio".into());
         }
-        let mut choices = BTreeMap::<_, Vec<usize>>::new();
         for value in &options.select {
             let (key, n) = value.split_once(':').ok_or("expected profile:record")?;
             choices
@@ -201,21 +177,55 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
                 .or_default()
                 .push(n.parse().map_err(|_| "expected profile:record")?);
         }
-        let mut worklists = BTreeMap::new();
-        for (key, records) in choices {
-            let entry = &saved["reports"][key];
-            let (work, scenario) = selected(key, entry, &records)?;
-            worklists.insert(key, work);
-            scenarios.insert(key, scenario);
+    }
+    let mut coverage = Coverage::default();
+    let mut scenarios = BTreeMap::new();
+    let mut worklists = BTreeMap::new();
+    for (key, records) in choices {
+        let previous = if portfolio {
+            &saved["reports"][key]
+        } else {
+            &saved
+        };
+        let (work, scenario) = prepare(
+            ui,
+            Some(options),
+            key,
+            previous,
+            Selection {
+                records: &records,
+                emails: options.emails,
+                include_access_loss: options.include_access_loss,
+                middleware: options.middleware,
+            },
+            &mut coverage,
+        )?;
+        if scenario.is_figma() && (!portfolio || saved["detail_level"] != previous["detail_level"])
+        {
+            return Err("use a detailed audit --all portfolio for a Figma preview".into());
         }
-        (bundle(worklists), options.select.len())
-    };
+        if let Some(work) = work {
+            worklists.insert(key, work);
+        }
+        scenarios.insert(key, scenario);
+    }
     if options.preview {
         for key in &options.unchanged {
             include_unchanged(ui, key, &saved, &mut scenarios, &mut coverage)?;
         }
         return portfolio::preview(ui, &scenarios, options.json);
     }
+    if worklists.len() != scenarios.len() {
+        return Err("Figma is preview-only here; use its separate approval workflow".into());
+    }
+    let (work, count) = if let Some(key) = options.app.as_deref() {
+        (
+            worklists.remove(key).ok_or("missing manual review")?,
+            options.record.len(),
+        )
+    } else {
+        (bundle(worklists), options.select.len())
+    };
     let export = options
         .export
         .as_deref()
@@ -238,8 +248,10 @@ fn include_unchanged<'a>(
     if scenarios.contains_key(key) {
         return Err("select or hold a profile unchanged only once".into());
     }
-    let (profile, date, mut evaluation) =
-        current_entry(ui, None, key, &saved["reports"][key], coverage)?;
+    let (profile, date, current) = current_entry(ui, None, key, &saved["reports"][key], coverage)?;
+    let Current::Mapped(mut evaluation) = current else {
+        return Err("unchanged profiles must belong to a selected shared agreement".into());
+    };
     if !evaluation.agreement.as_ref().is_some_and(|terms| {
         scenarios.values().any(|s| {
             s.summary
@@ -256,13 +268,18 @@ fn include_unchanged<'a>(
     Ok(())
 }
 
+enum Current {
+    Mapped(Box<Evaluation>),
+    Figma(Box<portfolio::FigmaAudit>),
+}
+
 fn current_entry(
     ui: &mut Terminal<'_>,
     options: Option<&Handoff>,
     key: &str,
     previous: &Value,
     coverage: &mut Coverage,
-) -> Result<(Profile, Date, Evaluation)> {
+) -> Result<(Profile, Date, Current)> {
     let profile = load(key)?;
     let (csv, date, inbox) = source(
         Some(&profile),
@@ -274,7 +291,19 @@ fn current_entry(
         return Err("save a dated inventory or inbox, or supply --csv and --as-of".into());
     }
     let (path, date) = export_source(ui, csv, date, inbox)?;
-    let evaluation = reviewed(key, &profile, &path, date, previous, coverage)?;
+    let evaluation = if profile.config.is_some() {
+        if !fresh_export(date, today()) {
+            return Err("review requires today's or yesterday's UTC inventory".into());
+        }
+        let bytes = fs::read(&path).map_err(|_| "cannot read saved People inventory")?;
+        let audit = portfolio::FigmaAudit::load(key, &profile, &path, date, &bytes, coverage)?;
+        audit.check_review(&profile, previous)?;
+        Current::Figma(Box::new(audit))
+    } else {
+        Current::Mapped(Box::new(reviewed(
+            key, &profile, &path, date, previous, coverage,
+        )?))
+    };
     Ok((profile, date, evaluation))
 }
 
@@ -285,10 +314,18 @@ fn prepare(
     previous: &Value,
     selection: Selection<'_>,
     coverage: &mut Coverage,
-) -> Result<(Value, portfolio::Scenario)> {
-    let (profile, date, mut evaluation) = current_entry(ui, options, key, previous, coverage)?;
-    let (work, summary) = worklist(key, &profile, date, &mut evaluation, selection)?;
-    Ok((work, portfolio::Scenario::new(summary, &evaluation.rows)))
+) -> Result<(Option<Value>, portfolio::Scenario)> {
+    let (profile, date, current) = current_entry(ui, options, key, previous, coverage)?;
+    match current {
+        Current::Figma(audit) => Ok((None, audit.scenario(&profile.workspace, selection.records)?)),
+        Current::Mapped(mut evaluation) => {
+            let (work, summary) = worklist(key, &profile, date, &mut evaluation, selection)?;
+            Ok((
+                Some(work),
+                portfolio::Scenario::new(summary, &evaluation.rows),
+            ))
+        }
+    }
 }
 
 fn reviewed(
@@ -537,22 +574,20 @@ fn choose_profiles(
     let mut available = Vec::new();
     for (key, profile) in profiles {
         let (_, date, inbox) = source(Some(&profile), None, None, None)?;
-        if profile.policy.is_some()
-            && (inbox.is_some() || date.is_some_and(|d| fresh_export(d, now)))
-        {
+        if inbox.is_some() || date.is_some_and(|d| fresh_export(d, now)) {
             available.push(key);
         }
     }
     if available.is_empty() {
         writeln!(
             ui.out,
-            "Save today's or yesterday's UTC inventory or an inbox for a mapped profile first. Figma uses separate approvals."
+            "Save today's or yesterday's UTC inventory or an inbox for a profile first."
         )?;
         return Ok(Vec::new());
     }
     writeln!(
         ui.out,
-        "Mapped profiles with recent UTC dates or inboxes: {}",
+        "Profiles with recent UTC dates or inboxes: {}\nSelecting a Figma proposal makes the entire preview read-only. Select mapped proposals alone to export a worklist.",
         available.join(", ")
     )?;
     loop {
@@ -613,19 +648,40 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
             break;
         }
         ui.step(&format!("Review {key}"))?;
-        let (profile, _, evaluation) =
+        let (profile, _, current) =
             current_entry(ui, None, key, &saved["reports"][key], &mut coverage)?;
-        if evaluation.rows.iter().any(|r| r.outcome == Outcome::Review) {
-            follow_up_hint(ui)?;
-        }
-        let limit = profile
-            .policy
-            .as_ref()
-            .ok_or("expected a mapped profile")?
-            .max_changes;
-        if let Some((records, include_access_loss)) =
-            select(ui, &evaluation.rows, limit.min(remaining))?
-        {
+        let selected = match current {
+            Current::Mapped(evaluation) => {
+                if evaluation.rows.iter().any(|r| r.outcome == Outcome::Review) {
+                    follow_up_hint(ui)?;
+                }
+                let limit = profile
+                    .policy
+                    .as_ref()
+                    .ok_or("expected a mapped profile")?
+                    .max_changes;
+                select(ui, &evaluation.rows, limit.min(remaining))?
+            }
+            Current::Figma(audit) => {
+                if audit.report.summary.reviews > 0 {
+                    follow_up_hint(ui)?;
+                }
+                let mut proposals = BTreeMap::new();
+                for (record, rec) in &audit.report.records {
+                    if let Some(change) = rec.proposed_change() {
+                        writeln!(
+                            ui.out,
+                            "  Record {record}: {} -> {} (preview only)",
+                            change.current(),
+                            change.target()
+                        )?;
+                        proposals.insert(*record, false);
+                    }
+                }
+                choose_records(ui, &proposals, audit.limit().min(remaining))?
+            }
+        };
+        if let Some((records, include_access_loss)) = selected {
             remaining -= records.len();
             choices.insert(key.as_str(), (records, include_access_loss));
         }
@@ -652,11 +708,13 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
             },
             &mut coverage,
         )?;
-        worklists.insert(key, work);
+        if let Some(work) = work {
+            worklists.insert(key, work);
+        }
         scenarios.insert(key, scenario);
     }
     for key in &keys {
-        if !worklists.contains_key(key.as_str())
+        if !scenarios.contains_key(key.as_str())
             && scenarios.values().any(|s| {
                 s.summary.agreement.as_ref().is_some_and(|a| {
                     saved["reports"][key]["summary"]["agreement"]["terms"]["id"] == a.terms.id
@@ -671,6 +729,13 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
         }
     }
     portfolio::preview(ui, &scenarios, false)?;
+    if scenarios.values().any(portfolio::Scenario::is_figma) {
+        writeln!(
+            ui.out,
+            "Figma uses separate approvals. To export a manual bundle, select only mapped proposals."
+        )?;
+        return Ok(());
+    }
     let dest = ui.prompt("New private worklist bundle without emails (.json, Enter to cancel):")?;
     if dest.is_empty() {
         return Ok(());
@@ -706,7 +771,7 @@ fn select(
     let mut proposals = BTreeMap::new();
     for row in rows {
         if let Outcome::Propose(action) = row.outcome {
-            proposals.insert(row.record, action);
+            proposals.insert(row.record, action.access_risk());
             write!(
                 ui.out,
                 "  Record {}: {} | {action:?}",
@@ -718,6 +783,14 @@ fn select(
             writeln!(ui.out, " | {}", row.reason)?;
         }
     }
+    choose_records(ui, &proposals, limit)
+}
+
+fn choose_records(
+    ui: &mut Terminal<'_>,
+    proposals: &BTreeMap<usize, bool>,
+    limit: usize,
+) -> Result<Option<(Vec<usize>, bool)>> {
     if proposals.is_empty() {
         writeln!(ui.out, "No eligible proposals.")?;
         return Ok(None);
@@ -742,7 +815,7 @@ fn select(
             )?;
             continue;
         }
-        let risk = records.iter().any(|n| proposals[n].access_risk());
+        let risk = records.iter().any(|n| proposals[n]);
         if risk
             && !ui.confirm(
                 "Include potential access loss for separate human review?",
@@ -1187,7 +1260,7 @@ mod tests {
     use crate::apps::evidence::access_review_fixture;
 
     #[test]
-    fn guided_portfolio_offers_only_recent_mapped_profiles_and_inboxes() {
+    fn guided_portfolio_offers_recent_profiles_and_inboxes_with_figma_preview_only() {
         let sample =
             || toml::from_str::<Profile>(include_str!("../../../examples/custom.toml")).unwrap();
         let mut inbox = sample();
@@ -1202,7 +1275,7 @@ mod tests {
             ("old".into(), old),
             ("design".into(), toml::from_str("version=1\napplication='figma'\nworkspace='east'\nconfig='seatwise.toml'\ninbox='delivery'").unwrap()),
         ];
-        let mut input = &b"old\ndesign\nsales, sales\ntraining, sales\n"[..];
+        let mut input = &b"old\nsales, sales\ntraining, sales, design\n"[..];
         let mut out = Vec::new();
         let mut ui = Terminal {
             input: Some(&mut input),
@@ -1210,10 +1283,11 @@ mod tests {
             color: false,
         };
         let keys = choose_profiles(&mut ui, profiles, jiff::civil::date(2026, 12, 21)).unwrap();
-        assert_eq!(keys, ["training", "sales"]);
+        assert_eq!(keys, ["training", "sales", "design"]);
         let screen = String::from_utf8(out).unwrap();
-        assert_eq!(screen.matches("Choose distinct").count(), 3);
-        assert!(!screen.contains("old") && !screen.contains("design"));
+        assert_eq!(screen.matches("Choose distinct").count(), 2);
+        assert!(!screen.contains("old") && screen.contains("design"));
+        assert!(screen.contains("entire preview read-only"));
     }
 
     #[test]

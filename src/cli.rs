@@ -712,14 +712,19 @@ fn export_source(
 }
 
 fn load_config(path: &Path) -> Result<Config> {
+    let text = config_text(path)?;
+    parse_config(&text, &path.to_string_lossy())
+}
+
+fn config_text(path: &Path) -> Result<String> {
     let file = path.to_string_lossy();
-    let text = fs::read_to_string(path).map_err(|error| {
+    fs::read_to_string(path).map_err(|error| {
         format!(
             "cannot read {}: {error}. Check --config or run `seatwise init`.",
             file.escape_debug()
         )
-    })?;
-    parse_config(&text, &file)
+        .into()
+    })
 }
 
 fn parse_config(text: &str, file: &str) -> Result<Config> {

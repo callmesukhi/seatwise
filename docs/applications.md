@@ -192,7 +192,7 @@ seatwise review --app sales --from reviewed.json --record 2,8 --export queue.jso
 
 In the terminal home, choose **Review recommendations**, enter a mapped profile and save a new private `.json` audit. With fresh evidence you can list proposals by record number without showing emails, select a subset, preview the updated costs and save a manual worklist. Press Enter to cancel selection or skip the worklist. The original audit remains on disk. During profile setup, optional prompts cover grant evidence, handoff limits, volume bands, forecast additions, minimum spend and prepaid proration.
 
-For several mapped profiles, choose **14 Review proposals across profiles**. Enter the profile keys in review order, separated by commas. The menu lists mapped profiles with today's or yesterday's UTC inventory date or a configured inbox. Inboxes must contain a fresh delivery. Save one new detailed audit, then choose proposal numbers for each profile. Enter skips a profile. Declining access loss skips the entire selection for that profile. Review the costs by currency before naming a new worklist bundle. Enter at the final prompt keeps only the private audit. Seatwise rechecks selected inputs before the preview and again before saving. Neither file includes emails.
+For several profiles, choose **14 Review proposals across profiles**. Enter the profile keys in review order, separated by commas. The menu lists profiles with today's or yesterday's UTC inventory date or a configured inbox. Inboxes must contain a fresh delivery. Save one new detailed audit, then choose proposal numbers for each profile. Enter skips a profile. Declining access loss skips the entire selection for that profile. If you select a Figma proposal, the session ends after the forecast. For mapped-only selections, review the costs by currency before naming a new worklist bundle. Enter at the final prompt keeps only the private audit. Seatwise rechecks selected inputs before the preview and again before saving. Neither file includes emails.
 
 The equivalent scripted workflow is:
 
@@ -202,11 +202,25 @@ seatwise review --all --from detailed.json --select sales:2,training:3 --preview
 seatwise review --all --from detailed.json --select sales:2,training:3 --export bundle.json
 ```
 
-`--preview` shows counts by license, action and destination, flags access loss, and reprices only the selected proposals. It keeps all other assignments in the selected subscriptions unchanged. Other subscriptions are excluded unless you explicitly include [unchanged agreement members](#shared-commercial-agreements) for pricing. Add `--json` for `manual_selection_preview` (v1 for independent subscriptions, v2 with agreements) with per-profile `scenarios` and currency-separated `totals`, without individual records. Neither form saves a worklist. Use `--export` instead of `--preview` to repeat the checks and save instructions.
+`--preview` shows counts by license, action and destination, flags access loss, and reprices only the selected proposals. It keeps all other assignments in the selected subscriptions unchanged. Other subscriptions are excluded unless you explicitly include [unchanged agreement members](#shared-commercial-agreements) for pricing. Add `--json` for `manual_selection_preview` with per-profile `scenarios` and currency-separated `totals`, without individual records. Mapped-only previews use v1 for independent subscriptions, v2 with agreements or v3 with pooled commitments. Neither form saves a worklist. Use `--export` instead of `--preview` to repeat the checks and save mapped instructions.
 
 Selection is always explicit, capped at 500 total and each profile's limit. Every selected worklist must pass the same review checks, including any grant snapshot binding, before prices are shown or the single output file is created. Keep Figma on its separate approval path.
 
 Inspect the report and choose only actual proposal record numbers. Use a saved CSV/date or inbox, or repeat the audit input with `--csv file.csv --as-of YYYY-MM-DD` on `review`. The handoff re-evaluates fresh inputs (today or yesterday UTC), compares the profile, date, inventory and detailed records, and recalculates costs for just the selection against the full roster. `max_changes` defaults to 25 per handoff (1–500). `--emails` explicitly includes addresses. Keep both files private. `--include-access-loss` is required to queue removal of app access, suspension or deactivation for additional review. A worklist is **not approval** and is never executable. Obtain separate approval, recheck the live grant, snapshot and verify manually. Never disable a directory identity. Use the existing [Figma approval flow](approvals.md) for Figma.
+
+### Preview Figma alongside mapped proposals
+
+For a Figma profile called `design` and a mapped profile called `training`, start with a fresh portfolio from the current build. Inspect the private report and replace the example record numbers with actual proposals:
+
+```sh
+seatwise audit --all --only design,training --report-details records --export mixed.json
+seatwise review --all --from mixed.json --select design:6,training:3 --preview
+seatwise review --app design --from mixed.json --record 6 --preview --json
+```
+
+Only a portfolio with `records` or `emails` can supply Figma selections. Seatwise checks the profile key and settings, exact policy and People CSV bytes, export date, seat mapping, summary and individual decisions. Re-audit after edits, even a change that leaves the totals unchanged. This check detects drift, not the authenticity or completeness of the inputs. Use `--preview` only: a selection containing Figma cannot produce a manual or middleware worklist, even for its mapped subset.
+
+Preview JSON v4 keeps mapped `by_license` counts and gives Figma a `seat_transitions` list and `non_scim_changes` count. One Full seat can move to Dev while another moves to View. Both count toward `safety.max_changes_per_run` and the combined 500-record limit. The forecast keeps unselected seats in inventory and includes pending reviews. It does not check live eligibility, verify provisioning or authorize changes.
 
 ### Assignment connector files
 

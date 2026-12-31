@@ -14,8 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Profile, ReportDetails, Result, Show, Summary, Terminal, audit_records, decision_counts,
-    evaluate_bytes, export_json, figma_tenant, load, load_config, parse_date, profiles, source,
-    summarize,
+    evaluate_bytes, export_json, figma_tenant, load, parse_date, profiles, source, summarize,
 };
 use crate::apps::{
     contracts::agreement,
@@ -25,13 +24,14 @@ use crate::apps::{
     valid_key,
 };
 use crate::cli::{
+    config_text,
     export::{Row, decimal},
     export_source, load_audit_people,
-    managed::read_artifact,
-    review,
+    managed::{hex_digest, read_artifact},
+    parse_config, review,
 };
 use crate::people::{fresh_export, today};
-use crate::report::Report;
+use crate::report::{Report, Transition};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,7 +85,21 @@ struct Movement {
 #[derive(Serialize)]
 pub(super) struct Scenario {
     pub(super) summary: Summary,
-    by_license: BTreeMap<String, Movement>,
+    #[serde(flatten)]
+    movements: Movements,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Movements {
+    Mapped {
+        by_license: BTreeMap<String, Movement>,
+    },
+    // The same source seat can have several destinations.
+    Figma {
+        seat_transitions: Vec<Transition>,
+        non_scim_changes: usize,
+    },
 }
 
 impl Scenario {
@@ -107,8 +121,12 @@ impl Scenario {
         }
         Self {
             summary,
-            by_license,
+            movements: Movements::Mapped { by_license },
         }
+    }
+
+    pub(super) fn is_figma(&self) -> bool {
+        matches!(self.movements, Movements::Figma { .. })
     }
 }
 
@@ -129,7 +147,11 @@ pub(super) fn preview(
         }
         let preview = Preview {
             kind: "manual_selection_preview",
-            version: preview_version,
+            version: if scenarios.values().any(Scenario::is_figma) {
+                4
+            } else {
+                preview_version
+            },
             scenarios,
             totals,
         };
@@ -159,20 +181,40 @@ pub(super) fn preview(
             "{key} / {} | {} UTC | {} selected",
             s.application, s.as_of, s.changes
         )?;
-        for (license, movement) in &scenario.by_license {
-            write!(
-                ui.out,
-                "  {} {license}: {}",
-                movement.assignments,
-                movement.action.key()
-            )?;
-            if let Some(target) = &movement.target {
-                write!(ui.out, " -> {target}")?;
+        match &scenario.movements {
+            Movements::Mapped { by_license } => {
+                for (license, movement) in by_license {
+                    write!(
+                        ui.out,
+                        "  {} {license}: {}",
+                        movement.assignments,
+                        movement.action.key()
+                    )?;
+                    if let Some(target) = &movement.target {
+                        write!(ui.out, " -> {target}")?;
+                    }
+                    if movement.access_loss_review {
+                        write!(ui.out, " (access loss: separate review required)")?;
+                    }
+                    writeln!(ui.out)?;
+                }
             }
-            if movement.access_loss_review {
-                write!(ui.out, " (access loss: separate review required)")?;
+            Movements::Figma {
+                seat_transitions,
+                non_scim_changes,
+            } => {
+                for movement in seat_transitions {
+                    writeln!(
+                        ui.out,
+                        "  {} {} -> {}",
+                        movement.count, movement.current, movement.target
+                    )?;
+                }
+                writeln!(
+                    ui.out,
+                    "  {non_scim_changes} without confirmed SCIM provisioning. Figma requires separate approval and verification."
+                )?;
             }
-            writeln!(ui.out)?;
         }
         super::display_estimate(ui, s)?;
     }
@@ -339,6 +381,111 @@ impl Coverage {
     }
 }
 
+pub(super) struct FigmaAudit {
+    config: crate::Config,
+    people: crate::People,
+    date: Date,
+    pub(super) report: Report,
+    review_id: String,
+}
+
+impl FigmaAudit {
+    pub(super) fn load(
+        key: &str,
+        profile: &Profile,
+        path: &Path,
+        date: Date,
+        bytes: &[u8],
+        coverage: &mut Coverage,
+    ) -> Result<Self> {
+        let file = profile
+            .config
+            .as_deref()
+            .ok_or("expected a Figma profile")?;
+        let text = config_text(file)?;
+        let config = parse_config(&text, &file.to_string_lossy())?;
+        let account = figma_tenant(&config, profile.account.as_deref())?;
+        coverage.check(key, profile, account, date, bytes)?;
+        let people = load_audit_people(path, bytes)?;
+        let report = Report::audit(&people, &config, date, false);
+        let mut digest = Sha256::new();
+        digest.update(serde_json::to_vec(&(
+            env!("CARGO_PKG_VERSION"),
+            crate::apps::CATALOG_VERSION,
+            report.summary.mapping_version,
+            key,
+            profile,
+            date.to_string(),
+        ))?);
+        digest.update(Sha256::digest(text.as_bytes()));
+        digest.update(bytes);
+        Ok(Self {
+            config,
+            people,
+            date,
+            report,
+            review_id: hex_digest(digest.finalize()),
+        })
+    }
+
+    fn entry(&self, profile: &Profile, level: ReportDetails) -> Result<Entry> {
+        let records = if level == ReportDetails::Summary {
+            None
+        } else {
+            Some(
+                self.report
+                    .records
+                    .iter()
+                    .filter_map(|(n, r)| Row::for_report(*n, r, level))
+                    .map(serde_json::to_value)
+                    .collect::<std::result::Result<_, _>>()?,
+            )
+        };
+        Ok(Entry {
+            version: 1,
+            summary: figma(&profile.workspace, &self.report.summary)?,
+            detail_level: level,
+            notice_deadline: profile
+                .renewal
+                .as_ref()
+                .map(|r| r.deadline())
+                .transpose()?
+                .map(|d| d.to_string()),
+            review_id: matches!(level, ReportDetails::Records | ReportDetails::Emails)
+                .then(|| self.review_id.clone()),
+            records,
+        })
+    }
+
+    pub(super) fn check_review(&self, profile: &Profile, previous: &Value) -> Result<()> {
+        let level = match previous["detail_level"].as_str() {
+            Some("records") => ReportDetails::Records,
+            Some("emails") => ReportDetails::Emails,
+            _ => return Err("Figma preview requires a detailed portfolio with --report-details records or emails".into()),
+        };
+        if previous != &serde_json::to_value(self.entry(profile, level)?)? {
+            return Err("Figma review mismatch; audit the current portfolio again with --report-details records".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn limit(&self) -> usize {
+        self.config.safety().max_changes_per_run() as usize
+    }
+
+    pub(super) fn scenario(&self, workspace: &str, records: &[usize]) -> Result<Scenario> {
+        let summary =
+            crate::report::Summary::for_selection(&self.people, &self.config, self.date, records)?;
+        Ok(Scenario {
+            summary: figma(workspace, &summary)?,
+            movements: Movements::Figma {
+                seat_transitions: summary.transitions,
+                non_scim_changes: summary.non_scim_changes,
+            },
+        })
+    }
+}
+
 fn collect(
     ui: &mut Terminal<'_>,
     (key, p): (&str, &Profile),
@@ -357,43 +504,15 @@ fn collect(
         return Err("future export or stale scheduled input; check the UTC export date".into());
     }
     let bytes = fs::read(&path).map_err(|_| "cannot read saved inventory")?;
-    let detailed = level != ReportDetails::Summary;
-    let (summary, review_id, records) = if let Some(file) = &p.config {
-        let config = load_config(file)?;
-        coverage.check(
-            key,
-            p,
-            figma_tenant(&config, p.account.as_deref())?,
-            as_of,
-            &bytes,
-        )?;
-        let people = load_audit_people(&path, bytes.as_slice())?;
-        let report = Report::audit(&people, &config, as_of, false);
-        review::details(ui, &report.records, show, false, None)?;
-        let records = if detailed {
-            Some(
-                report
-                    .records
-                    .iter()
-                    .filter_map(|(n, r)| Row::for_report(*n, r, level))
-                    .map(serde_json::to_value)
-                    .collect::<std::result::Result<_, _>>()?,
-            )
-        } else {
-            None
-        };
-        (figma(&p.workspace, &report.summary)?, None, records)
-    } else {
-        coverage.check(key, p, p.account.as_deref(), as_of, &bytes)?;
-        let evaluation = evaluate_bytes(p, &bytes, as_of, coverage)?;
-        super::display_rows(ui, &evaluation.rows, show)?;
-        (
-            summarize(p, as_of, &evaluation)?,
-            matches!(level, ReportDetails::Records | ReportDetails::Emails)
-                .then_some(evaluation.id),
-            audit_records(&evaluation.rows, level),
-        )
-    };
+    if p.config.is_some() {
+        let audit = FigmaAudit::load(key, p, &path, as_of, &bytes, coverage)?;
+        review::details(ui, &audit.report.records, show, false, None)?;
+        return audit.entry(p, level);
+    }
+    coverage.check(key, p, p.account.as_deref(), as_of, &bytes)?;
+    let evaluation = evaluate_bytes(p, &bytes, as_of, coverage)?;
+    super::display_rows(ui, &evaluation.rows, show)?;
+    let summary = summarize(p, as_of, &evaluation)?;
     let notice_deadline = p
         .renewal
         .as_ref()
@@ -406,8 +525,9 @@ fn collect(
         summary,
         detail_level: level,
         notice_deadline,
-        review_id,
-        records,
+        review_id: matches!(level, ReportDetails::Records | ReportDetails::Emails)
+            .then_some(evaluation.id),
+        records: audit_records(&evaluation.rows, level),
     })
 }
 

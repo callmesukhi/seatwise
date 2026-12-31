@@ -680,6 +680,22 @@ def check_manual_bundle(directory, run):
     preview = run(*review, "--preview", "--json")
     if json.loads(preview)["totals"]["changes"] != 2 or "@" in preview:
         raise SystemExit("Unexpected manual selection preview")
+    run("app", "add", "figma", "--name", "design", "--csv", "examples/people.sample.csv",
+        "--config", "examples/seatwise.toml", "--as-of", today)
+    run("audit", "--all", "--only", "design,east", "--report-details", "records",
+        "--export", "mixed.json")
+    mixed = ("review", "--all", "--from", "mixed.json", "--select", "design:6,east:2")
+    output = run(*mixed, "--preview", "--json")
+    result = json.loads(output)
+    if (result["version"] != 4 or result["totals"]["changes"] != 2
+            or result["totals"]["without_estimate"] != 1 or "@" in output or "review_id" in output
+            or result["scenarios"]["design"]["seat_transitions"] != [
+                {"current": "Full", "target": "View", "count": 1}]):
+        raise SystemExit("Unexpected mixed Figma and mapped forecast")
+    run(*mixed, "--export", "partial.json", expected=1)
+    if (directory / "partial.json").exists():
+        raise SystemExit("A Figma selection must prevent the entire manual bundle")
+    (directory / "seatwise.d/design.toml").unlink()
     run(*review, "--export", "worklist.json")
     output = run("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
                  "--template", "--as-of", today, "--export", "templates")

@@ -10003,6 +10003,168 @@ fn selection_preview_reprices_only_selected_assignments_and_separates_currencies
 }
 
 #[test]
+fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
+    let dir = mapped_workspace("mixed-selection");
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let training = dir.0.join("seatwise.d/training.toml");
+    fs::write(
+        &training,
+        fs::read_to_string(&training)
+            .unwrap()
+            .replace("2026-12-20", &today),
+    )
+    .unwrap();
+    let policy = dir.0.join("seatwise.toml");
+    let people = dir.0.join("people.csv");
+    let roster = fs::read_to_string(SAMPLE)
+        .unwrap()
+        .replace("2026-12-16", &today);
+    fs::write(&people, &roster).unwrap();
+    fs::write(&policy, PREPAID).unwrap();
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "figma",
+            "--csv",
+            "people.csv",
+            "--as-of",
+            &today
+        ])
+        .status
+        .success()
+    );
+    let selection = "training:3,figma:4,figma:6";
+    let preview = |file: &str, records: &str| {
+        run(&[
+            "review",
+            "--all",
+            "--from",
+            file,
+            "--select",
+            records,
+            "--preview",
+            "--json",
+        ])
+    };
+    for level in ["records", "emails", "follow-ups", "summary"] {
+        let file = format!("{level}.json");
+        let audit = run(&[
+            "audit",
+            "--all",
+            "--export",
+            &file,
+            "--report-details",
+            level,
+        ]);
+        assert!(audit.status.success(), "{}", text(&audit.stderr));
+        let result = preview(&file, selection);
+        if matches!(level, "follow-ups" | "summary") {
+            assert!(!result.status.success() && result.stdout.is_empty());
+            assert!(
+                !fs::read_to_string(dir.0.join(file))
+                    .unwrap()
+                    .contains("review_id")
+            );
+            continue;
+        }
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let output = text(&result.stdout);
+        for private in [
+            "@",
+            "review_id",
+            "\"record\"",
+            "2026-05-04",
+            "Avery",
+            "people.csv",
+        ] {
+            assert!(!output.contains(private));
+        }
+        let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result["version"], 4);
+        let design = &result["scenarios"]["figma"];
+        assert_eq!(
+            design["seat_transitions"],
+            serde_json::json!([
+                {"current":"Full","target":"Dev","count":1},
+                {"current":"Full","target":"View","count":1}
+            ])
+        );
+        assert_eq!(design["non_scim_changes"], 1);
+        assert!(design.get("by_license").is_none());
+        assert_eq!(
+            result["scenarios"]["training"]["by_license"]["pro"]["assignments"],
+            1
+        );
+        let totals = &result["totals"];
+        assert_eq!(totals["audited"], 17);
+        assert_eq!(totals["changes"], 3);
+        let usd = &totals["currencies"]["USD"];
+        assert_eq!(usd["current_monthly_cents"], 33500);
+        assert_eq!(usd["next_month_savings_cents"], -1000);
+        assert_eq!(
+            usd["renewal_split"],
+            serde_json::json!({
+                "without_changes_cents":56400, "from_changes_cents":63000
+            })
+        );
+    }
+    let single = [
+        "review",
+        "--app",
+        "figma",
+        "--from",
+        "records.json",
+        "--record",
+        "6",
+    ];
+    let one = run(&[single.as_slice(), &["--preview"]].concat());
+    assert!(one.status.success() && text(&one.stdout).contains("Full -> View"));
+    for args in [
+        &[
+            "review",
+            "--all",
+            "--from",
+            "records.json",
+            "--select",
+            selection,
+        ][..],
+        &single,
+    ] {
+        let export = run(&[args, &["--export", "queue.json"]].concat());
+        assert!(text(&export.stderr).contains("preview-only") && export.stdout.is_empty());
+        assert!(!dir.0.join("queue.json").exists());
+    }
+    for invalid in ["figma:6,figma:6", "figma:2", "figma:0"] {
+        let result = preview("records.json", invalid);
+        assert!(!result.status.success() && result.stdout.is_empty());
+    }
+    let mismatch = |file: &str| {
+        let result = preview(file, selection);
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(text(&result.stderr).contains("Figma review mismatch"));
+    };
+    let mut altered: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("records.json")).unwrap()).unwrap();
+    altered["reports"]["figma"]["records"][0]["decision"] = serde_json::json!("Change");
+    fs::write(dir.0.join("altered.json"), altered.to_string()).unwrap();
+    mismatch("altered.json");
+    fs::write(&people, roster.replace("Avery Example", "Avery Sample")).unwrap();
+    mismatch("records.json");
+    fs::write(people, roster).unwrap();
+    fs::write(
+        policy,
+        format!("{PREPAID}\n[safety]\nmax_changes_per_run=10"),
+    )
+    .unwrap();
+    mismatch("records.json");
+}
+
+#[test]
 fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() {
     let dir = mapped_workspace("portfolio");
     fs::copy(SAMPLE, dir.0.join("people.csv")).unwrap();
