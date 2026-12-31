@@ -152,6 +152,8 @@ pub enum ImportFormat {
     Outreach,
     /// Zendesk Show Many Users JSON for paid agent seat review.
     Zendesk,
+    /// Docker Business Desktop Insights CSV for assigned product licenses.
+    Docker,
     /// Google Reports API activity JSON for Gemini in Workspace apps.
     Gemini,
     /// Webex Control Hub user management CSV for one Suite site.
@@ -174,6 +176,7 @@ impl ImportFormat {
             Self::Salesforce => Some(NativeReport::Salesforce),
             Self::Outreach => Some(NativeReport::Outreach),
             Self::Zendesk => Some(NativeReport::Zendesk),
+            Self::Docker => Some(NativeReport::Docker),
             Self::Gemini => Some(NativeReport::Gemini),
             Self::Webex => Some(NativeReport::Webex),
             Self::Smartsheet => Some(NativeReport::Smartsheet),
@@ -580,6 +583,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Salesforce => ImportFormat::Salesforce,
         NativeReport::Outreach => ImportFormat::Outreach,
         NativeReport::Zendesk => ImportFormat::Zendesk,
+        NativeReport::Docker => ImportFormat::Docker,
         NativeReport::Gemini => ImportFormat::Gemini,
         NativeReport::Webex => ImportFormat::Webex,
         NativeReport::Smartsheet => ImportFormat::Smartsheet,
@@ -648,6 +652,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Zendesk) => {
             "Zendesk Show Many Users JSON (--format zendesk, paid agent seats, review only)"
+        }
+        SourceKind::Native(NativeReport::Docker) => {
+            "Docker Business Desktop Insights CSV (--format docker, assigned product licenses only)"
         }
         SourceKind::Native(NativeReport::Gemini) => {
             "Gemini Workspace events JSON (--format gemini, AI Expanded Access review only)"
@@ -903,6 +910,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "zendesk" => {
                     "Zendesk agent imports require the suite or support plan family and the lowercase account subdomain."
+                }
+                "docker" => {
+                    "Desktop Insights requires Business, the organization account, catalog signals and windows covered by at most three months of data."
                 }
                 "salesforce" => {
                     "Salesforce imports require a listed edition, 18-character organization ID, catalog signals and only keep or review rules for base licenses."
@@ -1481,6 +1491,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         let prompt = match format {
             ImportFormat::Outreach => "Counted Outreach users JSON:",
             ImportFormat::Zendesk => "Zendesk Show Many Users JSON for all paid seats:",
+            ImportFormat::Docker => "Desktop Insights CSV for assigned Docker Business users:",
             ImportFormat::Gemini => "Gemini Reports API activity pages JSON:",
             ImportFormat::Webex => "Control Hub user management CSV with site license columns:",
             ImportFormat::Smartsheet => "Smartsheet Seat type report CSV for this plan:",
@@ -1496,6 +1507,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             EvidenceDate::PeriodEnd | EvidenceDate::CompletedDay
         ) {
             "UTC period end and roster date (YYYY-MM-DD):"
+        } else if format == Some(ImportFormat::Docker) {
+            "UTC Insights Last updated and inventory date (YYYY-MM-DD):"
         } else if source.date == EvidenceDate::Refresh {
             "UTC Graph refresh and inventory date (YYYY-MM-DD):"
         } else {

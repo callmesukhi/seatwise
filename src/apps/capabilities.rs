@@ -171,6 +171,17 @@ impl Application {
                 },
             ],
             ("onepassword", _) => &[KEEP],
+            ("docker", plan) if super::DOCKER_PLANS.contains(&plan) => &[
+                ManualOption {
+                    license: Some("desktop"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("desktop"),
+                    ..REVIEW
+                },
+            ],
+            ("docker", _) => &[KEEP],
             ("zendesk", plan) if super::ZENDESK_PLANS.contains(&plan) => &[
                 ManualOption {
                     license: Some("agent"),
@@ -325,6 +336,7 @@ impl Application {
             "hubspot" => super::hubspot::PLANS,
             "onepassword" => &["business"],
             "zendesk" => super::ZENDESK_PLANS,
+            "docker" => super::DOCKER_PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["basic", "pro", "business", "education", "enterprise"],
@@ -438,6 +450,18 @@ impl Application {
                     "Offline REST v2 users JSON: users.read and complete visibility of unlocked users; confirm API entitlement separately",
                 ),
             ),
+            Collection::Mapped if self.id == "docker" && plan == "business" => (
+                Unsupported,
+                Some(
+                    "Offline Desktop Insights CSV: Business with Insights enabled, company or organization owner, enforced sign-in and usage statistics. Check Last updated (24-48 hour lag) and count assigned product licenses separately.",
+                ),
+            ),
+            Collection::Mapped if self.id == "docker" && plan == "team" => (
+                Unsupported,
+                Some(
+                    "Use the Licenses page and independent dated activity. No Team Insights importer.",
+                ),
+            ),
             Collection::Mapped if self.id == "zendesk" && plan_keys.contains(&plan) => (
                 Unsupported,
                 Some(
@@ -506,6 +530,7 @@ impl Application {
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "outreach" => Some(NativeReport::Outreach),
             "zendesk" if plan_keys.contains(&plan) => Some(NativeReport::Zendesk),
+            "docker" if plan == "business" => Some(NativeReport::Docker),
             "webex" if plan == "suite" => Some(NativeReport::Webex),
             "smartsheet" if plan_keys.contains(&plan) => Some(NativeReport::Smartsheet),
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
@@ -537,6 +562,7 @@ impl Application {
                     | "webex"
                     | "smartsheet"
                     | "zendesk"
+                    | "docker"
                     | "salesforce"
             ) && plan == "unknown"
             {
@@ -549,6 +575,9 @@ impl Application {
             plan_keys,
             audit: Supported,
             preset: match self.id {
+                "docker" if plan_keys.contains(&plan) => Some(
+                    "desktop: review only. Count assigned product licenses, not seats or invitations. Confirm Desktop coverage and other activity independently.",
+                ),
                 "dropbox" if plan_keys.contains(&plan) => Some(
                     "team: review only; supply team_status (active, invited or suspended) and the dashboard licenses_used count on each row",
                 ),
@@ -609,6 +638,7 @@ impl Application {
                     | "smartsheet"
                     | "onepassword"
                     | "zendesk"
+                    | "docker"
             ) || (self.id == "hubspot" && !plan_keys.contains(&plan))
             {
                 Unsupported
@@ -638,6 +668,11 @@ impl Application {
             ..Policy::default()
         };
         match self.id {
+            "docker" => {
+                policy
+                    .licenses
+                    .insert("desktop".into(), Rule::new(Action::Review));
+            }
             "zendesk" => {
                 policy
                     .licenses

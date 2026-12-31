@@ -22,6 +22,8 @@ For [Outreach](applications.md#outreach-unlocked-seats), verify account, timesta
 
 For [ZoomInfo](applications.md#zoominfo-usage-insights), compare the Usage Data filters, time zone and provisioned package against the billed roster. Check a recent user with no credits spent and a missing activity date. Neither should be classified as inactive.
 
+For [Docker](applications.md#docker-product-licenses), compare the assigned product count with unique licensed members, not pending invitations or billed seats. Check actual Business CSV encodings, sync lag, protected roles, missing analytics, opt-outs, browser-only activity and independent registry use. Team must not offer the Business import. Neither plan may project savings.
+
 For [Zendesk](applications.md#zendesk-agent-seats), reconcile used seats across product roles, including suspended users. Test an unprotected administrator, swapped notification emails, wrong subdomain, duplicate batch and missing user. Check that token-only access cannot establish recent agent work and that no review reduces assigned stock.
 
 For [Webex Suite](applications.md#webex-suite), verify the selected site, full `TRUE` population and email-to-ID bindings independently. Include two sites, a pending user, automatic service access and recent paid use despite an old service date. A partial roster must stop the import. No finding can release a license.

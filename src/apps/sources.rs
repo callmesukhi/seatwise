@@ -185,7 +185,9 @@ impl Scope<'_> {
         let hubspot = self.hubspot_seats(policy);
         let onepassword = self.onepassword_business(policy);
         let agents = self.zendesk_agents(policy);
+        let docker = self.docker_licenses(policy);
         let needs_id = onepassword
+            || docker
             || agents
             || members
             || hubspot
@@ -209,6 +211,8 @@ impl Scope<'_> {
             }
             if team {
                 roster.extend(["team_status", "licenses_used"]);
+            } else if docker {
+                roster.extend(["licenses_assigned", "desktop_coverage"]);
             } else if agents {
                 roster.extend(["suspended", "seats_used"]);
             } else if members {
@@ -233,6 +237,8 @@ impl Scope<'_> {
                 supplied,
                 license: if team {
                     Some("team")
+                } else if docker {
+                    Some("desktop")
                 } else if agents {
                     Some("agent")
                 } else if members {
@@ -270,7 +276,7 @@ impl Scope<'_> {
         }
         if let Ok((format, periods)) = reports::requirements(*self, policy) {
             let date = match format {
-                NativeReport::Graph => EvidenceDate::Refresh,
+                NativeReport::Graph | NativeReport::Docker => EvidenceDate::Refresh,
                 NativeReport::Notion | NativeReport::Gemini => EvidenceDate::CompletedDay,
                 NativeReport::Chatgpt => EvidenceDate::PeriodEnd,
                 NativeReport::Atlassian

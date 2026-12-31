@@ -14,6 +14,7 @@ use crate::UserEmail;
 mod atlassian;
 mod box_users;
 mod chatgpt;
+mod docker;
 mod gemini;
 mod github_copilot;
 mod notion;
@@ -55,6 +56,8 @@ pub enum NativeReport {
     Outreach,
     /// Zendesk Support Show Many Users responses for an independently counted seat roster.
     Zendesk,
+    /// Docker Business Desktop Insights CSV for assigned product licenses.
+    Docker,
     /// Google Admin SDK Reports v1 feature events for Gemini in Workspace apps.
     Gemini,
     /// Webex Control Hub user management CSV, one site's Suite assignments.
@@ -200,6 +203,17 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             }
             Periods::OneOf(vec![super::usage::COPILOT_RETENTION])
         }
+        NativeReport::Docker => {
+            if minimum > 92 {
+                return Err(
+                    "Docker Insights covers at most three months; use shorter windows or mapped evidence",
+                );
+            }
+            Periods::Range {
+                minimum,
+                maximum: Some(92),
+            }
+        }
         NativeReport::Gemini => {
             if !scope.account.is_some_and(gemini::customer_id) || minimum > gemini::MAX_DAYS {
                 return Err("use a Google customer ID and at most 180 days of Gemini activity");
@@ -340,6 +354,7 @@ impl NativeReport {
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
             Self::Zendesk => "zendesk",
+            Self::Docker => "docker",
             Self::Gemini => "gemini",
             Self::Webex => "webex",
             Self::Smartsheet => "smartsheet",
@@ -349,6 +364,7 @@ impl NativeReport {
     pub(super) fn input_only(self) -> &'static [&'static str] {
         match self {
             Self::GithubCopilot => &["github_login", "pending_cancellation"],
+            Self::Docker => &["docker_id"],
             Self::Salesforce => &["salesforce_license_id"],
             _ => &[],
         }
@@ -357,6 +373,7 @@ impl NativeReport {
     pub(super) fn activity(self, policy: &Policy) -> Vec<&str> {
         match self {
             Self::Smartsheet => return super::SMARTSHEET_SIGNALS.to_vec(),
+            Self::Docker => &policy.signals[..2],
             Self::Graph => &policy.signals,
             Self::Chatgpt
             | Self::Notion
@@ -384,6 +401,7 @@ impl NativeReport {
             Self::GithubCopilot => Some("copilot"),
             Self::Outreach => Some("seat"),
             Self::Zendesk => Some("agent"),
+            Self::Docker => Some("desktop"),
             Self::Gemini => Some("expanded"),
             Self::Webex => Some("suite"),
         }
@@ -419,7 +437,12 @@ impl NativeReport {
                 }
                 if matches!(
                     self,
-                    Self::Outreach | Self::Zendesk | Self::Gemini | Self::Webex | Self::Smartsheet
+                    Self::Outreach
+                        | Self::Zendesk
+                        | Self::Docker
+                        | Self::Gemini
+                        | Self::Webex
+                        | Self::Smartsheet
                 ) {
                     column(fields, &policy.assigned)?;
                     column(fields, &policy.protected)?;
@@ -481,6 +504,7 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
+            Self::Docker => docker::parse(report, roster, policy, date)?,
             Self::Zendesk => zendesk::parse(
                 report,
                 roster,
@@ -529,6 +553,7 @@ impl NativeReport {
                 | Self::Salesforce
                 | Self::Outreach
                 | Self::Zendesk
+                | Self::Docker
                 | Self::Webex
                 | Self::Smartsheet
         ) && users.len() != people.len()
@@ -566,6 +591,7 @@ impl NativeReport {
                     | Self::Salesforce
                     | Self::Outreach
                     | Self::Zendesk
+                    | Self::Docker
                     | Self::Gemini
                     | Self::Webex
                     | Self::Smartsheet

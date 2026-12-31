@@ -159,6 +159,8 @@ pub(super) fn configure(
             "Confirmed Outreach account label (required for offline users JSON, Enter to skip):"
         } else if app.id == "zendesk" && capabilities.native_format.is_some() {
             "Lowercase subdomain before .zendesk.com (required for paid seat review):"
+        } else if app.id == "docker" && capabilities.preset.is_some() {
+            "Docker organization label (required for assigned product license review):"
         } else if app.id == "gemini" {
             "Google customer ID beginning with C (required for offline activity JSON, Enter to skip):"
         } else if app.id == "webex" {

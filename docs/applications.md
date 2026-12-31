@@ -230,7 +230,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v26 contains 60 named products and `custom`. **32 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v27 contains 60 named products and `custom`. **31 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -271,6 +271,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
 | `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center and local Users API responses. A recent login can be token traffic. |
+| `docker` | [Team or Business product licenses](#docker-product-licenses), not organization seats. Optional Desktop Insights CSV on Business only. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
@@ -583,6 +584,46 @@ seatwise audit --app gemini usage.csv --as-of 2026-12-20
 Seatwise keeps Lee's assignment, flags Jo for inactivity review and leaves Kim's missing date unknown. It doesn't propose any changes. Only the latest matching individual [feature event](https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gemini-in-workspace-apps) supplies `last_gemini_activity`. Both ID and email must agree. Unrelated Workspace users add no assignments. Unfinished pagination, duplicate events, ambiguous actors, agent actions and impersonation block import. A completely empty report cannot establish customer identity; use mapped evidence with unknown dates instead.
 
 Use up to 180 completed UTC days starting no earlier than 2025-06-20. Check that data has arrived before declaring coverage. The [Admin console usage summary](https://knowledge.workspace.google.com/admin/generative-ai/review-gemini-usage-in-your-organization) can lag by several days. Neither its 28-day totals nor the legacy Directory last-use column establishes a reliable last event. Even recent Gemini use doesn't establish that someone needs the paid add-on.
+
+### Docker product licenses
+
+In Docker Home, open **Licenses** for one organization and check the **assigned** count for the [Team or Business product](https://docs.docker.com/accounts/organization/manage/manage-licenses/). Count each licensed member once across team, direct and automatic assignments. Do not use organization headcount, analytics totals, AI Governance licenses or purchased seats. [Pending invitations](https://docs.docker.com/accounts/organization/manage/members/) occupy seats but do not consume product licenses. Seatwise does not price this inventory, revoke access or suggest changing an IdP assignment: [SCIM unassignment can deactivate the Docker account](https://docs.docker.com/security/provisioning/scim/).
+
+On Business, an organization or company owner can use **Desktop insights > Export Docker Desktop users** if [Insights](https://docs.docker.com/accounts/organization/insights/) is enabled, sign-in enforced and usage statistics available. Check **Last updated**, not the download date. Data can lag by 24-48 hours. Verify the organization, roster and continuous coverage through that UTC date independently; the CSV does not establish them. The importer caps coverage at 92 days for the three-month view. Do not assume every three-month period covers 90 days.
+
+```sh
+seatwise app add docker --plan business --account studio --recommended --coverage-days 90
+seatwise app roster docker --source docker --out licenses.csv
+```
+
+Fill `licenses.csv` with stable roster IDs, the exact Docker usernames, the independent product count and the latest verified date of other use, including registry and non-Desktop activity. Protect owners, service accounts and special roles. Set `desktop_coverage=false` if continuous reporting is uncertain. Leave missing dates blank.
+
+```csv
+email,license,assigned_on,protected,account,user_id,licenses_assigned,desktop_coverage,docker_id,last_other_use
+jo@example.com,desktop,2025-01-01,false,studio,u1,4,true,studiojo,2026-02-01
+lee@example.com,desktop,2025-01-01,false,studio,u2,4,true,studiolee,2026-03-01
+kim@example.com,desktop,2025-01-01,false,studio,u3,4,false,studiokim,2026-03-01
+pat@example.com,desktop,2025-01-01,false,studio,u4,4,true,studiopat,2026-12-18
+```
+
+Use a private `insights.csv` containing exactly the assigned members. Reconcile unrelated rows separately. If anyone is missing, use the mapped path rather than dropping them. These synthetic values illustrate the accepted subset of the documented columns. Normalize confirmed members to `Member`, dates to UTC `YYYY-MM-DD` and opt-out flags to `true` or `false` if the export differs. Never infer `false` from a blank flag.
+
+```csv
+Username,Email,Type,Role,Last Logged-in Date,Last Seen Date,Opted Out Analytics
+studiolee,lee@example.com,Member,Member,2026-12-19,2026-03-02,false
+studiojo,jo@example.com,Member,Member,2026-01-02,2026-04-10,false
+studiokim,kim@example.com,Member,Member,2026-02-03,2026-01-09,true
+studiopat,pat@example.com,Member,Member,2026-02-01,2026-02-01,false
+```
+
+```sh
+seatwise app import docker --format docker --roster licenses.csv --report insights.csv --as-of 2026-12-20 --period 90 --out joined.csv
+seatwise audit --app docker joined.csv --as-of 2026-12-20
+```
+
+Jo qualifies for inactivity review. Lee's browser sign-in alone does not establish Desktop use, and Kim opted out of analytics. Both require evidence review. Pat has recent independent activity. No changes or savings are proposed.
+
+For `team`, or when Insights cannot cover the population or period, use `--source mapped` or `signals-v1`. Supply `last_desktop`, `last_browser_login` and `last_other_use` separately from trusted evidence. Keep `desktop_coverage=false` for gaps. Other plans allow only `keep`.
 
 ### Zendesk agent seats
 

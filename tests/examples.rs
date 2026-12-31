@@ -196,6 +196,11 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         ("zendesk", "suite", "agent", Action::Review, None, true),
         ("zendesk", "support", "agent", Action::Suspend, None, false),
         ("zendesk", "unknown", "agent", Action::Review, None, false),
+        ("docker", "business", "desktop", Action::Review, None, true),
+        ("docker", "team", "desktop", Action::Review, None, true),
+        ("docker", "team", "desktop", Action::Unassign, None, false),
+        ("docker", "business", "seat", Action::Review, None, false),
+        ("docker", "unknown", "desktop", Action::Review, None, false),
         ("zoominfo", "unknown", "seat", Action::Review, None, true),
         (
             "zoominfo",
@@ -358,7 +363,7 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         let scope = Scope {
             application,
             workspace: "example",
-            account: matches!(application, "onepassword" | "zendesk").then_some("demo"),
+            account: matches!(application, "onepassword" | "zendesk" | "docker").then_some("demo"),
         };
         let mut policy = Policy {
             plan: plan.into(),
@@ -384,6 +389,73 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
             "{application} / {plan}"
         );
     }
+}
+
+#[test]
+fn docker_sources_keep_analytics_gaps_and_browser_only_activity_out_of_inactivity() {
+    use seatwise::apps::{
+        EvidenceDate, NativeReport, SourceKind,
+        collector::Scope,
+        evidence::{Classification, Outcome},
+        find,
+    };
+    let docker = find("docker").unwrap();
+    let scope = Scope {
+        application: "docker",
+        workspace: "lab",
+        account: Some("lab"),
+    };
+    let mut policy = docker.recommended_policy_for("business").unwrap();
+    policy.coverage_days = Some(90);
+    let sources = scope.sources(&policy).unwrap();
+    let insights = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Native(NativeReport::Docker))
+        .unwrap();
+    assert_eq!(insights.date, EvidenceDate::Refresh);
+    assert_eq!(insights.roster_activity, ["last_other_use"]);
+    assert_eq!(insights.supplied, ["last_desktop", "last_browser_login"]);
+    assert!(insights.roster.contains(&"docker_id"));
+    assert!(
+        Scope {
+            account: None,
+            ..scope
+        }
+        .validate_policy(&policy)
+        .is_err()
+    );
+    policy.days = 93;
+    assert!(
+        !scope
+            .sources(&policy)
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s.kind, SourceKind::Native(_)))
+    );
+
+    policy.plan = "team".into();
+    policy.days = 90;
+    assert!(
+        !scope
+            .sources(&policy)
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s.kind, SourceKind::Native(_)))
+    );
+    let date = jiff::civil::date(2026, 12, 20);
+    let roster =
+        b"user_id,email,license,assigned_on,protected,account,licenses_assigned,desktop_coverage\n\
+        u1,jo@example.com,desktop,2025-01-01,false,lab,2,true\n\
+        u2,lee@example.com,desktop,2025-01-01,false,lab,2,false\n";
+    let data = b"format,application,workspace,account,as_of,period,user_id,email,license,last_desktop,last_browser_login,last_other_use\n\
+        signals-v1,docker,lab,lab,2026-12-20,90,u1,jo@example.com,desktop,2026-01-01,2026-12-19,2026-01-01\n\
+        signals-v1,docker,lab,lab,2026-12-20,90,u2,lee@example.com,desktop,2026-01-01,2026-01-01,2026-01-01\n";
+    let joined = scope.import(&policy, roster, data, date, 90).unwrap();
+    let findings = scope.evaluate(&joined[..], &policy, date, None).unwrap();
+    assert!(findings.iter().all(|f| f.outcome == Outcome::Review
+        && f.classification == Classification::InsufficientEvidence));
+    assert!(findings[0].reason.contains("browser"));
+    assert!(findings[1].reason.contains("coverage"));
 }
 
 #[test]

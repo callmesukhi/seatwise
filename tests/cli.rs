@@ -3060,6 +3060,135 @@ fn gemini_only_joins_individual_events_to_confirmed_expanded_assignments() {
 }
 
 #[test]
+fn docker_desktop_checks_product_assignments_and_analytics_not_organization_seats() {
+    let dir = Workspace::new("docker");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |plan: &str| {
+        run(&[
+            "app",
+            "add",
+            "docker",
+            "--plan",
+            plan,
+            "--account",
+            "studio",
+            "--recommended",
+            "--coverage-days",
+            "90",
+        ])
+    };
+    assert!(!add("unknown").status.success());
+    assert!(add("business").status.success());
+    let profile = dir.0.join("seatwise.d/docker.toml");
+    let config = fs::read_to_string(&profile).unwrap();
+    let check = || run(&["app", "check", "docker", "--json"]);
+    for bad in [
+        config.replace("last_browser_login", "last_active"),
+        config.replace("review", "unassign"),
+        format!(
+            "{config}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.desktop={{purchased=6,monthly_cents=1000}}\n"
+        ),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert!(!check().status.success());
+    }
+    let roster = "email,license,assigned_on,protected,account,user_id,licenses_assigned,desktop_coverage,docker_id,last_other_use\n\
+        lee@example.com,desktop,2025-01-01,false,studio,u1,5,true,lab-lee,2026-01-01\n\
+        jo@example.com,desktop,2025-01-01,false,studio,u2,5,true,lab-jo,2026-01-01\n\
+        pat@example.com,desktop,2025-01-01,false,studio,u3,5,true,lab-pat,2026-12-19\n\
+        kim@example.com,desktop,2025-01-01,true,studio,u4,5,true,lab-kim,\n\
+        ren@example.com,desktop,2025-01-01,false,studio,u5,5,false,lab-ren,2026-01-01\n";
+    let report = "Username,Email,Type,Role,Last Logged-in Date,Last Seen Date,Opted Out Analytics,Teams\n\
+        lab-jo,jo@example.com,Member,Member,2026-02-01,2026-03-01,true,private\n\
+        lab-lee,LEE@example.com,Member,Member,2026-02-01,2026-03-01,false,private\n\
+        lab-kim,kim@example.com,Member,Owner,,,false,private\n\
+        lab-pat,pat@example.com,Member,Member,2026-01-01,2026-02-01,false,private\n\
+        lab-ren,ren@example.com,Member,Member,2026-01-01,2026-02-01,false,private\n";
+    let joined = dir.0.join("joined.csv");
+    let import = |assignments: &str, data: &str, period: &str| {
+        fs::write(dir.0.join("roster.csv"), assignments).unwrap();
+        fs::write(dir.0.join("insights.csv"), data).unwrap();
+        run(&[
+            "app",
+            "import",
+            "docker",
+            "--format",
+            "docker",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "insights.csv",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            period,
+            "--out",
+            "joined.csv",
+        ])
+    };
+    fs::write(&profile, config.replace("business", "team")).unwrap();
+    assert!(check().status.success());
+    assert!(!import(roster, report, "90").status.success());
+    fs::write(&profile, &config).unwrap();
+    for period in ["89", "93"] {
+        assert!(!import(roster, report, period).status.success());
+    }
+    for bad in [
+        report.replace("lab-pat", "lab-lee"),
+        report.replace("Member,Member", "Invitee,Member"),
+        report.replace("Member,Member", "Member,Owner"),
+        report.replace("Opted Out Analytics", "Desktop"),
+        report.replace("jo@", "lee@"),
+        report.lines().take(5).collect::<Vec<_>>().join("\n"),
+    ] {
+        let result = import(roster, &bad, "90");
+        assert!(
+            !result.status.success() && !joined.exists() && !text(&result.stderr).contains('@')
+        );
+    }
+    for bad in [
+        roster.replace(",5,", ",6,"),
+        roster.replace("u1,", "u2,"),
+        roster.replace("studio,", "other,"),
+        roster.replace(",5,false,", ",5,unknown,"),
+        roster.replace(",desktop,", ",invite,"),
+    ] {
+        assert!(!import(&bad, report, "90").status.success() && !joined.exists());
+    }
+    let result = import(roster, report, "90");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let content = fs::read_to_string(&joined).unwrap();
+    assert!(!content.contains("private") && !content.contains("lab-"));
+    assert!(
+        content
+            .lines()
+            .nth(1)
+            .unwrap()
+            .ends_with(",90,2026-03-01,2026-02-01")
+    );
+    assert!(content.lines().nth(2).unwrap().ends_with(",90,,2026-02-01"));
+    let audit = run(&[
+        "audit",
+        "--app",
+        "docker",
+        "joined.csv",
+        "--as-of",
+        "2026-12-20",
+        "--export",
+        "summary.json",
+    ]);
+    assert!(audit.status.success() && !text(&audit.stdout).contains('@'));
+    let data: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("summary.json")).unwrap()).unwrap();
+    let summary = &data["summary"];
+    assert_eq!(summary["changes"], 0);
+    assert_eq!(summary["reviews"], 3);
+    assert_eq!(summary["keeps"], 2);
+    assert_eq!(summary["opportunities"]["inactive"], 1);
+    assert!(summary["billing"].is_null());
+}
+
+#[test]
 fn zendesk_reconciles_paid_agents_and_distinguishes_token_access_from_work() {
     let dir = Workspace::new("zendesk");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -3086,6 +3215,13 @@ fn zendesk_reconciles_paid_agents_and_distinguishes_token_access_from_work() {
     for bad in [
         config.replace("review", "unassign"),
         config.replace("last_agent_work", "last_ticket"),
+        format!(
+            "{config}{}",
+            contract.replace(
+                "purchased=5",
+                "purchased=5,access_loss_releases_license=true"
+            )
+        ),
         format!(
             "{config}{}",
             contract
@@ -3147,6 +3283,9 @@ fn zendesk_reconciles_paid_agents_and_distinguishes_token_access_from_work() {
         batches.replace("\"admin\"", "\"end-user\""),
         batches.replace("\"agent\"", "\"admin\""),
         batches.replace("\"agent\"", "\"agent\",\"role_type\":1"),
+        batches.replace("\"agent\"", "\"agent\",\"role_type\":0"),
+        batches.replace("\"agent\"", "\"agent\",\"shared_agent\":true"),
+        batches.replace("\"agent\"", "\"agent\",\"chat_only\":true"),
         batches.replace("\"active\":true", "\"active\":false"),
         batches.replace("\"suspended\":true", "\"suspended\":false"),
     ] {
@@ -3160,10 +3299,14 @@ fn zendesk_reconciles_paid_agents_and_distinguishes_token_access_from_work() {
         roster.replace(",102,", ",101,"),
         roster.replace(",101,", ",0101,"),
         roster.replace("last_agent_work", "last_access"),
-        roster.replace("last_agent_work\n", "last_agent_work,notes\n"),
     ] {
         assert!(!import(&bad, &batches).status.success() && !joined.exists());
     }
+    let extra = roster
+        .replace("account,user_id", "account,notes,user_id")
+        .replace("demo,", "demo,private,");
+    let blocked = import(&extra, &batches);
+    assert!(!joined.exists() && text(&blocked.stderr).contains("unexpected Zendesk column"));
     let result = import(roster, &batches);
     assert!(result.status.success(), "{}", text(&result.stderr));
     let contents = fs::read_to_string(&joined).unwrap();

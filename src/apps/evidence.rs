@@ -558,12 +558,15 @@ pub(super) fn evaluate_for(
     let dropbox_team = profile.is_some_and(|p| p.dropbox_team(policy));
     let smartsheet_members = profile.is_some_and(|p| p.smartsheet_members(policy));
     let zendesk = profile.is_some_and(|p| p.zendesk_agents(policy));
+    let docker = profile.is_some_and(|p| p.docker_licenses(policy));
     let hubspot = profile.is_some_and(|p| p.hubspot_seats(policy));
     let mut business = profile
         .filter(|p| p.onepassword_business(policy))
         .map(|_| super::onepassword::Population::default());
-    if business.is_some() || zendesk {
-        let fields: &[&str] = if zendesk {
+    if business.is_some() || zendesk || docker {
+        let fields: &[&str] = if docker {
+            &["licenses_assigned", "desktop_coverage", "docker_id"]
+        } else if zendesk {
             &["suspended", "seats_used"]
         } else {
             &super::onepassword::FIELDS
@@ -583,7 +586,9 @@ pub(super) fn evaluate_for(
                 && !fields.contains(&header.as_str())
                 && !super::collector::MARKERS.contains(&header.as_str())
             {
-                return Err(if zendesk {
+                return Err(if docker {
+                    "unexpected Docker column; use only the starter roster"
+                } else if zendesk {
                     "unexpected Zendesk column; use only the starter roster, never ticket data"
                 } else {
                     "unexpected 1Password column; use only the starter roster, never vault or item data"
@@ -643,6 +648,20 @@ pub(super) fn evaluate_for(
                 get("member_count"),
                 get("guest_count"),
             )?
+        } else if docker {
+            let total = get("licenses_assigned")
+                .parse::<usize>()
+                .map_err(|_| "include the assigned Docker product license count on every row")?;
+            if license != "desktop" || licenses_used.replace(total).is_some_and(|n| n != total) {
+                return Err(
+                    "expected one Docker desktop license per user and one licenses_assigned total",
+                );
+            }
+            match get("desktop_coverage") {
+                "true" => None,
+                "false" => Some("Docker Desktop usage coverage is not verified"),
+                _ => return Err("expected true or false for Docker desktop_coverage"),
+            }
         } else if zendesk {
             let used = get("seats_used")
                 .parse::<usize>()
@@ -829,6 +848,15 @@ pub(super) fn evaluate_for(
                         Outcome::Propose(r.inactive),
                         "all configured activity outside window",
                     )
+                } else if docker
+                    && observations
+                        .iter()
+                        .all(|s| s.column == "last_browser_login" || s.recent == Some(false))
+                {
+                    (
+                        Outcome::Review,
+                        "Docker browser sign-in alone does not establish Desktop or other product use",
+                    )
                 } else if zendesk
                     && observations
                         .iter()
@@ -937,6 +965,11 @@ pub(super) fn evaluate_for(
         return Err("empty assignment inventory");
     }
     if licenses_used.is_some_and(|n| n != result.len()) {
+        if docker {
+            return Err(
+                "Docker roster must match assigned product licenses, not organization seats",
+            );
+        }
         if zendesk {
             return Err(
                 "Zendesk roster does not match seats_used; include suspended agents and all paid product roles",
@@ -973,6 +1006,7 @@ pub(super) fn evaluate_for(
     }
     if !required_bases.is_empty()
         || collector
+        || docker
         || zendesk
         || smartsheet_members
         || hubspot

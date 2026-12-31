@@ -50,7 +50,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 26;
+pub const CATALOG_VERSION: u32 = 27;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -125,6 +125,7 @@ const BOX_PLANS: &[&str] = &[
     "enterprise-advanced",
 ];
 const ENGINEERING: &str = "Engineering";
+const DOCKER_PLANS: &[&str] = &["team", "business"];
 const PROJECTS: &str = "Project management";
 const SUPPORT: &str = "Customer support";
 const ZENDESK_PLANS: &[&str] = &["suite", "support"];
@@ -157,6 +158,7 @@ const fn template(
 impl Application {
     pub(crate) fn can_price(&self, plan: &str) -> bool {
         match self.id {
+            "docker" => false,
             "gemini" => GEMINI_EXPANDED.contains(&plan),
             "smartsheet" => SMARTSHEET_PLANS.contains(&plan),
             "hubspot" => hubspot::PLANS.contains(&plan),
@@ -238,6 +240,11 @@ impl Application {
                 Documented,
                 "SCIM provisioning is separate from SSO and can suspend accounts. Check upstream ownership and recovery roles. Never use suspension to infer a seat release.",
                 "https://support.1password.com/provisioning/",
+            ),
+            "docker" if DOCKER_PLANS.contains(&plan) => (
+                Conditional,
+                "Verify SSO, SCIM entitlement and group mapping separately. IdP unassignment can deactivate the Docker account, not just reclaim a product license.",
+                "https://docs.docker.com/security/provisioning/scim/",
             ),
             "zendesk" if ZENDESK_PLANS.contains(&plan) => (
                 Conditional,
@@ -611,13 +618,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.jetbrains.com/",
         "Confirm offline IDE usage and license pool terms.",
     ),
-    template(
-        ENGINEERING,
-        "docker",
-        "Docker",
-        "https://docs.docker.com/",
-        "Check local development and automated image pulls.",
-    ),
+    Application {
+        category: ENGINEERING,
+        id: "docker",
+        name: "Docker",
+        collection: Collection::Mapped,
+        activity: "Business Desktop Insights distinguishes Desktop use from browser login. Verify sign-in, analytics coverage, refresh lag and independent use outside Desktop.",
+        actions: "Review assigned Team or Business product licenses only. Check team, direct and automatic assignments. Organization seats and pending invitations are separate; no billing or access changes.",
+        source: "https://docs.docker.com/accounts/organization/insights/",
+        signals: &["last_desktop", "last_browser_login", "last_other_use"],
+    },
     template(
         ENGINEERING,
         "postman",
@@ -1016,6 +1026,11 @@ impl Profile {
                         contracts::agreement::Agreement::check_pricing(contract)?;
                     }
                     match app.id {
+                        "docker" => {
+                            return Err(
+                                "Docker product assignments cannot establish billed organization seats",
+                            );
+                        }
                         "hubspot" => hubspot::validate_pricing(app, &policy.plan, contract)?,
                         "onepassword" => onepassword::validate_pricing(&policy.plan, contract)?,
                         "zendesk"

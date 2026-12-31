@@ -185,6 +185,18 @@ def check_evidence(directory, run):
                 or "Inactive: 1 |" not in audit or "@" in audit):
             raise SystemExit(f"Unexpected {app} license count, activity classification or disclosure")
 
+    example = guide.split("### Docker product licenses\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "docker", "--plan", "business", "--account", "studio",
+        "--recommended", "--coverage-days", "90")
+    _, assignments, insights = example.split("```csv\n")
+    complete_roster("docker", "docker", "licenses.csv", assignments.split("```")[0])
+    (directory / "insights.csv").write_text(insights.split("```")[0], encoding="ascii")
+    run("app", "import", "docker", "--format", "docker", "--roster", "licenses.csv",
+        "--report", "insights.csv", "--as-of", "2026-12-20", "--period", "90", "--out", "docker.csv")
+    audit = run("audit", "--app", "docker", "docker.csv", "--as-of", "2026-12-20")
+    if "proposals: 0 | reviews: 3 | keeps: 1" not in audit or "Inactive: 1 |" not in audit or "@" in audit:
+        raise SystemExit("Unexpected Docker license reviews or disclosure")
+
     example = guide.split("### Zendesk agent seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "zendesk", "--plan", "suite", "--account", "example",
         "--recommended", "--coverage-days", "120")
