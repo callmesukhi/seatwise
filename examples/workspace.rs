@@ -39,11 +39,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let next_day = today.tomorrow()?;
     let mut history = History::new(next_day);
     history.add(&scheduled.summary_json)?;
-    let scope = history.compare_scope(workspace.profiles().map(|(_, scope)| scope))?;
-    if !scope.matches() {
-        return Err("check subscription changes before scheduling".into());
+    let check = workspace.check_scheduled(next_day, Some(today), Some(&history))?;
+    if !check.ready() {
+        return Err("check subscription changes and audit inputs before scheduling".into());
     }
-    history.add(&workspace.scheduled_for(next_day, today)?.summary_json)?;
+    let next = workspace.scheduled_for(next_day, today)?;
+    assert_eq!(check.scheduled_attention, Ok(next.needs_attention));
+    history.add(&next.summary_json)?;
     let trend = history.trends().next().ok_or("missing comparison")?;
     assert_eq!((trend.unchanged_dates, trend.proposals_delta), (2, 0));
     let review = workspace.review(today)?;

@@ -322,7 +322,8 @@ impl Agreement {
                 contract.project(rows)?,
                 self.minimums(&scope, contract),
             ))
-        })?;
+        })
+        .map_err(|e| e.message)?;
         match self.project(
             components
                 .iter()

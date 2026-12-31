@@ -24,7 +24,7 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     portfolio::{
-        Costs, History, Prepaid, Proposal, ScopeChange, Totals, Trend,
+        Costs, History, InputStatus, Prepaid, Proposal, ScopeChange, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -548,8 +548,8 @@ impl Inventory {
         p: &Profile,
         date: Date,
         window: InventoryWindow,
-    ) -> std::result::Result<Self, (readiness::Status, Box<dyn std::error::Error>)> {
-        use readiness::Status;
+    ) -> std::result::Result<Self, (InputStatus, Box<dyn std::error::Error>)> {
+        use InputStatus as Status;
         let (path, as_of) =
             match source(Some(p), None, None, None).map_err(|e| (Status::InvalidProfile, e))? {
                 (Some(path), Some(day), None) => (path.to_owned(), day),

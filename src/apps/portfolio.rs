@@ -6,12 +6,15 @@ pub(crate) mod document;
 mod history;
 mod notices;
 mod proposals;
+mod readiness;
 mod totals;
 mod workspace;
 
 pub use history::{CostChange, History, ScopeChange, Trend};
 pub use notices::{Notice, Notices};
 pub use proposals::{Proposal, Review};
+use readiness::EvaluationError;
+pub use readiness::{CheckBlocker, InputStatus, ScheduledCheck};
 #[cfg(feature = "cli")]
 pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
 pub use workspace::{ScheduledAudit, Workspace};
@@ -140,16 +143,16 @@ pub struct Portfolio {
 /// Pricing gaps such as insufficient prepaid stock leave decisions intact. Inspect
 /// [`Totals::without_estimate`] and [`Summary::limitation`] before using totals.
 pub fn audit(mapped: &[Mapped<'_>], people: &[Figma<'_>]) -> Result<Portfolio, &'static str> {
-    evaluate(mapped, people, None)
+    evaluate(mapped, people, None).map_err(|e| e.message)
 }
 
 fn evaluate(
     mapped: &[Mapped<'_>],
     people: &[Figma<'_>],
     mut proposals: Option<&mut proposals::BySubscription>,
-) -> Result<Portfolio, &'static str> {
+) -> Result<Portfolio, EvaluationError> {
     if mapped.is_empty() && people.is_empty() {
-        return Err("expected at least one subscription");
+        return Err("expected at least one subscription".into());
     }
     let mut remaining = PORTFOLIO_LIMIT;
     for records in mapped
@@ -180,17 +183,22 @@ fn evaluate(
     })?;
     let mut index = SubscriptionIndex::default();
     for f in people {
-        let scope = Scope {
+        let mut scope = Scope {
             application: "figma",
             workspace: f.workspace,
-            account: figma_tenant(f.config, f.account)?,
+            account: f.account,
         };
+        let at = move |message| EvaluationError::at(scope, message);
+        scope.account = figma_tenant(f.config, f.account).map_err(at)?;
         scope.validate()?;
-        index.include(scope, None)?;
-        index.inventory(scope.application, Sha256::digest(f.inventory).into())?;
-        let roster = crate::read_people(f.inventory).map_err(|_| "invalid Figma People export")?;
+        index.include(scope, None).map_err(at)?;
+        index
+            .inventory(scope.application, Sha256::digest(f.inventory).into())
+            .map_err(at)?;
+        let roster =
+            crate::read_people(f.inventory).map_err(|_| at("invalid Figma People export"))?;
         if roster.rows().is_empty() {
-            return Err("no accepted Figma People records");
+            return Err(at("no accepted Figma People records"));
         }
         let summary = match f.selected {
             Some(records) => report::Summary::for_selection(&roster, f.config, f.as_of, records)?,
@@ -213,7 +221,7 @@ fn evaluate(
             .push(figma(f.workspace, &summary).map_err(|_| "Figma costs exceed supported amount")?);
     }
     let (version, _) = report_versions(subscriptions.iter());
-    let totals = totals(subscriptions.iter(), version)?;
+    let totals = totals(subscriptions.iter(), version).map_err(EvaluationError::totals)?;
     Ok(Portfolio {
         subscriptions,
         totals,
@@ -225,30 +233,32 @@ fn evaluate(
 pub(super) fn evaluate_mapped<T>(
     mapped: &[Mapped<'_>],
     mut aggregate: impl FnMut(&Mapped<'_>, &[Finding]) -> Result<T, &'static str>,
-) -> Result<Vec<T>, &'static str> {
+) -> Result<Vec<T>, EvaluationError> {
     Grants::check_coverage(mapped.iter().map(|m| (m.scope, m.grants)))?;
     let mut index = SubscriptionIndex::default();
     let mut inputs = BTreeMap::new();
     for m in mapped {
         let app = m.scope.validate()?;
         index.include_profile(m.scope, Some(m.policy), m.contract)?;
-        index.inventory(app.id, Sha256::digest(m.inventory).into())?;
+        index
+            .inventory(app.id, Sha256::digest(m.inventory).into())
+            .map_err(|e| EvaluationError::at(m.scope, e))?;
         if let Some(contract) = m.contract {
             app.validate_pricing(&m.policy.plan, contract)?;
         }
         if m.usage.is_some() != m.contract.is_some_and(|c| !c.meters.is_empty()) {
-            return Err("configure both a usage CSV and contract meters, or neither");
+            return Err("configure both a usage CSV and contract meters, or neither".into());
         }
         if let Some(terms) = m.agreement {
             let member = format!("{}/{}", app.id, m.scope.workspace);
             if !terms.members.contains(&member) {
-                return Err("subscription is not part of the shared agreement");
+                return Err("subscription is not part of the shared agreement".into());
             }
             let contract = m
                 .contract
                 .ok_or("a shared agreement requires component pricing")?;
             if contract.currency != terms.currency {
-                return Err("agreement currency does not match the subscription");
+                return Err("agreement currency does not match the subscription".into());
             }
             Agreement::check_pricing(contract)?;
             terms.check_member(&member, contract)?;
@@ -257,7 +267,9 @@ pub(super) fn evaluate_mapped<T>(
     }
     let mut subscriptions = Vec::with_capacity(mapped.len());
     for m in mapped {
-        let mut rows = index.evaluate(m.scope, m.inventory, m.policy, m.as_of, m.grants)?;
+        let mut rows = index
+            .evaluate(m.scope, m.inventory, m.policy, m.as_of, m.grants)
+            .map_err(|e| EvaluationError::at(m.scope, e))?;
         for link in m.required_by {
             link.validate_base(m.scope, m.policy)?;
             let addon = inputs
@@ -270,7 +282,7 @@ pub(super) fn evaluate_mapped<T>(
                 !addon.required_by.is_empty(),
             )?;
             if m.as_of != addon.as_of {
-                return Err("linked subscriptions require matching UTC inventory dates");
+                return Err("linked subscriptions require matching UTC inventory dates".into());
             }
             let assignments =
                 addon

@@ -7,7 +7,8 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Agreement, Figma, Mapped, Portfolio, Review, SubscriptionIndex,
+    Agreement, CheckBlocker, EvaluationError, Figma, History, InputStatus, Mapped, Portfolio,
+    Review, ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
     proposals::BySubscription,
@@ -20,6 +21,7 @@ use crate::people::{InventoryWindow, delivery_date, fresh_export, parse_export_d
 
 pub(crate) const ROOT: &str = "seatwise.d";
 pub(crate) type Bindings = BTreeMap<String, (Profile, Option<Agreement>)>;
+type Inventories<'a> = BTreeMap<&'a str, (Date, &'a [u8])>;
 
 fn relative(path: &Path) -> &Path {
     path.strip_prefix(".").unwrap_or(path)
@@ -262,6 +264,77 @@ impl<'a> Workspace<'a> {
         self.scheduled_run(today, Some(expected))
     }
 
+    /// Check saved inputs without returning an audit. Supply the actual UTC day,
+    /// optionally one required export date and a trusted nonempty scope history.
+    /// Check every delivery before joining any evidence. A failed join leaves
+    /// other fresh inputs unconfirmed, never evaluated as a smaller portfolio.
+    /// Invalid profile declarations already fail [`Self::from_files`].
+    pub fn check_scheduled(
+        &self,
+        today: Date,
+        expected: Option<Date>,
+        reference: Option<&History>,
+    ) -> Result<ScheduledCheck, &'static str> {
+        let scope = reference
+            .map(|history| {
+                if history
+                    .runs()
+                    .next_back()
+                    .is_some_and(|(date, _)| date > today)
+                {
+                    return Err("expected a portfolio reference no later than the run date");
+                }
+                history.compare_scope(self.profiles().map(|(_, scope)| scope))
+            })
+            .transpose()?;
+        let mut profiles = BTreeMap::new();
+        let mut inventories = Inventories::new();
+        let window = InventoryWindow::Fresh { expected };
+        for (key, (profile, _)) in &self.profiles {
+            let status = match self.inventory(profile, today, window) {
+                Ok(input) => {
+                    inventories.insert(key, input);
+                    InputStatus::InputOnly
+                }
+                Err((status, _)) => status,
+            };
+            profiles.insert(key.clone(), status);
+        }
+        let scheduled_attention = if scope.as_ref().is_some_and(|s| !s.matches()) {
+            Err(CheckBlocker::Scope)
+        } else if inventories.len() != profiles.len() {
+            Err(CheckBlocker::Inputs)
+        } else {
+            match self.evaluate_inputs(&inventories, Run::Scheduled(expected)) {
+                Ok(portfolio) => {
+                    let report = self.summary_document(portfolio, today)?;
+                    for (key, entry) in report.reports {
+                        let status = if entry.needs_attention(today)? {
+                            InputStatus::Attention
+                        } else {
+                            InputStatus::Checked
+                        };
+                        profiles.insert(key, status);
+                    }
+                    Ok(ScheduledCheck::attention(&profiles, &report.totals))
+                }
+                Err(error) => {
+                    if let Some(key) = self.failed_profile(&error) {
+                        profiles.insert(key.to_owned(), InputStatus::InvalidEvidence);
+                    }
+                    Err(error.blocker)
+                }
+            }
+        };
+        Ok(ScheduledCheck {
+            today,
+            profiles,
+            scope,
+            scope_requested: reference.is_some(),
+            scheduled_attention,
+        })
+    }
+
     fn scheduled_run(&self, today: Date, expected: Option<Date>) -> Result<ScheduledAudit, String> {
         let portfolio = self.evaluate(today, Run::Scheduled(expected))?;
         let report = self.summary_document(portfolio, today)?;
@@ -334,20 +407,36 @@ impl<'a> Workspace<'a> {
         Config::from_toml_str(text).map_err(|_| "invalid Figma policy")
     }
 
-    fn inventory(&self, p: &Profile, today: Date) -> Result<(Date, &'a [u8]), &'static str> {
+    fn inventory(
+        &self,
+        p: &Profile,
+        today: Date,
+        window: InventoryWindow,
+    ) -> Result<(Date, &'a [u8]), (InputStatus, &'static str)> {
+        let invalid = |message| (InputStatus::InvalidDate, message);
         if let (Some(csv), Some(date)) = (&p.csv, &p.as_of) {
-            let date = parse_export_date(date)?;
-            if date > today {
-                return Err("future inventory date");
-            }
-            return Ok((date, self.file(csv)?));
+            let date = parse_export_date(date).map_err(invalid)?;
+            window.check(date, today).map_err(invalid)?;
+            let bytes = self.file(csv).map_err(|e| (InputStatus::Unreadable, e))?;
+            return Ok((date, bytes));
         }
         let dir = p
             .inbox
             .as_deref()
             .filter(|d| !d.as_os_str().is_empty())
             .map(relative)
-            .ok_or("save a dated CSV or inbox for each profile")?;
+            .ok_or((
+                InputStatus::MissingSource,
+                "save a dated CSV or inbox for each profile",
+            ))?;
+        let (date, bytes) = self
+            .latest(dir, today)
+            .map_err(|e| (InputStatus::InboxUnavailable, e))?;
+        window.check(date, today).map_err(invalid)?;
+        Ok((date, bytes))
+    }
+
+    fn latest(&self, dir: &Path, today: Date) -> Result<(Date, &'a [u8]), &'static str> {
         let mut latest = None;
         for (&path, &bytes) in &self.files {
             if path.parent() != Some(dir) {
@@ -400,12 +489,38 @@ impl<'a> Workspace<'a> {
         }))
     }
 
+    fn failed_profile(&self, error: &EvaluationError) -> Option<&str> {
+        let (app, workspace) = error.subscription.as_ref()?;
+        self.profiles()
+            .find(|(_, scope)| scope.application == app && scope.workspace == workspace)
+            .map(|(key, _)| key)
+    }
+
     fn evaluate(&self, today: Date, run: Run<'_>) -> Result<Portfolio, String> {
         let window = match run {
             Run::Audit | Run::Review(_, None) => InventoryWindow::Historical,
             Run::Scheduled(expected) => InventoryWindow::Fresh { expected },
             Run::Preview(_) | Run::Review(_, Some(_)) => InventoryWindow::Fresh { expected: None },
         };
+        let mut inventories = Inventories::new();
+        for (key, (p, _)) in &self.profiles {
+            let input = self
+                .inventory(p, today, window)
+                .map_err(|(_, e)| format!("profile {key}: {e}"))?;
+            inventories.insert(key, input);
+        }
+        self.evaluate_inputs(&inventories, run)
+            .map_err(|error| match self.failed_profile(&error) {
+                Some(key) => format!("profile {key}: {}", error.message),
+                None => error.message.to_owned(),
+            })
+    }
+
+    fn evaluate_inputs(
+        &self,
+        inventories: &Inventories<'_>,
+        run: Run<'_>,
+    ) -> Result<Portfolio, EvaluationError> {
         let (selected, proposals, mut ids) = match run {
             Run::Audit | Run::Scheduled(_) => (None, None, None),
             Run::Preview(records) => (Some(records), None, None),
@@ -414,19 +529,13 @@ impl<'a> Workspace<'a> {
         let mut mapped = Vec::new();
         let mut people = Vec::new();
         for (key, (p, terms)) in &self.profiles {
-            let (as_of, inventory) = self
-                .inventory(p, today)
-                .map_err(|e| format!("profile {key}: {e}"))?;
-            window
-                .check(as_of, today)
-                .map_err(|e| format!("profile {key}: {e}"))?;
+            let at = |message| EvaluationError::at(p.scope(), message);
+            let (as_of, inventory) = inventories[key.as_str()];
             let records = selected
                 .as_ref()
                 .map(|s| s.get(key.as_str()).copied().unwrap_or_default());
             if let Some(path) = &p.config {
-                let config = self
-                    .figma_config(path)
-                    .map_err(|e| format!("profile {key}: {e}"))?;
+                let config = self.figma_config(path).map_err(at)?;
                 if let Some(ids) = &mut ids {
                     ids.insert(
                         key.clone(),
@@ -440,15 +549,15 @@ impl<'a> Workspace<'a> {
                 .as_ref()
                 .map(|_| ReviewId::new(p, as_of, terms.as_ref()))
                 .transpose()?;
-            let grants = self.grants(p, as_of, binding.as_mut())?;
+            let grants = self.grants(p, as_of, binding.as_mut()).map_err(at)?;
             for (addon, link) in &p.required_by {
                 let (dependent, _) = self
                     .profiles
                     .get(addon)
-                    .ok_or("missing linked add-on profile")?;
-                p.dependent_policy(link, dependent)?;
+                    .ok_or_else(|| at("missing linked add-on profile"))?;
+                p.dependent_policy(link, dependent).map_err(at)?;
                 if let Some(id) = &mut binding {
-                    let (_, bytes) = self.inventory(dependent, today)?;
+                    let (_, bytes) = inventories[addon.as_str()];
                     let settings = serde_json::to_vec(dependent)
                         .map_err(|_| "cannot encode linked settings")?;
                     id.linked(
@@ -458,7 +567,12 @@ impl<'a> Workspace<'a> {
                 }
             }
             let links: Vec<_> = p.required_by.values().cloned().collect();
-            let usage = p.usage.as_ref().map(|path| self.file(path)).transpose()?;
+            let usage = p
+                .usage
+                .as_ref()
+                .map(|path| self.file(path))
+                .transpose()
+                .map_err(at)?;
             if let (Some(ids), Some(binding)) = (&mut ids, binding) {
                 ids.insert(key.clone(), binding.finish(usage, inventory));
             }
@@ -491,7 +605,7 @@ impl<'a> Workspace<'a> {
                 selected: *records,
             })
             .collect();
-        Ok(super::evaluate(&inputs, &native, proposals)?)
+        super::evaluate(&inputs, &native, proposals)
     }
 
     fn summary_document(

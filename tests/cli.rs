@@ -12491,6 +12491,10 @@ fn all_profile_check_rehearses_the_same_mixed_inputs_and_attention_as_scheduling
     .unwrap();
     let today = day.parse().unwrap();
     let offline = workspace.scheduled(today).unwrap();
+    assert_eq!(
+        workspace.check_scheduled(today, None, None).unwrap().json(),
+        data
+    );
     assert_eq!(data["scheduled_attention"], offline.needs_attention);
     assert_eq!(
         fs::read(dir.0.join("actual.json")).unwrap(),
@@ -12515,6 +12519,27 @@ fn all_profile_check_rehearses_the_same_mixed_inputs_and_attention_as_scheduling
     );
     let mut history = seatwise::apps::portfolio::History::new(today);
     history.add(&offline.summary_json).unwrap();
+    let guarded = run_in(
+        &dir.0,
+        &[
+            "app",
+            "check",
+            "--all",
+            "--expect-scope",
+            "actual.json",
+            "--expect-date",
+            &day,
+            "--json",
+        ],
+    );
+    assert!(guarded.status.success(), "{}", text(&guarded.stderr));
+    assert_eq!(
+        workspace
+            .check_scheduled(today, Some(today), Some(&history))
+            .unwrap()
+            .json(),
+        serde_json::from_slice::<Value>(&guarded.stdout).unwrap()
+    );
     assert_eq!(
         history.runs().next().unwrap().1,
         &workspace.audit(today).unwrap().totals

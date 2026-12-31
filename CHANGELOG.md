@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- `Workspace::check_scheduled` reports inventory problems together, then checks the whole portfolio offline. Rust hosts and `app check --all` share the same minimized readiness JSON format.
 - `app template` refuses formula-like fields in editable collector CSVs. Direct `signals-v1` imports preserve original identifiers.
 - Detect missing and unexpected subscriptions with [`--expect-scope`](docs/applications.md#check-all-scheduled-audit-inputs) on `app check --all` and `audit --all --scheduled`, or `History::compare_scope` in Rust. The optional check compares application/workspace pairs against a trusted aggregate.
 - Catalog v42 adds [Docusign eSignature sender reviews](docs/applications.md#docusign-esignature-senders) and a minimized User Activity CSV import. Replace generic Docusign rules with account-specific roster checks and independent work evidence. Remove pricing and change rules. Regenerate detailed audits and worklists.

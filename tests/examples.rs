@@ -119,6 +119,76 @@ fn profile_replies_must_match_every_movement_before_any_decision_is_copied() {
 }
 
 #[test]
+fn scheduled_check_reports_all_delivery_issues_without_evaluating_a_subset() {
+    use seatwise::apps::portfolio::{CheckBlocker, History, InputStatus};
+    use serde_json::json;
+
+    let day = jiff::civil::date(2026, 12, 20);
+    let profile = |key: &str, source: &str| {
+        format!("version=1\napplication='custom'\nworkspace='{key}'\n{source}\n[policy]\n")
+    };
+    let present = profile("live", "inbox='private'");
+    let absent = profile("absent", "csv='secret.csv'\nas_of='2026-12-20'");
+    let stale = profile("stale", "csv='old.csv'\nas_of='2026-12-12'");
+    let late = profile("late", "inbox='late'");
+    let missing = profile("unset", "");
+    let valid = "email,license,assigned_on,protected,last_active\n\
+                 jo@example.com,pro,2025-01-01,true,\n";
+    let files = [
+        ("seatwise.d/first.toml", present.as_str()),
+        ("private/people-2026-12-20.csv", valid),
+        ("private/people-2026-12-19.csv", "bad"),
+        ("seatwise.d/absent.toml", &absent),
+        ("seatwise.d/stale.toml", &stale),
+        ("seatwise.d/late.toml", &late),
+        ("late/people-2026-12-21.csv", "bad"),
+        ("seatwise.d/unset.toml", &missing),
+    ];
+    let saved = workspace(&files).unwrap();
+    let check = saved.check_scheduled(day, None, None).unwrap();
+    assert!(!check.ready());
+    assert_eq!(
+        check.json(),
+        json!({
+            "kind":"portfolio_check", "version":1, "run_date":"2026-12-20",
+            "ready":false, "blocked_at":"inputs", "scheduled_attention":null,
+            "profiles":{"first":"input_only","absent":"unreadable","stale":"invalid_date",
+                        "late":"inbox_unavailable","unset":"missing_source"}
+        })
+    );
+    let single = workspace(&files[..3]).unwrap();
+    let mismatch = single
+        .check_scheduled(day, day.yesterday().ok(), None)
+        .unwrap();
+    assert_eq!(mismatch.profiles["first"], InputStatus::InvalidDate);
+    let good = single.check_scheduled(day, Some(day), None).unwrap();
+    assert_eq!(good.scheduled_attention, Ok(false));
+    assert_eq!(good.profiles["first"], InputStatus::Checked);
+    let mut history = History::new(day);
+    assert!(saved.check_scheduled(day, None, Some(&history)).is_err());
+    history
+        .add(&single.scheduled(day).unwrap().summary_json)
+        .unwrap();
+    let drift = saved.check_scheduled(day, None, Some(&history)).unwrap();
+    assert_eq!(drift.scheduled_attention, Err(CheckBlocker::Scope));
+    assert_eq!(drift.json()["scope"], json!({"missing":0,"unexpected":4}));
+    assert_eq!(drift.profiles, check.profiles);
+    assert!(
+        single
+            .check_scheduled(day.yesterday().unwrap(), None, Some(&history))
+            .is_err()
+    );
+
+    let duplicate = profile("other", "inbox='private'");
+    let overlap = workspace(&[files[0], files[1], ("seatwise.d/other.toml", &duplicate)]).unwrap();
+    let blocked = overlap.check_scheduled(day, None, None).unwrap();
+    assert_eq!(blocked.scheduled_attention, Err(CheckBlocker::Inputs));
+    assert_eq!(blocked.profiles["other"], InputStatus::InvalidEvidence);
+    assert_eq!(blocked.profiles["first"], InputStatus::InputOnly);
+    assert!(overlap.scheduled(day).is_err());
+}
+
+#[test]
 fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
     let profile = (
         "seatwise.d/training.toml",
@@ -153,6 +223,9 @@ fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
         let saved = workspace(&[native, people, ("policy.toml", text)]).unwrap();
         let error = saved.audit(day).unwrap_err();
         assert!(!error.contains("private-value"));
+        let check = saved.check_scheduled(day, None, None).unwrap().json();
+        assert_eq!(check["profiles"]["figma"], "invalid_evidence");
+        assert!(!check.to_string().contains("private-value"));
         assert!(saved.billing_scope().is_err());
     }
     let files = [native, people, ("policy.toml", EXAMPLE_CONFIG)];
@@ -198,6 +271,20 @@ fn scheduled_summaries_require_fresh_inputs_and_include_the_notice_boundary() {
     assert!(saved.scheduled_for(next, next).is_err());
     assert!(!first.needs_attention);
     assert!(second.needs_attention);
+    assert_eq!(
+        saved
+            .check_scheduled(day, None, None)
+            .unwrap()
+            .scheduled_attention,
+        Ok(false)
+    );
+    assert_eq!(
+        saved
+            .check_scheduled(next, Some(day), None)
+            .unwrap()
+            .scheduled_attention,
+        Ok(true)
+    );
     let stale = next.tomorrow().unwrap();
     assert!(saved.audit(stale).is_ok());
     assert!(saved.scheduled(stale).is_err());
@@ -601,6 +688,12 @@ fn saved_workspace_requires_the_named_addon_even_if_its_scope_exists() {
     files[1].0 = "seatwise.d/renamed.toml";
     assert!(workspace(&files).unwrap().audit(day).is_err());
     assert!(workspace(&files).unwrap().review(day).is_err());
+    let blocked = workspace(&files)
+        .unwrap()
+        .check_scheduled(day, None, None)
+        .unwrap();
+    assert_eq!(blocked.json()["profiles"]["base"], "invalid_evidence");
+    assert!(!blocked.ready());
 }
 
 #[test]
@@ -656,6 +749,12 @@ fn saved_workspace_requires_grant_dependencies_and_meter_statements() {
         let mut partial = files.to_vec();
         partial.remove(omitted);
         assert!(workspace(&partial).unwrap().audit(day).is_err());
+        let check = workspace(&partial)
+            .unwrap()
+            .check_scheduled(day, None, None)
+            .unwrap();
+        assert_eq!(check.json()["profiles"]["ops"], "invalid_evidence");
+        assert!(!check.ready());
     }
 }
 

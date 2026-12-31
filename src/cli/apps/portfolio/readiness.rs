@@ -4,28 +4,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
-use jiff::civil::Date;
-use serde::Serialize;
-use serde_json::json;
-
 use super::{Coverage, Inventory, ReportDetails, Result, Terminal, collect, consolidate, load};
-use crate::apps::portfolio::ROOT;
+use crate::apps::portfolio::{CheckBlocker, InputStatus as Status, ROOT, ScheduledCheck};
 use crate::cli::apps::profile_keys;
 use crate::people::{InventoryWindow, today};
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Status {
-    Checked,
-    Attention,
-    InputOnly,
-    InvalidProfile,
-    MissingSource,
-    InboxUnavailable,
-    InvalidDate,
-    Unreadable,
-    InvalidEvidence,
-}
+use jiff::civil::Date;
 
 impl Status {
     fn message(&self, key: &str) -> String {
@@ -113,58 +96,50 @@ pub(in crate::cli::apps) fn check_all(
         summaries.push(entry.summary);
     }
 
-    let (blocked_at, scheduled_attention) = if changed {
-        (Some("scope"), None)
+    let scheduled_attention = if changed {
+        Err(CheckBlocker::Scope)
     } else if summaries.len() != checks.len() {
-        (Some("inputs"), None)
+        Err(CheckBlocker::Inputs)
     } else {
-        match consolidate(summaries.iter()) {
-            Ok((_, total)) => {
-                let attention = checks.values().any(|s| matches!(s, Status::Attention))
-                    || total.agreements.values().any(|a| a.billing.is_none());
-                (None, Some(attention))
-            }
-            Err(_) => (Some("totals"), None),
-        }
+        consolidate(summaries.iter())
+            .map(|(_, total)| ScheduledCheck::attention(&checks, &total))
+            .map_err(|_| CheckBlocker::Totals)
     };
-    let ready = blocked_at.is_none();
+    let report = ScheduledCheck {
+        today: date,
+        profiles: checks,
+        scope,
+        scope_requested: expect_scope.is_some(),
+        scheduled_attention,
+    };
     if json {
-        let mut report = json!({
-            "kind":"portfolio_check", "version":1, "run_date":date.to_string(),
-            "ready":ready, "blocked_at":blocked_at, "scheduled_attention":scheduled_attention,
-            "profiles":checks,
-        });
-        if expect_scope.is_some() {
-            report["version"] = json!(2);
-            report["scope"] = json!(scope);
-        }
-        writeln!(ui.out, "{report}")?;
+        writeln!(ui.out, "{}", report.json())?;
     } else {
         writeln!(ui.out, "Scheduled audit inputs | {date} UTC")?;
-        if let Some(scope) = scope {
+        if let Some(scope) = &report.scope {
             writeln!(
                 ui.out,
                 "Subscriptions: {} missing, {} unexpected.",
                 scope.missing, scope.unexpected
             )?;
         }
-        for (key, status) in checks {
-            writeln!(ui.out, "{key} | {}", status.message(&key))?;
+        for (key, status) in &report.profiles {
+            writeln!(ui.out, "{key} | {}", status.message(key))?;
         }
         let outcome = match scheduled_attention {
-            Some(true) => "Ready to audit. Expect findings, a due notice or withheld pricing.",
-            Some(false) => "Ready to audit.",
-            None if changed => {
+            Ok(true) => "Ready to audit. Expect findings, a due notice or withheld pricing.",
+            Ok(false) => "Ready to audit.",
+            Err(CheckBlocker::Scope) => {
                 "Blocked. Compare configured applications and workspaces with the trusted summary."
             }
-            None if blocked_at == Some("totals") => {
-                "Blocked. Check combined totals and shared agreements."
+            Err(CheckBlocker::Totals) => "Blocked. Check combined totals and shared agreements.",
+            Err(CheckBlocker::Inputs) => {
+                "Blocked. Correct the inputs and check all profiles again."
             }
-            None => "Blocked. Correct the inputs and check all profiles again.",
         };
         writeln!(ui.out, "{outcome} No report written or access changed.")?;
     }
-    Ok(if ready {
+    Ok(if report.ready() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(3)
