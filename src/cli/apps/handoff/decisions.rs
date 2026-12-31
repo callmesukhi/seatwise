@@ -27,15 +27,34 @@ const MISMATCH: &str =
     "decision sheet mismatch; preserve the original audit and every proposal in order";
 
 #[derive(Default, Serialize)]
+struct Held {
+    subscriptions: usize,
+    proposals: usize,
+}
+
+#[derive(Default, Serialize)]
 pub(in crate::cli::apps) struct Summary {
     audit_sha256: String,
     sheet_sha256: String,
     accepted: usize,
     declined: usize,
     pending: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    figma_held: Option<Held>,
 }
 
 impl Summary {
+    fn display_held(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        if let Some(held) = &self.figma_held {
+            writeln!(
+                ui.out,
+                "Figma held unchanged | subscriptions: {} | proposals outside this sheet: {}. Use separate Figma approvals.",
+                held.subscriptions, held.proposals
+            )?;
+        }
+        Ok(())
+    }
+
     pub(in crate::cli::apps) fn display(&self, ui: &mut Terminal<'_>) -> Result<()> {
         writeln!(ui.out, "Decision sheet SHA-256: {}", self.sheet_sha256)?;
         writeln!(
@@ -43,7 +62,7 @@ impl Summary {
             "External decisions: {} accepted | {} declined | {} pending. Not proof of approval.",
             self.accepted, self.declined, self.pending
         )?;
-        Ok(())
+        self.display_held(ui)
     }
 }
 
@@ -106,6 +125,12 @@ enum Output<'a> {
     Guided,
 }
 
+enum FigmaScope {
+    MappedOnly,
+    Hold,
+    Prompt,
+}
+
 pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Result<()> {
     let sheet = options.decision_template || !options.collect_decisions.is_empty();
     let output = match (sheet, options.export.as_deref()) {
@@ -124,6 +149,11 @@ pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Resu
         options.decisions.as_deref(),
         options.sheet_sha256.as_deref(),
         options.include_access_loss,
+        if options.hold_figma {
+            FigmaScope::Hold
+        } else {
+            FigmaScope::MappedOnly
+        },
         output,
     )
 }
@@ -134,10 +164,33 @@ fn process(
     response: Option<&Path>,
     expected: Option<&str>,
     mut include_access_loss: bool,
+    figma: FigmaScope,
     output: Output<'_>,
 ) -> Result<()> {
     let bytes = read_artifact(from, "proposal audit", 64)?;
     let audit = portfolio::Portfolio::proposals(&bytes)?;
+    let has_figma = audit
+        .reports
+        .values()
+        .any(|e| e.summary.application == "figma");
+    match (has_figma, figma) {
+        (true, FigmaScope::MappedOnly) => {
+            return Err("Figma uses separate approvals; use --hold-figma to include its costs unchanged or audit only mapped profiles with --only".into());
+        }
+        (false, FigmaScope::Hold) => {
+            return Err("--hold-figma requires a Figma profile in the proposal audit".into());
+        }
+        (true, FigmaScope::Prompt)
+            if !ui.confirm(
+                "Hold all Figma seats unchanged and review only mapped proposals? Figma costs still count.",
+                false,
+            )? =>
+        {
+            writeln!(ui.out, "Cancelled. No decision sheet or worklist saved.")?;
+            return Ok(());
+        }
+        _ => {}
+    }
     let mut summary = Summary {
         audit_sha256: digest(&bytes),
         ..Summary::default()
@@ -185,7 +238,7 @@ fn process(
             profile,
             replies,
         } => {
-            let mut sheet = DecisionSheet::pending(summary.audit_sha256, pending);
+            let mut sheet = DecisionSheet::pending(summary.audit_sha256.clone(), pending);
             if let Some(profile) = profile {
                 sheet = sheet.into_profile(profile)?;
             }
@@ -194,11 +247,13 @@ fn process(
                 sheet.merge_profile(key, response)?;
             }
             editor::save_sheet(ui, path, &sheet)?;
+            summary.display_held(ui)?;
             if replies.0.is_empty() {
                 writeln!(
                     ui.out,
-                    "{} pending proposals saved. Use `seatwise decide SHEET` to review a private copy.",
-                    sheet.items().len()
+                    "{} pending proposal{} saved. Use `seatwise decide SHEET` to review a private copy.",
+                    sheet.items().len(),
+                    if sheet.items().len() == 1 { "" } else { "s" }
                 )?;
             } else {
                 editor::counts(ui, &sheet)?;
@@ -269,14 +324,23 @@ fn recheck<'a>(
     for (key, entry) in &audit.reports {
         let (profile, date, current) =
             current_entry(ui, None, key, &serde_json::to_value(entry)?, &mut coverage)?;
-        let Current::Mapped(mut evaluation) = current else {
-            return Err(
-                "Figma uses separate approvals; audit only mapped profiles with --only".into(),
-            );
-        };
         if entry.notice_deadline != portfolio::notice_deadline(&profile, &entry.summary)? {
             return Err("renewal deadline does not match the proposal audit".into());
         }
+        let mut evaluation = match current {
+            Current::Mapped(evaluation) => evaluation,
+            Current::Figma(native) => {
+                let held = summary.figma_held.get_or_insert_default();
+                held.subscriptions += 1;
+                held.proposals += native.report.summary.changes;
+                if sheet.is_some() {
+                    checked
+                        .scenarios
+                        .insert(key.as_str(), native.scenario(&profile.workspace, &[])?);
+                }
+                continue;
+            }
+        };
         let mut selected = Vec::new();
         for proposal in evaluation.rows.iter().filter_map(Proposal::mapped) {
             let proposal = Movement::from_proposal(key, proposal)?;
@@ -333,19 +397,18 @@ fn recheck<'a>(
             portfolio::Scenario::new(projection, &evaluation.rows),
         );
     }
-    audit.check_totals(index)?;
+    audit.check_totals(index + summary.figma_held.as_ref().map_or(0, |h| h.proposals))?;
     if sheet.is_some_and(|sheet| sheet.items().len() != index) {
         return Err(MISMATCH.into());
     }
     if index == 0 {
-        return Err("no proposals to review".into());
+        return Err("no proposals to review from mapped applications".into());
     }
     Ok(checked)
 }
 
 pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> Result<()> {
-    let from =
-        ui.prompt("Mapped proposal-only portfolio JSON from option 14 (Enter to cancel):")?;
+    let from = ui.prompt("Proposal-only portfolio JSON from option 14 (Enter to cancel):")?;
     if from.is_empty() {
         return Ok(());
     }
@@ -393,6 +456,7 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
                 Some(Path::new(&response)),
                 None,
                 false,
+                FigmaScope::Prompt,
                 Output::Guided,
             );
         }
@@ -405,6 +469,7 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
             None,
             None,
             false,
+            FigmaScope::Prompt,
             Output::Sheet {
                 path: Path::new(&dest),
                 profile: profile.as_deref(),

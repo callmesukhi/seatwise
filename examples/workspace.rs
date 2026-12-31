@@ -79,18 +79,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(usd.current_monthly_cents, 10900);
     assert_eq!(usd.renewal_annual_savings_cents, 43200);
 
-    // Figma approvals stay separate. Only training belongs to this mapped review.
-    let mapped = Workspace::from_files(training_files)?;
-    let request = mapped.decision_template(today)?;
+    // Bind both subscriptions, but only share training proposals for review.
+    let request = workspace.decision_template_holding_figma(today)?;
     let mut reply = DecisionSheet::parse(&request.sheet.to_json()?)?;
+    assert!(
+        reply
+            .items()
+            .iter()
+            .all(|i| i.proposal.profile == "training")
+    );
     reply.record(
         "training",
         training.record(),
         Decision::Accepted,
         Some("review-42"),
     )?;
-    let selected = mapped.preview_decisions(today, &request.audit_json, &reply, false)?;
-    assert_eq!(selected.totals.changes, 1);
+    let selected = workspace.preview_decisions(today, &request.audit_json, &reply, false)?;
+    assert_eq!((selected.totals.audited, selected.totals.changes), (17, 1));
     assert_eq!(selected.totals.currencies["USD"], *usd);
 
     let dates = workspace.renewals(today, None)?;

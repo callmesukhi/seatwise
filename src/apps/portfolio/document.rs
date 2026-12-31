@@ -1,4 +1,4 @@
-//! The portfolio file and mapped evidence binding shared by the CLI and offline hosts.
+//! The portfolio file and evidence bindings shared by the CLI and offline hosts.
 
 use std::collections::BTreeMap;
 
@@ -51,6 +51,29 @@ pub(crate) fn notice_deadline(
 pub(crate) struct ReviewId(Sha256);
 
 impl ReviewId {
+    pub(crate) fn figma(
+        key: &str,
+        profile: &Profile,
+        date: Date,
+        config: &[u8],
+        inventory: &[u8],
+    ) -> Result<String, &'static str> {
+        let mut digest = Sha256::new();
+        digest.update(
+            serde_json::to_vec(&(
+                env!("CARGO_PKG_VERSION"),
+                CATALOG_VERSION,
+                crate::seat_requirements::MAPPING_VERSION,
+                key,
+                profile,
+                date.to_string(),
+            ))
+            .map_err(|_| "cannot encode Figma review settings")?,
+        );
+        digest.update(Sha256::digest(config));
+        Ok(Self(digest).finish(None, inventory))
+    }
+
     pub(crate) fn new(
         profile: &Profile,
         date: Date,

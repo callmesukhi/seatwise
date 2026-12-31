@@ -227,7 +227,7 @@ Inspect the report and choose only actual proposal record numbers. Use a saved C
 
 ### Record external review decisions
 
-Use a decision sheet when different teams review proposals outside Seatwise. Start with fresh mapped profiles, including all members of any shared invoice. Replace `east,west` with your own profile keys. A Figma profile anywhere in this scope stops the exchange, even if it has no proposals.
+Use a decision sheet when different teams review proposals outside Seatwise. Start with fresh mapped profiles, including all members of any shared invoice. Replace `east,west` with your own profile keys. If the audit includes Figma, [hold its seats unchanged](#keep-figma-in-an-external-forecast) or use `--only` to leave it out of the audit.
 
 ```sh
 seatwise audit --all --only east,west --report-details proposals --export proposals.json
@@ -260,7 +260,7 @@ seatwise review --all --from proposals.json --decisions reviewed.decisions.json 
 seatwise review --all --from proposals.json --decisions reviewed.decisions.json --sheet-sha256 RESPONSE_SHA256 --export queue.json
 ```
 
-The preview (`manual_selection_preview` v5) lists counts and SHA-256 digests of the two files in `decisions`, not references or individual rows. The digests detect changes, not authenticity. Check both files against the external review before exporting. Each command rechecks the exact audit, its totals and **every** profile, even those with no accepted items. The audit and inventories must be from today or yesterday UTC. Re-audit after input changes, not by editing dates.
+The mapped preview (`manual_selection_preview` v5) lists counts and SHA-256 digests of the two files in `decisions`, not references or individual rows. The digests detect changes, not authenticity. Check both files against the external review before exporting. Each command rechecks the exact audit, its totals and **every** profile, even those with no accepted items. The audit and inventories must be from today or yesterday UTC. Re-audit after input changes, not by editing dates.
 
 Unlike `--select`, this forecast includes the entire audited scope. If East is accepted and West declined, both remain on the invoice but only East changes. With no acceptances, existing unused capacity may still have renewal value; no worklist can be exported. Accepted items obey each profile's limit and a combined cap of 500. Don't combine a sheet with `--select`, `--unchanged`, `--emails` or `--middleware`.
 
@@ -290,6 +290,25 @@ seatwise review --all --from proposals.json --decisions combined.decisions.json 
 Use the printed **combined** digest for `COMBINED_SHA256` and keep this file with the operator. Collection produces a decision sheet, not a worklist. It rechecks the whole portfolio, rejects duplicate profiles or mismatched replies and writes nothing if any response fails. A team can leave individual items pending, but must return every proposal in order. Omit a team that hasn't responded: its proposals remain pending and its costs still count. Each collection starts from the original audit, so include all desired replies again when another arrives. Apply the same limits and separate access-loss checks at preview and export as for a single sheet.
 
 In **26**, enter the original audit and a profile key to create its sheet. Use **26** again with `*` to combine replies. Enter each profile, returned path and digest, then press Enter at the next profile prompt to finish. Use **24** for preview and manual handoff.
+
+### Keep Figma in an external forecast
+
+Use `--hold-figma` when the finance team needs the whole portfolio but only mapped proposals are up for review. Include at least one Figma profile and one mapped proposal. For example, with `design` and `training`:
+
+```sh
+seatwise audit --all --only design,training --report-details proposals --export joint.json
+seatwise review --all --from joint.json --hold-figma --decision-template --export pending.json
+seatwise decide pending.json
+```
+
+Save the reviewer's copy as `reply.json`. Replace `RESPONSE_SHA256` with its independently confirmed digest. Repeat `--hold-figma` for each operator command, including `--collect-decisions` if combining team responses. In options **24** and **26**, confirm the hold when prompted. Enter cancels.
+
+```sh
+seatwise review --all --from joint.json --hold-figma --decisions reply.json --sheet-sha256 RESPONSE_SHA256 --preview --json
+seatwise review --all --from joint.json --hold-figma --decisions reply.json --sheet-sha256 RESPONSE_SHA256 --export bundle.json
+```
+
+The private audit retains the original Figma proposals. Neither the sheet nor the bundle contains them. Preview v6 reports `decisions.figma_held.subscriptions` and `decisions.figma_held.proposals` separately from accepted, declined and pending cases. Figma seats stay assigned, so existing unused stock can still have renewal value but no Figma proposal contributes savings. Unpriced subscriptions still count toward `without_estimate`. Even a Figma profile with zero proposals must match its original policy and People export. Use [separate approvals](approvals.md) for any Figma change.
 
 ### Preview Figma alongside mapped proposals
 

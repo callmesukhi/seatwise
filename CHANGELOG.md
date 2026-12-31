@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Hold Figma seats unchanged during external reviews](docs/applications.md#keep-figma-in-an-external-forecast) with `--hold-figma`, options 24 and 26 or `Workspace::decision_template_holding_figma`. Mixed decision previews use v6. Figma evidence and costs still count, but native proposals never enter a decision sheet or manual bundle.
 - [Check release evidence](docs/releasing.md#prepare-and-verify-release-checksums) for all four platforms before preparing a checksum list. A standalone verifier can authenticate one archive against an independently trusted OpenSSH publisher. These tools don't sign or publish releases.
 - Catalog v37 adds [Google Workspace edition reviews](docs/applications.md#google-workspace-editions). Match an independently counted roster to one Google-Apps SKU and Directory identities offline. `app plans` shows the required SKU. Existing mapped rules remain available; the optional Directory reader does not collect licenses. Regenerate detailed audits and worklists.
 - [Exchange reviews between the CLI and offline Rust clients](CONTRIBUTING.md#use-the-audit-library). `Workspace::decision_template` produces the original proposal audit and pending sheet. `DecisionSheet::parse_pinned` checks the exact reply, and `Workspace::preview_decisions` rechecks current evidence before pricing accepted changes.

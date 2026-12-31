@@ -366,12 +366,15 @@ impl<'a> Workspace<'a> {
                 .as_ref()
                 .map(|s| s.get(key.as_str()).copied().unwrap_or_default());
             if let Some(path) = &p.config {
-                if ids.is_some() {
-                    return Err("Figma uses separate approvals; supply a mapped workspace".into());
-                }
                 let config = self
                     .figma_config(path)
                     .map_err(|e| format!("profile {key}: {e}"))?;
+                if let Some(ids) = &mut ids {
+                    ids.insert(
+                        key.clone(),
+                        ReviewId::figma(key, p, as_of, self.file(path)?, inventory)?,
+                    );
+                }
                 people.push((p, as_of, inventory, config, records));
                 continue;
             }
@@ -448,11 +451,18 @@ impl<'a> Workspace<'a> {
         let (version, _) = super::report_versions(portfolio.subscriptions.iter());
         let mut reports = BTreeMap::new();
         let mut pending = Vec::new();
-        for ((key, (profile, _)), summary) in self.profiles.iter().zip(portfolio.subscriptions) {
-            if summary.application != profile.application
-                || summary.workspace != profile.workspace
-                || parse_export_date(&summary.as_of)? > run_date
-            {
+        let mut held = 0;
+        // The engine groups by connector, while audit files use local key order.
+        let mut summaries: BTreeMap<_, _> = portfolio
+            .subscriptions
+            .into_iter()
+            .map(|s| ((s.application.clone(), s.workspace.clone()), s))
+            .collect();
+        for (key, (profile, _)) in &self.profiles {
+            let summary = summaries
+                .remove(&(profile.application.clone(), profile.workspace.clone()))
+                .ok_or("missing subscription summary")?;
+            if parse_export_date(&summary.as_of)? > run_date {
                 return Err(
                     "proposal audit does not match the current inventory scope or date".into(),
                 );
@@ -463,6 +473,10 @@ impl<'a> Workspace<'a> {
             let mut records = Vec::with_capacity(rows.len());
             for proposal in rows {
                 records.push(proposal.audit_record());
+                if matches!(proposal, super::Proposal::Figma { .. }) {
+                    held += 1;
+                    continue;
+                }
                 pending.push(Item {
                     proposal: Movement::from_proposal(key, proposal)?,
                     decision: Decision::Pending,
@@ -481,7 +495,7 @@ impl<'a> Workspace<'a> {
                 },
             );
         }
-        if pending.is_empty() || pending.len() != portfolio.totals.changes {
+        if pending.is_empty() || pending.len() + held != portfolio.totals.changes {
             return Err("expected a complete set of mapped proposals to review".into());
         }
         let audit_json = serde_json::to_vec_pretty(&Document {

@@ -11179,9 +11179,8 @@ fn selection_preview_reprices_only_selected_assignments_and_separates_currencies
     assert!(text(&stale.stderr).contains("review mismatch"));
 }
 
-#[test]
-fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
-    let dir = mapped_workspace("mixed-selection");
+fn mixed_workspace(label: &str) -> (Workspace, String) {
+    let dir = mapped_workspace(label);
     let today = jiff::tz::TimeZone::UTC
         .to_datetime(jiff::Timestamp::now())
         .date()
@@ -11215,6 +11214,171 @@ fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
         .status
         .success()
     );
+    (dir, today)
+}
+
+#[test]
+fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence() {
+    use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
+    use serde_json::{Value, json};
+    let (dir, today) = mixed_workspace("mixed-decisions");
+    let day = today.parse().unwrap();
+    let read = |path: &str| fs::read(dir.0.join(path)).unwrap();
+    let review = |args: &[&str]| {
+        run_in(
+            &dir.0,
+            &[
+                &["review", "--all", "--from", "audit.json", "--hold-figma"][..],
+                args,
+            ]
+            .concat(),
+        )
+    };
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/figma.toml",
+            "seatwise.toml",
+            "people.csv",
+            "seatwise.d/training.toml",
+            "examples/licenses.sample.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    assert!(saved.decision_template(day).is_err());
+    let request = saved.decision_template_holding_figma(day).unwrap();
+    let audit = run_in(
+        &dir.0,
+        &[
+            "audit",
+            "--all",
+            "--report-details",
+            "proposals",
+            "--export",
+            "audit.json",
+        ],
+    );
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    assert_eq!(read("audit.json"), request.audit_json);
+    let original: Value = serde_json::from_slice(&request.audit_json).unwrap();
+    let native = original["reports"]["figma"]["records"].as_array().unwrap();
+    assert!(!native.is_empty());
+    let pending = review(&["--decision-template", "--export", "pending.json"]);
+    assert!(pending.status.success(), "{}", text(&pending.stderr));
+    assert!(text(&pending.stdout).contains("Figma held unchanged"));
+    let bytes = read("pending.json");
+    assert_eq!(serde_json::to_vec_pretty(&request.sheet).unwrap(), bytes);
+    assert!(!text(&bytes).contains("figma"));
+    let mut reply = DecisionSheet::parse(&bytes).unwrap();
+    assert_eq!(reply.items().len(), 2);
+    assert!(
+        reply
+            .record("figma", 6, Decision::Accepted, Some("case-1"))
+            .is_err()
+    );
+    reply
+        .record("training", 3, Decision::Accepted, Some("case-2"))
+        .unwrap();
+    let response = reply.to_json().unwrap();
+    fs::write(dir.0.join("reply.json"), &response).unwrap();
+    let combined = review(&[
+        "--collect-decisions",
+        "training",
+        "reply.json",
+        &sha256(&response),
+        "--export",
+        "combined.json",
+    ]);
+    assert!(combined.status.success(), "{}", text(&combined.stderr));
+    let forecast = review(&["--decisions", "combined.json", "--preview", "--json"]);
+    assert!(forecast.status.success(), "{}", text(&forecast.stderr));
+    let output: Value = serde_json::from_slice(&forecast.stdout).unwrap();
+    assert_eq!(output["version"], 6);
+    assert_eq!(
+        output["decisions"]["figma_held"],
+        json!({"subscriptions":1,"proposals":native.len()})
+    );
+    assert_eq!(output["scenarios"]["figma"]["seat_transitions"], json!([]));
+    assert_eq!(output["totals"]["audited"], 17);
+    assert_eq!(output["totals"]["changes"], 1);
+    let usd = &output["totals"]["currencies"]["USD"];
+    assert_eq!(usd["current_monthly_cents"], 33500);
+    assert_eq!(
+        usd["renewal_split"],
+        json!({"without_changes_cents":56400,"from_changes_cents":16200})
+    );
+    let preview = saved
+        .preview_decisions(day, &request.audit_json, &reply, false)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(preview.totals).unwrap(),
+        output["totals"]
+    );
+    let export = review(&["--decisions", "combined.json", "--export", "bundle.json"]);
+    assert!(export.status.success(), "{}", text(&export.stderr));
+    let bundle: Value = serde_json::from_slice(&read("bundle.json")).unwrap();
+    assert_eq!(
+        bundle["worklists"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["training"]
+    );
+
+    let mut forged: Value = serde_json::from_slice(&response).unwrap();
+    forged["items"][0]["proposal"]["profile"] = json!("figma");
+    fs::write(dir.0.join("forged.json"), forged.to_string()).unwrap();
+    let denied = |args: &[&str]| {
+        let result = review(&[args, &["--export", "refused.json"]].concat());
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(!dir.0.join("refused.json").exists());
+    };
+    denied(&["--decisions", "forged.json"]);
+    denied(&["--decision-template", "--for-profile", "figma"]);
+    denied(&["--select", "training:3"]);
+    for (file, replacement) in [
+        ("seatwise.toml", format!("{PREPAID}\n# edited\n")),
+        (
+            "people.csv",
+            text(&read("people.csv")).replace("Avery Example", "Avery Sample"),
+        ),
+    ] {
+        let original = read(file);
+        fs::write(dir.0.join(file), &replacement).unwrap();
+        denied(&["--decisions", "combined.json"]);
+        let drift =
+            seatwise::apps::portfolio::Workspace::from_files(files.iter().map(|(name, bytes)| {
+                (
+                    *name,
+                    if *name == file {
+                        replacement.as_bytes()
+                    } else {
+                        bytes.as_slice()
+                    },
+                )
+            }))
+            .unwrap();
+        assert!(
+            drift
+                .preview_decisions(day, &request.audit_json, &reply, false)
+                .is_err()
+        );
+        fs::write(dir.0.join(file), original).unwrap();
+    }
+}
+
+#[test]
+fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
+    let (dir, today) = mixed_workspace("mixed-selection");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let training = dir.0.join("seatwise.d/training.toml");
+    let policy = dir.0.join("seatwise.toml");
+    let people = dir.0.join("people.csv");
+    let roster = fs::read_to_string(&people).unwrap();
     let selection = "training:3,figma:4,figma:6";
     let preview = |file: &str, records: &str| {
         run(&[

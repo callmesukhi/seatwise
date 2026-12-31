@@ -724,6 +724,24 @@ def check_manual_bundle(directory, run):
     if json.loads(queue)["version"] != 2 or any(
             s in queue for s in ("@", "user-east", "last_login", "last_active", "2020-02")):
         raise SystemExit("Unexpected disclosure in proposal-only bundle")
+    held = ("review", "--all", "--from", "mixed.json", "--hold-figma")
+    run(*held, "--decision-template", "--export", "mixed-sheet.json")
+    response = json.loads((directory / "mixed-sheet.json").read_bytes())
+    if [i["proposal"]["profile"] for i in response["items"]] != ["east", "west"]:
+        raise SystemExit("Figma must stay outside external decisions")
+    for item in response["items"]:
+        item.update(decision="accepted", reference="case-42")
+    (directory / "mixed-reply.json").write_text(json.dumps(response), encoding="utf-8")
+    checked = (*held, "--decisions", "mixed-reply.json")
+    forecast = json.loads(run(*checked, "--preview", "--json"))
+    if (forecast["version"] != 6 or forecast["totals"]["changes"] != 2
+            or forecast["totals"]["without_estimate"] != 1
+            or forecast["decisions"]["figma_held"] != {"subscriptions": 1, "proposals": len(reports["design"]["records"])}
+            or forecast["scenarios"]["design"]["seat_transitions"]):
+        raise SystemExit("External decisions must keep the full unchanged Figma inventory")
+    run(*checked, "--export", "mixed-bundle.json")
+    if (directory / "mixed-bundle.json").read_text(encoding="utf-8") != queue:
+        raise SystemExit("Holding Figma changed the mapped worklists")
     run("audit", "--all", "--only", "east,west", "--report-details", "proposals",
         "--export", "proposals.json")
     decisions = ("review", "--all", "--from", "proposals.json")

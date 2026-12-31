@@ -27,7 +27,7 @@ use crate::cli::{
     config_text,
     export::{Row, decimal},
     export_source, load_audit_people,
-    managed::{hex_digest, read_artifact},
+    managed::read_artifact,
     parse_config, review,
 };
 use crate::people::{fresh_export, today};
@@ -48,9 +48,7 @@ impl Portfolio {
                 .values()
                 .any(|e| e.detail_level != saved.detail_level)
         {
-            return Err(
-                "use audit --all --report-details proposals with mapped profiles only".into(),
-            );
+            return Err("use audit --all --report-details proposals".into());
         }
         let date = parse_date(&saved.run_date)?;
         if !fresh_export(date, today())
@@ -177,12 +175,14 @@ pub(super) fn preview(
         }
         let preview = Preview {
             kind: "manual_selection_preview",
-            version: if decisions.is_some() {
-                5
-            } else if scenarios.values().any(Scenario::is_figma) {
-                4
-            } else {
-                preview_version
+            version: match (
+                decisions.is_some(),
+                scenarios.values().any(Scenario::is_figma),
+            ) {
+                (true, true) => 6,
+                (true, false) => 5,
+                (false, true) => 4,
+                (false, false) => preview_version,
             },
             decisions,
             scenarios,
@@ -198,11 +198,13 @@ pub(super) fn preview(
     if let Some(summary) = decisions {
         summary.display(ui)?;
     }
+    let changed = scenarios.len() - unchanged;
     writeln!(
         ui.out,
-        "{} selected proposals across {} subscriptions. Unselected assignments stay unchanged.",
+        "{} selected proposal{} across {changed} subscription{}. Unselected assignments stay unchanged.",
         totals.changes,
-        scenarios.len() - unchanged
+        if totals.changes == 1 { "" } else { "s" },
+        if changed == 1 { "" } else { "s" },
     )?;
     if unchanged > 0 && decisions.is_none() {
         writeln!(
@@ -246,10 +248,12 @@ pub(super) fn preview(
                         movement.count, movement.current, movement.target
                     )?;
                 }
-                writeln!(
-                    ui.out,
-                    "  {non_scim_changes} without confirmed SCIM provisioning. Figma requires separate approval and verification."
-                )?;
+                if s.changes != 0 {
+                    writeln!(
+                        ui.out,
+                        "  {non_scim_changes} without confirmed SCIM provisioning. Figma requires separate approval and verification."
+                    )?;
+                }
             }
         }
         super::display_estimate(ui, s)?;
@@ -449,23 +453,19 @@ impl FigmaAudit {
         coverage.check(key, profile, account, date, bytes)?;
         let people = load_audit_people(path, bytes)?;
         let report = Report::audit(&people, &config, date, false);
-        let mut digest = Sha256::new();
-        digest.update(serde_json::to_vec(&(
-            env!("CARGO_PKG_VERSION"),
-            crate::apps::CATALOG_VERSION,
-            report.summary.mapping_version,
+        let review_id = crate::apps::portfolio::document::ReviewId::figma(
             key,
             profile,
-            date.to_string(),
-        ))?);
-        digest.update(Sha256::digest(text.as_bytes()));
-        digest.update(bytes);
+            date,
+            text.as_bytes(),
+            bytes,
+        )?;
         Ok(Self {
             config,
             people,
             date,
             report,
-            review_id: hex_digest(digest.finalize()),
+            review_id,
         })
     }
 
@@ -478,8 +478,8 @@ impl FigmaAudit {
                     .records
                     .iter()
                     .filter_map(|(n, r)| Proposal::figma(*n, r))
-                    .map(serde_json::to_value)
-                    .collect::<std::result::Result<_, _>>()?,
+                    .map(|p| p.audit_record())
+                    .collect(),
             )
         } else {
             Some(

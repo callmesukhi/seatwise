@@ -44,7 +44,7 @@ pub struct Handoff {
     /// Select profile:record from a portfolio (repeat or comma separate).
     #[arg(long, requires_all = ["all", "from"], value_delimiter = ',')]
     select: Vec<String>,
-    /// Prepare a pending decision sheet for a mapped proposal-only portfolio.
+    /// Prepare a pending sheet of mapped proposals from a proposal-only portfolio.
     #[arg(long, requires_all = ["all", "export"], conflicts_with_all = ["emails", "include_access_loss"])]
     decision_template: bool,
     /// Share only this profile's proposals while retaining the complete audit digest.
@@ -55,9 +55,12 @@ pub struct Handoff {
     #[arg(long, num_args = 3, value_names = ["PROFILE", "SHEET", "SHA256"],
           requires_all = ["all", "export"], conflicts_with_all = ["emails", "include_access_loss"])]
     collect_decisions: Vec<OsString>,
-    /// Recheck external decisions against every mapped profile. Never authorizes changes.
+    /// Recheck external decisions against every audited profile. Never authorizes changes.
     #[arg(long, requires_all = ["all", "from"], conflicts_with_all = ["emails", "unchanged"])]
     decisions: Option<PathBuf>,
+    /// Keep Figma assignments unchanged in an external review. Recheck their evidence and count their costs.
+    #[arg(long, requires = "all", conflicts_with_all = ["app", "select", "unchanged"])]
+    hold_figma: bool,
     /// Require the exact returned decision sheet, e.g. the SHA-256 from a reviewed preview.
     #[arg(long, requires = "decisions", value_name = "SHA256",
           conflicts_with_all = ["select", "decision_template", "collect_decisions"])]

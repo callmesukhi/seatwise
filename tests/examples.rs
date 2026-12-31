@@ -165,12 +165,74 @@ fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
     .unwrap();
     assert_eq!(saved.audit(day).unwrap().totals.changes, 3);
     assert!(saved.decision_template(day).is_err());
+    assert!(saved.decision_template_holding_figma(day).is_err());
     assert!(saved.audit(day.yesterday().unwrap()).is_err());
     assert!(saved.audit(jiff::civil::date(2026, 12, 22)).is_err());
     assert!(
         workspace(&[files[0], files[1], files[2], ("exports/people-bad.csv", "")])
             .unwrap()
             .audit(day)
+            .is_err()
+    );
+}
+
+#[test]
+fn offline_mixed_decisions_require_mapped_cases_and_bind_even_a_quiet_figma_profile() {
+    let day = jiff::civil::date(2026, 12, 20);
+    let mapped = (
+        "seatwise.d/alpha.toml",
+        include_str!("../examples/custom.toml"),
+    );
+    let licenses = (
+        "examples/licenses.sample.csv",
+        include_str!("../examples/licenses.sample.csv"),
+    );
+    let design = (
+        "seatwise.d/zulu.toml",
+        "version=1\napplication='figma'\nworkspace='design'\n\
+        config='policy.toml'\ncsv='people.csv'\nas_of='2026-12-19'",
+    );
+    let admin = SAMPLE_PEOPLE.lines().take(2).collect::<Vec<_>>().join("\n");
+    let files = [
+        mapped,
+        licenses,
+        design,
+        ("people.csv", &admin),
+        ("policy.toml", EXAMPLE_CONFIG),
+    ];
+    assert!(
+        workspace(&files[..2])
+            .unwrap()
+            .decision_template_holding_figma(day)
+            .is_err()
+    );
+    let saved = workspace(&files).unwrap();
+    let request = saved.decision_template_holding_figma(day).unwrap();
+    let audit: serde_json::Value = serde_json::from_slice(&request.audit_json).unwrap();
+    assert_eq!(audit["reports"]["zulu"]["records"], serde_json::json!([]));
+    assert_eq!(audit["reports"]["alpha"]["summary"]["audited"], 5);
+    let preview = saved
+        .preview_decisions(day, &request.audit_json, &request.sheet, false)
+        .unwrap();
+    assert_eq!((preview.totals.audited, preview.totals.changes), (6, 0));
+    assert!(
+        saved
+            .preview_decisions(
+                day.tomorrow().unwrap(),
+                &request.audit_json,
+                &request.sheet,
+                false
+            )
+            .is_err()
+    );
+    let protected = licenses.1.replace("false", "true");
+    let mut quiet = files;
+    quiet[1].1 = &protected;
+    quiet[3].1 = SAMPLE_PEOPLE;
+    assert!(
+        workspace(&quiet)
+            .unwrap()
+            .decision_template_holding_figma(day)
             .is_err()
     );
 }

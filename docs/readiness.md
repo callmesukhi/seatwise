@@ -8,6 +8,8 @@ Try [follow-ups](applications.md#investigate-manual-reviews) on a mixed portfoli
 
 For [external decisions](applications.md#record-external-review-decisions), leave one profile pending, decline another and accept one proposal. Check that the invoice retains all three profiles and the manual bundle contains only the accepted item. Try changing a declined user's inventory and omitting a pending row. Both must block the whole exchange. Match references to actual review records outside Seatwise. A successful preview is not proof of approval.
 
+Repeat with [Figma held unchanged](applications.md#keep-figma-in-an-external-forecast). Compare its projected and assigned counts, existing unused capacity and excluded proposals. Change one protected person's name in the People CSV or a comment in the policy. Either edit must block the mapped export until you repeat the audit and review.
+
 Run `decide` outside the workspace. Check the sender's digest, stop after one case and resume on the new file. Confirm a blank reference leaves a case pending and `a` cannot accept access loss. Replace the response after preview. Export with the original `--sheet-sha256` must refuse the replacement.
 
 For [separate teams](applications.md#review-separate-subscriptions-privately), check that each sheet contains only the named profile. Swap two responses, omit a proposal, then repeat a profile. None should produce a combined sheet. Collect just one team's response and confirm the other team's assignments stay on the shared invoice unchanged.

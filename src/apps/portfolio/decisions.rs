@@ -151,13 +151,13 @@ struct Document {
 #[serde(transparent)]
 pub struct DecisionSheet(Document);
 
-/// Private operator output for a mapped portfolio. Send only the necessary
+/// Private operator output for mapped proposals. Send only the necessary
 /// sheet to the reviewer, never the financial audit or original inventories.
 pub struct DecisionReview {
     /// Exact `audit --all --report-details proposals` JSON for this workspace.
     /// Keep these bytes intact for subsequent comparison and CLI handoff.
     pub audit_json: Vec<u8>,
-    /// Pending proposals in profile and original CSV order.
+    /// Pending mapped proposals in profile and original CSV order. Never Figma.
     pub sheet: DecisionSheet,
 }
 
@@ -166,11 +166,25 @@ impl Workspace<'_> {
     /// profile. Requires fresh inventories and at least one proposal. Figma
     /// keeps its separate approval workflow, even when it has no proposals.
     pub fn decision_template(&self, today: Date) -> Result<DecisionReview, String> {
+        if self.profiles().any(|(_, s)| s.application == "figma") {
+            return Err("Figma uses separate approvals; use decision_template_holding_figma for a mixed workspace".into());
+        }
+        self.decision_review(today, today)
+    }
+
+    /// Prepare mapped decisions while retaining Figma subscriptions in the
+    /// audit and forecast. Requires at least one Figma profile and one mapped
+    /// proposal. The sheet binds the entire audit but cannot select Figma.
+    pub fn decision_template_holding_figma(&self, today: Date) -> Result<DecisionReview, String> {
+        if !self.profiles().any(|(_, s)| s.application == "figma") {
+            return Err("expected a Figma profile to hold unchanged".into());
+        }
         self.decision_review(today, today)
     }
 
     /// Rebuild the exact original proposal audit against the complete current
-    /// workspace and forecast accepted items only. Recombine team replies into
+    /// workspace and forecast accepted items only. Figma inputs must still match,
+    /// but every Figma assignment stays unchanged. Recombine team replies into
     /// a full sheet first. Set `include_access_loss` only after separate review.
     /// The caller verifies the source and exact response bytes independently.
     /// This does not authorize or execute any operation.
@@ -354,7 +368,8 @@ impl DecisionSheet {
     }
 
     /// Return private JSON for the originating operator to recheck with
-    /// `review --all --from AUDIT --decisions SHEET --preview`. No files are written.
+    /// `review --all --from AUDIT --decisions SHEET --preview`. Add `--hold-figma`
+    /// for a mixed audit. No files are written.
     pub fn to_json(&self) -> Result<Vec<u8>, &'static str> {
         let bytes = serde_json::to_vec(self).map_err(|_| INVALID)?;
         if bytes.len() > MAX_SIZE {
