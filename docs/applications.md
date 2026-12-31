@@ -2687,6 +2687,17 @@ Seatwise compares each application, workspace, account and plan with its user ID
 
 This check **excludes Figma People**, which lacks stable application IDs. At least one mapped subscription is required. Use `--expect-scope` and `--expect-counts` for portfolio coverage, `--require-ownership` for independent grants and `--expect-date` for the export day. A matching pin doesn't authenticate the data or verify roles, protections, policy, owner, billing terms or activity.
 
+To catch a **replacement group or direct assignment** even if the users and licenses are unchanged, use an ownership pin **instead of** a mapped pin. After reviewing both rosters and grants, capture `ownership_pin` once with `seatwise app check --all --show-ownership-pin --json`. Keep it private and separate from deliveries. Supply that reviewed value to both commands:
+
+```sh
+seatwise app check --all --expect-ownership-pin SHA256 --json &&
+seatwise audit --all --scheduled --expect-ownership-pin SHA256 --export reports/new.json
+```
+
+Both ownership pin flags imply `--require-ownership`. Each mapped assignment, including protected users, must have a stable application ID and a matching [directory or bound-flat grant](#compare-assignment-owners). An email-only flat grant isn't enough. The pin covers the mapped assignment fields above plus the source layout, owner, grant kind, authority ID, grant ID and bound subject ID for **each** assignment. In a directory the subject is the upstream user, not the application user. A different group, a transfer to a new authority or swapping direct grants between two users all require review. Fresh dates, activity changes and row order don't change the pin.
+
+This isn't a fingerprint of every row in an organization-wide export. Unrelated changes outside the mapped assignments don't rotate it. Normal checks for shared, nested and conflicting grants still apply. Figma, policy protections, activity and billing terms remain outside the pin. Investigate changes against both sources before replacing a trusted pin. Never use a pin as approval to modify access.
+
 **Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
 
 The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null`), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice.
@@ -2697,7 +2708,9 @@ With `--expect-counts` the check returns v3. `counts_match` is `true` for a matc
 
 With `--require-ownership` the check returns v4. `mapped_reconciled` is `true` on success, `false` when blocked at `ownership`, or `null` if another check prevents a complete comparison. Requested scope and count fields are retained. An unreadable grant file or a grant absent from the roster blocks the underlying audit at `inputs` before ownership can be confirmed.
 
-Either pin flag selects v5. `mapped_pin` is populated only for a ready `--show-mapped-pin` check. Comparison never returns a replacement pin. `blocked_at: "assignments"` means the mapped set is unavailable or different; earlier count and ownership checks can still have passed. No individual differences are disclosed. An invalid SHA-256 fails with exit 1.
+Either mapped pin flag selects v5. `mapped_pin` is populated only for a ready `--show-mapped-pin` check. `blocked_at: "assignments"` means the mapped set is unavailable or different; earlier count and ownership checks can still have passed.
+
+Either ownership pin flag selects v6. `ownership_pin` is populated only for a ready `--show-ownership-pin` check. `blocked_at: "grant_continuity"` means the binding lacks a stable subject or the combined set differs, even if `mapped_reconciled` is `true`. Missing application identities block at `assignments`. Neither comparison returns a replacement pin or individual differences. An invalid SHA-256 fails with exit 1.
 
 | Profile status | Meaning |
 |---|---|
@@ -2708,6 +2721,7 @@ Either pin flag selects v5. `mapped_pin` is populated only for a ready `--show-m
 | `count_mismatch` | At least one of the three inventory counts differs from the trusted summary. |
 | `unresolved_ownership` | No independent assignment source or at least one assignment without a single matching grant. |
 | `unidentified_assignments` | The mapped profile lacks a bound account or unambiguous user IDs for pinning. |
+| `unbound_grant` | At least one matched route lacks a directory or bound-flat subject for pinning. |
 | `input_only` | The file was fresh and readable, but invalid settings, changed scope or a prior reconciliation failure prevented checking its contents. |
 
 ## Contracts and deadlines

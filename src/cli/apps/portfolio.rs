@@ -657,9 +657,12 @@ fn collect(
     coverage.check(key, p, p.account.as_deref(), as_of, bytes)?;
     let evaluation = evaluate_bytes(p, bytes, as_of, coverage)?;
     let policy = p.policy.as_ref().ok_or("expected a mapped policy")?;
-    coverage
-        .mapped
-        .observe(p.scope(), &policy.plan, &evaluation.rows);
+    coverage.mapped.observe(
+        p.scope(),
+        &policy.plan,
+        &evaluation.rows,
+        evaluation.grants.as_ref(),
+    );
     if let Some((ui, show)) = display {
         super::display_rows(ui, &evaluation.rows, show)?;
     }
@@ -684,7 +687,7 @@ pub(in crate::cli) struct ScheduleFiles<'a> {
     pub expected_date: Option<Date>,
     pub reference: Option<(&'a Path, bool)>,
     pub require_ownership: bool,
-    pub expect_mapped_pin: Option<&'a str>,
+    pub pin: Option<crate::apps::portfolio::Pin<'a>>,
 }
 
 fn schedule_guard(
@@ -746,8 +749,7 @@ pub(in crate::cli) fn run(
     let mut coverage = Coverage {
         mapped: MappedChecks::new(
             schedule.as_ref().is_some_and(|s| s.require_ownership),
-            false,
-            schedule.and_then(|s| s.expect_mapped_pin),
+            schedule.and_then(|s| s.pin),
         )?,
         ..Coverage::default()
     };

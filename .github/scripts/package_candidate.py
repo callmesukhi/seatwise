@@ -1596,7 +1596,23 @@ def smoke_test(directory, binary, version):
             or refused or (directory / "substitution.json").exists()
             or pin in (directory / "matched.json").read_text(encoding="utf-8")):
         raise SystemExit("Replacing a mapped ID must block reporting without disclosing a new pin")
-    (directory / "seatwise.d/fresh.toml").unlink()
+    profile = directory / "seatwise.d/fresh.toml"
+    settings = profile.read_text(encoding="utf-8").replace('owner = "manual"', 'owner = "okta"')
+    profile.write_text('grants = { bound = "fresh-grants.csv" }\n' + settings, encoding="utf-8")
+    path = directory / "fresh-grants.csv"
+    grant = ("as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n"
+             f"{stamp},custom,fresh,demo-team,u2,lee@example.com,seat,okta,group,demo-idp,group-one\n")
+    path.write_text(grant, encoding="ascii")
+    capture = json.loads(run(*check, "--show-ownership-pin"))
+    pinned = ("--expect-ownership-pin", capture["ownership_pin"])
+    run(*check, *pinned)
+    path.write_text(grant.replace("group-one", "group-two"), encoding="ascii")
+    changed = json.loads(run(*check, *pinned, expected=3))
+    refused = run("audit", "--all", "--scheduled", *pinned, "--export", "rerouted.json", expected=1)
+    if (changed["blocked_at"] != "grant_continuity" or changed["ownership_pin"] is not None
+            or not changed["mapped_reconciled"] or refused or (directory / "rerouted.json").exists()):
+        raise SystemExit("Replacing a grant must block reporting even when ownership reconciles")
+    profile.unlink()
     delivery.unlink()
     inbox.rmdir()
     shutil.copyfile(directory / "examples/custom.toml", directory / "seatwise.d/demo.toml")

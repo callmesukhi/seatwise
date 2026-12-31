@@ -986,6 +986,19 @@ impl Grants {
             .map(|((email, _), s)| (email, s.user_id.as_str()))
     }
 
+    // Directory subjects identify the upstream person, not the application user.
+    pub(super) fn bound_grant(&self, row: &Finding) -> Option<(&'static str, &Subject)> {
+        let key = (row.email.clone(), row.license.clone());
+        if self.assignments.get(&key)?.route.ok()? != row.corroborated_route()? {
+            return None;
+        }
+        if let Some(subject) = self.directory_ids.get(&key) {
+            return Some(("directory", subject));
+        }
+        let subject = self.subjects.get(&key)?;
+        (row.user_id.as_ref() == Some(&subject.user_id)).then_some(("bound-flat", subject))
+    }
+
     #[cfg(feature = "cli")]
     pub(crate) fn middleware_subject(&self, row: &Finding) -> Option<&Subject> {
         let key = (row.email.clone(), row.license.clone());

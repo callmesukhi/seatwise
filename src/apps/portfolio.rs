@@ -21,8 +21,8 @@ pub use notices::{Notice, Notices};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
 use readiness::EvaluationError;
-pub(crate) use readiness::MappedChecks;
 pub use readiness::{CheckBlocker, InputStatus, Schedule, ScheduledCheck};
+pub(crate) use readiness::{MappedChecks, Pin};
 #[cfg(feature = "cli")]
 pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
 pub use workspace::{ScheduledAudit, Workspace};
@@ -187,7 +187,7 @@ fn evaluate(
     }
     let mut subscriptions = evaluate_mapped(mapped, |m, rows| {
         if let Some(check) = &mut checks {
-            check.observe(m.scope, &m.policy.plan, rows);
+            check.observe(m.scope, &m.policy.plan, rows, m.grants);
         }
         let summary = summarize(
             m.scope,

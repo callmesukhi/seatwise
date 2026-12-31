@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Finding, History, ScheduleGuard, Scope, ScopeChange, Totals, document::Entry};
+use super::{Finding, Grants, History, ScheduleGuard, Scope, ScopeChange, Totals, document::Entry};
 
 /// Additional requirements for [`super::Workspace::check_schedule`] and
 /// [`super::Workspace::run_schedule`]. The default requires fresh exports only.
@@ -39,49 +39,72 @@ impl Schedule<'_> {
     }
 }
 
+/// None inside a variant means explicit capture, never comparison.
+pub(crate) enum Pin<'a> {
+    Assignments(Option<&'a str>),
+    Ownership(Option<&'a str>),
+}
+
 /// Observe the same rows used for pricing. Never reread inputs or retain findings.
 #[derive(Default)]
 pub(crate) struct MappedChecks {
     require_ownership: bool,
+    pin_ownership: bool,
     mapped: bool,
     unresolved: BTreeSet<(String, String)>,
     unidentified: BTreeSet<(String, String)>,
+    unbound: BTreeSet<(String, String)>,
     pins: Option<BTreeSet<[u8; 32]>>,
     expected: Option<String>,
 }
 
 impl MappedChecks {
-    pub(crate) fn new(
-        require_ownership: bool,
-        show_pin: bool,
-        expected: Option<&str>,
-    ) -> Result<Self, &'static str> {
+    pub(crate) fn new(require_ownership: bool, pin: Option<Pin<'_>>) -> Result<Self, &'static str> {
+        let pin_ownership = matches!(pin, Some(Pin::Ownership(_)));
+        let expected = match pin {
+            Some(Pin::Assignments(value) | Pin::Ownership(value)) => value,
+            None => None,
+        };
         if expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return Err("provide the full reviewed mapped assignment SHA-256");
+            return Err("provide the full reviewed SHA-256 for the selected pin");
         }
         Ok(Self {
-            require_ownership,
-            pins: (show_pin || expected.is_some()).then(BTreeSet::new),
+            require_ownership: require_ownership || pin_ownership,
+            pin_ownership,
+            pins: pin.map(|_| BTreeSet::new()),
             expected: expected.map(str::to_owned),
             ..Self::default()
         })
     }
 
-    pub(crate) fn observe(&mut self, scope: Scope<'_>, plan: &str, rows: &[Finding]) {
+    pub(crate) fn observe(
+        &mut self,
+        scope: Scope<'_>,
+        plan: &str,
+        rows: &[Finding],
+        grants: Option<&Grants>,
+    ) {
         // The audit already rejects grant-only assignments and conflicting
         // authority exports. A declared owner alone never supplies a grant.
         self.mapped = true;
         if self.require_ownership
-            && (rows.is_empty() || rows.iter().any(|r| r.corroborated_route().is_none()))
+            && (grants.is_none()
+                || rows.is_empty()
+                || rows.iter().any(|r| r.corroborated_route().is_none()))
         {
             self.unresolved
                 .insert((scope.application.to_owned(), scope.workspace.to_owned()));
+            return;
         }
         if let Some(pins) = &mut self.pins {
-            if let Some(pin) = assignment_pin(scope, plan, rows) {
+            let bindings = grants.filter(|_| self.pin_ownership);
+            if scope.account.is_none() || crate::apps::collector::identities(rows).is_err() {
+                self.unidentified
+                    .insert((scope.application.to_owned(), scope.workspace.to_owned()));
+            } else if let Some(pin) = assignment_pin(scope, plan, rows, bindings) {
                 pins.insert(pin);
             } else {
-                self.unidentified
+                self.unbound
                     .insert((scope.application.to_owned(), scope.workspace.to_owned()));
             }
         }
@@ -89,7 +112,11 @@ impl MappedChecks {
 
     fn digest(&self) -> Option<String> {
         let mut hash = Sha256::new();
-        hash.update(b"seatwise-mapped-assignments-v1\0");
+        if self.pin_ownership {
+            hash.update(b"seatwise-mapped-ownership-v1\0");
+        } else {
+            hash.update(b"seatwise-mapped-assignments-v1\0");
+        }
         for pin in self.pins.as_ref()? {
             hash.update(pin);
         }
@@ -115,11 +142,23 @@ impl MappedChecks {
                 "pinning requires mapped profiles with verified account and unique, stable user_id values",
             ));
         }
+        if !self.unbound.is_empty() {
+            return Err((
+                CheckBlocker::GrantContinuity,
+                "ownership pins require directory or bound-flat grants for every mapped assignment",
+            ));
+        }
         if let Some(expected) = &self.expected {
             if !self
                 .digest()
                 .is_some_and(|d| d.eq_ignore_ascii_case(expected))
             {
+                if self.pin_ownership {
+                    return Err((
+                        CheckBlocker::GrantContinuity,
+                        "mapped assignments or grants changed; review rosters and assignment sources before replacing the ownership pin",
+                    ));
+                }
                 return Err((
                     CheckBlocker::Assignments,
                     "mapped assignments changed; review the complete rosters before replacing the pin",
@@ -130,7 +169,12 @@ impl MappedChecks {
     }
 }
 
-fn assignment_pin(scope: Scope<'_>, plan: &str, rows: &[Finding]) -> Option<[u8; 32]> {
+fn assignment_pin(
+    scope: Scope<'_>,
+    plan: &str,
+    rows: &[Finding],
+    grants: Option<&Grants>,
+) -> Option<[u8; 32]> {
     fn fields(values: &[&str]) -> Sha256 {
         let mut hash = Sha256::new();
         for value in values {
@@ -140,10 +184,25 @@ fn assignment_pin(scope: Scope<'_>, plan: &str, rows: &[Finding]) -> Option<[u8;
         hash
     }
     let account = scope.account?;
-    crate::apps::collector::identities(rows).ok()?;
     let mut assignments: Vec<[u8; 32]> = Vec::with_capacity(rows.len());
     for row in rows {
-        let hash = fields(&[row.user_id.as_deref()?, row.email.as_str(), &row.license]);
+        let mut hash = fields(&[row.user_id.as_deref()?, row.email.as_str(), &row.license]);
+        if let Some(grants) = grants {
+            let (layout, subject) = grants.bound_grant(row)?;
+            let route = row.corroborated_route()?;
+            // Bind the grant to this assignment before sorting. Hashing separate
+            // sets would miss two people trading direct assignments.
+            hash.update(
+                serde_json::to_vec(&(
+                    layout,
+                    route,
+                    &subject.authority_id,
+                    &subject.grant_id,
+                    &subject.user_id,
+                ))
+                .ok()?,
+            );
+        }
         assignments.push(hash.finalize().into());
     }
     assignments.sort_unstable();
@@ -181,6 +240,8 @@ pub enum InputStatus {
     UnresolvedOwnership,
     /// A mapped roster has no bound account or lacks reliable user IDs.
     UnidentifiedAssignments,
+    /// A matched route lacks a bound subject and grant ID for continuity.
+    UnboundGrant,
 }
 
 /// Why a scheduled check could not predict the outcome of a complete audit.
@@ -196,6 +257,8 @@ pub enum CheckBlocker {
     Ownership,
     /// The mapped assignment set is not identifiable or differs from the reviewed pin.
     Assignments,
+    /// Mapped assignments or grant bindings changed or lack stable grant evidence.
+    GrantContinuity,
     /// An input or a cross-subscription check failed.
     Inputs,
     /// Combined pricing or aggregate validation failed.
@@ -217,9 +280,12 @@ pub struct ScheduledCheck {
     counts_requested: bool,
     ownership_requested: bool,
     pin_requested: bool,
+    ownership_pin_requested: bool,
     /// Private whole-portfolio mapped assignment digest. Only present after an
     /// explicit capture on a ready check. Never returned during comparison.
     pub mapped_pin: Option<String>,
+    /// Private mapped assignment and grant digest, only on successful explicit capture.
+    pub ownership_pin: Option<String>,
 }
 
 impl ScheduledCheck {
@@ -236,6 +302,16 @@ impl ScheduledCheck {
         checks: &MappedChecks,
         scheduled_attention: Result<bool, CheckBlocker>,
     ) -> Self {
+        let pin = if scheduled_attention.is_ok() && checks.expected.is_none() {
+            checks.digest()
+        } else {
+            None
+        };
+        let (mapped_pin, ownership_pin) = if checks.pin_ownership {
+            (None, pin)
+        } else {
+            (pin, None)
+        };
         Self {
             today,
             profiles,
@@ -243,18 +319,16 @@ impl ScheduledCheck {
             scope_requested: reference_counts.is_some(),
             counts_requested: reference_counts == Some(true),
             ownership_requested: checks.require_ownership,
-            pin_requested: checks.pins.is_some(),
-            mapped_pin: if scheduled_attention.is_ok() && checks.expected.is_none() {
-                checks.digest()
-            } else {
-                None
-            },
+            pin_requested: checks.pins.is_some() && !checks.pin_ownership,
+            ownership_pin_requested: checks.pin_ownership,
+            mapped_pin,
+            ownership_pin,
             scheduled_attention,
         }
     }
 
-    /// The `app check --all --json` format (v5 with a pin, v4 with ownership, v3 with counts,
-    /// v2 with scope alone, else v1).
+    /// The `app check --all --json` format (v6 with an ownership pin, v5 with an assignment pin,
+    /// v4 with ownership, v3 with counts, v2 with scope alone, else v1).
     pub fn json(&self) -> Value {
         let mut report = json!({
             "kind":"portfolio_check", "version":1, "run_date":self.today.to_string(),
@@ -268,7 +342,12 @@ impl ScheduledCheck {
         if self.counts_requested {
             report["version"] = json!(3);
             report["counts_match"] = match self.scheduled_attention {
-                Ok(_) | Err(CheckBlocker::Ownership | CheckBlocker::Assignments) => json!(true),
+                Ok(_)
+                | Err(
+                    CheckBlocker::Ownership
+                    | CheckBlocker::Assignments
+                    | CheckBlocker::GrantContinuity,
+                ) => json!(true),
                 Err(CheckBlocker::Counts) => json!(false),
                 Err(_) => Value::Null,
             };
@@ -276,7 +355,9 @@ impl ScheduledCheck {
         if self.ownership_requested {
             report["version"] = json!(4);
             report["mapped_reconciled"] = match self.scheduled_attention {
-                Ok(_) | Err(CheckBlocker::Assignments) => json!(true),
+                Ok(_) | Err(CheckBlocker::Assignments | CheckBlocker::GrantContinuity) => {
+                    json!(true)
+                }
                 Err(CheckBlocker::Ownership) => json!(false),
                 Err(_) => Value::Null,
             };
@@ -284,6 +365,10 @@ impl ScheduledCheck {
         if self.pin_requested {
             report["version"] = json!(5);
             report["mapped_pin"] = json!(self.mapped_pin);
+        }
+        if self.ownership_pin_requested {
+            report["version"] = json!(6);
+            report["ownership_pin"] = json!(self.ownership_pin);
         }
         report
     }
@@ -304,6 +389,8 @@ impl ScheduledCheck {
             InputStatus::UnresolvedOwnership
         } else if checks.unidentified.contains(&scope) {
             InputStatus::UnidentifiedAssignments
+        } else if checks.unbound.contains(&scope) {
+            InputStatus::UnboundGrant
         } else if entry.needs_attention(today)? {
             InputStatus::Attention
         } else {

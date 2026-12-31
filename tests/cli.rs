@@ -14501,6 +14501,98 @@ fn scheduled_mapped_pin_stops_a_replacement_even_when_all_grants_and_counts_matc
 }
 
 #[test]
+fn scheduled_ownership_pin_blocks_a_replacement_group_without_exposing_the_grant() {
+    use serde_json::Value;
+    let (dir, day) = mixed_workspace("ownership-pin");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let show = ["app", "check", "--all", "--json", "--show-ownership-pin"];
+    let unavailable = run(&show);
+    assert_eq!(unavailable.status.code(), Some(3));
+    let report: Value = serde_json::from_slice(&unavailable.stdout).unwrap();
+    assert_eq!(report["blocked_at"], "ownership");
+    assert!(report["ownership_pin"].is_null());
+
+    fs::write(
+        dir.0.join("seatwise.d/training.toml"),
+        format!(
+            "version=1\napplication='custom'\nworkspace='west'\ncsv='roster.csv'\nas_of='{day}'\n\
+        account='org'\ngrants={{bound='grants.csv'}}\n[policy]\nowner='okta'\ncoverage_days=120"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("roster.csv"),
+        "account,user_id,email,license,protected,assigned_on,last_active\n\
+        org,u1,lee@example.com,pro,true,2020-01-01,\n",
+    )
+    .unwrap();
+    let bind = |group: &str| {
+        fs::write(dir.0.join("grants.csv"), format!(
+        "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        {day},custom,west,org,u1,lee@example.com,pro,okta,group,demo-idp,{group}\n"
+    )).unwrap()
+    };
+    bind("reviewed-group");
+    let capture = run(&show);
+    assert!(capture.status.success(), "{}", text(&capture.stderr));
+    let result: Value = serde_json::from_slice(&capture.stdout).unwrap();
+    assert_eq!(result["version"], 6);
+    assert!(result.get("mapped_pin").is_none());
+    let pin = result["ownership_pin"].as_str().unwrap();
+    let guard = ["--expect-ownership-pin", pin];
+    let check = || run(&[&show[..4], &guard].concat());
+    let job = || {
+        run(&[
+            &["audit", "--all", "--scheduled", "--export", "daily.json"][..],
+            &guard,
+        ]
+        .concat())
+    };
+    assert!(check().status.success());
+    bind("replacement-group");
+    let changed = check();
+    assert_eq!(changed.status.code(), Some(3));
+    let report: Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert_eq!(report["blocked_at"], "grant_continuity");
+    assert_eq!(report["mapped_reconciled"], true);
+    assert!(report["ownership_pin"].is_null());
+    let blocked = job();
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(blocked.stdout.is_empty() && !dir.0.join("daily.json").exists());
+    for private in [pin, "group", "demo-idp", "lee@"] {
+        assert!(
+            !text(&blocked.stderr).contains(private) && !text(&changed.stdout).contains(private)
+        );
+    }
+    bind("reviewed-group");
+    assert_eq!(job().status.code(), Some(3));
+    assert!(
+        !fs::read_to_string(dir.0.join("daily.json"))
+            .unwrap()
+            .contains(pin)
+    );
+    for extra in [
+        &guard[..],
+        &["--show-mapped-pin"],
+        &["--expect-mapped-pin", pin],
+    ] {
+        assert_eq!(run(&[&show[..], extra].concat()).status.code(), Some(2));
+    }
+    assert_eq!(
+        run(&["app", "check", "training", "--show-ownership-pin"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&["app", "check", "--all", "--expect-ownership-pin", "invalid"])
+            .status
+            .code(),
+        Some(1)
+    );
+}
+
+#[test]
 fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
     let dir = Workspace::new("scope-flags");
     for args in [
@@ -14555,6 +14647,7 @@ fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
             &["--expect-scope", "approved.json", "--expect-counts"],
             &["--require-ownership"],
             &["--expect-mapped-pin", &"a".repeat(64)],
+            &["--expect-ownership-pin", &"a".repeat(64)],
         ] {
             let result = run_in(&dir.0, &[args, flags].concat());
             assert_eq!(result.status.code(), Some(2), "{args:?} {flags:?}");

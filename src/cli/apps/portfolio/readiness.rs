@@ -32,6 +32,7 @@ impl Status {
             Self::CountMismatch => "Inventory counts changed. Verify the complete roster against the trusted summary.",
             Self::UnresolvedOwnership => "Check independent grants with `seatwise app ownership --all`.",
             Self::UnidentifiedAssignments => "Bind the vendor account and verify stable user_id values for all assignments.",
+            Self::UnboundGrant => "Use directory or bound-flat evidence for every assignment, not email-only grants.",
         }
         .to_owned()
     }
@@ -40,14 +41,13 @@ impl Status {
 pub(in crate::cli::apps) fn check_all(
     ui: &mut Terminal<'_>,
     json: bool,
-    show_pin: bool,
     schedule: ScheduleFiles<'_>,
 ) -> Result<ExitCode> {
     let ScheduleFiles {
         expected_date: expected,
         reference,
         require_ownership,
-        expect_mapped_pin,
+        pin,
     } = schedule;
     let date = today();
     let keys = profile_keys(Path::new(ROOT))?;
@@ -55,7 +55,7 @@ pub(in crate::cli::apps) fn check_all(
         return Err("no application profiles; run `seatwise app` first".into());
     }
     let mut coverage = Coverage {
-        mapped: super::MappedChecks::new(require_ownership, show_pin, expect_mapped_pin)?,
+        mapped: super::MappedChecks::new(require_ownership, pin)?,
         ..Coverage::default()
     };
     let mut checks = BTreeMap::new();
@@ -142,6 +142,12 @@ pub(in crate::cli::apps) fn check_all(
                 "Private mapped assignment SHA-256 (excludes Figma): {pin}"
             )?;
         }
+        if let Some(pin) = &report.ownership_pin {
+            writeln!(
+                ui.out,
+                "Private mapped assignment and grant SHA-256 (excludes Figma): {pin}"
+            )?;
+        }
         let outcome = match scheduled_attention {
             Ok(true) => "Ready to audit. Expect findings, a due notice or withheld pricing.",
             Ok(false) => "Ready to audit.",
@@ -156,6 +162,9 @@ pub(in crate::cli::apps) fn check_all(
             }
             Err(CheckBlocker::Assignments) => {
                 "Blocked. Verify the mapped accounts, user IDs and licenses before accepting a new pin. Figma is separate."
+            }
+            Err(CheckBlocker::GrantContinuity) => {
+                "Blocked. Verify mapped assignments, authorities, subjects and grant IDs against the reviewed sources."
             }
             Err(CheckBlocker::Totals) => "Blocked. Check combined totals and shared agreements.",
             Err(CheckBlocker::Inputs) => {

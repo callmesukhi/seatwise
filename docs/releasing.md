@@ -51,6 +51,7 @@ The Zoom Workplace example must reconcile five paid licenses, hold the add-on an
 The `signals-v1` import with `--deliver` must publish an audit-ready joined inventory directly to a saved inbox and pass the exact-date check without exposing identities or the inbox path.
 Add `--require-ownership` to that check and scheduled job. Without independent grants the check must identify an ownership blocker and the job must produce neither forecast nor report.
 Pin the mapped roster independently. Replace a user ID in the delivered inventory without changing counts. The original pin must now block the check and the job, without returning a replacement value.
+Pin the assignment and its bound Okta group together. Changing only the group ID must block both jobs at grant continuity even though the current owner still matches.
 `app ownership --all` must flag profiles without independent grants and report the same nested group discrepancy as the single-profile comparison, without CSV locations by default.
 The [connector example](applications.md#check-a-custom-connector) must reject a swapped protected identity, reconcile four assignments, propose only record 2 and withdraw that proposal when the group also serves another workspace. `app compare-connector` must accept reordered outputs and detect a changed protected activity date and a replacement grant ID without disclosing them.
 

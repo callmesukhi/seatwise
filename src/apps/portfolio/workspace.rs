@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Agreement, BySubscription, CheckBlocker, Details, EvaluationError, Figma, FollowUps, History,
-    InputStatus, Mapped, MappedChecks, Portfolio, PortfolioOwnership, Review, Schedule,
+    InputStatus, Mapped, MappedChecks, Pin, Portfolio, PortfolioOwnership, Review, Schedule,
     ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
@@ -440,7 +440,7 @@ impl<'a> Workspace<'a> {
         self.check_inputs(
             today,
             schedule,
-            MappedChecks::new(schedule.require_ownership, false, None)?,
+            MappedChecks::new(schedule.require_ownership, None)?,
         )
     }
 
@@ -457,7 +457,24 @@ impl<'a> Workspace<'a> {
         self.check_inputs(
             today,
             schedule,
-            MappedChecks::new(schedule.require_ownership, expected.is_none(), expected)?,
+            MappedChecks::new(schedule.require_ownership, Some(Pin::Assignments(expected)))?,
+        )
+    }
+
+    /// Pin both mapped assignments and their independently reconciled grants.
+    /// Pass `None` to capture [`ScheduledCheck::ownership_pin`] or `Some(pin)`
+    /// to compare. Requires directory or bound-flat evidence, even for keeps.
+    /// Like [`Self::check_schedule_with_pin`], this excludes Figma.
+    pub fn check_schedule_with_ownership_pin(
+        &self,
+        today: Date,
+        schedule: Schedule<'_>,
+        expected: Option<&str>,
+    ) -> Result<ScheduledCheck, &'static str> {
+        self.check_inputs(
+            today,
+            schedule,
+            MappedChecks::new(true, Some(Pin::Ownership(expected)))?,
         )
     }
 
@@ -534,20 +551,31 @@ impl<'a> Workspace<'a> {
         schedule: Schedule<'_>,
         expected: &str,
     ) -> Result<ScheduledAudit, String> {
-        self.run_checked(today, schedule, Some(expected))
+        self.run_checked(today, schedule, Some(Pin::Assignments(Some(expected))))
+    }
+
+    /// Require both assignments and grants to match the independently reviewed
+    /// [`Self::check_schedule_with_ownership_pin`] digest before returning a report.
+    pub fn run_schedule_with_ownership_pin(
+        &self,
+        today: Date,
+        schedule: Schedule<'_>,
+        expected: &str,
+    ) -> Result<ScheduledAudit, String> {
+        self.run_checked(today, schedule, Some(Pin::Ownership(Some(expected))))
     }
 
     fn run_checked(
         &self,
         today: Date,
         schedule: Schedule<'_>,
-        expected: Option<&str>,
+        pin: Option<Pin<'_>>,
     ) -> Result<ScheduledAudit, String> {
         let guard = schedule.guard(today, self.profiles().map(|(_, scope)| scope))?;
         if guard.as_ref().is_some_and(|g| !g.scope.matches()) {
             return Err("portfolio scope changed".into());
         }
-        let mut checks = MappedChecks::new(schedule.require_ownership, false, expected)?;
+        let mut checks = MappedChecks::new(schedule.require_ownership, pin)?;
         let portfolio =
             self.evaluate(today, Run::Scheduled(schedule.expected_date, &mut checks))?;
         if guard.is_some_and(|g| portfolio.subscriptions.iter().any(|s| g.count_mismatch(s))) {

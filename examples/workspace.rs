@@ -81,6 +81,18 @@ fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
             .run_schedule_with_pin(day, strict, &pin)?
             .needs_attention
     );
+    let ownership = snapshot
+        .check_schedule_with_ownership_pin(day, strict, None)?
+        .ownership_pin
+        .ok_or("missing workshop grant bindings")?;
+    let replaced = grants.replace("group-pro", "other-group");
+    let rerouted = with_grants(replaced.as_bytes())?;
+    assert!(rerouted.run_schedule_with_pin(day, strict, &pin).is_ok());
+    assert!(
+        rerouted
+            .run_schedule_with_ownership_pin(day, strict, &ownership)
+            .is_err()
+    );
     let review = snapshot.review(day)?;
     assert!(matches!(
         review.proposals["workshop"].as_slice(),

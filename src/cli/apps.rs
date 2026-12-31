@@ -16,7 +16,7 @@ use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
 use crate::apps::portfolio::{
-    Agreements, Bindings, FollowUp, Notices, Proposal, ROOT, Summary, document::NOTICE_WINDOW,
+    Agreements, Bindings, FollowUp, Notices, Pin, Proposal, ROOT, Summary, document::NOTICE_WINDOW,
     figma_tenant, handoff::detail,
 };
 use crate::apps::{
@@ -98,9 +98,10 @@ pub enum AppCommand {
         json: bool,
     },
     /// Check one profile's settings or rehearse all scheduled audit inputs offline.
+    #[command(group(clap::ArgGroup::new("pin").args(["show_mapped_pin", "expect_mapped_pin", "show_ownership_pin", "expect_ownership_pin"]).requires("all").conflicts_with("profile")))]
     Check {
         /// Local profile key. Checks settings without opening inventories.
-        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date", "expect_scope", "expect_counts", "require_ownership", "show_mapped_pin", "expect_mapped_pin"])]
+        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date", "expect_scope", "expect_counts", "require_ownership"])]
         profile: Option<String>,
         /// Check all saved inventories and dependencies. Exit 3 if blocked. No report written.
         #[arg(long)]
@@ -118,11 +119,17 @@ pub enum AppCommand {
         #[arg(long, requires = "all")]
         require_ownership: bool,
         /// Show a private SHA-256 for the complete mapped assignment set. Requires accounts and stable user IDs. Excludes Figma.
-        #[arg(long, requires = "all", conflicts_with = "expect_mapped_pin")]
+        #[arg(long)]
         show_mapped_pin: bool,
         /// Require a match with an independently reviewed mapped assignment set. Excludes Figma.
-        #[arg(long, requires = "all", value_name = "SHA256")]
+        #[arg(long, value_name = "SHA256")]
         expect_mapped_pin: Option<String>,
+        /// Show a private SHA-256 for mapped assignments and their directory or bound-flat grants. Excludes Figma.
+        #[arg(long)]
+        show_ownership_pin: bool,
+        /// Match the reviewed mapped assignments and grants. Implies --require-ownership.
+        #[arg(long, value_name = "SHA256")]
+        expect_ownership_pin: Option<String>,
         /// Print source requirements for one profile, or input status by key with --all.
         #[arg(long)]
         json: bool,
@@ -1602,6 +1609,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             require_ownership,
             show_mapped_pin,
             expect_mapped_pin,
+            show_ownership_pin,
+            expect_ownership_pin,
             ..
         }) => match profile {
             Some(key) => check(ui, key, *json),
@@ -1612,12 +1621,17 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 return portfolio::check_all(
                     ui,
                     *json,
-                    *show_mapped_pin,
                     portfolio::ScheduleFiles {
                         expected_date: *expect_date,
                         reference: expect_scope.as_deref().map(|path| (path, *expect_counts)),
                         require_ownership: *require_ownership,
-                        expect_mapped_pin: expect_mapped_pin.as_deref(),
+                        pin: if *show_mapped_pin || expect_mapped_pin.is_some() {
+                            Some(Pin::Assignments(expect_mapped_pin.as_deref()))
+                        } else if *show_ownership_pin || expect_ownership_pin.is_some() {
+                            Some(Pin::Ownership(expect_ownership_pin.as_deref()))
+                        } else {
+                            None
+                        },
                     },
                 );
             }
@@ -2177,8 +2191,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 check(ui, &key, false)?;
             }
             "28" => {
-                let _ =
-                    portfolio::check_all(ui, false, false, portfolio::ScheduleFiles::default())?;
+                let _ = portfolio::check_all(ui, false, portfolio::ScheduleFiles::default())?;
             }
             "29" => portfolio::delivery::guided(ui)?,
             "30" => guided_jetbrains(ui)?,
@@ -2606,6 +2619,7 @@ pub(super) fn audit_profile(
                 expect_counts: false,
                 require_ownership: false,
                 expect_mapped_pin: None,
+                expect_ownership_pin: None,
                 all: key.is_none(),
                 only: vec![],
                 app: key,

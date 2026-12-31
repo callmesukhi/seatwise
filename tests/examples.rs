@@ -405,6 +405,152 @@ fn strict_schedules_check_current_grants_even_for_retained_users() {
 }
 
 #[test]
+fn ownership_pin_binds_each_grant_in_a_mixed_directory_even_for_protected_users() {
+    use seatwise::apps::portfolio::{CheckBlocker, InputStatus, Schedule};
+    let day = jiff::civil::date(2026, 1, 31);
+    let options = Schedule::default();
+    let settings = "version=1\napplication='custom'\nworkspace='ops'\naccount='demo'\n\
+        csv='people.csv'\nas_of='2026-01-31'\n\
+        grants={assignments='roles.csv',memberships='users.csv',flat={bound='flat.csv'}}\n\
+        [policy]\nowner='hybrid'\ncoverage_days=180\nlicenses.pro.inactive='keep'";
+    let people = "account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active\n\
+        demo,app-1,lee@example.com,pro,2025-01-01,true,idp,d1,2025-03-01\n\
+        demo,app-2,jo@example.com,pro,2025-01-01,false,,,2025-03-01\n\
+        demo,app-3,ari@example.com,pro,2025-01-01,true,,,\n";
+    let roles = "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-01-31,idp,engineering,okta,group,custom,ops,pro\n";
+    let users = "as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-01-31,idp,engineering,d1,lee@example.com,false\n";
+    let flat = "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        2026-01-31,custom,ops,demo,app-2,jo@example.com,pro,direct,direct,vendor,a2\n\
+        2026-01-31,custom,ops,demo,app-3,ari@example.com,pro,direct,direct,vendor,a3\n";
+    let inputs = [
+        ("seatwise.d/ops.toml", settings),
+        ("people.csv", people),
+        ("roles.csv", roles),
+        ("users.csv", users),
+        ("flat.csv", flat),
+    ];
+    let saved = workspace(&inputs).unwrap();
+    let capture = saved
+        .check_schedule_with_ownership_pin(day, options, None)
+        .unwrap();
+    assert!(capture.mapped_pin.is_none());
+    let pin = capture.ownership_pin.unwrap();
+    let assignment = saved
+        .check_schedule_with_pin(day, options, None)
+        .unwrap()
+        .mapped_pin
+        .unwrap();
+    assert_ne!(pin, assignment);
+    let original = saved
+        .run_schedule_with_ownership_pin(day, options, &pin)
+        .unwrap();
+    assert_eq!(
+        original.summary_json,
+        saved.scheduled(day).unwrap().summary_json
+    );
+    assert!(
+        saved
+            .run_schedule_with_ownership_pin(day, options, &assignment)
+            .is_err()
+    );
+    for (before, after) in [
+        ("engineering", "design"),
+        ("idp", "other-idp"),
+        ("d1,", "d2,"),
+        ("okta,group", "entra,group"),
+        ("okta,group", "okta,direct"),
+        ("vendor", "other-vendor"),
+        ("app-3", "new-user"),
+        ("a3\n", "a4\n"),
+    ] {
+        let changed = inputs.map(|(name, data)| (name, data.replace(before, after)));
+        let current = workspace(
+            &changed
+                .each_ref()
+                .map(|(name, data)| (*name, data.as_str())),
+        )
+        .unwrap();
+        let check = current
+            .check_schedule_with_ownership_pin(day, options, Some(&pin))
+            .unwrap();
+        assert_eq!(
+            check.scheduled_attention,
+            Err(CheckBlocker::GrantContinuity),
+            "{before}"
+        );
+        assert_eq!(check.json()["mapped_reconciled"], true);
+        assert!(check.ownership_pin.is_none() && check.mapped_pin.is_none());
+        assert!(
+            current
+                .run_schedule_with_ownership_pin(day, options, &pin)
+                .is_err()
+        );
+    }
+    let swapped = flat
+        .replace("a2\n", "temp\n")
+        .replace("a3\n", "a2\n")
+        .replace("temp\n", "a3\n");
+    let mut other = inputs;
+    other[4].1 = &swapped;
+    let current = workspace(&other).unwrap();
+    assert!(
+        current
+            .run_schedule_with_pin(day, options, &assignment)
+            .is_ok()
+    );
+    assert!(
+        current
+            .run_schedule_with_ownership_pin(day, options, &pin)
+            .is_err()
+    );
+
+    let next = inputs.map(|(name, data)| {
+        let data = data
+            .replace("2026-01-31", "2026-02-01")
+            .replace("2025-03-01", "2026-01-31")
+            .replace("lee@", "LEE@");
+        if name.ends_with(".csv") {
+            let (header, rows) = data.split_once('\n').unwrap();
+            (
+                name,
+                format!(
+                    "{header}\n{}",
+                    rows.lines().rev().collect::<Vec<_>>().join("\n")
+                ),
+            )
+        } else {
+            (name, data)
+        }
+    });
+    let fresh = workspace(&next.each_ref().map(|(name, data)| (*name, data.as_str()))).unwrap();
+    assert!(
+        fresh
+            .run_schedule_with_ownership_pin(day.tomorrow().unwrap(), options, &pin.to_uppercase())
+            .is_ok()
+    );
+
+    let legacy = settings.replace("{bound='flat.csv'}", "'flat.csv'");
+    let unbound = flat
+        .replace("account,user_id,", "")
+        .replace("demo,app-2,", "")
+        .replace("demo,app-3,", "");
+    other[0].1 = &legacy;
+    other[4].1 = &unbound;
+    let current = workspace(&other).unwrap();
+    let check = current
+        .check_schedule_with_ownership_pin(day, options, None)
+        .unwrap();
+    assert_eq!(check.profiles["ops"], InputStatus::UnboundGrant);
+    assert_eq!(
+        check.scheduled_attention,
+        Err(CheckBlocker::GrantContinuity)
+    );
+    assert!(check.ownership_pin.is_none());
+}
+
+#[test]
 fn mapped_pin_tracks_entitlements_not_file_order_or_activity() {
     use seatwise::apps::portfolio::{CheckBlocker, InputStatus, Schedule};
     let today = jiff::civil::date(2026, 12, 20);
