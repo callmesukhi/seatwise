@@ -2387,9 +2387,10 @@ fn evaluate_bytes(
     } else {
         grants
     };
-    let mut rows = profile
-        .scope()
-        .evaluate(bytes, policy, date, grants.as_ref())?;
+    let mut rows =
+        coverage
+            .subscriptions
+            .evaluate(profile.scope(), bytes, policy, date, grants.as_ref())?;
     for (key, link) in &profile.required_by {
         let addon = load(key)?;
         let policy = profile.dependent_policy(link, &addon)?;

@@ -366,7 +366,7 @@ pub(super) struct Snapshot {
 pub(super) struct Coverage {
     agreements: Option<super::Agreements>,
     pub(super) grants: super::grants::Exports,
-    subscriptions: agreement::SubscriptionIndex,
+    pub(super) subscriptions: agreement::SubscriptionIndex,
     snapshots: BTreeMap<String, Snapshot>,
     pub(super) originals: BTreeMap<String, PathBuf>,
 }
@@ -383,7 +383,8 @@ impl Coverage {
     pub(super) fn check_subscription(&mut self, p: &Profile, account: Option<&str>) -> Result<()> {
         let mut scope = p.scope();
         scope.account = account;
-        self.subscriptions.include(scope)?;
+        self.subscriptions
+            .include_profile(scope, p.policy.as_ref(), p.contract.as_ref())?;
         Ok(())
     }
 

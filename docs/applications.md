@@ -623,7 +623,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v38 contains 60 named products and `custom`. **22 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v39 contains 60 named products and `custom`. **22 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -960,10 +960,10 @@ Seatwise accepts one `studio - WebEx Suite` or `studio.webex.com - WebEx Suite` 
 
 ### Google Workspace editions
 
-Start with **one paid edition**, not everyone in Directory. `seatwise app plans google-workspace` lists the [Google-Apps SKU](https://developers.google.com/workspace/admin/licensing/v1/how-tos/products) for `business-starter`, `business-standard`, `business-plus`, `enterprise-starter`, `enterprise-standard` and `enterprise-plus`. Verify the commercial agreement independently: some nonprofit subscriptions use the same IDs. Audit different SKUs of the same customer separately. Don't count Cloud Identity, Archived User licenses or [AI Expanded Access](#gemini-in-workspace) as base seats.
+Start with **one paid edition per profile**, not everyone in Directory. `seatwise app plans google-workspace` lists the [Google-Apps SKU](https://developers.google.com/workspace/admin/licensing/v1/how-tos/products) for `business-starter`, `business-standard`, `business-plus`, `enterprise-starter`, `enterprise-standard` and `enterprise-plus`. Verify the commercial agreement independently: some nonprofit subscriptions use the same IDs. Don't count Cloud Identity, Archived User licenses or [AI Expanded Access](#gemini-in-workspace) as base seats.
 
 ```sh
-seatwise app add google-workspace --name office --plan business-standard --account C123 --recommended --coverage-days 120
+seatwise app add google-workspace --name office --plan business-standard --account C123 --recommended --coverage-days 120 --csv office.csv --as-of 2026-12-20
 seatwise app check office
 seatwise app roster office --source google-workspace --out paid.csv
 ```
@@ -1015,6 +1015,39 @@ seatwise audit --app office office.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 `--period` declares continuous coverage through the snapshot day for **both** signals, not a filter on the last-login timestamp. A missing or epoch login is unknown. The sample keeps Lee and protected Sam. Jo is inactive by policy. Kim's recent login alone doesn't establish service use. Both need review; neither releases capacity. The import supports only `keep` or `review` on this edition. Other mapped policies remain separate. Check [automatic licensing inherited from organizational units](https://knowledge.workspace.google.com/admin/billing/about-automatic-licensing-for-organizational-units), retention, ownership and dependent services before any manual action. Seatwise checks consistency, not the provenance of the exports, their timestamps or the declared count.
+
+#### Combine editions for one Google customer
+
+If you have [more than one subscription](https://knowledge.workspace.google.com/admin/billing/how-licensing-works), repeat the import for each distinct base SKU using the **exact same customer ID** and a different workspace key. For example, add Enterprise Plus to the Business Standard example above:
+
+```sh
+seatwise app add google-workspace --name field --plan enterprise-plus --account C123 --recommended --coverage-days 120 --csv field.csv --as-of 2026-12-20
+seatwise app roster field --source google-workspace --out field-paid.csv
+```
+
+Complete `field-paid.csv` independently and collect `field.json` for SKU `1010020020`:
+
+```csv
+email,license,assigned_on,protected,account,user_id,licenses_assigned,last_active
+pat@example.com,enterprise-plus,2025-01-01,false,C123,105,1,2026-12-18
+```
+
+```json
+{
+  "customer_id":"C123","as_of":"2026-12-20",
+  "pages":[{"items":[{"productId":"Google-Apps","skuId":"1010020020","userId":"pat@example.com"}]}],
+  "users":[{"customerId":"C123","id":"105","primaryEmail":"pat@example.com","isAdmin":false,"isDelegatedAdmin":false,"suspended":false,"archived":false,"lastLoginTime":"2026-12-18T12:00:00Z"}]
+}
+```
+
+```sh
+seatwise app import field --format google-workspace --roster field-paid.csv --report field.json --as-of 2026-12-20 --period 120 --out field.csv
+seatwise audit --all --only office,field
+```
+
+Expect **five assignments, two reviews, three keeps and no proposals**. Seatwise checks the selected inventories before showing totals. They must be native imports from the same UTC day. A repeated Directory ID **or** normalized primary email stops the audit, even for protected people or missing activity. Reconcile transfers before trying again. A mapped CSV, external collector or Directory-only read cannot establish distinct editions for consolidation. `--only` cannot check omitted profiles.
+
+If pricing is known, configure just the named edition's tier on each profile, without meters, unlimited stock or access-loss terms. For example, at synthetic monthly rates of USD 12 and USD 22 per assignment, the current total is `4 × 12 + 1 × 22 = USD 70`, with no savings from changes. Use a [shared agreement](#shared-commercial-agreements) if both appear on one invoice. Renewal and invoice commands check the declared subscription scopes without reading people's records; they do **not** verify assignment counts or prove the populations are disjoint.
 
 ### Gemini in Workspace
 
@@ -1872,7 +1905,7 @@ seatwise app history earlier.json portfolio.json --dashboard history.html
 
 `report --all` uses the same offline audit and accepts `.html`, `.csv` or `.json`. The HTML dashboard groups estimates by currency and expands each priced profile's seat counts. The CSV contains one row per subscription plus one financial row per [shared agreement](#shared-commercial-agreements); blank costs are not zero. Neither format contains per-person details. `audit --all` can export the same formats for an ordinary summary; scheduling and detailed output require JSON. History takes only aggregate JSON, not a CSV, dashboard or worklist. Reports expose internal profile keys and commercial terms, so keep them private.
 
-Every profile needs its own saved dated CSV or trusted inbox. `--only` selects specific profile keys. Use a unique workspace per subscription. Duplicate workspaces, vendor accounts or byte-identical inventories within one application stop consolidation. Independently check for overlapping bundles and differently formatted copies: Seatwise cannot discover them. Use single-profile audits for overlapping subscriptions. Never price a bundled add-on twice.
+Every profile needs its own saved dated CSV or trusted inbox. `--only` selects specific profile keys. Use a unique workspace per subscription. Duplicate workspaces or byte-identical inventories within one application stop consolidation. Vendor accounts must also be distinct except for [separately reconciled Google Workspace editions](#combine-editions-for-one-google-customer). Independently check for overlapping bundles and differently formatted copies: Seatwise cannot discover them. Use single-profile audits for overlapping subscriptions. Never price a bundled add-on twice.
 
 Counts are **assignments, not unique people**. Each entry retains its own evidence date and inventory. The portfolio shows only priced subscriptions in each currency subtotal and counts missing estimates separately. For per-assignment billing the annual equivalent is twelve next-month reductions, not additional savings. For prepaid billing next-month savings can be negative due to top-ups. Review deadlines within 90 days, including overdue notices. `--show changes` reveals emails and evidence; `--show proposals` omits them. JSON defaults to totals. Use `--report-details proposals` for proposed changes, `follow-ups` for manual reviews only, or `records` or `emails` for all records. Summaries and follow-ups cannot be selected with `review --from`. Figma uses its own People engine; use a standalone Figma audit when supplying `--directory` or `--activity`.
 
@@ -1894,7 +1927,7 @@ seatwise renewals --scheduled --within 30 --export reports/deadlines.json
 
 Run this from your scheduler with a new file each time. It reads profile settings only. No inbox, credential, vendor or notification service is accessed. The scheduled default is 90 days. Exit **3** means at least one deadline has passed, falls today or is within the inclusive window, or a profile has no renewal terms. Exit **0** means every profile has terms and all deadlines are later. An empty workspace, invalid profile or failed export is an error, not an all-clear. Scheduled output shows only counts and the UTC run date.
 
-Renewal checks and invoice reconciliation reject duplicate workspaces or vendor accounts (case-insensitive) within one application, even outside the selected notice window. Renewal checks use only the account saved in each profile. They cannot find overlapping tenants identified only in separate Figma policy files. Invoice reconciliation and portfolio audits also check the Figma tenant configured there when available. If you set `--account` for Figma, use the exact Figma tenant ID, not a directory tenant ID or workspace nickname. Setup, `app check`, audits and invoice calculations reject a conflict with the configured provider. The People CSV alone cannot prove which tenant it came from.
+Renewal checks and invoice reconciliation reject duplicate workspaces or vendor accounts (case-insensitive) within one application, even outside the selected notice window. Only [distinct Google Workspace editions](#combine-editions-for-one-google-customer) can share an exact customer ID. Renewal checks use only the account saved in each profile. They cannot find overlapping tenants identified only in separate Figma policy files. Invoice reconciliation and portfolio audits also check the Figma tenant configured there when available. If you set `--account` for Figma, use the exact Figma tenant ID, not a directory tenant ID or workspace nickname. Setup, `app check`, audits and invoice calculations reject a conflict with the configured provider. The People CSV alone cannot prove which tenant it came from.
 
 The private `renewal_notices` JSON (v1) lists matching `notices` in deadline order with signed `days_remaining` and lists profile keys without terms in `missing`. Negative days mean a missed notice date, not a confirmed renewal. Without `--scheduled`, `--export` is optional, all dates are shown unless filtered, and findings do not change the exit code.
 

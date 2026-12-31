@@ -210,7 +210,7 @@ pub(super) fn read(
     }
     let mut index = SubscriptionIndex::default();
     for (key, entry) in &archive.profiles {
-        index.include(entry.baseline.scope())?;
+        index.include(entry.baseline.scope(), None)?;
         entry.check(key, entries[key.as_str()], captured)?;
     }
     Ok(Some(archive.profiles))

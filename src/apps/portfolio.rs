@@ -130,6 +130,8 @@ pub struct Portfolio {
 /// Include all known assignment authorities and dependencies before selecting records.
 /// The caller must verify completeness, export dates and account identity. No missing
 /// subscription or authority can be discovered from data that never mentions it.
+/// To include several Google Workspace editions for one customer, supply
+/// separate native imports from the same UTC day with disjoint IDs and emails.
 ///
 /// Explicit selections count toward [`PORTFOLIO_LIMIT`] and each policy's own
 /// limit. `None` still models all proposals for that subscription regardless of
@@ -184,7 +186,7 @@ fn evaluate(
             account: figma_tenant(f.config, f.account)?,
         };
         scope.validate()?;
-        index.include(scope)?;
+        index.include(scope, None)?;
         index.inventory(scope.application, Sha256::digest(f.inventory).into())?;
         let roster = crate::read_people(f.inventory).map_err(|_| "invalid Figma People export")?;
         if roster.rows().is_empty() {
@@ -229,7 +231,7 @@ pub(super) fn evaluate_mapped<T>(
     let mut inputs = BTreeMap::new();
     for m in mapped {
         let app = m.scope.validate()?;
-        index.include(m.scope)?;
+        index.include_profile(m.scope, Some(m.policy), m.contract)?;
         index.inventory(app.id, Sha256::digest(m.inventory).into())?;
         if let Some(contract) = m.contract {
             app.validate_pricing(&m.policy.plan, contract)?;
@@ -255,7 +257,7 @@ pub(super) fn evaluate_mapped<T>(
     }
     let mut subscriptions = Vec::with_capacity(mapped.len());
     for m in mapped {
-        let mut rows = m.scope.evaluate(m.inventory, m.policy, m.as_of, m.grants)?;
+        let mut rows = index.evaluate(m.scope, m.inventory, m.policy, m.as_of, m.grants)?;
         for link in m.required_by {
             link.validate_base(m.scope, m.policy)?;
             let addon = inputs

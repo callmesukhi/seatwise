@@ -54,7 +54,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 38;
+pub const CATALOG_VERSION: u32 = 39;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -590,7 +590,7 @@ pub const CATALOG: &[Application] = &[
         name: "Google Workspace",
         collection: Collection::Directory,
         activity: "Mapped CSV, optional Directory last login or offline Google-Apps SKU and Directory JSON. Verify actual service use independently of login.",
-        actions: "Native import is review only. Check automatic licensing, add-ons, retention and ownership. A Directory user is not proof of a paid seat.",
+        actions: "Native import is review only. For multiple editions under one customer, import each SKU separately on the same UTC day with disjoint users. Check automatic licensing, add-ons, retention and ownership. A Directory user is not proof of a paid seat.",
         source: "https://developers.google.com/workspace/admin/directory/reference/rest/v1/users",
         signals: WORKSPACE_SIGNALS,
     },

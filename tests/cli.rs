@@ -3296,6 +3296,104 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
 }
 
 #[test]
+fn workspace_portfolios_recheck_both_editions_before_reporting_or_reviewing() {
+    use serde_json::Value;
+    let dir = Workspace::new("workspace-editions");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let file = |name: &str| dir.0.join(name);
+    fs::create_dir(file("seatwise.d")).unwrap();
+    let header =
+        "email,license,assigned_on,protected,account,user_id,licenses_assigned,last_active";
+    for (key, plan, id, rate) in [
+        ("field", "enterprise-plus", "102", 2200),
+        ("office", "business-standard", "101", 1200),
+    ] {
+        fs::write(
+            file(&format!("seatwise.d/{key}.toml")),
+            format!(
+                "version=1\napplication='google-workspace'\nworkspace='{key}'\naccount='C123'\n\
+             csv='{key}.csv'\nas_of='{day}'\n[policy]\nplan='{plan}'\n\
+             signals=['last_login','last_active']\nlicenses.{plan}.inactive='review'\n\
+             coverage_days=120\n[contract]\ncurrency='USD'\nmodel='per_assignment'\n\
+             tiers.{plan}.monthly_cents={rate}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(file(&format!("{key}.csv")), format!(
+            "{header},seatwise_app,seatwise_workspace,seatwise_as_of,seatwise_period,last_login\n\
+             {key}@example.com,{plan},2025-01-01,true,C123,{id},1,,google-workspace,{key},{day},120,\n"
+        )).unwrap();
+    }
+    fs::write(
+        file("seatwise.d/extra.toml"),
+        format!(
+            "version=1\napplication='custom'\nworkspace='extra'\ncsv='extra.csv'\nas_of='{day}'\n\
+         policy.licenses.pro.inactive='unassign'\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        file("extra.csv"),
+        "email,license,assigned_on,protected,last_active\n\
+        jo@example.com,pro,2020-01-01,false,2021-01-01\n",
+    )
+    .unwrap();
+    let audit = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "proposals",
+        "--export",
+        "audit.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let review =
+        |args: &[&str]| run(&[&["review", "--all", "--from", "audit.json"][..], args].concat());
+    let prepare = review(&["--decision-template", "--export", "pending.json"]);
+    assert!(prepare.status.success(), "{}", text(&prepare.stderr));
+    let preview = || review(&["--decisions", "pending.json", "--preview", "--json"]);
+    let output = preview();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let totals = &result["totals"];
+    assert_eq!(totals["audited"], 3);
+    assert_eq!(totals["changes"], 0);
+    assert_eq!(totals["currencies"]["USD"]["current_monthly_cents"], 3400);
+    assert!(!text(&output.stdout).contains('@') && !text(&output.stdout).contains("C123"));
+
+    let field = fs::read_to_string(file("field.csv")).unwrap();
+    for invalid in [
+        field.replace("102", "101"),
+        field.replace("field@", "OFFICE@"),
+        format!(
+            "{header},last_login\nfield@example.com,enterprise-plus,2025-01-01,true,C123,102,1,,\n"
+        ),
+    ] {
+        fs::write(file("field.csv"), invalid).unwrap();
+        let failed = run(&[
+            "report",
+            "--all",
+            "--only",
+            "office,field",
+            "--export",
+            "invalid.json",
+        ]);
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty() && !file("invalid.json").exists());
+        let error = text(&failed.stderr);
+        assert!(
+            error.contains("Workspace editions") && !error.contains('@') && !error.contains("C123"),
+            "{error}"
+        );
+        let blocked = preview();
+        assert!(!blocked.status.success() && blocked.stdout.is_empty());
+    }
+    assert!(run(&["audit", "--all", "--only", "field"]).status.success());
+}
+
+#[test]
 fn gemini_only_joins_individual_events_to_confirmed_expanded_assignments() {
     let dir = Workspace::new("gemini");
     let run = |args: &[&str]| run_in(&dir.0, args);

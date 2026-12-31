@@ -321,7 +321,7 @@ impl Scope<'_> {
         date: Date,
         grants: Option<&Grants>,
     ) -> Result<Vec<Finding>> {
-        evidence::evaluate_for(inventory, policy, date, Some(*self), grants)
+        Ok(evidence::evaluate_for(inventory, policy, date, Some(*self), grants)?.rows)
     }
 
     /// Produce a private collector CSV with blank dates and one row per trusted assignment.

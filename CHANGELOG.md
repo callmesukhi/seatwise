@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v39 can [combine distinct Google Workspace editions](docs/applications.md#combine-editions-for-one-google-customer) under one customer. Consolidated audits require same-day native imports without overlapping Directory IDs or primary emails. Price each edition separately or group them on one invoice. Regenerate detailed audits and worklists.
 - Catalog v38 adds [GitHub Enterprise Cloud license reconciliation](docs/applications.md#github-enterprise-cloud-licenses). Check paid members, owners and collaborators against the GitHub.com CSV without treating dormancy as a last-use date. Both new account models are review only and unpriced. Regenerate detailed audits and worklists.
 - [Hold Figma seats unchanged during external reviews](docs/applications.md#keep-figma-in-an-external-forecast) with `--hold-figma`, options 24 and 26 or `Workspace::decision_template_holding_figma`. Mixed decision previews use v6. Figma evidence and costs still count, but native proposals never enter a decision sheet or manual bundle.
 - [Check release evidence](docs/releasing.md#prepare-and-verify-release-checksums) for all four platforms before preparing a checksum list. A standalone verifier can authenticate one archive against an independently trusted OpenSSH publisher. These tools don't sign or publish releases.

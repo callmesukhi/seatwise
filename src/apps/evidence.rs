@@ -482,7 +482,7 @@ pub fn evaluate(
     policy: &Policy,
     as_of: Date,
 ) -> Result<Vec<Finding>, &'static str> {
-    evaluate_for(reader, policy, as_of, None, None)
+    Ok(evaluate_for(reader, policy, as_of, None, None)?.rows)
 }
 
 /// Audit a normalized roster with independent, organization-wide grant evidence.
@@ -497,20 +497,25 @@ pub fn evaluate_with_grants(
     grants.scope().evaluate(reader, policy, as_of, Some(grants))
 }
 
+pub(super) struct Evaluated {
+    pub rows: Vec<Finding>,
+    pub native: Option<super::NativeReport>,
+}
+
 pub(super) fn evaluate_for(
     reader: impl Read,
     policy: &Policy,
     as_of: Date,
     profile: Option<Scope<'_>>,
     dependencies: Option<&Grants>,
-) -> Result<Vec<Finding>, &'static str> {
-    let (rows, inventory) = inspect(reader, policy, as_of, profile, dependencies)?;
+) -> Result<Evaluated, &'static str> {
+    let (evaluated, inventory) = inspect(reader, policy, as_of, profile, dependencies)?;
     if dependencies.is_some_and(|map| map.grant_only(&inventory).next().is_some()) {
         return Err(
             "grant export includes assignments absent from this inventory; reconcile with `seatwise app ownership PROFILE`",
         );
     }
-    Ok(rows)
+    Ok(evaluated)
 }
 
 type InventoryKeys = BTreeSet<(UserEmail, String)>;
@@ -521,7 +526,7 @@ pub(super) fn inspect(
     as_of: Date,
     profile: Option<Scope<'_>>,
     dependencies: Option<&Grants>,
-) -> Result<(Vec<Finding>, InventoryKeys), &'static str> {
+) -> Result<(Evaluated, InventoryKeys), &'static str> {
     if let Some(scope) = profile {
         scope.validate_policy(policy)?;
         if dependencies.is_some_and(|g| !g.matches_scope(scope)) {
@@ -1131,6 +1136,7 @@ pub(super) fn inspect(
     if !required_bases.is_subset(&grants) {
         return Err("incomplete roster: an add-on is missing its required base license");
     }
+    let mut native = None;
     if let Some(adapter) = reader_adapter {
         adapter.check_join(
             policy,
@@ -1139,14 +1145,14 @@ pub(super) fn inspect(
             &result,
         )?;
     } else if let (false, Some((scope, _)), Some(period)) = (collector, binding, report_period) {
-        super::reports::check_join(
+        native = Some(super::reports::check_join(
             scope,
             policy,
             as_of,
             period,
             csv.headers().map_err(|_| "invalid inventory")?,
             &result,
-        )?;
+        )?);
     }
     let strict_ids = !required_bases.is_empty()
         || collector
@@ -1252,7 +1258,13 @@ pub(super) fn inspect(
             item.target = None;
         }
     }
-    Ok((result, grants))
+    Ok((
+        Evaluated {
+            rows: result,
+            native,
+        },
+        grants,
+    ))
 }
 
 #[cfg(test)]

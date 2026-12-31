@@ -84,6 +84,8 @@ For [1Password Business](applications.md#1password-business), reconcile member a
 
 For a [Workspace edition](applications.md#google-workspace-editions), compare the independently counted roster with Licensing pages and Directory users. Try reassigning an email to another ID, mixing SKUs, skipping a page and omitting an admin protection. None should produce a CSV. Drop one row after import and confirm that the audit refuses the incomplete inventory. Check that a recent login without recent service use never produces a change.
 
+For two editions on one customer, compare separate and consolidated totals. Use the same UTC inventory date and check a shared invoice is counted once. Repeat a protected ID with a different email, then an email with a different ID. Neither conflict should produce a portfolio, even if both profiles are held unchanged.
+
 For [Gemini](applications.md#gemini-in-workspace), compare the organization-paid add-on roster with the customer, profile IDs and UTC event range. Include a bundled-only user, an assignment without events and out-of-order use across pages. Confirm that only the paid roster remains, missing dates are unknown and no recommendation releases capacity. Test partial pagination, failed events, impersonation and account drift separately.
 
 For [GitHub Enterprise Cloud](applications.md#github-enterprise-cloud-licenses), independently verify the enterprise, export date, login-to-ID bindings and paid population. Mix personal and managed collaborator roles, omit an owner protection, substitute a verified email and add a pending invitation. Each must stop import. Confirm that missing activity remains unknown and no repository names or logins reach the output.

@@ -797,8 +797,9 @@ impl Grants {
         policy: &Policy,
         date: Date,
     ) -> Result<(Ownership, OwnershipRecords), &'static str> {
-        let (rows, inventory) =
+        let (evaluated, inventory) =
             evidence::inspect(inventory, policy, date, Some(scope), Some(self))?;
+        let rows = evaluated.rows;
         let mut records = OwnershipRecords {
             grant_only: self.grant_only(&inventory).collect(),
             ..OwnershipRecords::default()

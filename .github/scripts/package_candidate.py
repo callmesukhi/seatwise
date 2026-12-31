@@ -521,7 +521,8 @@ def check_evidence(directory, run):
 
     example = guide.split("### Google Workspace editions\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "google-workspace", "--name", "office", "--plan", "business-standard",
-        "--account", "C123", "--recommended", "--coverage-days", "120")
+        "--account", "C123", "--recommended", "--coverage-days", "120",
+        "--csv", "office.csv", "--as-of", "2026-12-20")
     complete_roster("office", "google-workspace", "office-paid.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
     (directory / "office.json").write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
     run("app", "import", "office", "--format", "google-workspace", "--roster", "office-paid.csv",
@@ -533,6 +534,25 @@ def check_evidence(directory, run):
             or "proposals: 0 | reviews: 2 | keeps: 2" not in audit or "Inactive: 1 |" not in audit
             or "recent Google login alone" not in audit or "@" in audit or "C123" in audit):
         raise SystemExit("Unexpected Google Workspace edition counts, login classification or disclosure")
+
+    field = example.split("#### Combine editions for one Google customer\n", 1)[1]
+    run("app", "add", "google-workspace", "--name", "field", "--plan", "enterprise-plus",
+        "--account", "C123", "--recommended", "--coverage-days", "120",
+        "--csv", "field.csv", "--as-of", "2026-12-20")
+    complete_roster("field", "google-workspace", "field-paid.csv", field.split("```csv\n", 1)[1].split("```", 1)[0])
+    (directory / "field.json").write_text(field.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    run("app", "import", "field", "--format", "google-workspace", "--roster", "field-paid.csv",
+        "--report", "field.json", "--as-of", "2026-12-20", "--period", "120", "--out", "field.csv")
+    for key, plan, rate in [("office", "business-standard", 1200), ("field", "enterprise-plus", 2200)]:
+        with (directory / "seatwise.d" / f"{key}.toml").open("a", encoding="ascii") as f:
+            f.write(f'\n[contract]\ncurrency="USD"\nmodel="per_assignment"\ntiers.{plan}.monthly_cents={rate}\n')
+    run("audit", "--all", "--only", "office,field", "--export", "editions.json")
+    saved = (directory / "editions.json").read_text(encoding="ascii")
+    combined = json.loads(saved)["totals"]
+    if ([combined[k] for k in ("audited", "reviews", "keeps", "changes")] != [5, 2, 3, 0]
+            or combined["currencies"]["USD"]["current_monthly_cents"] != 7000
+            or "@" in saved or "C123" in saved):
+        raise SystemExit("Unexpected combined Workspace assignments, pricing or disclosure")
 
     example = guide.split("### Gemini in Workspace\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "gemini", "--plan", "business-standard", "--account", "C123",

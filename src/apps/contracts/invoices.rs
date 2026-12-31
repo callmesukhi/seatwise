@@ -20,7 +20,9 @@ pub struct Subscription {
     pub workspace: String,
     /// Effective vendor account when known, for detecting duplicate billing scopes.
     pub account: Option<String>,
-    /// Confirmed plan key, or `unknown` when no plan is established.
+    /// Confirmed plan key, or `unknown` when no plan is established. Distinct
+    /// Google Workspace SKUs may share an exact customer ID. Invoice scope
+    /// checks contract identities only, not assignment populations.
     pub plan: String,
     /// Three-letter uppercase currency, if priced.
     pub currency: Option<String>,
@@ -164,7 +166,7 @@ fn entries(subscriptions: &[Subscription]) -> Result<Vec<Entry>, &'static str> {
         if s.currency.is_some() && !app.can_price(&s.plan) {
             return Err("billing is not supported for this application and plan");
         }
-        index.include(scope)?;
+        index.include(scope, Some(&s.plan))?;
         if let Some(terms) = &s.agreement {
             if s.currency.as_ref() != Some(&terms.currency) {
                 return Err("agreement currency does not match the subscription");

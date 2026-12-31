@@ -1549,6 +1549,181 @@ fn github_license_inventory_supplies_no_activity_or_permission_to_change_access(
 }
 
 #[test]
+fn workspace_editions_require_disjoint_native_assignments_even_for_held_seats() {
+    use seatwise::apps::{
+        NativeReport,
+        collector::Scope,
+        contracts::Contract,
+        find,
+        portfolio::{Mapped, audit},
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let app = find("google-workspace").unwrap();
+    let office = Scope {
+        application: app.id,
+        workspace: "office",
+        account: Some("C123"),
+    };
+    let field = Scope {
+        workspace: "field",
+        ..office
+    };
+    let business = app.recommended_policy_for("business-standard").unwrap();
+    let enterprise = app.recommended_policy_for("enterprise-plus").unwrap();
+    let import = |scope,
+                  policy: &seatwise::apps::evidence::Policy,
+                  id: &str,
+                  email: &str,
+                  protected: bool| {
+        let roster = format!(
+            "account,user_id,email,license,assigned_on,protected,licenses_assigned,last_active\n\
+             C123,{id},{email},{},2025-01-01,{protected},1,\n",
+            policy.plan
+        );
+        let report = serde_json::json!({
+            "customer_id":"C123", "as_of":"2026-12-20",
+            "pages":[{"items":[{"productId":"Google-Apps",
+                "skuId":app.capabilities(&policy.plan).native_sku.unwrap(),"userId":email}]}],
+            "users":[{"customerId":"C123","id":id,"primaryEmail":email,
+                "isAdmin":protected,"isDelegatedAdmin":false,"suspended":false,"archived":false}]
+        });
+        NativeReport::GoogleWorkspace
+            .import(
+                scope,
+                policy,
+                roster.as_bytes(),
+                report.to_string().as_bytes(),
+                day,
+                120,
+            )
+            .unwrap()
+    };
+    let first = import(office, &business, "101", "lee@example.com", true);
+    let second = import(field, &enterprise, "102", "jo@example.com", false);
+    let a = Mapped::new(office, day, &first, &business);
+    let mut b = Mapped::new(field, day, &second, &enterprise);
+    b.selected = Some(&[]);
+    let totals = audit(&[a, b], &[]).unwrap().totals;
+    assert_eq!((totals.keeps, totals.reviews, totals.changes), (1, 1, 0));
+    for conflicting in [
+        import(field, &enterprise, "101", "jo@example.com", false),
+        import(field, &enterprise, "102", "LEE@example.com", false),
+    ] {
+        let other = Mapped {
+            inventory: &conflicting,
+            ..b
+        };
+        for inputs in [[a, other], [other, a]] {
+            let error = audit(&inputs, &[]).unwrap_err();
+            assert!(error.contains("overlapping Workspace") && !error.contains('@'));
+        }
+    }
+    let older = String::from_utf8(second.clone())
+        .unwrap()
+        .replace("2026-12-20", "2026-12-19");
+    let old = Mapped::new(
+        field,
+        day.yesterday().unwrap(),
+        older.as_bytes(),
+        &enterprise,
+    );
+    assert!(audit(&[a, old], &[]).unwrap_err().contains("same UTC"));
+    let raw = b"account,user_id,email,license,assigned_on,protected,last_active,last_login\n\
+        C123,102,jo@example.com,enterprise-plus,2025-01-01,false,,\n";
+    let mapped = Mapped {
+        inventory: raw,
+        ..b
+    };
+    assert!(audit(&[mapped], &[]).is_ok());
+    for pair in [[a, mapped], [mapped, a]] {
+        assert!(audit(&pair, &[]).unwrap_err().contains("native Licensing"));
+    }
+    let extra: Contract = toml::from_str(
+        "currency='USD'\nmodel='per_assignment'\n\
+        tiers.enterprise-plus.monthly_cents=2200\ntiers.business-standard.monthly_cents=1200",
+    )
+    .unwrap();
+    assert!(
+        audit(
+            &[
+                a,
+                Mapped {
+                    contract: Some(&extra),
+                    ..b
+                }
+            ],
+            &[]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn workspace_editions_share_one_invoice_and_notice_without_loading_licenses() {
+    use seatwise::apps::contracts::invoices::{Snapshot, reconcile, reconcile_history};
+    let day = jiff::civil::date(2026, 12, 20);
+    let office = "version=1\napplication='google-workspace'\nworkspace='office'\naccount='C123a'\n\
+        agreement='suite'\ncsv='office.csv'\nas_of='2026-12-20'\n\
+        [policy]\nplan='business-standard'\nsignals=['last_login','last_active']\n\
+        licenses.business-standard.inactive='review'\ncoverage_days=120\n\
+        [contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.business-standard.monthly_cents=1200";
+    let field = office
+        .replace("office", "field")
+        .replace("business-standard", "enterprise-plus")
+        .replace("1200", "2200");
+    let terms = "id='suite'\nmembers=['google-workspace/office','google-workspace/field']\n\
+        currency='USD'\nfixed_monthly_cents=300\nrenewal={date='2027-01-19',notice_days=30}";
+    let profiles = [
+        ("seatwise.d/office.toml", office),
+        ("seatwise.d/field.toml", field.as_str()),
+        ("seatwise.d/agreements/suite.toml", terms),
+    ];
+    let saved = workspace(&profiles).unwrap();
+    let dates = saved.renewals(day, Some(0)).unwrap();
+    assert_eq!((dates.profiles, dates.notices.len()), (2, 1));
+    assert!(saved.audit(day).is_err());
+    let invoice = b"application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n\
+        agreement,suite,2026-11,USD,3900,3700,true\n";
+    let mut scope = saved.billing_scope().unwrap();
+    let window = "2026-11"..="2026-11";
+    let snapshot = Snapshot::capture(&scope, day, window.clone()).unwrap();
+    let history = reconcile_history(&[snapshot], &invoice[..], day, window).unwrap();
+    let usd = &history.months["2026-11"]["USD"];
+    assert_eq!((usd.configured, usd.confirmed), (1, 1));
+    assert_eq!(usd.amounts.as_ref().unwrap().realized_savings_cents, 200);
+    for plan in ["business-standard", "custom"] {
+        scope[0].plan = plan.to_owned();
+        assert!(reconcile(&scope, &invoice[..], day, None).is_err());
+    }
+    for invalid in [
+        field.replace("C123a", "C123A"),
+        field.replace("enterprise-plus", "business-standard"),
+        field.replace("enterprise-plus", "custom"),
+        field.replace("inactive='review'", "inactive='unassign'"),
+        field.replace("tiers.enterprise-plus", "tiers.different"),
+    ] {
+        assert!(workspace(&[profiles[0], (profiles[1].0, &invalid), profiles[2]]).is_err());
+    }
+    let first = "account,user_id,email,license,assigned_on,protected,licenses_assigned,last_active,seatwise_app,seatwise_workspace,seatwise_as_of,seatwise_period,last_login\n\
+        C123a,101,lee@example.com,business-standard,2025-01-01,true,1,,google-workspace,office,2026-12-20,120,\n";
+    let second = first
+        .replace("office", "field")
+        .replace("business-standard", "enterprise-plus")
+        .replace("101,lee", "102,jo");
+    let saved = workspace(&[
+        profiles[0],
+        profiles[1],
+        profiles[2],
+        ("office.csv", first),
+        ("field.csv", &second),
+    ])
+    .unwrap();
+    let totals = saved.preview(day, &[]).unwrap().totals;
+    assert_eq!(totals.currencies["USD"].current_monthly_cents, 3700);
+    assert_eq!(totals.changes, 0);
+}
+
+#[test]
 fn google_workspace_native_import_binds_each_edition_to_the_licensed_directory_population() {
     use seatwise::apps::{
         ActivityHistory, EvidenceDate, NativeReport, SourceKind,

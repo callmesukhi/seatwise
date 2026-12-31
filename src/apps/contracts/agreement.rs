@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{Commitment, Contract, Projection, Renewal, RenewalSplit, valid_key};
 use crate::apps::{
-    Dependent,
+    Dependent, NativeReport,
     collector::Scope,
-    evidence::Policy,
+    evidence::{self, Finding, Policy},
     grants::Grants,
     portfolio::{Mapped, evaluate_mapped},
+    reports::{self, workspace::Editions},
+    usage, workspace_sku,
 };
 
 /// One complete mapped inventory for a shared forecast. Inputs are borrowed,
@@ -42,19 +44,84 @@ pub(crate) struct SubscriptionIndex {
     workspaces: BTreeSet<(String, String)>,
     accounts: BTreeSet<(String, String)>,
     inventories: BTreeSet<(String, [u8; 32])>,
+    editions: BTreeMap<String, Editions>,
 }
 
 impl SubscriptionIndex {
-    pub(crate) fn include(&mut self, scope: Scope<'_>) -> Result<(), &'static str> {
+    pub(crate) fn include_profile(
+        &mut self,
+        scope: Scope<'_>,
+        policy: Option<&Policy>,
+        contract: Option<&Contract>,
+    ) -> Result<(), &'static str> {
+        let edition = policy.filter(|p| {
+            scope.application == "google-workspace"
+                && matches!(
+                    reports::requirements(scope, p),
+                    Ok((NativeReport::GoogleWorkspace, _))
+                )
+                && contract.is_none_or(|c| {
+                    c.meters.is_empty()
+                        && c.tiers.len() == 1
+                        && c.tiers.get(&p.plan).is_some_and(|tier| {
+                            !tier.unlimited && !tier.access_loss_releases_license
+                        })
+                })
+        });
+        self.include(scope, edition.map(|p| p.plan.as_str()))
+    }
+
+    // Invoice and renewal scopes can distinguish separately confirmed SKUs
+    // without reading people. Audits additionally require disjoint native imports.
+    pub(crate) fn include(
+        &mut self,
+        scope: Scope<'_>,
+        plan: Option<&str>,
+    ) -> Result<(), &'static str> {
+        const DUPLICATE: &str =
+            "duplicate subscription or vendor account; check profiles for overlap";
         let key = |value| (scope.application.to_owned(), value);
-        if !self.workspaces.insert(key(scope.workspace.to_owned()))
-            || scope
-                .account
-                .is_some_and(|a| !self.accounts.insert(key(a.to_ascii_lowercase())))
-        {
-            return Err("duplicate subscription or vendor account; check profiles for overlap");
+        if !self.workspaces.insert(key(scope.workspace.to_owned())) {
+            return Err(DUPLICATE);
+        }
+        let Some(account) = scope.account else {
+            return Ok(());
+        };
+        let first = self.accounts.insert(key(account.to_ascii_lowercase()));
+        let sku = plan
+            .filter(|_| scope.application == "google-workspace" && usage::google_customer(account))
+            .and_then(workspace_sku);
+        if let Some(sku) = sku {
+            // A case variant is a collision, not proof of the same customer.
+            let editions = if first {
+                self.editions.entry(account.to_owned()).or_default()
+            } else {
+                self.editions.get_mut(account).ok_or(DUPLICATE)?
+            };
+            if !editions.include(sku)? {
+                return Err(DUPLICATE);
+            }
+        } else if !first {
+            return Err(DUPLICATE);
         }
         Ok(())
+    }
+
+    pub(crate) fn evaluate(
+        &mut self,
+        scope: Scope<'_>,
+        inventory: &[u8],
+        policy: &Policy,
+        date: Date,
+        grants: Option<&Grants>,
+    ) -> Result<Vec<Finding>, &'static str> {
+        let evaluated = evidence::evaluate_for(inventory, policy, date, Some(scope), grants)?;
+        if scope.application == "google-workspace" {
+            if let Some(editions) = scope.account.and_then(|id| self.editions.get_mut(id)) {
+                editions.check_inventory(date, &evaluated)?;
+            }
+        }
+        Ok(evaluated.rows)
     }
 
     pub(crate) fn inventory(

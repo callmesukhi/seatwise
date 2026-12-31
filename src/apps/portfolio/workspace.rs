@@ -78,7 +78,11 @@ impl Agreements {
         let mut bindings = BTreeMap::new();
         let mut members = 0;
         for (key, profile) in profiles {
-            index.include(profile.scope())?;
+            index.include_profile(
+                profile.scope(),
+                profile.policy.as_ref(),
+                profile.contract.as_ref(),
+            )?;
             let terms = self.resolve(&profile)?;
             members += usize::from(terms.is_some());
             bindings.insert(key, (profile, terms));
@@ -107,7 +111,7 @@ pub(crate) fn billing_scope<E: From<&'static str>>(
         } else {
             profile.contract.as_ref().map(|c| c.currency.clone())
         };
-        index.include(scope)?;
+        index.include_profile(scope, profile.policy.as_ref(), profile.contract.as_ref())?;
         subscriptions.push(Subscription {
             application: profile.application.clone(),
             workspace: profile.workspace.clone(),

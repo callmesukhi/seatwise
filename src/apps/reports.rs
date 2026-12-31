@@ -28,7 +28,7 @@ mod postman;
 mod salesforce;
 pub(super) mod smartsheet;
 mod webex;
-mod workspace;
+pub(super) mod workspace;
 mod zendesk;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -362,7 +362,7 @@ pub(super) fn check_join(
     period: u32,
     fields: &StringRecord,
     people: &[Finding],
-) -> Result<()> {
+) -> Result<NativeReport> {
     let format = validate(scope, policy, period)?;
     let supplied = format.supplied(scope, policy, fields, people)?;
     let offset = fields.len().saturating_sub(MARKERS.len() + supplied.len());
@@ -399,7 +399,7 @@ pub(super) fn check_join(
     {
         return Err("native activity date precedes the report period; import again");
     }
-    Ok(())
+    Ok(format)
 }
 
 impl NativeReport {
