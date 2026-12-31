@@ -600,7 +600,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "2" => {
             if let Some(id) = &profile.agreement {
                 super::Agreements::read()?.resolve(&profile)?;
-                return super::agreements::manage(ui, id);
+                return super::agreements::manage(ui, id, false);
             }
             renewal(ui, &mut profile)?;
         }
@@ -867,18 +867,25 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "Re-audit before review. Original formatting and comments will remain only in the backup."
     )?;
     if ui.confirm("Back up and replace this profile?", false)? {
-        let backup = replace(path, &original, &updated)?;
+        let backup = backup_and_save(path, &original, Some(&updated))?;
         writeln!(ui.out, "Saved. Original profile: {}", backup.display())?;
     }
     Ok(())
 }
 
-pub(super) fn replace(path: &Path, original: &str, updated: &str) -> Result<PathBuf> {
+/// Keep a private copy of the exact original, including when retiring an agreement.
+pub(super) fn backup_and_save(
+    path: &Path,
+    original: &str,
+    updated: Option<&str>,
+) -> Result<PathBuf> {
     let staging = path.with_extension("toml.tmp");
     let backup = path.with_extension(format!("{}.bak", jiff::Timestamp::now().as_nanosecond()));
     write_private_file(&staging, "staged settings", |mut file| {
-        file.write_all(updated.as_bytes())?;
-        file.sync_all()?;
+        if let Some(text) = updated {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+        }
         drop(file);
         write_private_file(&backup, "settings backup", |mut file| {
             file.write_all(original.as_bytes())?;
@@ -888,7 +895,12 @@ pub(super) fn replace(path: &Path, original: &str, updated: &str) -> Result<Path
         if !path.symlink_metadata()?.is_file() || fs::read_to_string(path)? != original {
             return Err("settings changed during editing; reload before retrying".into());
         }
-        fs::rename(&staging, path)?;
+        if updated.is_some() {
+            fs::rename(&staging, path)?;
+        } else {
+            fs::remove_file(path)?;
+            fs::remove_file(&staging)?;
+        }
         Ok(backup)
     })
 }
@@ -1334,7 +1346,7 @@ mod tests {
         };
         let backup = files().find(|p| p.extension().unwrap() == "bak").unwrap();
         assert_eq!(fs::read_to_string(&backup).unwrap(), original);
-        assert!(replace(&path, original, "stale").is_err());
+        assert!(backup_and_save(&path, original, Some("stale")).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), updated);
         assert!(!path.with_extension("toml.tmp").exists());
         assert!(edit("7\nbasic\n\npro\ny\n").is_err());

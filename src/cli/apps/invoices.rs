@@ -21,6 +21,9 @@ pub enum ContractCommand {
     Agreement {
         /// Shared agreement key, not a profile name.
         id: String,
+        /// Change the subscriptions on an existing invoice or split it into individual invoices.
+        #[arg(long)]
+        members: bool,
     },
     /// Estimate peak-seat charges for completed periods of a prepaid subscription.
     TrueUp {

@@ -6,6 +6,7 @@ This is a development build, not a published 1.0 release. The 0.3–0.9 mileston
 
 - [Shared commercial agreements](docs/applications.md#shared-commercial-agreements) combine mapped subscriptions under one spending floor, fixed fee, renewal and invoice. Use `review --all --preview --unchanged PROFILE` to include a member without selecting any of its proposals. Reports with agreements use portfolio v4, preview v2, renewal v2 and invoice v3. Independent reports retain their existing versions.
 - `contracts agreement ID` or home option 17 sets up shared invoices interactively. Review the affected subscriptions before saving, resume interrupted bindings and edit shared terms without rewriting member profiles.
+- `contracts agreement ID --members` or home option 18 changes which subscriptions share an invoice. Split all or detach individual subscriptions with explicit standalone spending floors, fees and renewal choices. Prior reviews must be regenerated.
 - Rust clients can use `Agreement::forecast` to evaluate complete, same-date inventories and price all or selected proposals. Linked add-ons on the invoice protect the corresponding base assignments even when their own removal is proposed.
 - Per-assignment contracts can set an `included` quantity per tier. Only excess assignments count toward usage of the tier's marginal rates, including in renewal and growth scenarios.
 - Prepaid contracts now accept `unlimited = true` for verified free tiers. These assignments stay in the inventory without consuming purchased capacity or generating top-ups.

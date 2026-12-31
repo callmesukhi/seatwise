@@ -501,8 +501,8 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             export.as_deref(),
         ),
         Command::Contracts {
-            command: Some(ContractCommand::Agreement { id }),
-        } => apps::agreements::manage(ui, id),
+            command: Some(ContractCommand::Agreement { id, members }),
+        } => apps::agreements::manage(ui, id, *members),
         Command::Contracts {
             command: Some(ContractCommand::TrueUp { app, peaks, export }),
         } => apps::invoices::true_up(ui, app, peaks, export.as_deref()),

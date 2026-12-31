@@ -1097,6 +1097,12 @@ On confirmation Seatwise creates the shared file first, then backs up and update
 
 To edit terms, use the same command or choose **2** in `seatwise app edit east`. Press Enter to retain the current value, or `-` at the renewal prompt to remove reminders. This changes only the agreement, not membership or currency. Keep the private `.bak` files and re-audit all members.
 
+To change which subscriptions share an invoice, use **18** or `seatwise contracts agreement suite --members`. This changes local forecasts and reminders only. First verify the new terms with the vendor. Enter the **complete** list of profile keys that will stay together. For example, if `east,west` previously shared the invoice, entering `east,north` adds `north` and starts a separate invoice for `west`. New members need eligible independent pricing in the same currency. Any existing renewal must match the agreement. Keep at least two profiles including one original member, or enter `-` to retire the agreement and bill every member separately.
+
+Each departing subscription keeps its tier rates, stock and discounts. Enter its own monthly minimum and fixed fee in hundredths (type `0` if none), then its own renewal date and notice days, or `-` for no reminder. Seatwise does not divide up the old fee or copy the shared renewal. The remaining group keeps the existing shared terms. Review all the new invoice scopes before confirming. Enter at the membership, renewal or final confirmation prompt cancels without saving.
+
+Seatwise saves departures first, then replaces or retires the agreement, then binds additions. If interrupted before the group changes, rerun `--members` with the same complete selection and check any already unbound profiles' retained terms. If the new group was saved but an addition is missing its binding, rerun **without** `--members` to finish binding. Don't run other editors during these steps. Verify `seatwise contracts list` and `seatwise renewals`, then recreate detailed audits before reviewing changes. Reconcile historical invoices separately for periods with different membership.
+
 For manual setup put `agreement = "suite"` **above all tables** in each participating profile. Keep each `[contract]` with its own currency, model, tier rates, discounts and quantities. Move the common fee, spend minimum and optional `[renewal]` out of the profiles. Create `seatwise.d/agreements/suite.toml`:
 
 ```toml

@@ -57,7 +57,7 @@ If your organization already collects usage separately, use [`app template` and 
 
 For subscriptions with [bundles and add-ons](docs/applications.md#bundles-and-add-ons), check use of every included service. [Link a separate add-on roster](docs/applications.md#protect-a-base-in-another-profile) to protect the base license even when auditing just the base subscription.
 
-Model [seat minimums and caps](docs/applications.md#shared-seat-commitments) across tiers of one subscription. If several subscriptions share one invoice, run `seatwise contracts agreement suite` to [group them under one agreement](docs/applications.md#shared-commercial-agreements) and count its fee, spending floor and renewal once. For standalone prepaid contracts, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods.
+Model [seat minimums and caps](docs/applications.md#shared-seat-commitments) across tiers of one subscription. If several subscriptions share one invoice, run `seatwise contracts agreement suite` to [group them under one agreement](docs/applications.md#shared-commercial-agreements) and count its fee, spending floor and renewal once. Add `--members` to change the group or split it into separate invoices. For standalone prepaid contracts, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods.
 
 [Reconcile paid invoices](docs/applications.md#reconcile-paid-invoices) independently of projections. Use `contracts reconcile --invoices paid.csv --from-month 2025-01 --through-month 2025-03` to spot missing months and total confirmed savings by currency.
 
