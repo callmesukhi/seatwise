@@ -58,7 +58,14 @@ def generate(directory, version, revision, output, allowed_signers=None):
   end
 
   test do
-    assert_equal "seatwise #{{version}}", shell_output("#{{bin}}/seatwise --version").strip
+    cli = bin/"seatwise"
+    assert_equal "seatwise #{{version}}", shell_output([cli.to_s, "--version"].shelljoin).strip
+    examples = pkgshare/"examples"
+    args = [cli, "audit", examples/"people.sample.csv", "--config", examples/"seatwise.toml",
+            "--as-of", "2026-12-20", "--show", "summary", "--export", "sample.json"]
+    refute_includes shell_output(args.map(&:to_s).shelljoin), "@"
+    report = JSON.parse((testpath/"sample.json").read)
+    assert_equal [12, 3, 4, 5, 0], report.values_at("audited", "changes", "reviews", "keeps", "quarantined")
   end
 end
 '''

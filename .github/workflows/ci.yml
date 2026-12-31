@@ -83,6 +83,11 @@ jobs:
         with:
           toolchain: stable
       - run: cargo test --locked
+      - name: Check Homebrew archive selection and staging with synthetic files
+        if: matrix.os == 'macos-latest'
+        run: |
+          command -v brew
+          python3 -B .github/scripts/test_package_manifests.py -k test_homebrew
       - name: Check out the v0.2.0 upgrade baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

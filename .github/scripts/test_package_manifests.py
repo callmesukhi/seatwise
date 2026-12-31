@@ -1,4 +1,4 @@
-"""Synthetic archives and disposable test keys only. No package manager or network."""
+"""Synthetic archives and disposable test keys. No release downloads or publication."""
 
 import hashlib
 import json
@@ -297,6 +297,33 @@ class PackageDrafts(unittest.TestCase):
         self.assertIn(self.archives[packages.WINDOWS][0].stem + "\\seatwise.exe", manifest)
         with self.assertRaises(FileExistsError):
             self.generate()
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("brew"), "requires Homebrew on macOS")
+    def test_homebrew_selects_and_stages_the_correct_archive_for_each_platform(self):
+        self.generate()
+        env = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ANALYTICS="1",
+                   HOMEBREW_NO_INSTALL_FROM_API="1")
+        script = Path(__file__).with_name("check_formula.rb").resolve()
+        output = subprocess.check_output(["brew", "ruby", script], cwd=self.output,
+                                         env=env, timeout=90, text=True)
+        selections = json.loads(output)
+        for target, platform in [(packages.MAC_ARM, "macos-arm"), (packages.MAC_INTEL, "macos-intel"),
+                                 (packages.LINUX, "linux-intel")]:
+            path, digest = self.archives[target]
+            self.assertEqual(selections[platform], {
+                "name": "seatwise", "version": self.version,
+                "url": f"{packages.REPO}/releases/download/v{self.version}/{path.name}",
+                "sha256": digest, "dependencies": ["openssl@3"] if target == packages.LINUX else [],
+            })
+            staged = self.output / platform
+            executable = staged / "bin/seatwise"
+            self.assertTrue(os.access(executable, os.X_OK))
+            self.assertEqual(executable.read_bytes(), self.headers[target] + bytes(8192))
+            self.assertEqual((staged / "doc/REVISION").read_text().strip(), self.revision)
+            for name in ("LICENSE", "THIRD-PARTY-NOTICES.txt", "RUST-STD-NOTICES.html", "BINARY.sha256"):
+                self.assertGreater((staged / "doc" / name).stat().st_size, 0)
+            for name in ("examples/people.sample.csv", "examples/seatwise.toml"):
+                self.assertEqual((staged / "pkgshare" / name).read_bytes(), self.sources[name])
 
     def test_wrong_checksum_revision_architecture_or_development_build_has_no_output(self):
         with self.assertRaises(ValueError):
