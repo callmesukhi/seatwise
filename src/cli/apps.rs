@@ -90,6 +90,9 @@ pub enum AppCommand {
         /// Last completed UTC day of the export, inclusive.
         #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
         through: Date,
+        /// Actual export time with offset, required for any blank used_to.
+        #[arg(long, value_name = "TIMESTAMP")]
+        exported_at: Option<jiff::Timestamp>,
         /// Print aggregate JSON without names or individual timestamps.
         #[arg(long)]
         json: bool,
@@ -1347,8 +1350,9 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             license,
             from,
             through,
+            exported_at,
             json,
-        }) => jetbrains_usage(ui, csv, license, *from, *through, *json),
+        }) => jetbrains_usage(ui, csv, license, *from, *through, *exported_at, *json),
         Some(AppCommand::Check {
             profile,
             json,
@@ -1615,10 +1619,17 @@ fn jetbrains_usage(
     license: &str,
     from: Date,
     through: Date,
+    exported_at: Option<jiff::Timestamp>,
     json: bool,
 ) -> Result<()> {
     let bytes = super::managed::read_artifact(csv, "License Vault usage CSV", 64)?;
-    let usage = apps::jetbrains::analyze(&bytes, license, from..=through, jiff::Timestamp::now())?;
+    let usage = apps::jetbrains::analyze(
+        &bytes,
+        license,
+        from..=through,
+        exported_at,
+        jiff::Timestamp::now(),
+    )?;
     if json {
         writeln!(
             ui.out,
@@ -1671,12 +1682,23 @@ fn guided_jetbrains(ui: &mut Terminal<'_>) -> Result<()> {
     }
     let through = ui.prompt("Last completed UTC day, inclusive (YYYY-MM-DD, Enter to cancel):")?;
     if !through.is_empty() {
+        let at =
+            ui.prompt("Actual export time with offset (Enter if no open sessions, - to cancel):")?;
+        let exported_at = match at.as_str() {
+            "-" => return Ok(()),
+            "" => None,
+            _ => Some(
+                at.parse()
+                    .map_err(|_| "expected an ISO 8601 export timestamp with a UTC offset")?,
+            ),
+        };
         jetbrains_usage(
             ui,
             Path::new(&csv),
             &license,
             parse_date(&from)?,
             parse_date(&through)?,
+            exported_at,
             false,
         )?;
     }

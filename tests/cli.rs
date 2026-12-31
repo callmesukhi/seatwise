@@ -1809,6 +1809,14 @@ fn jetbrains_usage_separates_pool_statistics_from_named_seat_management() {
     );
     let human = text(&run(&[]).stdout);
     assert!(human.contains("not billed seats") && !human.contains("private"));
+    fs::write(&file, csv.replace("2026-01-10T09:00:00Z", "")).unwrap();
+    let missing = run(&["--json"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty() && text(&missing.stderr).contains("--exported-at"));
+    let open = run(&["--json", "--exported-at", "2026-01-11T00:00:00Z"]);
+    let result: Value = serde_json::from_slice(&open.stdout).unwrap();
+    assert_eq!(result["usage"]["open_sessions"], 1);
+    assert_eq!(result["usage"]["allocation_seconds"], 16 * 3600);
     fs::write(&file, csv.replace("08:00:00Z", "private-value")).unwrap();
     let refused = run(&["--json"]);
     assert_eq!(refused.status.code(), Some(1));

@@ -34,12 +34,15 @@ fn valid_license(name: &str) -> bool {
 
 /// Analyze the Active users usage CSV for an exact, case-sensitive license name.
 /// Supply the export's inclusive completed UTC days and the current instant.
+/// `exported_at` must come from the actual export, not the file modification
+/// time. It is required if any product was still running at export.
 /// Verify vault, date coverage and completeness independently. The CSV contains
 /// no vault identifier or proof that all sessions were included.
 pub fn analyze(
     csv: &[u8],
     license: &str,
     days: RangeInclusive<Date>,
+    exported_at: Option<Timestamp>,
     now: Timestamp,
 ) -> Result<Usage, &'static str> {
     let midnight = |day: Date| {
@@ -55,6 +58,9 @@ pub fn analyze(
     )?;
     if start >= end || end > now {
         return Err("choose an inclusive range of completed UTC days");
+    }
+    if exported_at.is_some_and(|at| at < end || at > now) {
+        return Err("the export must cover the last UTC day and cannot be in the future");
     }
     if !valid_license(license) {
         return Err("specify the exact allocated license name");
@@ -96,12 +102,17 @@ pub fn analyze(
         };
         let began = timestamp(&row[from])?;
         let open = row[to].is_empty();
-        let stopped = if open { now } else { timestamp(&row[to])? };
+        let stopped = if open {
+            exported_at
+                .ok_or("open sessions require the actual export timestamp (--exported-at)")?
+        } else {
+            timestamp(&row[to])?
+        };
         let left = began.max(start);
         let right = stopped.min(end);
-        if stopped > now || left >= right {
+        if stopped > exported_at.unwrap_or(now) || left >= right {
             return Err(
-                "expected a positive session overlapping the selected UTC period, without future timestamps",
+                "expected a positive session overlapping the selected UTC period, with no timestamp after export",
             );
         }
         if let Some(index) = index {
@@ -166,8 +177,29 @@ mod tests {
             format!("{HEADER}{rows}").as_bytes(),
             "Pack",
             day..=day,
+            Some("2026-01-11T00:30:00Z".parse().unwrap()),
             "2026-01-11T01:00:00Z".parse().unwrap(),
         )
+    }
+
+    #[test]
+    fn an_old_open_session_does_not_prove_use_after_the_export() {
+        let day = date(2026, 1, 10);
+        let now = "2026-01-15T12:00:00Z".parse().unwrap();
+        let csv = format!("{HEADER}u,Pack,a,2025-01-01T12:00:00Z,\n");
+        let run = |at| analyze(csv.as_bytes(), "Pack", day..=day, at, now);
+        assert!(run(None).is_err());
+        for at in [
+            "2025-01-02T00:00:00Z",
+            "2026-01-11T00:59:59+01:00",
+            "2026-01-15T12:00:01Z",
+        ] {
+            assert!(run(Some(at.parse().unwrap())).is_err());
+        }
+        let cutoff = "2026-01-11T01:00:00+01:00".parse().unwrap();
+        assert_eq!(run(Some(cutoff)).unwrap().allocation_seconds, 86_400);
+        let later = format!("{csv}v,Another,b,2026-01-10T23:00:00Z,2026-01-11T00:00:01Z\n");
+        assert!(analyze(later.as_bytes(), "Pack", day..=day, Some(cutoff), now).is_err());
     }
 
     #[test]
@@ -234,13 +266,31 @@ mod tests {
         let day = date(2026, 1, 10);
         let now = "2026-01-11T01:00:00Z".parse().unwrap();
         let csv = format!("{HEADER}{row}");
-        assert!(analyze(csv.as_bytes(), "Pack", day..=day.tomorrow().unwrap(), now).is_err());
-        assert!(analyze(csv.as_bytes(), "Pack", day..=day.yesterday().unwrap(), now).is_err());
+        assert!(
+            analyze(
+                csv.as_bytes(),
+                "Pack",
+                day..=day.tomorrow().unwrap(),
+                None,
+                now
+            )
+            .is_err()
+        );
+        assert!(
+            analyze(
+                csv.as_bytes(),
+                "Pack",
+                day..=day.yesterday().unwrap(),
+                None,
+                now
+            )
+            .is_err()
+        );
         for changed in [
             csv.replace("used_to", "used_from"),
             csv.replace("external_id", "user_email"),
         ] {
-            assert!(analyze(changed.as_bytes(), "Pack", day..=day, now).is_err());
+            assert!(analyze(changed.as_bytes(), "Pack", day..=day, None, now).is_err());
         }
     }
 }
