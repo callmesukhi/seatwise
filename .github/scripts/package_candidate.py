@@ -161,13 +161,18 @@ def check_evidence(directory, run):
         raise SystemExit("Unexpected GitHub Copilot evidence or disclosure")
 
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
-    example = guide.split("### Dropbox team licenses\n", 1)[1].split("\n### ", 1)[0]
-    team = example.split("```csv\n", 1)[1].split("```", 1)[0]
-    (directory / "team.csv").write_text(team, encoding="ascii")
-    run("app", "add", "dropbox", "--plan", "advanced", "--recommended", "--coverage-days", "120")
-    audit = run("audit", "--app", "dropbox", "team.csv", "--as-of", "2026-12-20")
-    if "proposals: 0 | reviews: 3 | keeps: 1" not in audit or "Inactive: 1 |" not in audit or "@" in audit:
-        raise SystemExit("Unexpected Dropbox license count, activity classification or disclosure")
+    for app, section, options, reviews in (
+        ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),
+        ("zoominfo", "ZoomInfo Usage Insights", [], 2),
+    ):
+        example = guide.split(f"### {section}\n", 1)[1].split("\n### ", 1)[0]
+        roster = example.split("```csv\n", 1)[1].split("```", 1)[0]
+        (directory / f"{app}-roster.csv").write_text(roster, encoding="ascii")
+        run("app", "add", app, *options, "--recommended", "--coverage-days", "120")
+        audit = run("audit", "--app", app, f"{app}-roster.csv", "--as-of", "2026-12-20")
+        if (f"proposals: 0 | reviews: {reviews} | keeps: 1" not in audit
+                or "Inactive: 1 |" not in audit or "@" in audit):
+            raise SystemExit(f"Unexpected {app} license count, activity classification or disclosure")
 
     example = guide.split("### Outreach unlocked seats\n", 1)[1].split("\n### ", 1)[0]
     for name, kind in (("outreach-seats.csv", "csv"), ("users.json", "json")):
@@ -348,6 +353,24 @@ def check_manual_bundle(directory, run):
             raise SystemExit(f"Unexpected disclosure in {name}")
 
 
+def check_invoices(directory, run):
+    """Only demo has invoices; east and west are missing, Figma is unpriced."""
+    guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
+    example = guide.split("### Reconcile paid invoices\n", 1)[1].split("```csv\n", 1)[1]
+    invoices = example.split("```", 1)[0] + "custom,sample,2025-04,USD,10500,10500,true\n"
+    (directory / "paid.csv").write_text(invoices, encoding="ascii")
+    run("contracts", "reconcile", "--invoices", "paid.csv", "--export", "invoices.json")
+    path = directory / "invoices.json"
+    report = json.loads(path.read_bytes())
+    months = report["months"]
+    if (report["version"] != 2 or report["unpriced"] != 1
+            or months["2025-02"]["USD"]["realized_savings_cents"] != 1800
+            or months["2025-03"]["USD"] != {"configured": 3, "confirmed": 0, "pending": 1, "missing": 2}
+            or months["2025-04"]["USD"]["realized_savings_cents"] != 0
+            or (os.name != "nt" and path.stat().st_mode & 0o077)):
+        raise SystemExit("Unexpected invoice coverage, amounts or permissions")
+
+
 def check_peaks(directory, run):
     with (directory / "seatwise.d/demo.toml").open("a", encoding="utf-8") as profile:
         profile.write(
@@ -440,8 +463,9 @@ def smoke_test(directory, binary, version):
         raise SystemExit("Unexpected dashboard privacy or financial output")
     if html != (directory / "history.html").read_text(encoding="utf-8"):
         raise SystemExit("Dashboard and portfolio summary disagree")
-    check_evidence(directory, run)
     check_manual_bundle(directory, run)
+    check_invoices(directory, run)
+    check_evidence(directory, run)
     check_peaks(directory, run)
     print(doctor, end="")
     print(output)
