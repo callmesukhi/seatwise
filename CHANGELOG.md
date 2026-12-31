@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Share one subscription at a time](docs/applications.md#review-separate-subscriptions-privately) with `review --decision-template --for-profile` and combine pinned replies with `--collect-decisions` (option 26). Review now rejects incompatible scope or digest flags instead of ignoring them.
 - [Rehearse an installation](docs/releasing.md#rehearse-on-a-clean-machine) with two verified downloads and a standalone Python script. Check a fresh install, overwrite refusal, compatibility with v0.2.0 and rollback without a build toolchain.
 - [Recheck external decisions](docs/applications.md#record-external-review-decisions) with option 24 or `review --decision-template` and `--decisions`. Reviewers can use `decide` (option 25) or the offline Rust `DecisionSheet` API without a roster. Pin the response with `--sheet-sha256`. Preview v5 retains every audited subscription and includes only accepted changes. Exported v2 bundles never authorize changes.
 - [Review proposals by CSV record](docs/applications.md#review-proposals-without-activity-dates) with `--show proposals`, `--report-details proposals`, option 14, Figma `p` or Rust `Workspace::review`. Proposal-only mapped worklists and bundles use v2 without emails, user IDs, activity dates or signal names. Verification also accepts existing v1 files.

@@ -10,6 +10,8 @@ For [external decisions](applications.md#record-external-review-decisions), leav
 
 Run `decide` outside the workspace. Check the sender's digest, stop after one case and resume on the new file. Confirm a blank reference leaves a case pending and `a` cannot accept access loss. Replace the response after preview. Export with the original `--sheet-sha256` must refuse the replacement.
 
+For [separate teams](applications.md#review-separate-subscriptions-privately), check that each sheet contains only the named profile. Swap two responses, omit a proposal, then repeat a profile. None should produce a combined sheet. Collect just one team's response and confirm the other team's assignments stay on the shared invoice unchanged.
+
 For [shared agreements](applications.md#shared-commercial-agreements), verify every application/workspace against the invoice. Try an incomplete selection, a different inventory date and a spending floor above the proposed total. Check that the first two withhold pricing and the last one limits savings. Compare the complete forecast with a selection holding one profile unchanged. Confirm one renewal reminder set and one invoice, never an additional invoice for a member.
 
 For [pooled commitments](applications.md#quantity-commitments-across-subscriptions), cross-check all four billable quantities against the contract. Try a selection that needs a top-up above the shared cap. The affected agreement must keep its findings but lose its estimate. Confirm historical totals survive an edit to the commitment while a detailed review made before the edit cannot be used.

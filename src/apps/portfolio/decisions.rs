@@ -172,6 +172,42 @@ impl DecisionSheet {
         &self.0.items
     }
 
+    /// Narrow a pending template to one profile without disclosing any other
+    /// proposals. The audit digest still identifies the complete portfolio.
+    pub fn into_profile(mut self, profile: &str) -> Result<Self, &'static str> {
+        self.0.items.retain(|i| i.proposal.profile == profile);
+        if self.0.items.is_empty() || self.0.items.iter().any(|i| i.decision != Decision::Pending) {
+            return Err("expected a profile with proposals awaiting review");
+        }
+        Ok(self)
+    }
+
+    /// Copy a complete single-profile response into the operator's sheet.
+    /// Supply the independently expected profile, not one inferred from the
+    /// response. Never overwrite a completed decision or apply a partial match.
+    /// The caller must verify the response's provenance and recheck the audit.
+    pub fn merge_profile(&mut self, profile: &str, response: Self) -> Result<(), &'static str> {
+        let rows = &mut self.0.items;
+        let start = rows.partition_point(|i| i.proposal.profile.as_str() < profile);
+        let end = rows.partition_point(|i| i.proposal.profile.as_str() <= profile);
+        let original = &mut rows[start..end];
+        if self.0.audit_sha256 != response.0.audit_sha256
+            || original.len() != response.0.items.len()
+            || original
+                .iter()
+                .zip(response.items())
+                .any(|(a, b)| a.decision != Decision::Pending || a.proposal != b.proposal)
+        {
+            return Err(
+                "expected one complete response for the pending profile and original audit",
+            );
+        }
+        for (item, returned) in original.iter_mut().zip(response.0.items) {
+            *item = returned;
+        }
+        Ok(())
+    }
+
     /// Record one decision by profile and original record. Supply a private
     /// key such as `review-42` for completed decisions and `None` for pending.
     /// Invalid edits leave the original item unchanged.

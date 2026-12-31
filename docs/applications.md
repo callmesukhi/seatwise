@@ -266,6 +266,29 @@ The exported [manual bundle](#review-proposals-without-activity-dates) contains 
 
 In the terminal, use **14** to save a mapped proposal audit and skip selection with Enter. Choose **24** (`?` shows all tasks), enter that audit and leave the decision sheet path blank to create a pending sheet. Run **24** again with the completed copy to preview and optionally save a bundle. Seatwise rechecks the files and evidence after the preview. Enter at the bundle prompt cancels the export.
 
+### Review separate subscriptions privately
+
+If different teams own East and West, keep one `proposals.json` for both. Send each team **only** its own sheet and its digest. Each sheet contains all proposals for that profile and the digest of the full audit, not the other team's entries. The reviewers use `seatwise decide` as above.
+
+```sh
+seatwise review --all --from proposals.json --decision-template --for-profile east --export east.decisions.json
+seatwise review --all --from proposals.json --decision-template --for-profile west --export west.decisions.json
+```
+
+Match each response to the profile you assigned independently of the file. Replace `EAST_SHA256` and `WEST_SHA256` with the **returned** digests confirmed separately with those teams.
+
+```sh
+seatwise review --all --from proposals.json \
+  --collect-decisions east east-reply.json EAST_SHA256 \
+  --collect-decisions west west-reply.json WEST_SHA256 \
+  --export combined.decisions.json
+seatwise review --all --from proposals.json --decisions combined.decisions.json --sheet-sha256 COMBINED_SHA256 --preview
+```
+
+Use the printed **combined** digest for `COMBINED_SHA256` and keep this file with the operator. Collection produces a decision sheet, not a worklist. It rechecks the whole portfolio, rejects duplicate profiles or mismatched replies and writes nothing if any response fails. A team can leave individual items pending, but must return every proposal in order. Omit a team that hasn't responded: its proposals remain pending and its costs still count. Each collection starts from the original audit, so include all desired replies again when another arrives. Apply the same limits and separate access-loss checks at preview and export as for a single sheet.
+
+In **26**, enter the original audit and a profile key to create its sheet. Use **26** again with `*` to combine replies. Enter each profile, returned path and digest, then press Enter at the next profile prompt to finish. Use **24** for preview and manual handoff.
+
 ### Preview Figma alongside mapped proposals
 
 For a Figma profile called `design` and a mapped profile called `training`, start with a fresh portfolio from the current build. Inspect the private report and replace the example record numbers with actual proposals:

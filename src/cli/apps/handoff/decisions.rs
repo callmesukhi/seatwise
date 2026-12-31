@@ -5,7 +5,8 @@ mod editor;
 pub(in crate::cli) use editor::edit;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -74,16 +75,67 @@ fn digest(bytes: &[u8]) -> String {
     hex_digest(Sha256::digest(bytes))
 }
 
+fn read_sheet(path: &Path, expected: Option<&str>) -> Result<(DecisionSheet, String)> {
+    let bytes = read_artifact(path, "decision sheet", 64)?;
+    let actual = digest(&bytes);
+    if expected.is_some_and(|pin| !pin.eq_ignore_ascii_case(&actual)) {
+        return Err("decision sheet differs from the expected SHA-256".into());
+    }
+    Ok((DecisionSheet::parse(&bytes)?, actual))
+}
+
+#[derive(Default)]
+struct Replies(BTreeMap<String, (PathBuf, String)>);
+
+impl Replies {
+    fn add(&mut self, key: String, path: PathBuf, pin: String) -> Result<()> {
+        if !crate::apps::valid_key(&key)
+            || pin.len() != 64
+            || !pin.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("expected a profile key and the full response SHA-256".into());
+        }
+        if self.0.insert(key, (path, pin)).is_some() {
+            return Err("supply only one response per profile".into());
+        }
+        Ok(())
+    }
+
+    fn parse(args: &[OsString]) -> Result<Self> {
+        let mut replies = Self::default();
+        for reply in args.chunks(3) {
+            let [key, path, pin] = reply else {
+                return Err("expected profile, response file and SHA-256".into());
+            };
+            let key = key.to_str().ok_or("invalid response profile")?;
+            let pin = pin.to_str().ok_or("invalid response SHA-256")?;
+            replies.add(key.into(), path.into(), pin.into())?;
+        }
+        Ok(replies)
+    }
+}
+
 enum Output<'a> {
-    Template(&'a Path),
-    Preview { json: bool },
+    Sheet {
+        path: &'a Path,
+        profile: Option<&'a str>,
+        replies: Replies,
+    },
+    Preview {
+        json: bool,
+    },
     Export(&'a Path),
     Guided,
 }
 
 pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Result<()> {
-    let output = match (options.decision_template, options.export.as_deref()) {
-        (true, Some(path)) => Output::Template(path),
+    let sheet = options.decision_template || !options.collect_decisions.is_empty();
+    let output = match (sheet, options.export.as_deref()) {
+        (true, Some(path)) => Output::Sheet {
+            path,
+            profile: options.for_profile.as_deref(),
+            replies: Replies::parse(&options.collect_decisions)?,
+        },
         (false, Some(path)) => Output::Export(path),
         (false, None) if options.preview => Output::Preview { json: options.json },
         _ => return Err("choose a decision template, preview or worklist".into()),
@@ -113,12 +165,8 @@ fn process(
         ..Summary::default()
     };
     let sheet = if let Some(path) = response {
-        let bytes = read_artifact(path, "decision sheet", 64)?;
-        summary.sheet_sha256 = digest(&bytes);
-        if expected.is_some_and(|pin| !pin.eq_ignore_ascii_case(&summary.sheet_sha256)) {
-            return Err("decision sheet differs from the expected SHA-256".into());
-        }
-        let sheet = DecisionSheet::parse(&bytes)?;
+        let (sheet, pin) = read_sheet(path, expected)?;
+        summary.sheet_sha256 = pin;
         if sheet.audit_sha256() != summary.audit_sha256 {
             return Err(MISMATCH.into());
         }
@@ -154,14 +202,33 @@ fn process(
     )?;
     let guided_path;
     let path = match output {
-        Output::Template(path) => {
-            let count = pending.len();
-            let sheet = DecisionSheet::pending(summary.audit_sha256, pending);
+        Output::Sheet {
+            path,
+            profile,
+            replies,
+        } => {
+            let mut sheet = DecisionSheet::pending(summary.audit_sha256, pending);
+            if let Some(profile) = profile {
+                sheet = sheet.into_profile(profile)?;
+            }
+            for (key, (file, pin)) in &replies.0 {
+                let (response, _) = read_sheet(file, Some(pin))?;
+                sheet.merge_profile(key, response)?;
+            }
             editor::save_sheet(ui, path, &sheet)?;
-            writeln!(
-                ui.out,
-                "{count} pending proposals saved. Use `seatwise decide SHEET` to review a private copy."
-            )?;
+            if replies.0.is_empty() {
+                writeln!(
+                    ui.out,
+                    "{} pending proposals saved. Use `seatwise decide SHEET` to review a private copy.",
+                    sheet.items().len()
+                )?;
+            } else {
+                editor::counts(ui, &sheet)?;
+                writeln!(
+                    ui.out,
+                    "Combined decisions saved. Preview with `review --decisions` before handoff. No changes authorized or applied."
+                )?;
+            }
             return Ok(());
         }
         Output::Preview { json } => {
@@ -298,33 +365,73 @@ fn recheck<'a>(
     Ok(checked)
 }
 
-pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> Result<()> {
     let from =
         ui.prompt("Mapped proposal-only portfolio JSON from option 14 (Enter to cancel):")?;
     if from.is_empty() {
         return Ok(());
     }
-    let response = ui.prompt("External decision sheet JSON (Enter to prepare a pending sheet):")?;
-    if response.is_empty() {
-        let dest = ui.prompt("New private decision sheet (.json, Enter to cancel):")?;
-        if !dest.is_empty() {
-            process(
-                ui,
-                Path::new(&from),
-                None,
-                None,
-                false,
-                Output::Template(Path::new(&dest)),
+    let mut replies = Replies::default();
+    let mut profile = None;
+    if by_profile {
+        let choice = ui
+            .prompt("Profile key for a pending sheet, * to combine responses (Enter to cancel):")?;
+        if choice.is_empty() {
+            return Ok(());
+        }
+        if choice == "*" {
+            writeln!(
+                ui.out,
+                "Use each team's independently confirmed profile and digest. Omitted profiles stay pending."
             )?;
+            loop {
+                let key = ui.prompt("Responding profile key (Enter to finish):")?;
+                if key.is_empty() {
+                    break;
+                }
+                let path = ui.prompt("Returned decision sheet JSON (Enter to cancel):")?;
+                if path.is_empty() {
+                    return Ok(());
+                }
+                let pin = ui.prompt("Response SHA-256 (Enter to cancel):")?;
+                if pin.is_empty() {
+                    return Ok(());
+                }
+                replies.add(key, path.into(), pin)?;
+            }
+            if replies.0.is_empty() {
+                return Ok(());
+            }
+        } else {
+            profile = Some(choice);
         }
     } else {
+        let response =
+            ui.prompt("External decision sheet JSON (Enter to prepare a pending sheet):")?;
+        if !response.is_empty() {
+            return process(
+                ui,
+                Path::new(&from),
+                Some(Path::new(&response)),
+                None,
+                false,
+                Output::Guided,
+            );
+        }
+    }
+    let dest = ui.prompt("New private decision sheet (.json, Enter to cancel):")?;
+    if !dest.is_empty() {
         process(
             ui,
             Path::new(&from),
-            Some(Path::new(&response)),
+            None,
             None,
             false,
-            Output::Guided,
+            Output::Sheet {
+                path: Path::new(&dest),
+                profile: profile.as_deref(),
+                replies,
+            },
         )?;
     }
     Ok(())

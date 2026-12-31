@@ -24,7 +24,7 @@ pub(super) fn save_sheet(ui: &mut Terminal<'_>, path: &Path, sheet: &DecisionShe
     Ok(())
 }
 
-fn counts(ui: &mut Terminal<'_>, sheet: &DecisionSheet) -> Result<usize> {
+pub(super) fn counts(ui: &mut Terminal<'_>, sheet: &DecisionSheet) -> Result<usize> {
     let mut pending = 0;
     let mut declined = 0;
     let mut accepted = 0;

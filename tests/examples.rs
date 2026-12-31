@@ -68,6 +68,57 @@ fn offline_reviewers_record_only_explicit_decisions_against_the_named_assignment
 }
 
 #[test]
+fn profile_replies_must_match_every_movement_before_any_decision_is_copied() {
+    use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
+    use serde_json::json;
+    let item = |profile: &str, record| {
+        json!({
+            "proposal":{"profile":profile,"record":record,"license":"paid","target":null,
+                        "action":"suspend","owner":"okta","access_loss_review":true},
+            "decision":"pending","reference":null
+        })
+    };
+    let template = json!({
+        "kind":"manual_review_decisions", "version":1, "audit_sha256":"ab".repeat(32),
+        "items":[item("east",2),item("east",4),item("west",2)]
+    });
+    let parse = |v: &serde_json::Value| DecisionSheet::parse(v.to_string().as_bytes()).unwrap();
+    let mut combined = parse(&template);
+    let mut east = parse(&template).into_profile("east").unwrap();
+    assert!(parse(&template).into_profile("unknown").is_err());
+    east.record("east", 2, Decision::AcceptedAccessLoss, Some("case-2"))
+        .unwrap();
+    let reply = serde_json::to_value(&east).unwrap();
+    assert_eq!(reply["items"].as_array().unwrap().len(), 2);
+    assert!(!reply.to_string().contains("west"));
+    for (field, value) in [
+        ("/audit_sha256", json!("cd".repeat(32))),
+        ("/items/1/proposal/owner", json!("entra")),
+        ("/items", json!([reply["items"][0]])),
+        ("/items", template["items"].clone()),
+    ] {
+        let mut changed = reply.clone();
+        *changed.pointer_mut(field).unwrap() = value;
+        assert!(combined.merge_profile("east", parse(&changed)).is_err());
+        assert_eq!(serde_json::to_value(&combined).unwrap(), template);
+    }
+    combined.merge_profile("east", east).unwrap();
+    assert!(
+        combined
+            .merge_profile("east", parse(&template).into_profile("east").unwrap())
+            .is_err()
+    );
+    assert_eq!(combined.items()[0].decision, Decision::AcceptedAccessLoss);
+    assert_eq!(combined.items()[0].reference.as_deref(), Some("case-2"));
+    assert!(
+        combined.items()[1..]
+            .iter()
+            .all(|i| i.decision == Decision::Pending)
+    );
+    assert!(combined.into_profile("east").is_err());
+}
+
+#[test]
 fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
     let profile = (
         "seatwise.d/training.toml",

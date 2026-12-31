@@ -3,6 +3,7 @@
 pub(in crate::cli) mod decisions;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,10 +31,10 @@ use crate::people::{fresh_export, today};
 /// Review selected proposals without connecting to an application.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("destination").args(["preview", "export"])))]
-#[command(group(clap::ArgGroup::new("selection").args(["select", "decision_template", "decisions"])))]
+#[command(group(clap::ArgGroup::new("selection").args(["select", "decision_template", "collect_decisions", "decisions"])))]
 pub struct Handoff {
     /// Profile to audit, or a mapped profile for a manual worklist.
-    #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+    #[arg(long, required_unless_present = "all", conflicts_with_all = ["all", "selection", "unchanged"])]
     app: Option<String>,
     /// Review explicit selections from a detailed portfolio, never all records by default.
     #[arg(long, requires = "selection", conflicts_with_all = ["record", "csv", "as_of"])]
@@ -44,14 +45,23 @@ pub struct Handoff {
     /// Prepare a pending decision sheet for a mapped proposal-only portfolio.
     #[arg(long, requires_all = ["all", "export"], conflicts_with_all = ["emails", "include_access_loss"])]
     decision_template: bool,
+    /// Share only this profile's proposals while retaining the complete audit digest.
+    #[arg(long, requires = "decision_template", value_name = "PROFILE",
+          conflicts_with_all = ["select", "decisions", "collect_decisions", "sheet_sha256"])]
+    for_profile: Option<String>,
+    /// Combine pinned single-profile replies into a full decision sheet. Repeat once per responding profile.
+    #[arg(long, num_args = 3, value_names = ["PROFILE", "SHEET", "SHA256"],
+          requires_all = ["all", "export"], conflicts_with_all = ["emails", "include_access_loss"])]
+    collect_decisions: Vec<OsString>,
     /// Recheck external decisions against every mapped profile. Never authorizes changes.
     #[arg(long, requires_all = ["all", "from"], conflicts_with_all = ["emails", "unchanged"])]
     decisions: Option<PathBuf>,
     /// Require the exact returned decision sheet, e.g. the SHA-256 from a reviewed preview.
-    #[arg(long, requires = "decisions", value_name = "SHA256")]
+    #[arg(long, requires = "decisions", value_name = "SHA256",
+          conflicts_with_all = ["select", "decision_template", "collect_decisions"])]
     sheet_sha256: Option<String>,
     /// Recheck other profiles on the same agreement for pricing only (comma separated).
-    #[arg(long, requires_all = ["all", "preview"], value_delimiter = ',')]
+    #[arg(long, requires_all = ["all", "preview"], conflicts_with = "export", value_delimiter = ',')]
     unchanged: Vec<String>,
     /// Private JSON audit with --report-details proposals, records or emails.
     #[arg(long, requires = "destination")]
@@ -59,11 +69,11 @@ pub struct Handoff {
     /// Select a proposal by CSV record number (repeat or separate with commas).
     #[arg(long, requires = "from", value_delimiter = ',')]
     record: Vec<usize>,
-    /// New private .json worklist or pending decision sheet.
+    /// New private .json worklist or decision sheet.
     #[arg(long, requires = "from")]
     export: Option<PathBuf>,
     /// Reprice the selection without saving a worklist. Figma requires a detailed portfolio and is preview-only.
-    #[arg(long, requires = "from")]
+    #[arg(long, requires = "from", conflicts_with_all = ["decision_template", "collect_decisions"])]
     preview: bool,
     /// Print aggregate selection estimates in JSON, without individual records.
     #[arg(long, requires = "preview", conflicts_with = "export")]
@@ -180,7 +190,10 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         .from
         .as_deref()
         .ok_or("select a detailed audit with --from")?;
-    if options.decision_template || options.decisions.is_some() {
+    if options.decision_template
+        || options.decisions.is_some()
+        || !options.collect_decisions.is_empty()
+    {
         return decisions::run(ui, path, options);
     }
     let saved = read_review(path)?;

@@ -720,17 +720,26 @@ def check_manual_bundle(directory, run):
             or [(i["proposal"]["profile"], i["decision"], i["reference"]) for i in sheet["items"]]
             != [("east", "pending", None), ("west", "pending", None)]):
         raise SystemExit("Incorrect review scope or non-pending default")
-    checked = (*decisions, "--decisions", "reviewed-sheet.json")
-    response = directory / "reviewed-sheet.json"
-    sheet["items"][0].update(decision="accepted", reference="ticket-42")
-    response.write_text(json.dumps(sheet), encoding="utf-8")
-    forecast = json.loads(run(*checked, "--preview", "--json"))
+    replies = []
+    for index, key in enumerate(("east", "west")):
+        path = directory / f"{key}.decisions.json"
+        run(*decisions, "--decision-template", "--for-profile", key, "--export", path.name)
+        team = json.loads(path.read_bytes())
+        if team != dict(sheet, items=[sheet["items"][index]]):
+            raise SystemExit("Unexpected proposals shared outside the requested team")
+        team["items"][0].update(decision="accepted", reference=f"ticket-{42 + index}")
+        reply = directory / f"{key} reply.json"
+        reply.write_text(json.dumps(team), encoding="utf-8")
+        replies.append(("--collect-decisions", key, reply.name, hashlib.sha256(reply.read_bytes()).hexdigest()))
+    run(*decisions, *replies[0], "--export", "partial-sheet.json")
+    forecast = json.loads(run(*decisions, "--decisions", "partial-sheet.json", "--preview", "--json"))
     if (forecast["version"] != 5 or forecast["decisions"]["pending"] != 1
             or forecast["totals"]["changes"] != 1 or forecast["scenarios"]["west"]["by_license"]
-            or forecast["decisions"]["sheet_sha256"] != hashlib.sha256(response.read_bytes()).hexdigest()):
+            or forecast["decisions"]["sheet_sha256"] != hashlib.sha256((directory / "partial-sheet.json").read_bytes()).hexdigest()):
         raise SystemExit("An external selection must keep unreviewed assignments unchanged")
-    sheet["items"][1].update(decision="accepted", reference="ticket-43")
-    response.write_text(json.dumps(sheet), encoding="utf-8")
+    response = directory / "reviewed-sheet.json"
+    run(*decisions, *replies[1], *replies[0], "--export", response.name)
+    checked = (*decisions, "--decisions", response.name)
     run(*checked, "--sheet-sha256", forecast["decisions"]["sheet_sha256"],
         "--export", "reviewed-bundle.json", expected=1)
     if (directory / "reviewed-bundle.json").exists():
@@ -796,7 +805,8 @@ def check_manual_bundle(directory, run):
             or "kept-" in output + str(full) or "@" in output):
         raise SystemExit("Whole-inventory comparison must flag a lost protected license privately")
     for name in ("records.json", "worklist.json", "comparison.json", "whole.json",
-                 "proposals.json", "pending.json", "reviewed-bundle.json",
+                 "proposals.json", "pending.json", "reviewed-bundle.json", "reviewed-sheet.json",
+                 "east.decisions.json", "west.decisions.json", "partial-sheet.json",
                  "mixed.json", "minimized.json", "minimized-comparison.json"):
         path = directory / name
         if b"@" in path.read_bytes() or (os.name != "nt" and path.stat().st_mode & 0o077):

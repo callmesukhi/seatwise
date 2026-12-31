@@ -8811,6 +8811,128 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
 }
 
 #[test]
+fn scoped_decision_sheets_keep_other_teams_private_and_in_the_shared_forecast() {
+    use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
+    use serde_json::Value;
+    let dir = shared_agreement("scoped-decisions");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let bytes = |name: &str| fs::read(dir.0.join(name)).unwrap();
+    let review =
+        |args: &[&str]| run(&[&["review", "--all", "--from", "audit.json"][..], args].concat());
+    assert!(
+        run(&[
+            "audit",
+            "--all",
+            "--report-details",
+            "proposals",
+            "--export",
+            "audit.json"
+        ])
+        .status
+        .success()
+    );
+    let team = |key, decision, path| {
+        let file = format!("{key}.pending.json");
+        let output = review(&[
+            "--decision-template",
+            "--for-profile",
+            key,
+            "--export",
+            &file,
+        ]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let mut sheet = DecisionSheet::parse(&bytes(&file)).unwrap();
+        assert_eq!(sheet.audit_sha256(), sha256(&bytes("audit.json")));
+        assert_eq!(sheet.items().len(), 1);
+        assert_eq!(sheet.items()[0].proposal.profile, key);
+        sheet
+            .record(key, 2, decision, Some("private-case"))
+            .unwrap();
+        let reply = sheet.to_json().unwrap();
+        fs::write(dir.0.join(path), &reply).unwrap();
+        sha256(&reply)
+    };
+    let east = team("east", Decision::Accepted, "east reply.json");
+    let west = team("west", Decision::Declined, "west.json");
+    let first = ["--collect-decisions", "east", "east reply.json", &east];
+    let second = ["--collect-decisions", "west", "west.json", &west];
+    let save = |args: &[&str], path: &str| review(&[args, &["--export", path]].concat());
+    let preview = |path| review(&["--decisions", path, "--preview", "--json"]);
+    assert!(!preview("east reply.json").status.success());
+    for args in [
+        vec!["--decision-template", "--for-profile", "missing"],
+        vec!["--collect-decisions", "west", "east reply.json", &east],
+        vec!["--collect-decisions", "east", "east reply.json", &west],
+        [first, first].concat(),
+        [first, ["--collect-decisions", "west", "west.json", &east]].concat(),
+    ] {
+        let result = save(&args, "blocked.json");
+        assert_eq!(result.status.code(), Some(1), "{}", text(&result.stderr));
+        assert!(result.stdout.is_empty() && !dir.0.join("blocked.json").exists());
+    }
+    for args in [
+        vec!["--collect-decisions", "east", "east reply.json"],
+        vec!["--for-profile", "east", "--decisions", "west.json"],
+        vec!["--select", "east:2", "--sheet-sha256", &east],
+        vec!["--decision-template", "--sheet-sha256", &east],
+        vec!["--unchanged", "east", "--decision-template"],
+        [&first[..], &["--decision-template"]].concat(),
+        [&first[..], &["--for-profile", "east"]].concat(),
+        [&first[..], &["--include-access-loss"]].concat(),
+    ] {
+        assert_eq!(
+            save(&args, "blocked.json").status.code(),
+            Some(2),
+            "{args:?}"
+        );
+    }
+    let single = run(&[
+        "review",
+        "--app",
+        "east",
+        "--from",
+        "audit.json",
+        "--decisions",
+        "west.json",
+        "--export",
+        "blocked.json",
+    ]);
+    assert_eq!(single.status.code(), Some(2));
+    assert!(!dir.0.join("blocked.json").exists());
+    let mut last_totals = None;
+    for (file, replies, pending) in [
+        ("partial.json", first.to_vec(), 1),
+        ("both.json", [second, first].concat(), 0),
+    ] {
+        let saved = save(&replies, file);
+        assert!(saved.status.success(), "{}", text(&saved.stderr));
+        assert!(text(&saved.stdout).contains(&sha256(&bytes(file))));
+        assert!(!text(&saved.stdout).contains("private-case"));
+        let result = preview(file);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(data["decisions"]["pending"], pending);
+        assert_eq!(data["decisions"]["declined"], 1 - pending);
+        assert_eq!(data["decisions"]["accepted"], 1);
+        assert_eq!(
+            data["totals"]["agreements"]["suite"]["billing"]["next_month_savings_cents"],
+            -500
+        );
+        if let Some(previous) = last_totals.replace(data["totals"].clone()) {
+            assert_eq!(previous, data["totals"]);
+        }
+    }
+    assert!(!save(&first, "both.json").status.success());
+    fs::write(
+        dir.0.join("west.csv"),
+        text(&bytes("west.csv")).replace("kim@", "changed@"),
+    )
+    .unwrap();
+    assert!(!save(&first, "blocked.json").status.success());
+    assert!(!dir.0.join("blocked.json").exists());
+}
+
+#[test]
 fn decision_limits_count_only_accepted_items_and_still_recheck_empty_profiles() {
     use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
     let dir = Workspace::new("decision-limits");
