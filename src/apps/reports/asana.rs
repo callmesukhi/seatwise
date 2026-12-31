@@ -121,15 +121,15 @@ pub(super) fn parse(
         if complete || page.offset != expected {
             return Err("unexpected Asana audit log page or offset");
         }
-        // The API can keep returning a cursor for polling even after the last event.
+        // A terminal polling cursor need not advance. Only follow nonempty pages.
         complete = page.data.is_empty();
         expected = page.next_page.map(|next| next.offset);
-        if expected
-            .as_ref()
-            .is_some_and(|s| s.trim().is_empty() || !offsets.insert(s.clone()))
-            || (!complete && expected.is_none())
-        {
-            return Err("missing or repeated Asana page offset");
+        if let Some(offset) = &expected {
+            if offset.trim().is_empty() || (!complete && !offsets.insert(offset.clone())) {
+                return Err("invalid or repeated Asana page offset");
+            }
+        } else if !complete {
+            return Err("missing Asana page offset");
         }
         for event in page.data {
             let actor = event.actor;

@@ -760,7 +760,7 @@ kim@example.com,seat,2025-01-01,false,7003,103,active,member,false,3,2,1,1,7,0,o
 
 For `--format asana`, prepare `logins.json` locally from [Get audit log events](https://developers.asana.com/reference/getauditlogevents), filtered to `user_login_succeeded` for the organization. Record the request GID and inclusive start and exclusive end at UTC midnight. Use at most 90 completed days, beginning no earlier than 2021-10-08. Confirm actual coverage: [90-day rolling retention](https://developers.asana.com/docs/audit-log-events) can truncate the oldest day. At a 90-day cutoff this import cannot demonstrate inactivity.
 
-**Do not pass raw logs.** They can include SAML responses. The wrapper, request offsets and exact field selection below are Seatwise inputs, not a raw export. Keep only direct web, mobile or desktop successes with matching user actor and resource. Stop if attribution is ambiguous, delegated or incomplete. Strip details, names, IP addresses, URLs and all other fields. Replace cursors consistently with distinct local labels. Include each page in order through the first empty `data` page, even when it returns another polling cursor.
+**Do not pass raw logs.** They can include SAML responses. The wrapper, request offsets and exact field selection below are Seatwise inputs, not a raw export. Keep only direct web, mobile or desktop successes with matching user actor and resource. Stop if attribution is ambiguous, delegated or incomplete. Strip details, names, IP addresses, URLs and all other fields. Replace cursors consistently with distinct local labels. Include each page in order through the first empty `data` page. Stop there even if it returns the same polling cursor.
 
 ```json
 {

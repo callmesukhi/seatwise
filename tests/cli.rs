@@ -3590,7 +3590,7 @@ fn asana_import_checks_login_scope_pagination_identity_and_retention() {
             {"offset":"page2","data":[login("e3","other","guest@example.com","2026-10-06T00:00:00Z"),
                                       login("e4","u3","KIM@example.com","2026-12-21T01:00:00+02:00")],
              "next_page":{"offset":"page3"}},
-            {"offset":"page3","data":[],"next_page":{"offset":"poll"}}
+            {"offset":"page3","data":[],"next_page":{"offset":"page3"}}
         ]
     });
     let import = |s: &str| {
@@ -3616,9 +3616,15 @@ fn asana_import_checks_login_scope_pagination_identity_and_retention() {
     let joined = dir.0.join("joined.csv");
     let mut truncated = log.clone();
     truncated["pages"].as_array_mut().unwrap().pop();
+    let mut continued = log.clone();
+    continued["pages"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"offset":"page3","data":[]}));
     let log = log.to_string();
     for invalid in [
         truncated.to_string(),
+        continued.to_string(),
         log.replace("page3", "page2"),
         log.replacen("page2", "skipped", 1),
         log.replace("org-01", "org-02"),
