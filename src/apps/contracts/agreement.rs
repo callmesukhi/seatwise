@@ -116,12 +116,22 @@ impl SubscriptionIndex {
         grants: Option<&Grants>,
     ) -> Result<Vec<Finding>, &'static str> {
         let evaluated = evidence::evaluate_for(inventory, policy, date, Some(scope), grants)?;
+        self.check_editions(scope, date, &evaluated)?;
+        Ok(evaluated.rows)
+    }
+
+    pub(in crate::apps) fn check_editions(
+        &mut self,
+        scope: Scope<'_>,
+        date: Date,
+        evaluated: &evidence::Evaluated,
+    ) -> Result<(), &'static str> {
         if scope.application == "google-workspace" {
             if let Some(editions) = scope.account.and_then(|id| self.editions.get_mut(id)) {
-                editions.check_inventory(date, &evaluated)?;
+                editions.check_inventory(date, evaluated)?;
             }
         }
-        Ok(evaluated.rows)
+        Ok(())
     }
 
     pub(crate) fn inventory(

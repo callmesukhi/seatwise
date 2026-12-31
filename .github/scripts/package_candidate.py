@@ -207,6 +207,12 @@ def check_evidence(directory, run):
             "grant_only": []
     } or "@" in located or "example-directory" in located):
         raise SystemExit("Incorrect source records or disclosure for the nested directory")
+    owners = run("app", "ownership", "--all", "--json", expected=3)
+    comparison = json.loads(owners)
+    if (comparison["mapped_reconciled"] or "miro" not in comparison["unconfigured"]
+            or comparison["checked"]["meetings"]["counts"] != json.loads(ownership)["counts"]
+            or any(value in owners for value in ("@", "example-directory", "records", "hosts"))):
+        raise SystemExit("Missing coverage gap, inconsistent ownership counts or private details")
     audit = run("audit", "--all", "--only", "meetings")
     if "proposals: 1 | reviews: 1" not in audit or "@" in audit or "example-directory" in audit:
         raise SystemExit("Filtered audit must check nested grants without disclosing directory identities")

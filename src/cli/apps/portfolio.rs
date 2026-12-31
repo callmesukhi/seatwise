@@ -24,7 +24,8 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     portfolio::{
-        Costs, History, InputStatus, Prepaid, Proposal, ScheduleGuard, Totals, Trend,
+        Costs, History, InputStatus, PortfolioOwnership, Prepaid, Proposal, ScheduleGuard, Totals,
+        Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -569,6 +570,62 @@ impl Inventory {
             .map_err(|_| (Status::Unreadable, "cannot read saved inventory".into()))?;
         Ok(Self { path, as_of, bytes })
     }
+}
+
+pub(super) fn ownership_all(
+    ui: &mut Terminal<'_>,
+    json: bool,
+    show_records: bool,
+) -> Result<ExitCode> {
+    let entries = profiles()?;
+    let day = today();
+    let mut exports = super::grants::Exports::default();
+    let report = PortfolioOwnership::compare(
+        entries.iter().map(|(key, p)| (key.as_str(), p)),
+        |p| {
+            Inventory::read(p, day, InventoryWindow::Historical)
+                .map(|input| (input.as_of, input.bytes))
+                .map_err(|_| "check the saved dated inventory or fresh inbox delivery")
+        },
+        |path| exports.dependency(path, None),
+    )?;
+    let matched = report.mapped_reconciled();
+    if json {
+        writeln!(ui.out, "{}", report.json(show_records))?;
+    } else {
+        for (key, check) in &report.checked {
+            super::grants::show_comparison(
+                ui,
+                key,
+                check.as_of,
+                &check.counts,
+                show_records.then_some(&check.records),
+            )?;
+        }
+        for key in &report.unconfigured {
+            writeln!(
+                ui.out,
+                "{key} | No independent grant source. Use `seatwise app edit {key}` (setting 11)."
+            )?;
+        }
+        for key in &report.figma {
+            writeln!(
+                ui.out,
+                "{key} | Check Figma separately with its provider workflow."
+            )?;
+        }
+        let status = if matched {
+            "All mapped assignments matched."
+        } else {
+            "Mapped ownership needs review."
+        };
+        writeln!(ui.out, "{status} No changes or approvals.")?;
+    }
+    Ok(if matched {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    })
 }
 
 fn collect(

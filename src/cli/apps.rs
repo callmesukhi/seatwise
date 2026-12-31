@@ -144,7 +144,11 @@ pub enum AppCommand {
     /// Compare a mapped inventory with independent grant evidence. Exit 3 for unresolved assignments.
     Ownership {
         /// Local profile key with a configured grant source.
-        profile: String,
+        #[arg(required_unless_present = "all")]
+        profile: Option<String>,
+        /// Check every mapped profile and flag missing sources. Figma is separate.
+        #[arg(long, conflicts_with_all = ["profile", "csv", "as_of"])]
+        all: bool,
         /// Override the saved inventory for this comparison only.
         #[arg(long, requires = "as_of")]
         csv: Option<PathBuf>,
@@ -1403,8 +1407,15 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             as_of,
             json,
             show_records,
+            ..
         }) => {
-            return ownership(ui, profile, csv.as_deref(), *as_of, *json, *show_records);
+            if let Some(key) = profile {
+                return ownership(ui, key, csv.as_deref(), *as_of, *json, *show_records);
+            }
+            if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
+                return Err("portfolio ownership uses each profile's own settings".into());
+            }
+            return portfolio::ownership_all(ui, *json, *show_records);
         }
         Some(AppCommand::Edit { profile }) => wizard::edit(ui, profile),
         Some(AppCommand::Roster {
@@ -1947,11 +1958,15 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "16" | "19" => invoices::guided(ui, choice == "19")?,
             "20" => {
-                let key = ui.prompt("Profile with independent grants (Enter to cancel):")?;
+                let key = ui.prompt("Profile with independent grants or * for all mapped profiles (Enter to cancel):")?;
                 if !key.is_empty() {
                     let show_records =
                         ui.confirm("Show CSV record numbers for unresolved assignments?", false)?;
-                    let _ = ownership(ui, &key, None, None, false, show_records)?;
+                    if key == "*" {
+                        let _ = portfolio::ownership_all(ui, false, show_records)?;
+                    } else {
+                        let _ = ownership(ui, &key, None, None, false, show_records)?;
+                    }
                 }
             }
             "21" => grants::guided(ui)?,
@@ -2658,29 +2673,13 @@ fn ownership(
         }
         writeln!(ui.out, "{report}")?;
     } else {
-        writeln!(
-            ui.out,
-            "{} / {} | {date} UTC | {} inventory assignments",
-            profile.application, profile.workspace, counts.inventory
+        grants::show_comparison(
+            ui,
+            &format!("{} / {}", profile.application, profile.workspace),
+            date,
+            &counts,
+            show_records.then_some(&records),
         )?;
-        for (owner, routes) in &counts.matched {
-            for (kind, count) in routes {
-                writeln!(ui.out, "  {count}  {owner:?} / {kind:?}")?;
-            }
-        }
-        for (issue, count) in &counts.blocked {
-            writeln!(ui.out, "  {count}  Review: {}", issue.reason())?;
-        }
-        if counts.grant_only > 0 {
-            writeln!(
-                ui.out,
-                "  {}  Grant-only assignments. Reconcile the inventory before auditing.",
-                counts.grant_only
-            )?;
-        }
-        if show_records && !matched {
-            grants::show_records(ui, &records)?;
-        }
         writeln!(
             ui.out,
             "{} No changes or approvals.",

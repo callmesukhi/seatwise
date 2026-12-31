@@ -36,6 +36,8 @@ These are manual-only, including direct, middleware and IdP routes. Start with `
 
 Before setup, compare the [assignment templates](applications.md#assignment-connector-files) with `app grant-formats --json` and your connector's output. Reorder headers with their values, then try a missing column, a duplicate header and an empty template. Only the complete reordered export should work. Never supply proposed states as observations.
 
+Run `app ownership --all --json` with a matched profile, a mapped profile without grants and a native Figma profile. Only the first should appear in `checked`; expect exit 3 until every mapped subscription has matched evidence. Point the last mapped profile at a missing grant file. Expect exit 1 with no partial comparison.
+
 In an ordinary mapped inventory, reuse a protected person's application ID on another email. Confirm that ownership is unresolved for both, the affected proposal is withheld and the subscription cannot be priced. Restore distinct identities and check the result again.
 
 With [bound grants](applications.md#middleware-reviews-with-stable-identities), retain the email but replace the roster's application ID, then try changing the account on both profile and roster. Neither case should permit a handoff or estimate. Try a legacy grant file, two workflow authorities, an access-loss proposal and a changed grant ID. Reject those middleware exports. Recheck the private file against the original evidence and independent observations; altering a user ID must prevent verification.

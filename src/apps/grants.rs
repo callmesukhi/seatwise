@@ -799,9 +799,16 @@ impl Grants {
     ) -> Result<(Ownership, OwnershipRecords), &'static str> {
         let (evaluated, inventory) =
             evidence::inspect(inventory, policy, date, Some(scope), Some(self))?;
-        let rows = evaluated.rows;
+        Ok(self.ownership(evaluated.rows, &inventory))
+    }
+
+    pub(super) fn ownership(
+        &self,
+        rows: Vec<Finding>,
+        inventory: &BTreeSet<Key>,
+    ) -> (Ownership, OwnershipRecords) {
         let mut records = OwnershipRecords {
-            grant_only: self.grant_only(&inventory).collect(),
+            grant_only: self.grant_only(inventory).collect(),
             ..OwnershipRecords::default()
         };
         let mut summary = Ownership {
@@ -831,7 +838,7 @@ impl Grants {
             }
         }
         records.grant_only.sort_unstable();
-        Ok((summary, records))
+        (summary, records)
     }
 
     pub(super) fn grant_only(

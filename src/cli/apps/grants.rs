@@ -12,7 +12,9 @@ use sha2::{Digest, Sha256};
 
 use super::{Profile, ROOT, Result, Terminal, parse_date, path, profile_keys};
 use crate::apps::evidence::Owner;
-use crate::apps::grants::{Authorities, GrantRecord, Grants, OwnershipRecords, Source, schema};
+use crate::apps::grants::{
+    Authorities, GrantRecord, Grants, Ownership, OwnershipRecords, Source, schema,
+};
 use crate::apps::portfolio::document::ReviewId;
 
 pub(super) fn inputs(profile: &Profile) -> serde_json::Value {
@@ -81,7 +83,40 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn show_records(ui: &mut Terminal<'_>, records: &OwnershipRecords) -> Result<()> {
+pub(super) fn show_comparison(
+    ui: &mut Terminal<'_>,
+    label: &str,
+    date: Date,
+    counts: &Ownership,
+    records: Option<&OwnershipRecords>,
+) -> Result<()> {
+    writeln!(
+        ui.out,
+        "{label} | {date} UTC | {} inventory assignments",
+        counts.inventory
+    )?;
+    for (owner, routes) in &counts.matched {
+        for (kind, count) in routes {
+            writeln!(ui.out, "  {count}  {owner:?} / {kind:?}")?;
+        }
+    }
+    for (issue, count) in &counts.blocked {
+        writeln!(ui.out, "  {count}  Review: {}", issue.reason())?;
+    }
+    if counts.grant_only > 0 {
+        writeln!(
+            ui.out,
+            "  {}  Grant-only assignments. Reconcile the inventory before auditing.",
+            counts.grant_only
+        )?;
+    }
+    if let Some(records) = records.filter(|_| !counts.reconciled()) {
+        show_records(ui, records)?;
+    }
+    Ok(())
+}
+
+fn show_records(ui: &mut Terminal<'_>, records: &OwnershipRecords) -> Result<()> {
     let location = |source: GrantRecord| match source {
         GrantRecord::Flat { grant } => format!("grant {grant}"),
         GrantRecord::Directory {
@@ -120,6 +155,22 @@ pub(super) struct Exports {
 }
 
 impl Exports {
+    pub(super) fn dependency(
+        &mut self,
+        path: &Path,
+        digest: Option<&mut ReviewId>,
+    ) -> std::result::Result<Vec<u8>, &'static str> {
+        let input = fs::read(path).map_err(|_| "cannot read assignment dependency export")?;
+        let hash: [u8; 32] = Sha256::digest(&input).into();
+        if *self.files.entry(path.to_owned()).or_insert(hash) != hash {
+            return Err("assignment dependency export changed during the operation");
+        }
+        if let Some(id) = digest {
+            id.dependency(hash);
+        }
+        Ok(input)
+    }
+
     pub(super) fn read(
         &mut self,
         profile: &Profile,
@@ -153,17 +204,7 @@ impl Exports {
         selected: Option<(&Profile, Date)>,
         mut digest: Option<&mut ReviewId>,
     ) -> Result<Grants> {
-        let mut dependency = |path: &Path| {
-            let input = fs::read(path).map_err(|_| "cannot read assignment dependency export")?;
-            let hash: [u8; 32] = Sha256::digest(&input).into();
-            if *self.files.entry(path.to_owned()).or_insert(hash) != hash {
-                return Err("assignment dependency export changed during the operation");
-            }
-            if let Some(digest) = digest.as_mut() {
-                digest.dependency(hash);
-            }
-            Ok(input)
-        };
+        let mut dependency = |path: &Path| self.dependency(path, digest.as_deref_mut());
         let assignments = dependency(source.assignments())?;
         let (app, workspace, date) = match selected {
             Some((p, date)) => (p.application.as_str(), p.workspace.as_str(), date),

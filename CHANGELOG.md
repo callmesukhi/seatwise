@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Check assignment owners](docs/applications.md#compare-assignment-owners) across all mapped subscriptions with `app ownership --all`, `*` at option 20 or `Workspace::ownership`. Missing independent evidence is a coverage gap, not a match. Figma remains separate.
 - Send a validated native or `signals-v1` import directly to a [scheduled inbox](docs/applications.md#deliver-an-inventory) with `app import --deliver` or guided `:deliver`, without an intermediate CSV.
 - Measure concurrent use from a standalone [JetBrains License Vault Cloud](docs/applications.md#jetbrains-license-vault-cloud) CSV with `app jetbrains-usage` or home option 30. Open sessions require the actual export time. Catalog v43 separates pool usage from named-seat templates. Regenerate detailed reviews with the new catalog.
 - Add `--expect-counts` to [scheduled scope checks](docs/applications.md#check-all-scheduled-audit-inputs) to block unexpected roster changes before saving forecasts. Offline Rust hosts can use `Workspace::check_scheduled_counts` and `Workspace::scheduled_with_counts`.

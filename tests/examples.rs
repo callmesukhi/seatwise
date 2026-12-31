@@ -837,6 +837,18 @@ fn saved_workspace_requires_grant_dependencies_and_meter_statements() {
     for (input, (_, bytes)) in expected.iter().zip(&files[2..]) {
         assert_eq!(input.columns.join(","), bytes.lines().next().unwrap());
     }
+    let without_meter = workspace(&files[..5]).unwrap();
+    let comparison = without_meter.ownership(day).unwrap();
+    assert!(!comparison.mapped_reconciled());
+    assert_eq!(
+        comparison.json(false)["checked"]["ops"]["counts"]["blocked"]["nested"],
+        1
+    );
+    assert_eq!(
+        comparison.json(true)["checked"]["ops"]["records"]["blocked"][0]["source"],
+        serde_json::json!({"assignment":2, "membership":2})
+    );
+    assert!(workspace(&files[..4]).unwrap().ownership(day).is_err());
     assert!(saved.review(day).unwrap().proposals["ops"].is_empty());
     let report = saved.audit(day).unwrap();
     assert_eq!((report.totals.reviews, report.totals.changes), (1, 0));
@@ -852,6 +864,47 @@ fn saved_workspace_requires_grant_dependencies_and_meter_statements() {
         assert_eq!(check.json()["profiles"]["ops"], "invalid_evidence");
         assert!(!check.ready());
     }
+}
+
+#[test]
+fn portfolio_ownership_checks_every_claim_before_returning_results() {
+    let day = jiff::civil::date(2026, 12, 20);
+    let east = "version=1\napplication='custom'\nworkspace='east'\ninbox='incoming'\n\
+                grants='east.csv'\n[policy]\nowner='okta'";
+    let west = "version=1\napplication='custom'\nworkspace='west'\ncsv='west-roster.csv'\n\
+                as_of='2026-12-20'\ngrants='west.csv'\n[policy]\nowner='okta'";
+    let header = "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n";
+    let a = "2026-12-20,custom,east,lee@example.com,pro,okta,group,tenant,first\n";
+    let b = "2026-12-20,custom,west,jo@example.com,pro,okta,group,tenant,second\n";
+    let complete = format!("{header}{a}{b}");
+    let check = |profile: &str, grants: &str| {
+        workspace(&[
+            ("seatwise.d/east.toml", east),
+            ("seatwise.d/west.toml", profile),
+            (
+                "incoming/people-2026-12-19.csv",
+                "not the selected inventory",
+            ),
+            (
+                "incoming/people-2026-12-20.csv",
+                "email,license\nlee@example.com,pro\n",
+            ),
+            ("west-roster.csv", "email,license\njo@example.com,pro\n"),
+            ("east.csv", &complete),
+            ("west.csv", grants),
+        ])
+        .unwrap()
+        .ownership(day)
+    };
+    assert!(
+        check(west, &format!("{header}{b}{a}"))
+            .unwrap()
+            .mapped_reconciled()
+    );
+    let conflict = check(west, &format!("{header}{b}")).unwrap_err();
+    assert!(conflict.contains("inconsistent grant snapshots") && !conflict.contains('@'));
+    let omitted = check(&west.replace("grants='west.csv'", ""), "").unwrap_err();
+    assert!(omitted.contains("incomplete grant coverage") && !omitted.contains('@'));
 }
 
 #[test]

@@ -438,6 +438,17 @@ Exit 0 means the reported effects match, **not** that the report is authentic, c
 
 Run `seatwise app ownership sales` (home option **20**) before auditing a mapped profile with independent grants. It reads the saved inventory or inbox. To compare a different snapshot without changing the profile, use `seatwise app ownership sales --csv seats.csv --as-of 2026-12-20 --json`. Grant exports must have the same date. This offline check needs no credentials, impact attestations or billing information.
 
+For the whole portfolio, enter `*` at option **20** or run:
+
+```sh
+seatwise app ownership --all
+seatwise app ownership --all --json --show-records
+```
+
+`--all` uses saved sources only. Each mapped profile with grants needs its dated CSV or fresh inbox. A fixed CSV may be historical, so check the dates before acting. Seatwise compares the complete authority exports across profiles before printing anything. Contradictory snapshots, a missing required file or an authority claiming a subscription that omits it stop the entire check. Use `app check --all` separately for scheduling, linked evidence and financial coverage.
+
+In `portfolio_ownership` JSON, `checked` groups dates, counts and reconciliation results by profile key. `unconfigured` lists mapped profiles without independent grants; their inventories aren't inspected. `figma` lists native profiles for separate provider checks. `mapped_reconciled` requires at least one mapped subscription, no missing sources and every checked assignment matched. Unconfigured profiles return exit 3 even when all checked assignments match. A Figma-only workspace returns exit 1. Version 1 omits record numbers; `--show-records` selects version 2 and adds discrepancies within each checked profile.
+
 The `assignment_ownership` v1 report counts every inventory assignment, including protected and active people. `counts.matched` groups confirmed routes by owner and grant kind. `counts.blocked` counts one primary reason per remaining assignment: `missing`, `shared`, `nested`, `indirect`, `conflicting` or `mismatch` (application ID, declared owner or directory identity). `counts.grant_only` counts distinct email/license pairs in the selected application and workspace that are absent from the inventory. Neither output includes people, grant IDs or directory IDs.
 
 To locate a discrepancy, use `seatwise app ownership sales --show-records` or opt in at the home prompt. Add `--json` for v2: the same counts plus `records.blocked` (inventory record, reason and first matching source or `null`) and `records.grant_only` (first source per missing inventory assignment). A source is a `grant` record in a flat export or an `assignment` and `membership` pair in separate exports. Matched rows are omitted.

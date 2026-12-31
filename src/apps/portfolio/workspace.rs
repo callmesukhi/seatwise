@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Agreement, CheckBlocker, EvaluationError, Figma, History, InputStatus, Mapped, Portfolio,
-    Review, ScheduleGuard, ScheduledCheck, SubscriptionIndex,
+    PortfolioOwnership, Review, ScheduleGuard, ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
     proposals::BySubscription,
@@ -241,6 +241,21 @@ impl<'a> Workspace<'a> {
             return Err("use the native Figma People workflow");
         }
         Ok(profile.grant_inputs())
+    }
+
+    /// Compare all independently managed mapped assignments with their grant
+    /// exports. Supply all profiles, including those without independent evidence.
+    /// Dated CSVs may be historical; inboxes must be fresh. No impact checks,
+    /// Figma policies, commercial evidence or proposed changes are evaluated.
+    pub fn ownership(&self, today: Date) -> Result<PortfolioOwnership, String> {
+        PortfolioOwnership::compare(
+            self.profiles.iter().map(|(key, (p, _))| (key.as_str(), p)),
+            |p| {
+                self.inventory(p, today, InventoryWindow::Historical)
+                    .map_err(|(_, e)| e)
+            },
+            |path| self.file(path),
+        )
     }
 
     /// Join a collector or native file from [`Self::sources`] to a trusted roster

@@ -10773,6 +10773,121 @@ fn directory_snapshots_bind_the_member_and_all_group_dependencies_to_review() {
 }
 
 #[test]
+fn portfolio_ownership_separates_missing_grants_and_native_profiles_without_partial_output() {
+    let dir = Workspace::new("portfolio-ownership");
+    let root = dir.0.join("seatwise.d");
+    fs::create_dir(&root).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let all = ["app", "ownership", "--all", "--json"];
+    let date = "2026-01-01";
+    for args in [
+        &["app", "ownership"][..],
+        &["app", "ownership", "--all", "east"],
+        &["app", "ownership", "--all", "--csv", "roster.csv"],
+        &["app", "ownership", "--all", "--as-of", date],
+        &["app", "ownership", "--csv", "roster.csv", "--as-of", date],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
+    }
+    fs::write(
+        root.join("design.toml"),
+        "version=1\napplication='figma'\nworkspace='design'\nconfig='private.toml'\n",
+    )
+    .unwrap();
+    assert_eq!(run(&all).status.code(), Some(1));
+    fs::write(
+        root.join("sales.toml"),
+        "version=1\napplication='custom'\nworkspace='sales'\n[policy]\n",
+    )
+    .unwrap();
+    assert_eq!(run(&all).status.code(), Some(3));
+    fs::write(
+        root.join("east.toml"),
+        format!(
+            "version=1\napplication='custom'\nworkspace='east'\ncsv='roster.csv'\nas_of='{date}'\n\
+         grants='evidence.csv'\n[policy]\nowner='okta'\n"
+        ),
+    )
+    .unwrap();
+    let header = "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n";
+    let row = format!("{date},custom,east,lee@example.com,pro,okta,group,private-dir,first\n");
+    let evidence = dir.0.join("evidence.csv");
+    fs::write(&evidence, format!("{header}{row}")).unwrap();
+    fs::write(
+        dir.0.join("roster.csv"),
+        "email,license\nlee@example.com,pro\n",
+    )
+    .unwrap();
+    let incomplete = run(&all);
+    assert_eq!(
+        incomplete.status.code(),
+        Some(3),
+        "{}",
+        text(&incomplete.stderr)
+    );
+    let partial: serde_json::Value = serde_json::from_slice(&incomplete.stdout).unwrap();
+    assert_eq!(partial["mapped_reconciled"], false);
+    assert_eq!(partial["checked"]["east"]["reconciled"], true);
+    assert_eq!(partial["unconfigured"], serde_json::json!(["sales"]));
+    assert_eq!(partial["figma"], serde_json::json!(["design"]));
+    fs::remove_file(root.join("sales.toml")).unwrap();
+    assert!(run(&all).status.success());
+    fs::write(
+        &evidence,
+        format!("{header}{row}{}", row.replace("lee@", "jo@")),
+    )
+    .unwrap();
+    let inputs = review_inputs(
+        &dir,
+        [
+            "seatwise.d/east.toml",
+            "seatwise.d/design.toml",
+            "roster.csv",
+            "evidence.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        inputs.iter().map(|(name, data)| (*name, data.as_slice())),
+    )
+    .unwrap();
+    let sdk = saved.ownership(date.parse().unwrap()).unwrap();
+    for details in [false, true] {
+        let mut args = all.to_vec();
+        if details {
+            args.push("--show-records");
+        }
+        let result = run(&args);
+        assert_eq!(result.status.code(), Some(3));
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(json, sdk.json(details));
+        assert_eq!(json["kind"], "portfolio_ownership");
+        let entry = &json["checked"]["east"];
+        assert_eq!(entry["counts"]["grant_only"], 1);
+        assert_eq!(entry.get("records").is_some(), details);
+        if details {
+            assert_eq!(
+                entry["records"]["grant_only"],
+                serde_json::json!([{"grant":3}])
+            );
+        }
+        for private in ["@", "private", "first", ".csv", "savings"] {
+            assert!(!text(&result.stdout).contains(private));
+        }
+    }
+    fs::write(
+        root.join("west.toml"),
+        "version=1\napplication='custom'\nworkspace='west'\n\
+        grants='unavailable.csv'\ncsv='missing.csv'\nas_of='2026-01-01'\n[policy]\nowner='okta'",
+    )
+    .unwrap();
+    for args in [&all[..], &all[..3]] {
+        let error = run(args);
+        assert_eq!(error.status.code(), Some(1));
+        assert!(error.stdout.is_empty() && text(&error.stderr).contains("profile west"));
+    }
+}
+
+#[test]
 fn ownership_compares_both_directions_without_reporting_people_or_projecting_costs() {
     let dir = Workspace::new("ownership");
     let run = |args: &[&str]| run_in(&dir.0, args);
