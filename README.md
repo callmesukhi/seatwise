@@ -87,7 +87,7 @@ To [review proposals](docs/applications.md#review-proposals-without-activity-dat
 
 For an external review across mapped applications, choose **24** or use [`review --decision-template`](docs/applications.md#record-external-review-decisions). Reviewers can run `seatwise decide pending.decisions.json` (**25**) without the roster or a configured workspace. Use `review --decisions` with the returned file to forecast accepted changes. Add [`--hold-figma`](docs/applications.md#keep-figma-in-an-external-forecast) to keep Figma costs in the forecast without sharing Figma proposals. Decisions don't authorize changes. Figma keeps its separate approval path.
 
-For [separate teams](docs/applications.md#review-separate-subscriptions-privately), use **26** or `--for-profile` to share only one subscription's proposals. Use `--collect-decisions` to combine independently checked replies. Missing replies stay pending.
+For [separate teams](docs/applications.md#review-separate-subscriptions-privately), use **26** or `--for-profile` to share only one subscription's proposals. [Check a reply offline](docs/applications.md#check-a-reply-without-the-workspace) with **25** then `:check`, or `decide --check-against`. Use `--collect-decisions` to combine independently checked replies. Missing replies stay pending.
 
 For assignment data from a directory, application or script, run [`seatwise app grant-formats`](docs/applications.md#assignment-connector-files). It lists the CSV columns and can create blank files before you configure any profiles. Before upgrading a connector, [compare its outputs](docs/applications.md#compare-connector-outputs) against a trusted export of the same snapshot with **31** or `seatwise app compare-connector`.
 

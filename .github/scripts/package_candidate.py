@@ -1066,6 +1066,14 @@ def check_manual_bundle(directory, run):
         raise SystemExit("An external selection must keep unreviewed assignments unchanged")
     response = directory / "reviewed-sheet.json"
     run(*decisions, *replies[1], *replies[0], "--export", response.name)
+    compare = ("decide", response.name, "--sheet-sha256", hashlib.sha256(response.read_bytes()).hexdigest(),
+               "--check-against", "partial-sheet.json", "--original-sha256",
+               forecast["decisions"]["sheet_sha256"], "--json")
+    if json.loads(run(*compare)) != {
+            "kind": "decision_reply_check", "version": 1, "newly_recorded": 1,
+            "counts": {"accepted": 2, "accepted_access_loss": 0, "declined": 0, "pending": 0}}:
+        raise SystemExit("Expected one additional decision without disclosing cases")
+    run(*compare[:-2], "0" * 64, "--json", expected=1)
     checked = (*decisions, "--decisions", response.name)
     run(*checked, "--sheet-sha256", forecast["decisions"]["sheet_sha256"],
         "--export", "reviewed-bundle.json", expected=1)

@@ -155,6 +155,19 @@ struct Document {
 #[serde(transparent)]
 pub struct DecisionSheet(Document);
 
+/// Aggregate dispositions in one checked sheet. Accepted counts are disjoint.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DecisionCounts {
+    /// Cases still awaiting a decision.
+    pub pending: usize,
+    /// Proposals the reviewer declined.
+    pub declined: usize,
+    /// Accepted proposals that preserve application access.
+    pub accepted: usize,
+    /// Separately accepted proposals that can remove application access.
+    pub accepted_access_loss: usize,
+}
+
 /// Private operator output for mapped proposals. Send only the necessary
 /// sheet to the reviewer, never the financial audit or original inventories.
 pub struct DecisionReview {
@@ -422,15 +435,7 @@ impl Workspace<'_> {
             _ => None,
         };
         let original = self.decision_review(today, run_date, archive)?;
-        if original.audit_json != audit_json
-            || original.sheet.audit_sha256() != sheet.audit_sha256()
-            || !original
-                .sheet
-                .items()
-                .iter()
-                .map(|i| &i.proposal)
-                .eq(sheet.items().iter().map(|i| &i.proposal))
-        {
+        if original.audit_json != audit_json || original.sheet.check_response(sheet).is_err() {
             return Err("decision sheet or audit does not match the current workspace".into());
         }
         let mut accepted: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -520,6 +525,42 @@ impl DecisionSheet {
     /// All proposals in profile and original CSV record order.
     pub fn items(&self) -> &[Item] {
         &self.0.items
+    }
+
+    /// Count decisions without exposing case keys, profiles or individual actions.
+    pub fn counts(&self) -> DecisionCounts {
+        let mut counts = DecisionCounts::default();
+        for item in self.items() {
+            match item.decision {
+                Decision::Pending => counts.pending += 1,
+                Decision::Declined => counts.declined += 1,
+                Decision::Accepted => counts.accepted += 1,
+                Decision::AcceptedAccessLoss => counts.accepted_access_loss += 1,
+            }
+        }
+        counts
+    }
+
+    /// Compare a reply with the exact sheet sent, including earlier completed
+    /// decisions when resuming. Only pending cases may change. An unchanged
+    /// response is valid. Returns totals for the entire reply, not a delta.
+    ///
+    /// Use [`Self::parse_pinned`] for each input. This checks the exchange,
+    /// not reviewer authority, the current audit, or permission to act.
+    pub fn check_response(&self, response: &Self) -> Result<DecisionCounts, &'static str> {
+        if self.audit_sha256() != response.audit_sha256()
+            || self.items().len() != response.items().len()
+            || self.items().iter().zip(response.items()).any(|(a, b)| {
+                a.proposal != b.proposal
+                    || (a.decision != Decision::Pending
+                        && (a.decision != b.decision || a.reference != b.reference))
+            })
+        {
+            return Err(
+                "reply must preserve the original audit, all proposals and every completed decision and reference",
+            );
+        }
+        Ok(response.counts())
     }
 
     /// Narrow a pending template to one profile without disclosing any other

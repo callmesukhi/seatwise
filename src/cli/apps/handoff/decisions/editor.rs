@@ -3,7 +3,8 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::{Decision, DecisionSheet, Result, Terminal, digest, read_artifact};
+use super::{Decision, DecisionSheet, Result, Terminal, digest, read_artifact, read_sheet};
+use crate::apps::portfolio::decisions::DecisionCounts;
 use crate::cli::write_private_file;
 
 pub(super) fn save_sheet(ui: &mut Terminal<'_>, path: &Path, sheet: &DecisionSheet) -> Result<()> {
@@ -20,35 +21,90 @@ pub(super) fn save_sheet(ui: &mut Terminal<'_>, path: &Path, sheet: &DecisionShe
     Ok(())
 }
 
-pub(super) fn counts(ui: &mut Terminal<'_>, sheet: &DecisionSheet) -> Result<usize> {
-    let mut pending = 0;
-    let mut declined = 0;
-    let mut accepted = 0;
-    let mut loss = 0;
-    for item in sheet.items() {
-        match item.decision {
-            Decision::Pending => pending += 1,
-            Decision::Declined => declined += 1,
-            Decision::Accepted => accepted += 1,
-            Decision::AcceptedAccessLoss => loss += 1,
-        }
-    }
+pub(super) fn display_counts(ui: &mut Terminal<'_>, counts: &DecisionCounts) -> Result<()> {
     writeln!(
         ui.out,
-        "{pending} pending | {declined} declined | {accepted} accepted without access loss | {loss} accepted with access loss"
+        "{} pending | {} declined | {} accepted without access loss | {} accepted with access loss",
+        counts.pending, counts.declined, counts.accepted, counts.accepted_access_loss
     )?;
-    Ok(pending)
+    Ok(())
 }
 
-pub(in crate::cli) fn edit(ui: &mut Terminal<'_>, path: &Path) -> Result<()> {
+pub(in crate::cli) fn check_response(
+    ui: &mut Terminal<'_>,
+    original: &Path,
+    original_pin: &str,
+    reply: &Path,
+    reply_pin: &str,
+    json: bool,
+) -> Result<()> {
+    let (sent, _) = read_sheet(original, Some(original_pin))?;
+    let (returned, _) = read_sheet(reply, Some(reply_pin))?;
+    let counts = sent.check_response(&returned)?;
+    let newly_recorded = sent.counts().pending - counts.pending;
+    if json {
+        let result = serde_json::json!({
+            "kind": "decision_reply_check", "version": 1,
+            "newly_recorded": newly_recorded, "counts": counts,
+        });
+        writeln!(ui.out, "{result}")?;
+    } else {
+        display_counts(ui, &counts)?;
+        writeln!(
+            ui.out,
+            "{newly_recorded} newly recorded. Reply matches the original proposals and prior decisions. Audit and approval not verified."
+        )?;
+    }
+    Ok(())
+}
+
+pub(in crate::cli) fn guided_editor(ui: &mut Terminal<'_>) -> Result<()> {
+    let path =
+        ui.prompt("Private decision sheet JSON, :check to compare a reply (Enter to cancel):")?;
+    match path.as_str() {
+        "" => return Ok(()),
+        ":check" => (),
+        _ => return edit(ui, Path::new(&path), None),
+    }
+    let original = ui.prompt("Original sheet sent (Enter to cancel):")?;
+    if original.is_empty() {
+        return Ok(());
+    }
+    let original_pin = ui.prompt("Retained original SHA-256 (Enter to cancel):")?;
+    if original_pin.is_empty() {
+        return Ok(());
+    }
+    let reply = ui.prompt("Returned decision sheet (Enter to cancel):")?;
+    if reply.is_empty() {
+        return Ok(());
+    }
+    let reply_pin = ui.prompt("Independently confirmed reply SHA-256 (Enter to cancel):")?;
+    if reply_pin.is_empty() {
+        return Ok(());
+    }
+    check_response(
+        ui,
+        Path::new(&original),
+        &original_pin,
+        Path::new(&reply),
+        &reply_pin,
+        false,
+    )
+}
+
+pub(in crate::cli) fn edit(
+    ui: &mut Terminal<'_>,
+    path: &Path,
+    expected: Option<&str>,
+) -> Result<()> {
     if ui.input.is_none() {
         return Err("decide requires an interactive terminal".into());
     }
-    let bytes = read_artifact(path, "decision sheet", 64)?;
-    let mut sheet = DecisionSheet::parse(&bytes)?;
-    let original = digest(&bytes);
+    let (mut sheet, original) = read_sheet(path, expected)?;
     writeln!(ui.out, "Input sheet SHA-256: {original}")?;
-    let pending = counts(ui, &sheet)?;
+    let counts = sheet.counts();
+    display_counts(ui, &counts)?;
+    let pending = counts.pending;
     if pending == 0 {
         writeln!(ui.out, "No pending decisions. Nothing saved.")?;
         return Ok(());
@@ -63,7 +119,9 @@ pub(in crate::cli) fn edit(ui: &mut Terminal<'_>, path: &Path) -> Result<()> {
         writeln!(ui.out, "No decision sheet saved.")?;
         return Ok(());
     }
-    if counts(ui, &sheet)? == pending {
+    let counts = sheet.counts();
+    display_counts(ui, &counts)?;
+    if counts.pending == pending {
         writeln!(ui.out, "No new decisions. Nothing saved.")?;
         return Ok(());
     }
@@ -163,7 +221,7 @@ mod tests {
             out: &mut screen,
             color: false,
         };
-        let pending = counts(&mut ui, &sheet).unwrap();
+        let pending = sheet.counts().pending;
         let save = review_pending(&mut ui, &mut sheet, pending).unwrap();
         (sheet, String::from_utf8(screen).unwrap(), save)
     }

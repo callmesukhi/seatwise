@@ -240,7 +240,7 @@ Keep the original audit and evidence with the operator. Give authorized reviewer
 
 The [offline Rust library](../CONTRIBUTING.md#use-the-audit-library) can also prepare these files and recheck a returned sheet. Use the same build, mapped profiles, evidence and agreement members on both sides. Preserve the original audit bytes even when moving between the CLI and another client.
 
-**Reviewer:** In a private terminal, run `seatwise decide pending.decisions.json` or choose **25**. The command needs only the sheet, not `seatwise.d/`, credentials or network access. Match the input SHA-256 with the sender's saved sheet digest through a separate trusted channel. If they differ, stop. Existing decisions and references carry over unchanged. The editor shows pending proposals one at a time:
+**Reviewer:** In a private terminal, run `seatwise decide pending.decisions.json` or choose **25**. The command needs only the sheet, not `seatwise.d/`, credentials or network access. Match the input SHA-256 with the sender's saved sheet digest through a separate trusted channel. Add `--sheet-sha256 ORIGINAL_SHA256` to reject a mismatch before opening the editor. Existing decisions and references carry over unchanged. The editor shows pending proposals one at a time:
 
 - Press Enter to skip, `d` to decline or `a` to accept an access-preserving proposal. For separately reviewed access loss, type `access-loss` instead of `a`.
 - Enter a nonidentifying reference such as `review-42` for each completed decision. Leaving it blank keeps the proposal pending. Use 1-64 lowercase ASCII letters, digits or hyphens, starting with a letter, excluding reserved device names. Don't paste notes, URLs, emails or credentials.
@@ -269,6 +269,19 @@ Unlike `--select`, this forecast includes the entire audited scope. If East is a
 The exported [manual bundle](#review-proposals-without-activity-dates) contains only accepted proposals, without review references. Keep the sheet and preview separately. Before acting, [check the bundle against the pinned decisions](#bind-a-snapshot-to-external-decisions). After independently approved manual work, [verify the actual result](#compare-the-outcome-of-manual-work) against the original rosters and independent observations.
 
 In the terminal, use **14** to save a mapped proposal audit and skip selection with Enter. Choose **24** (`?` shows all tasks), enter that audit and leave the decision sheet path blank to create a pending sheet. Run **24** again with the completed copy to preview and optionally save a bundle. Seatwise rechecks the files and evidence after the preview. Enter at the bundle prompt cancels the export.
+
+### Check a reply without the workspace
+
+Keep the exact sheet you sent, even if it already had some decisions. Compare a returned copy before forwarding it or resuming a review. Choose **25**, enter `:check`, or run:
+
+```sh
+seatwise decide reviewed.decisions.json --sheet-sha256 RESPONSE_SHA256 \
+  --check-against pending.decisions.json --original-sha256 ORIGINAL_SHA256 --json
+```
+
+Use the original digest you retained and the reply digest confirmed separately with the reviewer. Both are required. Use the **same scope**: a team's reply needs the sheet sent to that team, not the full portfolio. Any byte change invalidates the corresponding digest. Even with valid digests, Seatwise rejects changed audit identifiers, missing or altered proposals, and edits to earlier decisions or case references.
+
+Exit 0 means the reply is consistent with the original. `decision_reply_check` v1 returns `newly_recorded` and whole-reply `counts` for `pending`, `declined`, `accepted` and `accepted_access_loss`. The two acceptance counts are separate. An unchanged reply is valid with zero new decisions. A mismatch exits 1 without a report. No files are written. This check **does not** validate the underlying audit, reviewer authority or approval. The operator must still recheck the reply against fresh evidence with `review --decisions`.
 
 ### Review separate subscriptions privately
 

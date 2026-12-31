@@ -2,7 +2,7 @@
 
 mod editor;
 
-pub(in crate::cli) use editor::edit;
+pub(in crate::cli) use editor::{check_response, edit, guided_editor};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -295,7 +295,7 @@ fn process(
                     if sheet.items().len() == 1 { "" } else { "s" }
                 )?;
             } else {
-                editor::counts(ui, &sheet)?;
+                editor::display_counts(ui, &sheet.counts())?;
                 writeln!(
                     ui.out,
                     "Combined decisions saved. Preview with `review --decisions` before handoff. No changes authorized or applied."

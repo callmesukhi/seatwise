@@ -10267,6 +10267,89 @@ fn pooled_invoice_prices_selected_quantities_and_withholds_totals_above_the_cap(
 }
 
 #[test]
+fn offline_reply_checks_pin_both_files_and_disclose_only_counts() {
+    use serde_json::json;
+    let dir = Workspace::new("reply-check");
+    let mut reply = json!({
+        "kind":"manual_review_decisions","version":1,"audit_sha256":"ab".repeat(32),
+        "items":[
+            {"proposal":{"profile":"private","record":2,"license":"paid","target":null,
+                "action":"suspend","owner":"okta","access_loss_review":true},
+             "decision":"pending","reference":null}
+        ]
+    });
+    let sent = reply.to_string();
+    fs::write(dir.0.join("sent.json"), &sent).unwrap();
+    let original = sha256(sent.as_bytes());
+    reply["items"][0]["decision"] = json!("accepted_access_loss");
+    reply["items"][0]["reference"] = json!("case-4");
+    let check = |original_pin: &str, returned: &str, reply_pin: &str| {
+        fs::write(dir.0.join("reply.json"), returned).unwrap();
+        run_in(
+            &dir.0,
+            &[
+                "decide",
+                "reply.json",
+                "--sheet-sha256",
+                reply_pin,
+                "--check-against",
+                "sent.json",
+                "--original-sha256",
+                original_pin,
+                "--json",
+            ],
+        )
+    };
+    let returned = reply.to_string();
+    let pin = sha256(returned.as_bytes());
+    let result = check(&original, &returned, &pin);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+        json!({"kind":"decision_reply_check","version":1,"newly_recorded":1,
+            "counts":{"pending":0,"accepted":0,"declined":0,"accepted_access_loss":1}})
+    );
+    for output in [
+        check(&pin, &returned, &pin),
+        check(&original, &returned, &original),
+    ] {
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(text(&output.stderr).contains("expected SHA-256"));
+    }
+    for changed in [
+        returned.replace("okta", "entra"),
+        returned.replace(&"ab".repeat(32), &"cd".repeat(32)),
+    ] {
+        let output = check(&original, &changed, &sha256(changed.as_bytes()));
+        assert!(!output.status.success() && output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert!(
+            error.contains("preserve") && !error.contains("private") && !error.contains("case-4")
+        );
+    }
+    for args in [
+        vec!["--json"],
+        vec!["--original-sha256", &original],
+        vec!["--check-against", "sent.json", "--sheet-sha256", &pin],
+        vec![
+            "--check-against",
+            "sent.json",
+            "--original-sha256",
+            &original,
+        ],
+    ] {
+        assert_eq!(
+            run_in(&dir.0, &[&["decide", "reply.json"][..], &args].concat())
+                .status
+                .code(),
+            Some(2)
+        );
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    assert_eq!(fs::read_to_string(dir.0.join("sent.json")).unwrap(), sent);
+}
+
+#[test]
 fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoice() {
     use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
     use serde_json::{Value, json};

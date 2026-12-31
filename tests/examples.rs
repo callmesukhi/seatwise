@@ -367,6 +367,16 @@ fn strict_schedules_check_current_grants_even_for_retained_users() {
         ..Schedule::default()
     };
     assert!(saved.check_schedule(day, strict).unwrap().ready());
+    // Captured with the v50 CLI. Collector order and activity dates do not
+    // affect the reviewed population, even after a catalog upgrade.
+    let previous_pin = "ad6cbbc0a1513524f2248c1ab0b8f2ddf79c5ec64d14f96d1325a562a9d124ee";
+    assert_eq!(
+        saved
+            .run_schedule_with_pin(day, strict, previous_pin)
+            .unwrap()
+            .summary_json,
+        saved.scheduled(day).unwrap().summary_json
+    );
     assert_eq!(
         saved.run_schedule(day, strict).unwrap().summary_json,
         saved.scheduled(day).unwrap().summary_json

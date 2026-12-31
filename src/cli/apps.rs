@@ -2146,12 +2146,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "13" => guided_import(ui)?,
             "14" => handoff::guided_portfolio(ui)?,
             "24" | "26" => handoff::decisions::guided(ui, choice == "26")?,
-            "25" => {
-                let path = ui.prompt("Private decision sheet JSON (Enter to cancel):")?;
-                if !path.is_empty() {
-                    handoff::decisions::edit(ui, Path::new(&path))?;
-                }
-            }
+            "25" => handoff::decisions::guided_editor(ui)?,
             "17" | "18" => {
                 let id = ui.prompt("Shared agreement key (Enter to cancel):")?;
                 if !id.is_empty() {

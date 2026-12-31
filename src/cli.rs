@@ -85,10 +85,22 @@ pub enum Command {
     App(AppMenu),
     /// Review a profile, preview a selection or export manual instructions. Never applies changes.
     Review(Handoff),
-    /// Record pending decisions in a private copy, offline in a terminal. No workspace needed.
+    /// Record pending decisions in a terminal or check a reply offline. No workspace needed.
     Decide {
         /// Decision sheet from review --decision-template or a previous decide session.
         sheet: PathBuf,
+        /// Require this independently confirmed SHA-256 for the input sheet.
+        #[arg(long, value_name = "SHA256")]
+        sheet_sha256: Option<String>,
+        /// Compare a reply with the sheet sent, without opening the editor or writing a file.
+        #[arg(long, value_name = "ORIGINAL", requires_all = ["original_sha256", "sheet_sha256"])]
+        check_against: Option<PathBuf>,
+        /// Independently retained SHA-256 of the exact sheet sent.
+        #[arg(long, value_name = "SHA256", requires = "check_against")]
+        original_sha256: Option<String>,
+        /// Print checked reply counts in JSON. No proposals or references.
+        #[arg(long, requires = "check_against")]
+        json: bool,
     },
     /// Recheck a mapped worklist and save private pre-change assignments for later verification.
     Snapshot(Snapshot),
@@ -524,11 +536,27 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             }
             apps::handoff::run(ui, options)
         }
-        Command::Decide { sheet } => {
+        Command::Decide {
+            sheet,
+            sheet_sha256,
+            check_against,
+            original_sha256,
+            json,
+        } => {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {
                 return Err("decide does not use --config".into());
             }
-            apps::handoff::decisions::edit(ui, sheet)
+            match (check_against, original_sha256, sheet_sha256.as_deref()) {
+                (Some(original), Some(pin), Some(reply_pin)) => {
+                    apps::handoff::decisions::check_response(
+                        ui, original, pin, sheet, reply_pin, *json,
+                    )
+                }
+                (None, None, pin) if !json => apps::handoff::decisions::edit(ui, sheet, pin),
+                _ => Err(
+                    "checking a reply requires the original sheet and both SHA-256 values".into(),
+                ),
+            }
         }
         Command::Snapshot(options) => {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {
