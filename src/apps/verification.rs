@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::collector::{Scope, identities};
 use super::evidence::{Action, Finding, Outcome};
+use super::grants::schema::OBSERVATIONS;
 use super::valid_key;
 use crate::UserEmail;
 
@@ -116,19 +117,7 @@ pub fn template(rows: &[Finding], scope: Scope<'_>, as_of: Date) -> Result<Vec<u
     let stamp = as_of.to_string();
     let mut csv = csv::Writer::from_writer(Vec::new());
     let failed = "cannot write observation template";
-    csv.write_record([
-        "application",
-        "workspace",
-        "account",
-        "as_of",
-        "user_id",
-        "email",
-        "license",
-        "assigned",
-        "access_active",
-        "admin",
-    ])
-    .map_err(|_| failed)?;
+    csv.write_record(OBSERVATIONS.columns).map_err(|_| failed)?;
     for (id, scenario) in scenarios {
         if scenario.selected.is_empty() {
             continue;
@@ -177,7 +166,7 @@ pub fn compare(
         },
     )?;
     let stamp = as_of.to_string();
-    let mut input = csv::Reader::from_reader(observations);
+    let mut input = OBSERVATIONS.reader(observations)?;
     for observation in input.deserialize::<Observation>() {
         let observed = observation.map_err(|_| "invalid effective-access evidence")?;
         let email = UserEmail::parse(&observed.email).map_err(|_| "invalid observed identity")?;

@@ -37,7 +37,10 @@ impl Groups {
         records: &mut super::Records,
     ) -> Result<Self, &'static str> {
         let mut groups = BTreeMap::new();
-        for row in csv::Reader::from_reader(reader).deserialize::<Link>() {
+        for row in super::schema::GROUP_LINKS
+            .reader(reader)?
+            .deserialize::<Link>()
+        {
             let link = row.map_err(|_| "invalid directory group link export")?;
             records.record(&link.authority_id, &link)?;
             let authority = link.authority_id;

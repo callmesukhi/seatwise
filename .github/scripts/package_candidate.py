@@ -152,10 +152,25 @@ def check_evidence(directory, run):
         raise SystemExit("Unexpected GitHub Copilot evidence or disclosure")
 
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
+    schema = json.loads(run("app", "grant-formats", "--json"))
+    if schema["format"] != "grants-v1" or "attribute" not in schema["flat_routes"]["okta"]:
+        raise SystemExit("Missing offline assignment connector contract")
+    columns = {file["key"]: file["columns"] for file in schema["files"]}
+
+    def complete_grants(key, name, content):
+        run("app", "grant-formats", "--template", key, "--out", name)
+        path = directory / name
+        header, rows = content.split("\n", 1)
+        if path.read_text(encoding="ascii") != header + "\n" or columns[key] != header.split(","):
+            raise SystemExit(f"Unexpected {key} assignment input header")
+        with path.open("a", encoding="ascii") as stream:
+            stream.write(rows)
+
     example = guide.split("### Nested directory groups\n", 1)[1].split("\n### ", 1)[0]
     roles, links, members, roster = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
-    for name, content in (("roles.csv", roles), ("links.csv", links), ("effective.csv", members)):
-        (directory / name).write_text(content, encoding="ascii")
+    complete_grants("assignments", "roles.csv", roles)
+    complete_grants("group-links", "links.csv", links)
+    complete_grants("memberships", "effective.csv", members)
     run("app", "add", "zoom", "--name", "meetings", "--owner", "hybrid", "--recommended",
         "--coverage-days", "180", "--assignments", "roles.csv", "--memberships", "effective.csv",
         "--group-links", "links.csv", "--csv", "meetings.csv", "--as-of", "2026-12-20")
@@ -196,7 +211,7 @@ def check_evidence(directory, run):
 
     example = guide.split("### Mixed assignment sources\n", 1)[1].split("\n### ", 1)[0]
     other, additional = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
-    (directory / "other.csv").write_text(other, encoding="ascii")
+    complete_grants("flat", "other.csv", other)
     (directory / "seatwise.d/meetings.toml").unlink()
     run("app", "add", "zoom", "--name", "meetings", "--owner", "hybrid", "--recommended",
         "--coverage-days", "180", "--assignments", "roles.csv", "--memberships", "effective.csv",

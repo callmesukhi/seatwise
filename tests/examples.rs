@@ -1133,12 +1133,16 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
          custom,sample,,2026-12-20,u1,,pro,,,\n"
     );
     assert!(verification::compare(&rows, &checklist[..], "custom", "sample", None, date).is_err());
-    let observed =
-        b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+    let columns = seatwise::apps::grants::schema::OBSERVATIONS
+        .columns
+        .join(",");
+    let observed = format!(
+        "{columns}\n\
         custom,sample,,2026-12-20,u1,lee@example.com,pro,false,true,false\n\
-        custom,sample,,2026-12-20,u1,lee@example.com,basic,true,true,false\n";
+        custom,sample,,2026-12-20,u1,lee@example.com,basic,true,true,false\n"
+    );
     let result =
-        verification::compare(&rows, &observed[..], "custom", "sample", None, date).unwrap();
+        verification::compare(&rows, observed.as_bytes(), "custom", "sample", None, date).unwrap();
     assert_eq!(result.len(), 1);
     assert_eq!(result[&2], Status::Matches);
 }
@@ -1148,7 +1152,7 @@ fn flat_ownership_distinguishes_dedicated_groups_from_conflicting_grants() {
     use seatwise::apps::{
         collector::Scope,
         evidence::{Action, Outcome, Owner, Policy},
-        grants::{Blocker, GrantKind, Grants},
+        grants::{Blocker, GrantKind, Grants, schema},
     };
 
     let scope = Scope {
@@ -1163,8 +1167,9 @@ fn flat_ownership_distinguishes_dedicated_groups_from_conflicting_grants() {
         lee@example.com,pro,2025-01-01,false,2026-01-01\n\
         jo@example.com,pro,2025-01-01,true,2026-01-01\n";
     let read = |first: &str, second: &str| {
+        let columns = schema::FLAT.columns.join(",");
         let data = format!(
-            "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+            "{columns}\n\
              {day},custom,east,lee@example.com,pro,{first}\n\
              {day},custom,east,jo@example.com,pro,{second}\n\
              {day},custom,west,lee@example.com,extra,entra,direct,other,g1\n"
@@ -1181,6 +1186,27 @@ fn flat_ownership_distinguishes_dedicated_groups_from_conflicting_grants() {
         .unwrap();
     assert_eq!(rows[0].outcome, Outcome::Propose(Action::Unassign));
     assert_eq!(rows[1].outcome, Outcome::Keep);
+    let user = seatwise::UserEmail::parse("lee@example.com").unwrap();
+    for &owner in schema::DIRECTORY_OWNERS {
+        for &route in schema::flat_routes(owner) {
+            let pair = format!(
+                "{},{},dir,g1",
+                serde_json::json!(owner).as_str().unwrap(),
+                serde_json::json!(route).as_str().unwrap()
+            );
+            let grants = read(&pair, "direct,direct,app,g2");
+            assert_eq!(grants.resolve(&user, "pro"), Some((owner, route)));
+        }
+    }
+    for incompatible in [
+        "direct,group",
+        "direct_scim,attribute",
+        "middleware,direct",
+        "okta,middleware",
+    ] {
+        let grants = read(&format!("{incompatible},dir,g1"), "direct,direct,app,g2");
+        assert!(grants.resolve(&user, "pro").is_none());
+    }
     for (first, second) in [
         ("okta,direct,dir,g1", "okta,direct,dir,g1"),
         (group, "okta,dynamic,dir,g1"),

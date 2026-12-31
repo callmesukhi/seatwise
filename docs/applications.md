@@ -183,6 +183,29 @@ Selection is always explicit, capped at 500 total and each profile's limit. Ever
 
 Inspect the report and choose only actual proposal record numbers. Use a saved CSV/date or inbox, or repeat the audit input with `--csv file.csv --as-of YYYY-MM-DD` on `review`. The handoff re-evaluates fresh inputs (today or yesterday UTC), compares the profile, date, inventory and detailed records, and recalculates costs for just the selection against the full roster. `max_changes` defaults to 25 per handoff (1–500). `--emails` explicitly includes addresses. Keep both files private. `--include-access-loss` is required to queue removal of app access, suspension or deactivation for additional review. A worklist is **not approval** and is never executable. Obtain separate approval, recheck the live grant, snapshot and verify manually. Never disable a directory identity. Use the existing [Figma approval flow](approvals.md) for Figma.
 
+### Assignment connector files
+
+Run `seatwise app grant-formats` or choose **21** at home to prepare assignment evidence. The command works before setup and reads no profiles, credentials or exports. It writes a header only, never personal data, decisions or default answers. Choose a new private `.csv` path for each file.
+
+```sh
+seatwise app grant-formats --json
+seatwise app grant-formats --template assignments --out roles.csv
+seatwise app grant-formats --template memberships --out effective.csv
+seatwise app grant-formats --template group-links --out links.csv
+```
+
+| Template key | Populate from |
+|---|---|
+| `flat` | Complete assignment effects across applications, including direct and middleware grants |
+| `assignments` and `memberships` | Directory bindings and effective members with stable directory IDs |
+| `group-links` | Direct child-to-parent relationships for [nested groups](#nested-directory-groups) |
+| `access-checks` | Independent [impact evidence](#review-potential-access-loss) before considering loss of access |
+| `observations` | Effective application state **after** manual work, for `verify --observed` |
+
+These are normalized Seatwise inputs for mapped applications, not native vendor exports. The `assignment_inputs` JSON (version 1) identifies `grants-v1` independently of the catalog. Read `files[].key`, `columns` and `trim`. Use UTF-8 CSV with each listed header once, in any order, no additional columns and **no version column**. Only `flat` trims surrounding whitespace. Use `YYYY-MM-DD` UTC dates and `true` or `false` for booleans. Empty templates cannot establish coverage or confirm a change.
+
+`flat_routes` maps owners to compatible manual grant kinds. `directory_owners` and `directory_kinds` describe separate exports. `indirect` identifies kinds that always require investigation. Compatibility doesn't establish exclusive control or authorize changes. Use `app check PROFILE --json` to see the configured `grant_inputs.files` keys without paths. An empty list means no independent grants were configured, not that no grants exist. Observations are separate from profile settings. For a checklist tied to a specific selection, use [`verify --template`](#compare-the-outcome-of-manual-work) instead.
+
 ### Compare assignment owners
 
 Run `seatwise app ownership sales` (home option **20**) before auditing a mapped profile with independent grants. It reads the saved inventory or inbox. To compare a different snapshot without changing the profile, use `seatwise app ownership sales --csv seats.csv --as-of 2026-12-20 --json`. Grant exports must have the same date. This offline check needs no credentials, impact attestations or billing information.

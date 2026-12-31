@@ -1,0 +1,181 @@
+//! Offline inputs for assignment connectors. These are normalized Seatwise
+//! columns, not vendor export layouts or permission to change a grant.
+
+use std::io::Read;
+
+use serde::Serialize;
+
+use super::{GrantKind, Owner};
+
+/// Independent of the application catalog. The CSVs have no version column.
+pub const FORMAT: &str = "grants-v1";
+
+/// A canonical header for a single UTF-8 CSV. Input column order may vary.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Input {
+    /// Name used by `seatwise app grant-formats --template`.
+    pub key: &'static str,
+    /// Required columns, each present exactly once.
+    pub columns: &'static [&'static str],
+    /// Whether the reader strips surrounding whitespace from all fields.
+    pub trim: bool,
+}
+
+impl Input {
+    pub(in crate::apps) fn reader<R: Read>(self, data: R) -> Result<csv::Reader<R>, &'static str> {
+        let mut csv = csv::ReaderBuilder::new()
+            .trim(if self.trim {
+                csv::Trim::All
+            } else {
+                csv::Trim::None
+            })
+            .from_reader(data);
+        let headers = csv.headers().map_err(|_| "cannot read grant CSV header")?;
+        if headers.len() != self.columns.len()
+            || self
+                .columns
+                .iter()
+                .any(|&name| !headers.iter().any(|h| h == name))
+        {
+            return Err("invalid grants-v1 CSV header; include each required column exactly once");
+        }
+        Ok(csv)
+    }
+}
+
+/// All assignments, including the effects of shared grants on other applications.
+pub const FLAT: Input = Input {
+    key: "flat",
+    trim: true,
+    columns: &[
+        "as_of",
+        "application",
+        "workspace",
+        "email",
+        "license",
+        "owner",
+        "kind",
+        "authority_id",
+        "grant_id",
+    ],
+};
+
+/// Populated directory grants and their application bindings.
+pub const ASSIGNMENTS: Input = Input {
+    key: "assignments",
+    trim: false,
+    columns: &[
+        "as_of",
+        "authority_id",
+        "grant_id",
+        "owner",
+        "kind",
+        "application",
+        "workspace",
+        "license",
+    ],
+};
+
+/// Effective membership for every directory grant, including inherited members.
+pub const MEMBERSHIPS: Input = Input {
+    key: "memberships",
+    trim: false,
+    columns: &[
+        "as_of",
+        "authority_id",
+        "grant_id",
+        "user_id",
+        "email",
+        "inherited",
+    ],
+};
+
+/// Direct child-to-parent edges for nested directory groups.
+pub const GROUP_LINKS: Input = Input {
+    key: "group-links",
+    trim: false,
+    columns: &["as_of", "authority_id", "child_group_id", "parent_group_id"],
+};
+
+/// Independent, application-specific impact checks, never approvals.
+pub const ACCESS_CHECKS: Input = Input {
+    key: "access-checks",
+    trim: false,
+    columns: &[
+        "as_of",
+        "application",
+        "workspace",
+        "account",
+        "user_id",
+        "email",
+        "license",
+        "owner",
+        "action",
+        "releases_license",
+        "data_preserved",
+        "ownership_resolved",
+        "restorable",
+        "reactivation_prevented",
+        "isolated",
+    ],
+};
+
+/// Independently observed effective state after manual work, not an IdP response.
+pub const OBSERVATIONS: Input = Input {
+    key: "observations",
+    trim: false,
+    columns: &[
+        "application",
+        "workspace",
+        "account",
+        "as_of",
+        "user_id",
+        "email",
+        "license",
+        "assigned",
+        "access_active",
+        "admin",
+    ],
+};
+
+/// Discoverable input files for this format.
+pub const FILES: &[Input] = &[
+    FLAT,
+    ASSIGNMENTS,
+    MEMBERSHIPS,
+    GROUP_LINKS,
+    ACCESS_CHECKS,
+    OBSERVATIONS,
+];
+
+/// Authorities accepted in separate directory exports.
+pub const DIRECTORY_OWNERS: &[Owner] = &[
+    Owner::Okta,
+    Owner::Entra,
+    Owner::PingOne,
+    Owner::Google,
+    Owner::OneLogin,
+    Owner::JumpCloud,
+    Owner::Keycloak,
+    Owner::Idp,
+];
+
+/// Kinds accepted in directory assignments. Dynamic grants always require review.
+pub const DIRECTORY_KINDS: &[GrantKind] =
+    &[GrantKind::Direct, GrantKind::Group, GrantKind::Dynamic];
+
+/// Flat grants that never establish an actionable route.
+pub const INDIRECT: &[GrantKind] = &[GrantKind::Dynamic, GrantKind::Inherited];
+
+/// Potential manual routes for flat grants. A compatible pair still needs
+/// identity, dependency, scope, activity and policy checks.
+pub fn flat_routes(owner: Owner) -> &'static [GrantKind] {
+    match owner {
+        Owner::Direct | Owner::DirectScim => &[GrantKind::Direct],
+        Owner::Middleware => &[GrantKind::Middleware],
+        directory if DIRECTORY_OWNERS.contains(&directory) => {
+            &[GrantKind::Direct, GrantKind::Group, GrantKind::Attribute]
+        }
+        _ => &[],
+    }
+}

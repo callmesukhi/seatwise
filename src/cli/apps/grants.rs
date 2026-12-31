@@ -7,10 +7,92 @@ use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
 use serde::Deserialize;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::{Profile, ROOT, Result, Terminal, parse_date, path, profile_keys};
-use crate::apps::grants::{Authorities, GrantRecord, Grants, OwnershipRecords, Source};
+use crate::apps::evidence::Owner;
+use crate::apps::grants::{Authorities, GrantRecord, Grants, OwnershipRecords, Source, schema};
+
+pub(super) fn inputs(profile: &Profile) -> serde_json::Value {
+    let mut files = Vec::new();
+    match &profile.grants {
+        None => {}
+        Some(Source::Flat(_)) => files.push(schema::FLAT.key),
+        Some(Source::Directory {
+            group_links, flat, ..
+        }) => {
+            files.extend([schema::ASSIGNMENTS.key, schema::MEMBERSHIPS.key]);
+            if group_links.is_some() {
+                files.push(schema::GROUP_LINKS.key);
+            }
+            if flat.is_some() {
+                files.push(schema::FLAT.key);
+            }
+        }
+    }
+    if profile.access_checks.is_some() {
+        files.push(schema::ACCESS_CHECKS.key);
+    }
+    json!({"format":schema::FORMAT, "files":files})
+}
+
+pub(super) fn formats(ui: &mut Terminal<'_>, json: bool) -> Result<()> {
+    if json {
+        let routes: BTreeMap<_, _> = schema::DIRECTORY_OWNERS
+            .iter()
+            .copied()
+            .chain([Owner::Direct, Owner::DirectScim, Owner::Middleware])
+            .map(|owner| (owner, schema::flat_routes(owner)))
+            .collect();
+        let report = json!({
+            "kind":"assignment_inputs", "version":1, "format":schema::FORMAT,
+            "files":schema::FILES, "directory_owners":schema::DIRECTORY_OWNERS,
+            "directory_kinds":schema::DIRECTORY_KINDS,
+            "flat_routes":routes, "indirect":schema::INDIRECT,
+        });
+        writeln!(ui.out, "{report}")?;
+        return Ok(());
+    }
+    writeln!(
+        ui.out,
+        "{} | Offline assignment evidence, not vendor exports or approvals.",
+        schema::FORMAT
+    )?;
+    for file in schema::FILES {
+        writeln!(ui.out, "  {}: {}", file.key, file.columns.join(","))?;
+    }
+    writeln!(
+        ui.out,
+        "Use flat or pair assignments with memberships. Add group-links for nested groups.\nCombine formats only for separate authorities on the same UTC date.\nKeep all application dependencies. Access checks require independent evidence.\nFor verification, collect observations from the application after manual work.\nExample: seatwise app grant-formats --template flat --out grants.csv"
+    )?;
+    Ok(())
+}
+
+pub(super) fn template(ui: &mut Terminal<'_>, key: &str, out: &Path) -> Result<()> {
+    let input = schema::FILES
+        .iter()
+        .find(|f| f.key == key)
+        .ok_or("unknown assignment file; see `seatwise app grant-formats`")?;
+    super::write_csv_header(out, "assignment evidence", input.columns.iter().copied())?;
+    writeln!(
+        ui.out,
+        "Blank {key} header saved. Fill from independent evidence."
+    )?;
+    Ok(())
+}
+
+pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+    formats(ui, false)?;
+    let key = ui.prompt("Assignment file key (Enter to cancel):")?;
+    if !key.is_empty() {
+        let out = ui.prompt("New private .csv path (Enter to cancel):")?;
+        if !out.is_empty() {
+            template(ui, &key, Path::new(&out))?;
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn show_records(ui: &mut Terminal<'_>, records: &OwnershipRecords) -> Result<()> {
     let location = |source: GrantRecord| match source {

@@ -91,20 +91,6 @@ pub enum Owner {
 
 impl Owner {
     pub(crate) const CHOICES: &str = "Choose one owner: manual, direct, direct_scim, okta, entra, pingone, google, onelogin, jumpcloud, keycloak, idp, middleware, hybrid";
-
-    pub(crate) fn is_idp(self) -> bool {
-        matches!(
-            self,
-            Self::Okta
-                | Self::Entra
-                | Self::PingOne
-                | Self::Google
-                | Self::OneLogin
-                | Self::JumpCloud
-                | Self::Keycloak
-                | Self::Idp
-        )
-    }
 }
 
 impl std::str::FromStr for Owner {

@@ -16,6 +16,8 @@ Compare `seatwise app plans miro` with `app check` for both Enterprise editions.
 
 These are manual-only, including direct, middleware and IdP routes. Start with `seatwise app catalog KEY --plan PLAN`, `seatwise app check PROFILE` and the [mapped inventory guide](applications.md). Compare imported counts to a complete billing roster, not an activity report. Reconcile apparent savings against the contract and remaining prepaid term. Test unknown licenses, protected users, short retention, multiple grants, missing evidence and conflicting authorities. Confirm `review` rejects a stale or modified inventory and includes only selected proposals. An operator must independently verify all proposed changes, including whether access loss would actually release a license.
 
+Before setup, compare the [assignment templates](applications.md#assignment-connector-files) with `app grant-formats --json` and your connector's output. Reorder headers with their values, then try a missing column, a duplicate header and an empty template. Only the complete reordered export should work. Never supply proposed states as observations.
+
 For [nested groups](applications.md#nested-directory-groups), follow one user through an intermediate group into a different application. Audit only the child application. The child grant must stay in review. Omit the parent membership, introduce a cycle and change the links after selection; none should produce a new worklist.
 
 Split one shared group between two configured exports of the same directory. Even `app ownership` and a single-profile audit must reject the disagreement without exposing identities. Restore the complete snapshot in both profiles: both assignments should require review, not show projected savings.

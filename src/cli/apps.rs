@@ -77,6 +77,18 @@ pub enum AppCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect the offline assignment connector format or save a blank CSV header.
+    GrantFormats {
+        /// Show input columns and manual routing rules as JSON.
+        #[arg(long, conflicts_with = "template")]
+        json: bool,
+        /// File to prepare: flat, assignments, memberships, group-links, access-checks or observations.
+        #[arg(long, requires = "out")]
+        template: Option<String>,
+        /// New private .csv file, without any personal data or prefilled answers.
+        #[arg(long, requires = "template")]
+        out: Option<PathBuf>,
+    },
     /// Compare a mapped inventory with independent grant evidence. Exit 3 for unresolved assignments.
     Ownership {
         /// Local profile key with a configured grant source.
@@ -778,20 +790,11 @@ fn roster_key(kind: SourceKind) -> &'static str {
 }
 
 fn write_roster(ui: &mut Terminal<'_>, source: &apps::Source<'_>, out: &Path) -> Result<()> {
-    if !out.extension().is_some_and(|e| e == "csv") {
-        return Err("use a new .csv path for the assignment roster".into());
-    }
     let headers = source.roster.iter().chain(&source.roster_activity);
     if headers.clone().any(|h| crate::formula_like(h)) {
         return Err("rename formula-like mapped headers before exporting a roster".into());
     }
-    write_private_file(out, "assignment roster", |file| {
-        let mut csv = csv::Writer::from_writer(file);
-        csv.write_record(headers)?;
-        csv.flush()?;
-        csv.get_ref().sync_all()?;
-        Ok(())
-    })?;
+    write_csv_header(out, "assignment roster", headers.copied())?;
     writeln!(
         ui.out,
         "Blank {} roster saved. Fill one row per assignment from the complete inventory.",
@@ -804,6 +807,23 @@ fn write_roster(ui: &mut Terminal<'_>, source: &apps::Source<'_>, out: &Path) ->
         )?;
     }
     Ok(())
+}
+
+fn write_csv_header<'a>(
+    out: &Path,
+    kind: &str,
+    headers: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    if !out.extension().is_some_and(|e| e == "csv") {
+        return Err(format!("use a new .csv path for the {kind}").into());
+    }
+    write_private_file(out, kind, |file| {
+        let mut csv = csv::Writer::from_writer(file);
+        csv.write_record(headers)?;
+        csv.flush()?;
+        csv.get_ref().sync_all()?;
+        Ok(())
+    })
 }
 
 fn source_label(kind: SourceKind) -> &'static str {
@@ -986,6 +1006,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             "owner":policy.map(|p| p.owner), "rules":policy.map(|p| p.licenses.len()),
             "linked_addons":profile.required_by.len(),
         });
+        if policy.is_some() {
+            report["grant_inputs"] = grants::inputs(&profile);
+        }
         if let Some(terms) = &shared {
             report["agreement_members"] = json!(terms.members.len());
         }
@@ -1033,6 +1056,10 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             None => "declaration only (no independent grant export)",
         };
         writeln!(ui.out, "Ownership evidence: {source}")?;
+        writeln!(
+            ui.out,
+            "Use `seatwise app grant-formats` for blank assignment exports."
+        )?;
         if matches!(
             profile.grants,
             Some(GrantSource::Directory { flat: Some(_), .. })
@@ -1205,6 +1232,15 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             portfolio::history(ui, files, dashboard.as_deref())
         }
         Some(AppCommand::Check { profile, json }) => check(ui, profile, *json),
+        Some(AppCommand::GrantFormats {
+            json,
+            template,
+            out,
+        }) => match (template, out) {
+            (Some(key), Some(out)) => grants::template(ui, key, out),
+            (None, None) => grants::formats(ui, *json),
+            _ => Err("use --template and --out together".into()),
+        },
         Some(AppCommand::Ownership {
             profile,
             csv,
@@ -1498,7 +1534,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n 18  Change agreement members or split an invoice\n 19  Save a billing scope for past invoices\n 20  Compare inventory and assignment owners\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n 18  Change agreement members or split an invoice\n 19  Save a billing scope for past invoices\n 20  Compare inventory and assignment owners\n 21  Prepare assignment evidence templates\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -1583,6 +1619,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     let _ = ownership(ui, &key, None, None, false, show_records)?;
                 }
             }
+            "21" => grants::guided(ui)?,
             "12" => {
                 let key = ui.prompt("Prepaid profile key (Enter to cancel):")?;
                 if !key.is_empty() {

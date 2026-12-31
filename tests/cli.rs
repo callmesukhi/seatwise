@@ -938,6 +938,43 @@ fn offline_check_distinguishes_vendor_provisioning_from_read_eligibility() {
 }
 
 #[test]
+fn assignment_templates_are_private_and_do_not_require_a_working_profile() {
+    let dir = Workspace::new("grant-templates");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    fs::write(dir.0.join("seatwise.d/unfinished.toml"), "invalid").unwrap();
+    let schema = run(&["app", "grant-formats", "--json"]);
+    assert!(schema.status.success(), "{}", text(&schema.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+    let files = report["files"].as_array().unwrap();
+    let write =
+        |key: &str, file: &str| run(&["app", "grant-formats", "--template", key, "--out", file]);
+    for file in files {
+        let key = file["key"].as_str().unwrap();
+        let name = format!("{key}.csv");
+        let result = write(key, &name);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let path = dir.0.join(&name);
+        let mut csv = csv::Reader::from_path(&path).unwrap();
+        let headers: Vec<_> = csv.headers().unwrap().iter().collect();
+        assert_eq!(file["columns"], serde_json::json!(headers));
+        assert!(csv.records().next().is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+    }
+    let existing = dir.0.join("flat.csv");
+    fs::write(&existing, b"keep").unwrap();
+    assert!(!write("flat", "flat.csv").status.success());
+    assert_eq!(fs::read(existing).unwrap(), b"keep");
+    assert!(!write("unknown", "bad.csv").status.success());
+    assert!(!write("assignments", "bad.json").status.success());
+    assert!(!dir.0.join("bad.csv").exists() && !dir.0.join("bad.json").exists());
+}
+
+#[test]
 fn starter_rosters_match_the_selected_source_and_never_copy_account_data() {
     let dir = Workspace::new("rosters");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -5997,11 +6034,25 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
         .replace("\n,jo@", "\nu2,,jo@");
     fs::write(&inventory, &roster).unwrap();
     let impact = dir.0.join("impact.csv");
+    let template = run_in(
+        &dir.0,
+        &[
+            "app",
+            "grant-formats",
+            "--template",
+            "access-checks",
+            "--out",
+            "impact.csv",
+        ],
+    );
+    assert!(template.status.success(), "{}", text(&template.stderr));
+    let header = fs::read_to_string(&impact).unwrap();
     let checks = format!(
-        "as_of,application,workspace,account,user_id,email,license,owner,action,releases_license,data_preserved,ownership_resolved,restorable,reactivation_prevented,isolated\n\
-         {today},custom,sample,,u1,lee@example.com,pro,okta,deactivate,true,true,true,true,true,true\n"
+        "{header}{today},custom,sample,,u1,lee@example.com,pro,okta,deactivate,true,true,true,true,true,true\n"
     );
     for invalid in [
+        header,
+        checks.replace("isolated", "restorable"),
         checks.replace(&today, "2020-01-01"),
         checks.replace("sample,", "east,"),
         format!("{checks}{}\n", checks.lines().nth(1).unwrap()),
@@ -8204,6 +8255,12 @@ fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
     let settings = serde_json::from_str::<serde_json::Value>(&settings).unwrap();
     assert_eq!(settings["group_links"], true);
     assert_eq!(settings["mixed_grants"], true);
+    assert_eq!(
+        settings["grant_inputs"],
+        serde_json::json!({
+            "format": "grants-v1", "files": ["assignments", "memberships", "group-links", "flat"]
+        })
+    );
     fs::write(
         dir.0.join("roles.csv"),
         format!(

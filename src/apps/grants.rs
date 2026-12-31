@@ -2,6 +2,7 @@
 //! This does not establish that a group can be modified safely.
 
 mod links;
+pub mod schema;
 mod snapshots;
 
 pub(crate) use snapshots::Authorities;
@@ -173,16 +174,11 @@ struct FlatGrant {
 
 impl Row {
     fn route(&self) -> Route {
-        let compatible = match self.kind {
-            GrantKind::Group | GrantKind::Attribute => self.owner.is_idp(),
-            GrantKind::Middleware => self.owner == Owner::Middleware,
-            GrantKind::Direct => !matches!(
-                self.owner,
-                Owner::Hybrid | Owner::Manual | Owner::Middleware
-            ),
-            GrantKind::Dynamic | GrantKind::Inherited => return Err(Blocker::Indirect),
-        };
-        compatible
+        if schema::INDIRECT.contains(&self.kind) {
+            return Err(Blocker::Indirect);
+        }
+        schema::flat_routes(self.owner)
+            .contains(&self.kind)
             .then_some((self.owner, self.kind))
             .ok_or(Blocker::Conflicting)
     }
@@ -309,9 +305,7 @@ impl Grants {
         workspace: &str,
         date: Date,
     ) -> Result<Self, &'static str> {
-        let mut input = csv::ReaderBuilder::new()
-            .trim(csv::Trim::All)
-            .from_reader(reader);
+        let mut input = schema::FLAT.reader(reader)?;
         let mut authorities = BTreeMap::new();
         let mut records = Records::default();
         let mut grants = BTreeMap::<GrantId, FlatGrant>::new();
@@ -441,7 +435,8 @@ impl Grants {
         let mut owners = BTreeMap::new();
         let mut records = Records::default();
         let mut result = Self::empty(application, workspace, date, Layout::Directory);
-        for (index, assignment) in csv::Reader::from_reader(assignments)
+        for (index, assignment) in schema::ASSIGNMENTS
+            .reader(assignments)?
             .deserialize::<Assignment>()
             .enumerate()
         {
@@ -454,11 +449,8 @@ impl Grants {
                 || !valid_key(&a.application)
                 || !valid_key(&a.workspace)
                 || !valid_key(&a.license)
-                || !matches!(
-                    a.kind,
-                    GrantKind::Direct | GrantKind::Group | GrantKind::Dynamic
-                )
-                || !a.owner.is_idp()
+                || !schema::DIRECTORY_KINDS.contains(&a.kind)
+                || !schema::DIRECTORY_OWNERS.contains(&a.owner)
                 || owners
                     .insert(
                         a.authority_id.to_ascii_lowercase(),
@@ -488,7 +480,8 @@ impl Grants {
         let mut seen = BTreeSet::new();
         let mut users = BTreeMap::new();
         let mut principals = BTreeMap::new();
-        for (index, membership) in csv::Reader::from_reader(memberships)
+        for (index, membership) in schema::MEMBERSHIPS
+            .reader(memberships)?
             .deserialize::<Membership>()
             .enumerate()
         {
@@ -702,7 +695,10 @@ impl Grants {
         }
         let stamp = self.date.to_string();
         let mut ids = BTreeSet::new();
-        for row in csv::Reader::from_reader(reader).deserialize::<AccessCheck>() {
+        for row in schema::ACCESS_CHECKS
+            .reader(reader)?
+            .deserialize::<AccessCheck>()
+        {
             let check = row.map_err(|_| "invalid access impact evidence")?;
             let email = UserEmail::parse(&check.email).map_err(|_| "invalid access principal")?;
             if check.as_of != stamp
