@@ -1,5 +1,7 @@
 //! Export a manual review queue, never a provider plan or a source of authorization.
 
+pub(super) mod decisions;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
@@ -28,16 +30,23 @@ use crate::people::{fresh_export, today};
 /// Review selected proposals without connecting to an application.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("destination").args(["preview", "export"])))]
+#[command(group(clap::ArgGroup::new("selection").args(["select", "decision_template", "decisions"])))]
 pub struct Handoff {
     /// Profile to audit, or a mapped profile for a manual worklist.
     #[arg(long, required_unless_present = "all", conflicts_with = "all")]
     app: Option<String>,
     /// Review explicit selections from a detailed portfolio, never all records by default.
-    #[arg(long, requires = "select", conflicts_with_all = ["record", "csv", "as_of"])]
+    #[arg(long, requires = "selection", conflicts_with_all = ["record", "csv", "as_of"])]
     all: bool,
     /// Select profile:record from a portfolio (repeat or comma separate).
     #[arg(long, requires_all = ["all", "from"], value_delimiter = ',')]
     select: Vec<String>,
+    /// Prepare a pending decision sheet for a mapped proposal-only portfolio.
+    #[arg(long, requires_all = ["all", "export"], conflicts_with_all = ["emails", "include_access_loss"])]
+    decision_template: bool,
+    /// Recheck external decisions against every mapped profile. Never authorizes changes.
+    #[arg(long, requires_all = ["all", "from"], conflicts_with_all = ["emails", "unchanged"])]
+    decisions: Option<PathBuf>,
     /// Recheck other profiles on the same agreement for pricing only (comma separated).
     #[arg(long, requires_all = ["all", "preview"], value_delimiter = ',')]
     unchanged: Vec<String>,
@@ -47,7 +56,7 @@ pub struct Handoff {
     /// Select a proposal by CSV record number (repeat or separate with commas).
     #[arg(long, requires = "from", value_delimiter = ',')]
     record: Vec<usize>,
-    /// New private .json handoff file.
+    /// New private .json worklist or pending decision sheet.
     #[arg(long, requires = "from")]
     export: Option<PathBuf>,
     /// Reprice the selection without saving a worklist. Figma requires a detailed portfolio and is preview-only.
@@ -168,6 +177,9 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         .from
         .as_deref()
         .ok_or("select a detailed audit with --from")?;
+    if options.decision_template || options.decisions.is_some() {
+        return decisions::run(ui, path, options);
+    }
     let saved = read_review(path)?;
     let disclosure = if ReportDetails::review_level(&saved) == Some(ReportDetails::Proposals) {
         if options.emails || options.middleware {
@@ -238,7 +250,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         for key in &options.unchanged {
             include_unchanged(ui, key, &saved, &mut scenarios, &mut coverage)?;
         }
-        return portfolio::preview(ui, &scenarios, options.json);
+        return portfolio::preview(ui, &scenarios, options.json, None);
     }
     if worklists.len() != scenarios.len() {
         return Err("Figma is preview-only here; use its separate approval workflow".into());
@@ -761,7 +773,7 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
             include_unchanged(ui, key, &saved, &mut scenarios, &mut coverage)?;
         }
     }
-    portfolio::preview(ui, &scenarios, false)?;
+    portfolio::preview(ui, &scenarios, false, None)?;
     if scenarios.values().any(portfolio::Scenario::is_figma) {
         writeln!(
             ui.out,

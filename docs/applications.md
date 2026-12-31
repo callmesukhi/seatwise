@@ -219,11 +219,46 @@ seatwise review --all --from detailed.json --select sales:2,training:3 --preview
 seatwise review --all --from detailed.json --select sales:2,training:3 --export bundle.json
 ```
 
-`--preview` shows counts by license, action and destination, flags access loss, and reprices only the selected proposals. It keeps all other assignments in the selected subscriptions unchanged. Other subscriptions are excluded unless you explicitly include [unchanged agreement members](#shared-commercial-agreements) for pricing. Add `--json` for `manual_selection_preview` with per-profile `scenarios` and currency-separated `totals`, without individual records. Mapped-only previews use v1 for independent subscriptions, v2 with agreements or v3 with pooled commitments. Neither form saves a worklist. Use `--export` instead of `--preview` to repeat the checks and save mapped instructions.
+`--preview` shows counts by license, action and destination, flags access loss, and reprices only the selected proposals. It keeps all other assignments in the selected subscriptions unchanged. Other subscriptions are excluded unless you explicitly include [unchanged agreement members](#shared-commercial-agreements) for pricing. Add `--json` for `manual_selection_preview` with per-profile `scenarios` and currency-separated `totals`, without individual records. Explicit mapped selections use v1 for independent subscriptions, v2 with agreements or v3 with pooled commitments. Neither form saves a worklist. Use `--export` instead of `--preview` to repeat the checks and save mapped instructions.
 
 Selection is always explicit, capped at 500 total and each profile's limit. Every selected worklist must pass the same review checks, including any grant snapshot binding, before prices are shown or the single output file is created. Keep Figma on its separate approval path.
 
 Inspect the report and choose only actual proposal record numbers. Use a saved CSV/date or inbox, or repeat the audit input with `--csv file.csv --as-of YYYY-MM-DD` on `review`. The handoff re-evaluates fresh inputs (today or yesterday UTC), compares the profile, date, inventory and detailed records, and recalculates costs for just the selection against the full roster. `max_changes` defaults to 25 per handoff (1–500). `--emails` explicitly includes addresses. Keep both files private. `--include-access-loss` is required to queue removal of app access, suspension or deactivation for additional review. A worklist is **not approval** and is never executable. Obtain separate approval, recheck the live grant, snapshot and verify manually. Never disable a directory identity. Use the existing [Figma approval flow](approvals.md) for Figma.
+
+### Record external review decisions
+
+Use a decision sheet when different teams review proposals outside Seatwise. Start with fresh mapped profiles, including all members of any shared invoice. Replace `east,west` with your own profile keys. A Figma profile anywhere in this scope stops the exchange, even if it has no proposals.
+
+```sh
+seatwise audit --all --only east,west --report-details proposals --export proposals.json
+seatwise review --all --from proposals.json --decision-template --export pending.decisions.json
+```
+
+Keep the original audit and evidence with the operator. Give authorized reviewers a private copy of `pending.decisions.json` and a trusted way to match the original CSV records to the cases in your review system. The sheet omits identities, activity, prices and assignment IDs. Profile keys and record numbers can still identify people. **A sheet cannot prove who reviewed a case or grant permission to act.** Confirm scope, evidence, reviewer authority and approval independently.
+
+In the copy, change only `decision` and `reference` on each item. Preserve the `manual_review_decisions` v1 envelope, `audit_sha256`, every `proposal` and the original order. Use a nonidentifying reference such as `review-42` for completed decisions. The same rules as profile keys apply: 1-64 lowercase ASCII letters, digits or hyphens, starting with a letter, excluding reserved device names. Don't paste notes, URLs, emails or credentials.
+
+| Decision | Reference | Effect on forecast |
+|---|---|---|
+| `pending` (default) | `null` | Keep assigned |
+| `declined` | Required | Keep assigned |
+| `accepted` | Required | Include an access-preserving change |
+| `accepted_access_loss` | Required | Include only a separately reviewed access-loss proposal |
+
+Save the private copy as `reviewed.decisions.json`. To include any `accepted_access_loss` items, explicitly add `--include-access-loss` to **both** commands below. The original grant and impact checks still apply. Ordinary acceptance never qualifies for access loss.
+
+```sh
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json --preview --json
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json --export queue.json
+```
+
+The preview (`manual_selection_preview` v5) lists counts and SHA-256 digests of the two files in `decisions`, not references or individual rows. The digests detect changes, not authenticity. Check both files against the external review before exporting. Each command rechecks the exact audit, its totals and **every** profile, even those with no accepted items. The audit and inventories must be from today or yesterday UTC. Re-audit after input changes, not by editing dates.
+
+Unlike `--select`, this forecast includes the entire audited scope. If East is accepted and West declined, both remain on the invoice but only East changes. With no acceptances, existing unused capacity may still have renewal value; no worklist can be exported. Accepted items obey each profile's limit and a combined cap of 500. Don't combine a sheet with `--select`, `--unchanged`, `--emails` or `--middleware`.
+
+The exported [manual bundle](#review-proposals-without-activity-dates) contains only accepted proposals, without review references. Keep the sheet and preview separately. After independently approved manual work, [verify the actual result](#compare-the-outcome-of-manual-work) against the original rosters and independent observations.
+
+In the terminal, use **14** to save a mapped proposal audit and skip selection with Enter. Choose **24** (`?` shows all tasks), enter that audit and leave the decision sheet path blank to create a pending sheet. Run **24** again with the completed copy to preview and optionally save a bundle. Seatwise rechecks the files and evidence after the preview. Enter at the bundle prompt cancels the export.
 
 ### Preview Figma alongside mapped proposals
 

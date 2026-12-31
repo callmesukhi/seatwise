@@ -707,6 +707,29 @@ def check_manual_bundle(directory, run):
     if json.loads(queue)["version"] != 2 or any(
             s in queue for s in ("@", "user-east", "last_login", "last_active", "2020-02")):
         raise SystemExit("Unexpected disclosure in proposal-only bundle")
+    run("audit", "--all", "--only", "east,west", "--report-details", "proposals",
+        "--export", "proposals.json")
+    decisions = ("review", "--all", "--from", "proposals.json")
+    run(*decisions, "--decision-template", "--export", "pending.json")
+    sheet = json.loads((directory / "pending.json").read_bytes())
+    if (sheet["audit_sha256"] != hashlib.sha256((directory / "proposals.json").read_bytes()).hexdigest()
+            or [(i["proposal"]["profile"], i["decision"], i["reference"]) for i in sheet["items"]]
+            != [("east", "pending", None), ("west", "pending", None)]):
+        raise SystemExit("Incorrect review scope or non-pending default")
+    checked = (*decisions, "--decisions", "reviewed-sheet.json")
+    response = directory / "reviewed-sheet.json"
+    sheet["items"][0].update(decision="accepted", reference="ticket-42")
+    response.write_text(json.dumps(sheet), encoding="utf-8")
+    forecast = json.loads(run(*checked, "--preview", "--json"))
+    if (forecast["version"] != 5 or forecast["decisions"]["pending"] != 1
+            or forecast["totals"]["changes"] != 1 or forecast["scenarios"]["west"]["by_license"]
+            or forecast["decisions"]["sheet_sha256"] != hashlib.sha256(response.read_bytes()).hexdigest()):
+        raise SystemExit("An external selection must keep unreviewed assignments unchanged")
+    sheet["items"][1].update(decision="accepted", reference="ticket-43")
+    response.write_text(json.dumps(sheet), encoding="utf-8")
+    run(*checked, "--export", "reviewed-bundle.json")
+    if (directory / "reviewed-bundle.json").read_text(encoding="utf-8") != queue:
+        raise SystemExit("External decisions and explicit selections must produce the same private bundle")
     (directory / "seatwise.d/design.toml").unlink()
     run(*review, "--export", "worklist.json")
     output = run("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
@@ -739,7 +762,7 @@ def check_manual_bundle(directory, run):
     if (receipt["matched"] != 2 or receipt["needs_review"] != 0
             or set(receipt["profiles"]) != {"east", "west"} or "@" in result):
         raise SystemExit("Unexpected portfolio comparison")
-    run("verify", "--all", "--worklist", "minimized.json", "--before", before.name,
+    run("verify", "--all", "--worklist", "reviewed-bundle.json", "--before", before.name,
         "--observed", observed.name, "--as-of", today, "--export", "minimized-comparison.json")
     reduced = json.loads((directory / "minimized-comparison.json").read_bytes())
     minimized_digest = hashlib.sha256((directory / "minimized.json").read_bytes()).hexdigest()
@@ -764,6 +787,7 @@ def check_manual_bundle(directory, run):
             or "kept-" in output + str(full) or "@" in output):
         raise SystemExit("Whole-inventory comparison must flag a lost protected license privately")
     for name in ("records.json", "worklist.json", "comparison.json", "whole.json",
+                 "proposals.json", "pending.json", "reviewed-bundle.json",
                  "mixed.json", "minimized.json", "minimized-comparison.json"):
         path = directory / name
         if b"@" in path.read_bytes() or (os.name != "nt" and path.stat().st_mode & 0o077):

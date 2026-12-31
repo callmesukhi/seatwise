@@ -1,0 +1,319 @@
+//! Recheck every subscription, including those without accepted proposals.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::{
+    Coverage, Current, Disclosure, Handoff, Result, Selection, Terminal, bundle, current_entry,
+    export_json, portfolio, summarize, worklist,
+};
+use crate::apps::evidence::retain_proposals;
+use crate::apps::portfolio::{
+    PORTFOLIO_LIMIT, Proposal,
+    decisions::{Decision, DecisionSheet, Item, Movement},
+};
+use crate::cli::managed::{hex_digest, read_artifact};
+
+const MISMATCH: &str =
+    "decision sheet mismatch; preserve the original audit and every proposal in order";
+
+#[derive(Default, Serialize)]
+pub(in crate::cli::apps) struct Summary {
+    audit_sha256: String,
+    sheet_sha256: String,
+    accepted: usize,
+    declined: usize,
+    pending: usize,
+}
+
+impl Summary {
+    pub(in crate::cli::apps) fn display(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        writeln!(
+            ui.out,
+            "External decisions: {} accepted | {} declined | {} pending. Not proof of approval.",
+            self.accepted, self.declined, self.pending
+        )?;
+        Ok(())
+    }
+}
+
+fn movement(key: &str, proposal: Proposal) -> Result<Movement> {
+    let Proposal::Mapped {
+        record,
+        license,
+        action,
+        target,
+        owner,
+        access_loss_review,
+        ..
+    } = proposal
+    else {
+        return Err("expected a mapped proposal".into());
+    };
+    Ok(Movement {
+        profile: key.to_owned(),
+        record,
+        license,
+        action,
+        target,
+        owner,
+        access_loss_review,
+    })
+}
+
+fn digest(bytes: &[u8]) -> String {
+    hex_digest(Sha256::digest(bytes))
+}
+
+enum Output<'a> {
+    Template(&'a Path),
+    Preview { json: bool },
+    Export(&'a Path),
+    Guided,
+}
+
+pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Result<()> {
+    let output = match (options.decision_template, options.export.as_deref()) {
+        (true, Some(path)) => Output::Template(path),
+        (false, Some(path)) => Output::Export(path),
+        (false, None) if options.preview => Output::Preview { json: options.json },
+        _ => return Err("choose a decision template, preview or worklist".into()),
+    };
+    process(
+        ui,
+        from,
+        options.decisions.as_deref(),
+        options.include_access_loss,
+        output,
+    )
+}
+
+fn process(
+    ui: &mut Terminal<'_>,
+    from: &Path,
+    response: Option<&Path>,
+    mut include_access_loss: bool,
+    output: Output<'_>,
+) -> Result<()> {
+    let bytes = read_artifact(from, "proposal audit", 64)?;
+    let audit = portfolio::Portfolio::proposals(&bytes)?;
+    let mut summary = Summary {
+        audit_sha256: digest(&bytes),
+        ..Summary::default()
+    };
+    let sheet = if let Some(path) = response {
+        let bytes = read_artifact(path, "decision sheet", 64)?;
+        let sheet = DecisionSheet::parse(&bytes)?;
+        if sheet.audit_sha256() != summary.audit_sha256 {
+            return Err(MISMATCH.into());
+        }
+        summary.sheet_sha256 = digest(&bytes);
+        if matches!(output, Output::Guided)
+            && sheet
+                .items()
+                .iter()
+                .any(|i| i.decision == Decision::AcceptedAccessLoss)
+        {
+            if !ui.confirm(
+                "Include separately reviewed application access loss?",
+                false,
+            )? {
+                writeln!(ui.out, "Cancelled the whole selection. No worklist saved.")?;
+                return Ok(());
+            }
+            include_access_loss = true;
+        }
+        Some(sheet)
+    } else {
+        None
+    };
+    let Checked {
+        pending,
+        scenarios,
+        worklists,
+    } = recheck(
+        ui,
+        &audit,
+        sheet.as_ref(),
+        include_access_loss,
+        &mut summary,
+    )?;
+    let guided_path;
+    let path = match output {
+        Output::Template(path) => {
+            let count = pending.len();
+            let sheet = DecisionSheet::pending(summary.audit_sha256, pending);
+            super::super::write_json(path, &sheet, Some(64))?;
+            writeln!(
+                ui.out,
+                "{count} pending proposals saved. Record external decisions in a private copy."
+            )?;
+            return Ok(());
+        }
+        Output::Preview { json } => {
+            return portfolio::preview(ui, &scenarios, json, Some(&summary));
+        }
+        Output::Export(path) => path,
+        Output::Guided => {
+            portfolio::preview(ui, &scenarios, false, Some(&summary))?;
+            if worklists.is_empty() {
+                return Ok(());
+            }
+            guided_path = ui.prompt("New private worklist bundle (.json, Enter to cancel):")?;
+            if guided_path.is_empty() {
+                return Ok(());
+            }
+            let response = response.ok_or("missing decisions")?;
+            if digest(&read_artifact(from, "proposal audit", 64)?) != summary.audit_sha256
+                || digest(&read_artifact(response, "decision sheet", 64)?) != summary.sheet_sha256
+            {
+                return Err("audit or decisions changed during preview; start again".into());
+            }
+            let mut coverage = Coverage::default();
+            for (key, entry) in &audit.reports {
+                current_entry(ui, None, key, &serde_json::to_value(entry)?, &mut coverage)?;
+            }
+            Path::new(&guided_path)
+        }
+    };
+    if worklists.is_empty() {
+        return Err("no accepted proposals; no worklist saved".into());
+    }
+    export_json(path, &bundle(worklists, Disclosure::Proposals))?;
+    if matches!(output, Output::Export(_)) {
+        summary.display(ui)?;
+    }
+    writeln!(
+        ui.out,
+        "Manual worklist bundle saved. No changes authorized or applied."
+    )?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Checked<'a> {
+    pending: Vec<Item>,
+    scenarios: BTreeMap<&'a str, portfolio::Scenario>,
+    worklists: BTreeMap<&'a str, Value>,
+}
+
+fn recheck<'a>(
+    ui: &mut Terminal<'_>,
+    audit: &'a portfolio::Portfolio,
+    sheet: Option<&DecisionSheet>,
+    include_access_loss: bool,
+    summary: &mut Summary,
+) -> Result<Checked<'a>> {
+    let mut coverage = Coverage::default();
+    let mut checked = Checked::default();
+    let mut index = 0;
+    for (key, entry) in &audit.reports {
+        let (profile, date, current) =
+            current_entry(ui, None, key, &serde_json::to_value(entry)?, &mut coverage)?;
+        let Current::Mapped(mut evaluation) = current else {
+            return Err(
+                "Figma uses separate approvals; audit only mapped profiles with --only".into(),
+            );
+        };
+        if entry.notice_deadline != portfolio::notice_deadline(&profile, &entry.summary)? {
+            return Err("renewal deadline does not match the proposal audit".into());
+        }
+        let mut selected = Vec::new();
+        for proposal in evaluation.rows.iter().filter_map(Proposal::mapped) {
+            let proposal = movement(key, proposal)?;
+            if let Some(sheet) = sheet {
+                let item = sheet
+                    .items()
+                    .get(index)
+                    .filter(|i| i.proposal == proposal)
+                    .ok_or(MISMATCH)?;
+                match item.decision {
+                    Decision::Pending => summary.pending += 1,
+                    Decision::Declined => summary.declined += 1,
+                    Decision::Accepted | Decision::AcceptedAccessLoss => {
+                        summary.accepted += 1;
+                        if summary.accepted > PORTFOLIO_LIMIT {
+                            return Err("decision sheet exceeds the portfolio handoff limit".into());
+                        }
+                        selected.push(proposal.record);
+                    }
+                }
+            } else {
+                checked.pending.push(Item {
+                    proposal,
+                    decision: Decision::Pending,
+                    reference: None,
+                });
+            }
+            index += 1;
+        }
+        if sheet.is_none() {
+            continue;
+        }
+        let projection = if selected.is_empty() {
+            retain_proposals(&mut evaluation.rows, &[], 0)?;
+            summarize(&profile, date, &evaluation)?
+        } else {
+            let (work, projection) = worklist(
+                key,
+                &profile,
+                date,
+                &mut evaluation,
+                Selection {
+                    records: &selected,
+                    disclosure: Disclosure::Proposals,
+                    include_access_loss,
+                    middleware: false,
+                },
+            )?;
+            checked.worklists.insert(key.as_str(), work);
+            projection
+        };
+        checked.scenarios.insert(
+            key.as_str(),
+            portfolio::Scenario::new(projection, &evaluation.rows),
+        );
+    }
+    audit.check_totals(index)?;
+    if sheet.is_some_and(|sheet| sheet.items().len() != index) {
+        return Err(MISMATCH.into());
+    }
+    if index == 0 {
+        return Err("no proposals to review".into());
+    }
+    Ok(checked)
+}
+
+pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+    let from =
+        ui.prompt("Mapped proposal-only portfolio JSON from option 14 (Enter to cancel):")?;
+    if from.is_empty() {
+        return Ok(());
+    }
+    let response = ui.prompt("External decision sheet JSON (Enter to prepare a pending sheet):")?;
+    if response.is_empty() {
+        let dest = ui.prompt("New private decision sheet (.json, Enter to cancel):")?;
+        if !dest.is_empty() {
+            process(
+                ui,
+                Path::new(&from),
+                None,
+                false,
+                Output::Template(Path::new(&dest)),
+            )?;
+        }
+    } else {
+        process(
+            ui,
+            Path::new(&from),
+            Some(Path::new(&response)),
+            false,
+            Output::Guided,
+        )?;
+    }
+    Ok(())
+}

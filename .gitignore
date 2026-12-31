@@ -9,6 +9,7 @@
 *.activity.json
 *.inventory.json
 *.billing.json
+*.decisions.json
 *.receipt.jsonl
 *.ics
 *.csv

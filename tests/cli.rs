@@ -821,19 +821,18 @@ fn no_arguments_shows_help_and_fails() {
     assert!(text(&output.stderr).contains("Usage"));
 }
 
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut hex = String::new();
+    for byte in Sha256::digest(bytes) {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
 #[test]
 fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
-    use sha2::{Digest, Sha256};
-
-    fn sha256(bytes: &[u8]) -> String {
-        use std::fmt::Write;
-        let mut hex = String::new();
-        for byte in Sha256::digest(bytes) {
-            write!(hex, "{byte:02x}").unwrap();
-        }
-        hex
-    }
-
     let dir = Workspace::new("installer with spaces");
     let (script, binary, bin) = if cfg!(windows) {
         ("install.cmd", "seatwise.exe", "Seatwise/bin")
@@ -7015,6 +7014,53 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     let proposals: serde_json::Value = serde_json::from_str(&proposals).unwrap();
     assert_eq!(proposals["records"][0]["access_loss_review"], true);
     assert!(!review("proposals.json", "2", &[]).status.success());
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&[
+            "audit",
+            "--all",
+            "--report-details",
+            "proposals",
+            "--export",
+            "full.json",
+        ])
+        .status
+        .success()
+    );
+    let review_all =
+        |args: &[&str]| run(&[&["review", "--all", "--from", "full.json"][..], args].concat());
+    assert!(
+        review_all(&["--decision-template", "--export", "pending.json"])
+            .status
+            .success()
+    );
+    let mut sheet: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("pending.json")).unwrap()).unwrap();
+    assert_eq!(sheet["items"][0]["proposal"]["access_loss_review"], true);
+    sheet["items"][0]["reference"] = serde_json::json!("review-42");
+    let sheet_preview = |decision: &str, flag: bool| {
+        let mut data = sheet.clone();
+        data["items"][0]["decision"] = serde_json::json!(decision);
+        fs::write(dir.0.join("external.json"), data.to_string()).unwrap();
+        let mut args = vec!["--decisions", "external.json", "--preview"];
+        if flag {
+            args.push("--include-access-loss");
+        }
+        review_all(&args)
+    };
+    assert!(!sheet_preview("accepted", true).status.success());
+    assert!(
+        !sheet_preview("accepted_access_loss", false)
+            .status
+            .success()
+    );
+    let acknowledged = sheet_preview("accepted_access_loss", true);
+    assert!(
+        acknowledged.status.success(),
+        "{}",
+        text(&acknowledged.stderr)
+    );
+    assert!(text(&acknowledged.stdout).contains("access loss: separate review required"));
     let routes = dir.0.join("routes.csv");
     let original_routes = fs::read_to_string(&routes).unwrap();
     fs::write(&routes, format!(
@@ -7033,6 +7079,7 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     assert!(!dir.0.join("queue.json").exists());
     fs::write(&routes, original_routes).unwrap();
     fs::write(&impact, format!("{checks}\n")).unwrap();
+    assert!(!sheet_preview("accepted_access_loss", true).status.success());
     assert!(
         !review("proposals.json", "2", &["--include-access-loss"])
             .status
@@ -8593,6 +8640,248 @@ fn pooled_invoice_prices_selected_quantities_and_withholds_totals_above_the_cap(
     assert_eq!(totals["currencies"], serde_json::json!({}));
     assert_eq!(totals["agreements"]["suite"]["above_cap"], true);
     assert!(totals["agreements"]["suite"]["billing"].is_null());
+}
+
+#[test]
+fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoice() {
+    use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
+    use serde_json::{Value, json};
+    let dir = shared_agreement("decision-sheet");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    let review =
+        |args: &[&str]| run(&[&["review", "--all", "--from", "audit.json"][..], args].concat());
+    let check = |sheet: &Value, mode: &[&str]| {
+        fs::write(dir.0.join("sheet.json"), sheet.to_string()).unwrap();
+        review(&[&["--decisions", "sheet.json"][..], mode].concat())
+    };
+    let preview = ["--preview", "--json"];
+    let export = ["--export", "bundle.json"];
+    assert!(
+        run(&[
+            "audit",
+            "--all",
+            "--report-details",
+            "proposals",
+            "--export",
+            "audit.json",
+        ])
+        .status
+        .success()
+    );
+    let output = review(&["--decision-template", "--export", "pending.json"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let mut sheet = read("pending.json");
+    assert_eq!(sheet["items"].as_array().unwrap().len(), 2);
+    for (item, key) in sheet["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["east", "west"])
+    {
+        assert_eq!(item["proposal"]["profile"], key);
+        assert_eq!(item["proposal"]["record"], 2);
+        assert_eq!(item["decision"], "pending");
+        assert!(item["reference"].is_null());
+    }
+    let audit = fs::read(dir.0.join("audit.json")).unwrap();
+    assert_eq!(sheet["audit_sha256"], sha256(&audit));
+    assert!(
+        !review(&["--decision-template", "--export", "pending.json"])
+            .status
+            .success()
+    );
+    for private in ["@", "2020-02", "last_active", "monthly_cents"] {
+        assert!(!sheet.to_string().contains(private));
+    }
+    let pending = check(&sheet, &preview);
+    assert!(pending.status.success(), "{}", text(&pending.stderr));
+    let baseline: Value = serde_json::from_slice(&pending.stdout).unwrap();
+    assert_eq!(baseline["decisions"]["pending"], 2);
+    assert_eq!(baseline["totals"]["changes"], 0);
+    assert!(!check(&sheet, &export).status.success());
+    sheet["items"][0]["decision"] = json!("accepted");
+    assert!(!check(&sheet, &export).status.success());
+    let mut external =
+        DecisionSheet::parse(&fs::read(dir.0.join("pending.json")).unwrap()).unwrap();
+    assert_eq!(external.audit_sha256(), sha256(&audit));
+    external
+        .record("east", 2, Decision::Accepted, Some("review-12"))
+        .unwrap();
+    external
+        .record("west", 2, Decision::Declined, Some("review-21"))
+        .unwrap();
+    sheet = serde_json::from_slice(&external.to_json().unwrap()).unwrap();
+    let result = check(&sheet, &preview);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let forecast: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(forecast["version"], 5);
+    assert_eq!(forecast["decisions"]["accepted"], 1);
+    assert_eq!(forecast["decisions"]["declined"], 1);
+    assert_eq!(
+        forecast["decisions"]["sheet_sha256"],
+        sha256(sheet.to_string().as_bytes())
+    );
+    assert_eq!(forecast["totals"]["changes"], 1);
+    assert_eq!(forecast["scenarios"]["west"]["by_license"], json!({}));
+    assert_eq!(
+        forecast["totals"]["agreements"]["suite"]["billing"]["next_month_savings_cents"],
+        -500
+    );
+    for private in ["@", "review-12", "review-21", "\"record\""] {
+        assert!(!text(&result.stdout).contains(private));
+    }
+    for (path, replacement) in [
+        ("/audit_sha256", json!("00".repeat(32))),
+        ("/version", json!(2)),
+        ("/items/0/decision", json!("accepted_access_loss")),
+        ("/items/0/proposal/target", json!("free")),
+        ("/items/1/proposal/owner", json!("okta")),
+        ("/items/1/proposal/profile", json!("westward")),
+        ("/items/1/proposal/record", json!(3)),
+        ("/items/1/reference", json!("private@example.com")),
+        ("/items/1", sheet["items"][0].clone()),
+        ("/items", json!([sheet["items"][0]])),
+    ] {
+        let mut changed = sheet.clone();
+        *changed.pointer_mut(path).unwrap() = replacement;
+        let refused = check(&changed, &export);
+        assert!(
+            !refused.status.success() && refused.stdout.is_empty(),
+            "{path}"
+        );
+        assert!(!text(&refused.stderr).contains('@'));
+    }
+    assert_eq!(
+        check(&sheet, &["--preview", "--select", "west:2"])
+            .status
+            .code(),
+        Some(2)
+    );
+    fs::write(dir.0.join("audit.json"), read("audit.json").to_string()).unwrap();
+    assert!(!check(&sheet, &export).status.success());
+    let edited = text(&audit).replace(
+        "\"notice_deadline\": \"2027-11-02\"",
+        "\"notice_deadline\": null",
+    );
+    assert_ne!(edited.as_bytes(), audit);
+    fs::write(dir.0.join("audit.json"), edited).unwrap();
+    assert!(
+        !review(&["--decision-template", "--export", "wrong.json"])
+            .status
+            .success()
+    );
+    assert!(!dir.0.join("wrong.json").exists());
+    fs::write(dir.0.join("audit.json"), audit).unwrap();
+    let west = dir.0.join("west.csv");
+    let original = fs::read_to_string(&west).unwrap();
+    fs::write(&west, original.replace("kim@", "new@")).unwrap();
+    let drift = check(&sheet, &preview);
+    assert!(!drift.status.success() && drift.stdout.is_empty());
+    assert!(!check(&sheet, &export).status.success());
+    assert!(!dir.0.join("bundle.json").exists());
+    fs::write(west, original).unwrap();
+    assert!(check(&sheet, &export).status.success());
+    assert!(
+        review(&["--select", "east:2", "--export", "one.json"])
+            .status
+            .success()
+    );
+    assert_eq!(read("bundle.json"), read("one.json"));
+    assert_eq!(
+        read("bundle.json")["worklists"].as_object().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn decision_limits_count_only_accepted_items_and_still_recheck_empty_profiles() {
+    use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
+    let dir = Workspace::new("decision-limits");
+    let profiles = dir.0.join("seatwise.d");
+    fs::create_dir(&profiles).unwrap();
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    for (key, count, limit) in [("east", 251, 250), ("west", 251, 251), ("quiet", 1, 1)] {
+        fs::write(profiles.join(format!("{key}.toml")), format!(
+            "version=1\napplication='custom'\nworkspace='{key}'\ncsv='{key}.csv'\nas_of='{today}'\n\
+             [policy]\nmax_changes={limit}\n[policy.licenses.pro]\ninactive='unassign'\n"
+        )).unwrap();
+        let mut csv = String::from("email,license,protected,assigned_on,last_active\n");
+        for i in 0..count {
+            csv.push_str(&format!(
+                "{key}{i}@example.com,pro,{},2020-01-01,2020-02-02\n",
+                key == "quiet"
+            ));
+        }
+        fs::write(dir.0.join(format!("{key}.csv")), csv).unwrap();
+    }
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let audit = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "proposals",
+        "--export",
+        "audit.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let template = run(&[
+        "review",
+        "--all",
+        "--from",
+        "audit.json",
+        "--decision-template",
+        "--export",
+        "pending.json",
+    ]);
+    assert!(template.status.success(), "{}", text(&template.stderr));
+    let mut sheet = DecisionSheet::parse(&fs::read(dir.0.join("pending.json")).unwrap()).unwrap();
+    assert_eq!(sheet.items().len(), 502);
+    let preview = |sheet: &DecisionSheet| {
+        fs::write(dir.0.join("decisions.json"), sheet.to_json().unwrap()).unwrap();
+        run(&[
+            "review",
+            "--all",
+            "--from",
+            "audit.json",
+            "--decisions",
+            "decisions.json",
+            "--preview",
+            "--json",
+        ])
+    };
+    for key in ["east", "west"] {
+        for record in 2..=252 {
+            sheet
+                .record(key, record, Decision::Accepted, Some("case-42"))
+                .unwrap();
+        }
+    }
+    assert!(text(&preview(&sheet).stderr).contains("selection exceeds the handoff limit"));
+    sheet.record("east", 252, Decision::Pending, None).unwrap();
+    assert!(text(&preview(&sheet).stderr).contains("portfolio handoff limit"));
+    sheet
+        .record("west", 252, Decision::Declined, Some("case-43"))
+        .unwrap();
+    let output = preview(&sheet);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let accepted: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(accepted["totals"]["changes"], 500);
+    assert_eq!(accepted["scenarios"]["quiet"]["summary"]["keeps"], 1);
+    let quiet = dir.0.join("quiet.csv");
+    fs::write(
+        &quiet,
+        fs::read_to_string(&quiet)
+            .unwrap()
+            .replace("quiet0", "quiet1"),
+    )
+    .unwrap();
+    let refused = preview(&sheet);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
 }
 
 #[test]
@@ -10204,6 +10493,17 @@ fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
         assert!(audit.status.success(), "{}", text(&audit.stderr));
         if level == "proposals" {
             let contents = fs::read_to_string(dir.0.join(&file)).unwrap();
+            let refused = run(&[
+                "review",
+                "--all",
+                "--from",
+                &file,
+                "--decision-template",
+                "--export",
+                "decisions.json",
+            ]);
+            assert!(!refused.status.success() && !dir.0.join("decisions.json").exists());
+            assert!(text(&refused.stderr).contains("Figma uses separate approvals"));
             for restricted in ["@", "2026-05-04", "last_premium", "last_active", "Avery"] {
                 assert!(!contents.contains(restricted));
             }

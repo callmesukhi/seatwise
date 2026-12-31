@@ -16,6 +16,58 @@ fn workspace<'a>(files: &[(&'a str, &'a str)]) -> Result<Workspace<'a>, String> 
 }
 
 #[test]
+fn offline_reviewers_record_only_explicit_decisions_against_the_named_assignment() {
+    use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
+    use serde_json::json;
+    let mut file = json!({
+        "kind":"manual_review_decisions", "version":1, "audit_sha256":"ab".repeat(32),
+        "items":[
+            {"proposal":{"profile":"east","record":2,"license":"pro","target":"basic","action":"downgrade","owner":"manual","access_loss_review":false},"decision":"pending","reference":null},
+            {"proposal":{"profile":"west","record":2,"license":"paid","target":null,"action":"suspend","owner":"okta","access_loss_review":true},"decision":"pending","reference":null}
+        ]
+    });
+    let mut sheet = DecisionSheet::parse(file.to_string().as_bytes()).unwrap();
+    assert!(
+        sheet
+            .record("west", 2, Decision::Accepted, Some("case-1"))
+            .is_err()
+    );
+    assert!(
+        sheet
+            .record("west", 3, Decision::Declined, Some("case-1"))
+            .is_err()
+    );
+    assert!(sheet.record("east", 2, Decision::Accepted, None).is_err());
+    assert!(
+        sheet
+            .items()
+            .iter()
+            .all(|i| i.decision == Decision::Pending)
+    );
+    sheet
+        .record("west", 2, Decision::AcceptedAccessLoss, Some("case-1"))
+        .unwrap();
+    sheet
+        .record("east", 2, Decision::Declined, Some("case-2"))
+        .unwrap();
+    assert!(
+        sheet
+            .record("east", 2, Decision::Pending, Some("case-3"))
+            .is_err()
+    );
+    let roundtrip = DecisionSheet::parse(&sheet.to_json().unwrap()).unwrap();
+    assert_eq!(roundtrip.items()[0].decision, Decision::Declined);
+    assert_eq!(roundtrip.items()[1].reference.as_deref(), Some("case-1"));
+
+    file["items"][0]["reference"] = json!("case-1");
+    file["items"][0]["decision"] = json!({"accepted":null});
+    assert!(DecisionSheet::parse(file.to_string().as_bytes()).is_err());
+    let proposal = file["items"][0]["proposal"].take();
+    file["items"][0] = json!([proposal, "accepted", "case-1"]);
+    assert!(DecisionSheet::parse(file.to_string().as_bytes()).is_err());
+}
+
+#[test]
 fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
     let profile = (
         "seatwise.d/training.toml",

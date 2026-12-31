@@ -1,6 +1,7 @@
 //! Local subscription audits. Results are aggregate-only unless you request
 //! a private [`Workspace::review`]. Estimates are never approval or proof of payment.
 
+pub mod decisions;
 mod notices;
 mod proposals;
 mod totals;

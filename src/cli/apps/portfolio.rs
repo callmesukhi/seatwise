@@ -35,11 +35,11 @@ use crate::report::{Report, Transition};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+pub(super) struct Entry {
     version: u8,
-    summary: Summary,
+    pub(super) summary: Summary,
     detail_level: ReportDetails,
-    notice_deadline: Option<String>,
+    pub(super) notice_deadline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     review_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,13 +48,60 @@ struct Entry {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Portfolio {
+pub(super) struct Portfolio {
     version: u8,
     kind: String,
     run_date: String,
     detail_level: ReportDetails,
-    reports: BTreeMap<String, Entry>,
+    pub(super) reports: BTreeMap<String, Entry>,
     totals: Totals,
+}
+
+impl Portfolio {
+    pub(super) fn proposals(bytes: &[u8]) -> Result<Self> {
+        let saved: Self = serde_json::from_slice(bytes).map_err(|_| "invalid proposal audit")?;
+        if saved.kind != "portfolio"
+            || saved.detail_level != ReportDetails::Proposals
+            || saved.reports.is_empty()
+            || saved
+                .reports
+                .values()
+                .any(|e| e.detail_level != saved.detail_level)
+        {
+            return Err(
+                "use audit --all --report-details proposals with mapped profiles only".into(),
+            );
+        }
+        let date = parse_date(&saved.run_date)?;
+        if !fresh_export(date, today())
+            || saved
+                .reports
+                .values()
+                .any(|e| e.summary.as_of > saved.run_date)
+        {
+            return Err(
+                "use a proposal audit from today or yesterday UTC with no later inventories".into(),
+            );
+        }
+        // The CLI writes this exact format. Reject ambiguous inputs such as
+        // duplicate profile keys before binding a new sheet to the file.
+        if serde_json::to_vec_pretty(&saved)? != bytes {
+            return Err("use the original unedited Seatwise proposal audit".into());
+        }
+        Ok(saved)
+    }
+
+    pub(super) fn check_totals(&self, proposals: usize) -> Result<()> {
+        let summaries = self.reports.values().map(|e| &e.summary);
+        let (version, _) = report_versions(summaries.clone());
+        if self.version != version
+            || self.totals.changes != proposals
+            || self.totals != totals(summaries, version)?
+        {
+            return Err("portfolio totals do not match the current proposal audit".into());
+        }
+        Ok(())
+    }
 }
 
 pub(super) const VERSION: u8 = 5;
@@ -134,6 +181,7 @@ pub(super) fn preview(
     ui: &mut Terminal<'_>,
     scenarios: &BTreeMap<&str, Scenario>,
     json: bool,
+    decisions: Option<&super::handoff::decisions::Summary>,
 ) -> Result<()> {
     let (version, preview_version) = report_versions(scenarios.values().map(|s| &s.summary));
     let totals = totals(scenarios.values().map(|s| &s.summary), version)?;
@@ -142,16 +190,21 @@ pub(super) fn preview(
         struct Preview<'a> {
             kind: &'static str,
             version: u8,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            decisions: Option<&'a super::handoff::decisions::Summary>,
             scenarios: &'a BTreeMap<&'a str, Scenario>,
             totals: Totals,
         }
         let preview = Preview {
             kind: "manual_selection_preview",
-            version: if scenarios.values().any(Scenario::is_figma) {
+            version: if decisions.is_some() {
+                5
+            } else if scenarios.values().any(Scenario::is_figma) {
                 4
             } else {
                 preview_version
             },
+            decisions,
             scenarios,
             totals,
         };
@@ -162,13 +215,16 @@ pub(super) fn preview(
         .values()
         .filter(|s| s.summary.changes == 0)
         .count();
+    if let Some(summary) = decisions {
+        summary.display(ui)?;
+    }
     writeln!(
         ui.out,
         "{} selected proposals across {} subscriptions. Unselected assignments stay unchanged.",
         totals.changes,
         scenarios.len() - unchanged
     )?;
-    if unchanged > 0 {
+    if unchanged > 0 && decisions.is_none() {
         writeln!(
             ui.out,
             "{unchanged} additional subscriptions included unchanged for shared billing only."
@@ -218,7 +274,12 @@ pub(super) fn preview(
         }
         super::display_estimate(ui, s)?;
     }
-    if unchanged == 0 {
+    if decisions.is_some() {
+        writeln!(
+            ui.out,
+            "Totals for every subscription in the reviewed portfolio:"
+        )?;
+    } else if unchanged == 0 {
         writeln!(ui.out, "Totals for selected subscriptions only:")?;
     } else {
         writeln!(ui.out, "Totals including unchanged agreement members:")?;
@@ -518,21 +579,23 @@ fn collect(
     let evaluation = evaluate_bytes(p, &bytes, as_of, coverage)?;
     super::display_rows(ui, &evaluation.rows, show)?;
     let summary = summarize(p, as_of, &evaluation)?;
-    let notice_deadline = p
-        .renewal
+    Ok(Entry {
+        version: 1,
+        notice_deadline: notice_deadline(p, &summary)?,
+        summary,
+        detail_level: level,
+        review_id: level.selectable().then_some(evaluation.id),
+        records: audit_records(&evaluation.rows, level),
+    })
+}
+
+pub(super) fn notice_deadline(p: &Profile, summary: &Summary) -> Result<Option<String>> {
+    Ok(p.renewal
         .as_ref()
         .or_else(|| summary.agreement.as_ref()?.terms.renewal.as_ref())
         .map(|r| r.deadline())
         .transpose()?
-        .map(|d| d.to_string());
-    Ok(Entry {
-        version: 1,
-        summary,
-        detail_level: level,
-        notice_deadline,
-        review_id: level.selectable().then_some(evaluation.id),
-        records: audit_records(&evaluation.rows, level),
-    })
+        .map(|d| d.to_string()))
 }
 
 pub(in crate::cli) fn run(

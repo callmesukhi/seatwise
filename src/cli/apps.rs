@@ -1595,6 +1595,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "22" => handoff::guided_verify(ui, handoff::Check::DryRun)?,
             "13" => guided_import(ui)?,
             "14" => handoff::guided_portfolio(ui)?,
+            "24" => handoff::decisions::guided(ui)?,
             "17" | "18" => {
                 let id = ui.prompt("Shared agreement key (Enter to cancel):")?;
                 if !id.is_empty() {
@@ -1647,7 +1648,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 };
                 let export = if choice == "4" {
                     let path = ui.prompt(
-                        "Save private audit records without emails (.json, Enter for screen only):",
+                        "Save private audit records with activity dates but no emails (.json, Enter for screen only):",
                     )?;
                     (!path.is_empty()).then(|| PathBuf::from(path))
                 } else {
