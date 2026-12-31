@@ -153,7 +153,7 @@ impl Application {
             ],
             (
                 "linear" | "calendly" | "clickup" | "monday" | "asana" | "postman" | "airtable"
-                | "cursor" | "intercom" | "mailchimp" | "docusign" | "jetbrains",
+                | "cursor" | "intercom" | "mailchimp" | "docusign" | "jetbrains" | "salesloft",
                 _,
             ) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
@@ -409,6 +409,7 @@ impl Application {
             "intercom" => super::membership::INTERCOM,
             "jetbrains" => super::membership::JETBRAINS,
             "mailchimp" => super::membership::MAILCHIMP,
+            "salesloft" => super::membership::SALESLOFT,
             "docusign" => super::membership::DOCUSIGN,
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
@@ -627,6 +628,12 @@ impl Application {
                 Unsupported,
                 Some(
                     "Owner or Admin: map Account & billing > Settings > Users. Verify direct user work separately. No contact lists, agency connections or API keys.",
+                ),
+            ),
+            Collection::Mapped if membership == Some(Membership::Salesloft) => (
+                Unsupported,
+                Some(
+                    "Team admin: map User Management by license, check Pending separately and confirm registration. Team Analytics needs full scope and export permission. No raw export or API reader.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::Intercom) => (
@@ -886,6 +893,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "salesloft" if membership.is_some() => Some(
+                    "seat: count active paid users of one package, including unregistered users. Protect Admin, custom roles, services and integration owners. No pricing or changes.",
+                ),
                 "jetbrains" if membership.is_some() => Some(
                     "seat: review assigned commercial IntelliJ IDEA Ultimate licenses (II) only. Protect administrators and services. Verify offline code use separately. No pricing or changes.",
                 ),
@@ -1086,7 +1096,7 @@ impl Application {
             }
             "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
             | "postman" | "airtable" | "cursor" | "github" | "intercom" | "mailchimp"
-            | "docusign" | "jetbrains" => {
+            | "docusign" | "jetbrains" | "salesloft" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

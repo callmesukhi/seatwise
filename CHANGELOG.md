@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v46 adds [Salesloft package reviews](docs/applications.md#salesloft-package-seats). Replace generic Salesloft rules with one verified Advanced or Premier team roster, remove pricing and change rules, and regenerate detailed reviews. Available invitations, registration, login and human work are separate evidence.
 - The [Homebrew draft](docs/releasing.md#prepare-package-manager-drafts-offline) now tests the installed sample audit. macOS CI rehearses archive selection and staging for both Mac architectures and Linux x64 with synthetic files. No tap or package is published.
 - [Preserve middleware assignments](docs/applications.md#preserve-a-middleware-review) after an exact, pinned simulation. Compare independent observations later without the original workspace. Middleware comparisons now reject positional JSON records and non-string actions.
 - [Compare connector outputs](docs/applications.md#compare-connector-outputs) with `app compare-connector`, `Workspace::compare_connector` or `Workspace::compare_directory`. Check normalized native or collector imports, bound grants, or directory assignments with effective memberships, nested groups and configured supplements. Only aggregate differences are returned.

@@ -208,6 +208,8 @@ pub(super) fn configure(
             "Verified Intercom workspace app ID (required, not the contract ID):"
         } else if app.id == "mailchimp" && capabilities.preset.is_some() {
             "Verified Mailchimp Marketing account ID (required, not an audience ID):"
+        } else if app.id == "salesloft" && capabilities.preset.is_some() {
+            "Verified Salesloft team ID (required, not a buyer account or CRM ID):"
         } else if app.id == "docusign" && capabilities.preset.is_some() {
             "Lowercase Docusign API account GUID (required, not the account number):"
         } else if app.id == "outreach" {

@@ -734,9 +734,14 @@ pub(super) fn inspect(
         let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;
         let license = get(&policy.license);
         let status_review = if let Some(product) = membership {
-            population.record(product, &policy.plan, license, get(&policy.protected), get)?;
-            (product == super::membership::Membership::Jetbrains && get("offline_code") == "true")
-                .then_some("JetBrains offline activation code generated; verify use independently")
+            population.record(
+                product,
+                &policy.plan,
+                license,
+                get(&policy.protected),
+                as_of,
+                get,
+            )?
         } else if let Some(population) = &mut mural {
             population.record(license, get(&policy.protected), as_of, get)?
         } else if let Some(population) = &mut business {

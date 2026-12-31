@@ -2588,6 +2588,102 @@ fn docusign_reconciles_the_whole_account_and_reviews_only_senders() {
 }
 
 #[test]
+fn salesloft_reconciles_paid_package_assignments_separately_from_registration_and_login() {
+    use seatwise::apps::{
+        SourceKind,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("salesloft").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "sales",
+        account: Some("team42"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let roster = "email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,paid,registered,active_seats,pending_invites\n\
+        ari@example.com,seat,2025-01-01,true,team42,21,2026-12-20,premier,active,admin,true,true,true,3,0\n\
+        ren@example.com,seat,2025-01-01,false,team42,22,2026-12-20,premier,active,user,false,true,true,3,0\n\
+        kit@example.com,seat,2025-01-01,false,team42,23,2026-12-20,premier,active,user,false,true,false,3,0\n";
+    let mut policy = app.recommended_policy_for("premier").unwrap();
+    policy.coverage_days = Some(120);
+    let sources = scope.sources(&policy).unwrap();
+    assert_eq!(
+        sources.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [SourceKind::Mapped, SourceKind::Collector]
+    );
+    let template = String::from_utf8(
+        scope
+            .template(&policy, roster.as_bytes(), date, 120)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(template.starts_with("format,application,workspace,account,as_of,period,user_id,email,license,last_login,last_salesloft_work\n"));
+    assert!(!template.contains("admin") && !template.contains("registered"));
+    let audit = |login: &str, work: &str, coverage| {
+        let report = template.replace(
+            "ren@example.com,seat,,",
+            &format!("ren@example.com,seat,{login},{work}"),
+        );
+        let joined = scope
+            .import(&policy, roster.as_bytes(), report.as_bytes(), date, 120)
+            .unwrap();
+        let mut p = app.recommended_policy_for("premier").unwrap();
+        p.coverage_days = coverage;
+        scope.evaluate(joined.as_slice(), &p, date, None).unwrap()
+    };
+    let old = "2026-09-01";
+    let new = "2026-12-19";
+    let rows = audit(old, old, Some(120));
+    assert_eq!(rows[0].outcome, Outcome::Keep);
+    assert_eq!(rows[1].classification, Classification::Inactive);
+    assert_eq!(rows[1].outcome, Outcome::Review);
+    assert_eq!(rows[2].classification, Classification::InsufficientEvidence);
+    assert!(rows[2].reason.contains("unregistered"));
+    assert_eq!(audit(old, new, Some(120))[1].outcome, Outcome::Keep);
+    assert!(audit(new, old, Some(120))[1].reason.contains("login alone"));
+    for (login, work, days) in [
+        (old, old, None),
+        (old, old, Some(60)),
+        (new, "", Some(120)),
+        (old, "2024-12-31", Some(120)),
+    ] {
+        let rows = audit(login, work, days);
+        assert_eq!(rows[1].classification, Classification::InsufficientEvidence);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+    }
+    for bad in [
+        roster.lines().take(3).collect::<Vec<_>>().join("\n"),
+        roster.replacen(",3,0", ",2,0", 1),
+        roster.replace(",3,0", ",3,1"),
+        roster.replace(",23,", ",22,"),
+        roster.replace(",22,", ",022,"),
+        roster.replace("team42", "team43"),
+        roster.replace("2026-12-20", "2026-12-19"),
+        roster.replacen("premier", "advanced", 1),
+        roster.replace(",active,", ",inactive,"),
+        roster.replace(",user,", ",admin,"),
+        roster.replace(",user,", ",custom,"),
+        roster.replace(",user,", ",service,"),
+        roster.replace(",user,false,", ",user,true,"),
+        roster.replace(",user,false,true,", ",user,false,false,"),
+        roster.replace(",true,false,3", ",true,,3"),
+    ] {
+        assert!(
+            scope.evaluate(bad.as_bytes(), &policy, date, None).is_err(),
+            "{bad}"
+        );
+    }
+    for plan in ["advanced", "premier", "unknown", "legacy"] {
+        policy.plan = plan.into();
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Deactivate;
+        assert!(scope.validate_policy(&policy).is_err());
+        assert!(app.capabilities(plan).pricing_models.is_empty());
+    }
+}
+
+#[test]
 fn mailchimp_checks_direct_seats_against_the_marketing_plan_and_protects_integrations() {
     use seatwise::apps::{
         Support,

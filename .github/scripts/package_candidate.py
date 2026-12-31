@@ -601,6 +601,19 @@ def check_evidence(directory, run):
             or "Envelopes Sent" in (directory / "esign.csv").read_text()):
         raise SystemExit("Unexpected Docusign assignment, sender classification or disclosure")
 
+    example = guide.split("### Salesloft package seats\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "salesloft", "--plan", "advanced", "--account", "team42",
+        "--recommended", "--coverage-days", "120")
+    sellers = example.split("```csv\n", 1)[1].split("```", 1)[0]
+    complete_roster("salesloft", "mapped", "sellers.csv", sellers)
+    audit = run("audit", "--app", "salesloft", "sellers.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 5 | proposals: 0 | reviews: 3 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "login alone" not in audit or "unregistered" not in audit
+            or "unpriced" not in audit or "@" in audit or "team42" in audit or "2026-09-02" in audit):
+        raise SystemExit("Unexpected Salesloft package, activity or disclosure")
+    (directory / "mixed-sales.csv").write_text(sellers.replace("advanced", "premier", 1), encoding="ascii")
+    run("audit", "--app", "salesloft", "mixed-sales.csv", "--as-of", "2026-12-20", expected=1)
+
     example = guide.split("### Mailchimp Marketing seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "mailchimp", "--plan", "standard", "--account", "sample123",
         "--recommended", "--coverage-days", "120")

@@ -84,6 +84,8 @@ For [Zendesk](applications.md#zendesk-agent-seats), reconcile used seats across 
 
 For [Intercom](applications.md#intercom-full-seats), compare the confirmed Full roster with Inbox flags, accepted Lite population and order form. Try a pending invitation, unprotected owner, missing actor, incomplete page and failed login. Confirm mobile login alone does not justify Full access. No changes or pricing; never test a downgrade on real Personal Macros.
 
+For [Salesloft](applications.md#salesloft-package-seats), confirm the team, snapshot, active paid assignments by package and zero pending invitations. Mix packages, drop a protected user or substitute a buyer identifier for a seller in a collector response. Each must block reconciliation. Check unregistered accounts, login-only activity and automated sends separately. No change or pricing should be offered.
+
 For [Mailchimp Marketing](applications.md#mailchimp-marketing-seats), reconcile direct seats with the Users page, not audience contacts. Try an agency connection, an unprotected integration owner and a Manager on Standard. Each must block the audit. A Viewer with no verified work date needs review, not revocation or an estimate.
 
 For [Docusign eSignature](applications.md#docusign-esignature-senders), verify the account, sender IDs, complete UTC range, role assignments and purchased seats independently. Try a missing Viewer, a changed sender ID and a send outside the range. All should stop the import. Confirm that zero sends do not establish inactivity, and no review changes permissions or forecasts savings.

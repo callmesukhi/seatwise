@@ -58,7 +58,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 45;
+pub const CATALOG_VERSION: u32 = 46;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -200,7 +200,7 @@ impl Application {
             "mural" => &[],
             "github" if self.plan_keys().contains(&plan) => &[],
             "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor"
-            | "intercom" | "mailchimp" | "docusign" | "jetbrains" => &[],
+            | "intercom" | "mailchimp" | "docusign" | "jetbrains" | "salesloft" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -229,6 +229,9 @@ impl Application {
                 Err("Docker product assignments cannot establish billed organization seats")
             }
             "jetbrains" => Err("JetBrains assigned licenses do not establish billed subscriptions"),
+            "salesloft" => {
+                Err("reconcile Salesloft package commitments and available invitations separately")
+            }
             "clickup" => Err(
                 "ClickUp guest demand can require open paid seats; reconcile billing separately",
             ),
@@ -346,6 +349,11 @@ impl Application {
                 Conditional,
                 "SCIM licensing and locking documented. Confirm access and CRM ownership; locking prevents sign-in.",
                 "https://support.outreach.io/support/solutions/articles/159000426344-outreach-scim-protocol",
+            ),
+            "salesloft" if membership::SALESLOFT.contains(&plan) => (
+                Conditional,
+                "Okta SCIM can deactivate users. Verify entitlement, assignment rules and ownership separately. A username edit can replace the account.",
+                "https://help.salesloft.com/s/article/Auto-User-Provisioning-Integration-with-Okta",
             ),
             "zoominfo" => (
                 Conditional,
@@ -763,13 +771,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.adobe.com/creativecloud.html",
         "Check every licensed app and cloud asset ownership.",
     ),
-    template(
-        SALES,
-        "salesloft",
-        "Salesloft",
-        "https://www.salesloft.com/",
-        "Review cadences, mailboxes and contact ownership.",
-    ),
+    Application {
+        id: "salesloft",
+        category: SALES,
+        name: "Salesloft",
+        collection: Collection::Mapped,
+        activity: "Map active paid assignments for one package. Last Login can reflect session start. Verify dated human work separately; exclude automated cadence sends.",
+        actions: "Review only. Deactivation removes access. Check cadence, mailbox, integration and contact ownership. Available invitations are not assigned licenses.",
+        source: "https://help.salesloft.com/s/article/Manage-Users",
+        signals: &["last_login", "last_salesloft_work"],
+    },
     template(
         SALES,
         "apollo",

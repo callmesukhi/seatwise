@@ -13,6 +13,7 @@ pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
 pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
 pub(super) const IDEA_PRODUCT: &str = "II";
 pub(super) const MAILCHIMP: &[&str] = &["free", "essentials", "standard", "premium"];
+pub(super) const SALESLOFT: &[&str] = &["advanced", "premier"];
 pub(super) const DOCUSIGN: &[&str] = &["standard", "business-pro"];
 pub(super) const ASANA: &[&str] = &[
     "personal",
@@ -46,6 +47,7 @@ pub(super) enum Membership {
     Intercom,
     Jetbrains,
     Mailchimp,
+    Salesloft,
     Monday,
     Asana,
     Postman,
@@ -73,6 +75,7 @@ impl Membership {
     pub(super) fn for_plan(application: &str, plan: &str) -> Option<Self> {
         match (application, plan) {
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
+            ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
             (_, "free") => None,
             ("airtable", "team" | "business-self-serve") => Some(Self::AirtableWorkspace),
             ("airtable", "business-sales-led" | "enterprise-scale") => {
@@ -96,6 +99,17 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Salesloft => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "paid",
+                "registered",
+                "active_seats",
+                "pending_invites",
+            ],
             Self::Jetbrains => &[
                 "member_status",
                 "member_role",
@@ -220,6 +234,10 @@ impl Membership {
     /// A recent secondary signal alone need not justify the license.
     pub(super) fn work_review(self, signals: &[Observation]) -> Option<&'static str> {
         let (work, reason) = match self {
+            Self::Salesloft => (
+                "last_salesloft_work",
+                "recent Salesloft login alone does not establish human work",
+            ),
             Self::Jetbrains => (
                 "last_ide_work",
                 "recent JetBrains license contact alone does not establish paid IDE use",
@@ -336,8 +354,9 @@ impl Population {
         plan: &str,
         license: &str,
         protected: &str,
+        as_of: Date,
         get: impl Fn(&str) -> &'a str,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Option<&'static str>, &'static str> {
         if license != "seat" || get("member_status") != "active" {
             return Err("include only active workspace seat holders with license seat");
         }
@@ -351,21 +370,48 @@ impl Population {
                 "use Airtable user IDs beginning with usr and confirm no pending invitations",
             );
         }
-        if matches!(product, Membership::Mailchimp | Membership::Docusign)
-            && !matches!(
-                (get("integration_owner"), protected),
-                ("false", _) | ("true", "true")
-            )
-        {
+        if matches!(
+            product,
+            Membership::Mailchimp | Membership::Docusign | Membership::Salesloft
+        ) && !matches!(
+            (get("integration_owner"), protected),
+            ("false", _) | ("true", "true")
+        ) {
             return Err("confirm integration_owner and protect all integration owners");
         }
+        let mut review = None;
         let other = match product {
+            Membership::Salesloft => {
+                if get("product_scope") != plan
+                    || get("paid") != "true"
+                    || get("pending_invites") != "0"
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !super::usage::numeric_id(get("user_id"))
+                {
+                    return Err(
+                        "confirm one paid Salesloft package, matching snapshot date, numeric User IDs and no pending invitations",
+                    );
+                }
+                match get("registered") {
+                    "true" => (),
+                    "false" => review = Some("unregistered Salesloft user; verify onboarding"),
+                    _ => {
+                        return Err("confirm Salesloft registration separately from active status");
+                    }
+                }
+                0
+            }
             Membership::Jetbrains => {
                 if get("product_scope") != IDEA_PRODUCT
                     || !matches!(get("offline_code"), "true" | "false")
                 {
                     return Err(
                         "confirm JetBrains product II and offline_code for every named assignment",
+                    );
+                }
+                if get("offline_code") == "true" {
+                    review = Some(
+                        "JetBrains offline activation code generated; verify use independently",
                     );
                 }
                 0
@@ -625,7 +671,11 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
-            (Membership::Jetbrains, "user") => false,
+            (Membership::Salesloft | Membership::Jetbrains, "user") => false,
+            (Membership::Salesloft, "admin" | "custom" | "service") => true,
+            (Membership::Salesloft, _) => {
+                return Err("map Salesloft roles to user, admin, custom or service");
+            }
             (Membership::Jetbrains, "admin" | "service") => true,
             (Membership::Jetbrains, _) => return Err("expected JetBrains user, admin or service"),
             (Membership::Docusign, "sender") => false,
@@ -709,7 +759,7 @@ impl Population {
                 "protect workspace owners, administrators, service accounts and team or group managers",
             );
         }
-        Ok(())
+        Ok(review)
     }
 
     pub(super) fn reconcile(
@@ -749,6 +799,7 @@ impl Population {
             Membership::AirtableWorkspace
             | Membership::AirtableOrganization
             | Membership::Intercom
+            | Membership::Salesloft
             | Membership::Jetbrains
             | Membership::Postman => Ok(None),
             Membership::Asana => {

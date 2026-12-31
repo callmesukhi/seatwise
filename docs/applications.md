@@ -657,7 +657,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v45 contains 60 named products and `custom`. **17 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v46 contains 60 named products and `custom`. **16 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -709,6 +709,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `monday` | [Work Management](#monday-work-management) account day and independent board work. Confirm the single-product scope and reconcile guest groups separately. |
 | `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
 | `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
+| `salesloft` | [Assigned package seats](#salesloft-package-seats), not available invitations. Separate human work from logins and automated sends. |
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
 | `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center and local Users API responses. A recent login can be token traffic. |
 | `freshdesk` | [Full-time support agents](#freshdesk-full-time-agents) with dated replies or notes and other verified work. Excludes occasional day passes. |
@@ -1762,6 +1763,32 @@ seatwise audit --app docusign checked.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 Expect two protected keeps and three reviews. Only record 3 is inactive. Record 4 has recent other work but no recent send. Record 5 has no verified send date. None releases a seat.
+
+### Salesloft package seats
+
+Review one paid [Advanced or Premier package](https://help.salesloft.com/s/article/Salesloft-Packages-and-Availability) for one team. Other packages allow `keep` only. These are **Seatwise columns**, not a raw CSV or API import. Don't combine packages or bind the same team twice in a portfolio.
+
+```sh
+seatwise app add salesloft --plan advanced --account team42 --recommended --coverage-days 120
+seatwise app roster salesloft --out sellers.csv
+```
+
+Start with the full [User Management export](https://help.salesloft.com/s/article/Manage-Users). Check the Pending tab separately and resolve pending invitations first. Confirm the [team](https://developers.salesloft.com/docs/api/team-index/), UTC snapshot date and numeric [User IDs](https://developers.salesloft.com/docs/api/users-index/) for sellers, not People IDs for buyers. A non-admin can have restricted visibility. Independently count **all active paid assignments of the selected package**, including protected and unregistered users. Repeat that count as `active_seats`, not the purchased quantity or the available invitations under Current Plan Licenses. Verify `paid` from the agreement and license assignment, never from a role or an account's existence.
+
+[Active does not prove registration](https://help.salesloft.com/s/article/Invite-Users). Confirm `registered` independently; `false` means investigate onboarding, not inactivity. Map [roles](https://help.salesloft.com/s/article/Roles-and-Permissions) to `user` (default User), `admin`, `custom` or `service`. Protect all but ordinary users, and always protect integration owners. Do not add contact, email message or call contents.
+
+`last_login` can stay at session start during daily use. Supply `last_salesloft_work` from dated human activity such as a manually completed call step, coaching, or a forecast submission on Premier. Check [Analytics scope and permissions](https://help.salesloft.com/s/article/Export-Analytics). A period total, a recipient opening a message or an [automated email](https://help.salesloft.com/s/article/Add-an-Email-Step) isn't a date of human use. Leave uncertain dates blank. For `signals-v1` omit both date signals from the roster and supply them through the collector.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,paid,registered,active_seats,pending_invites,last_login,last_salesloft_work
+lee@example.com,seat,2025-01-01,true,team42,101,2026-12-20,advanced,active,admin,true,true,true,5,0,,
+ari@example.com,seat,2025-01-01,false,team42,102,2026-12-20,advanced,active,user,false,true,true,5,0,2026-09-01,2026-09-02
+jo@example.com,seat,2025-01-01,false,team42,103,2026-12-20,advanced,active,user,false,true,true,5,0,2026-12-18,2026-09-02
+pat@example.com,seat,2025-01-01,false,team42,104,2026-12-20,advanced,active,user,false,true,true,5,0,2026-09-01,2026-12-19
+kit@example.com,seat,2026-12-15,false,team42,105,2026-12-20,advanced,active,user,false,true,false,5,0,,
+```
+
+`seatwise audit --app salesloft sellers.csv --as-of 2026-12-20 --show follow-ups` keeps the protected admin and the seller with recent work. Only record 3 is inactive by policy. Record 4 has a recent login but no recent work, and record 6 needs onboarding review. No proposal or savings estimate follows. [Deactivation](https://help.salesloft.com/s/article/Deactivate-Users) disables access even when a license becomes reusable. Check cadence ownership, mailboxes and [upstream provisioning](https://help.salesloft.com/s/article/Auto-User-Provisioning-Integration-with-Okta) separately.
 
 ### Mailchimp Marketing seats
 
