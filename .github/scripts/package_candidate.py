@@ -168,6 +168,17 @@ def check_evidence(directory, run):
     audit = run("audit", "--all", "--only", "meetings")
     if "proposals: 1 | reviews: 1" not in audit or "@" in audit or "example-directory" in audit:
         raise SystemExit("Filtered audit must check nested grants without disclosing directory identities")
+    run("app", "add", "gong", "--name", "sales-check", "--owner", "hybrid",
+        "--grants", "sales-check.csv")
+    (directory / "sales-check.csv").write_text(
+        "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n"
+        "2026-12-20,gong,sales-check,lee@example.com,paid,google,group,example-directory,hosts\n",
+        encoding="ascii"
+    )
+    if run("audit", "--all", "--only", "meetings", expected=1):
+        raise SystemExit("Conflicting directory exports must stop a filtered audit before output")
+    (directory / "seatwise.d/sales-check.toml").unlink()
+    (directory / "sales-check.csv").unlink()
 
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),

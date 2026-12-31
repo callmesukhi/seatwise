@@ -638,6 +638,7 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct Coverage {
     agreements: Option<super::Agreements>,
+    pub(super) grants: super::grants::Exports,
     subscriptions: agreement::SubscriptionIndex,
     snapshots: BTreeMap<String, Snapshot>,
     pub(super) originals: BTreeMap<String, PathBuf>,

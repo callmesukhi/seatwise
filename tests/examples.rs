@@ -1083,6 +1083,19 @@ fn nested_directory_grants_require_consistent_effective_membership_on_every_path
         Some((Owner::Keycloak, GrantKind::Direct))
     );
     let parent = read(people, links, "zoom", "west").unwrap();
+    Grants::check_consistency([&app, &parent]).unwrap();
+    for changed in [
+        read(&people.replace("u2,jo@", "u4,jo@"), links, "zoom", "west").unwrap(),
+        read(
+            people,
+            &links.replace("2026-12-20,dir,leaf,other\n", ""),
+            "zoom",
+            "west",
+        )
+        .unwrap(),
+    ] {
+        assert!(Grants::check_consistency([&app, &changed]).is_err());
+    }
     assert_eq!(parent.resolve(&user("lee"), "licensed"), None);
     assert_eq!(
         parent.resolve(&user("jo"), "licensed"),
@@ -1165,6 +1178,36 @@ fn shared_forecast_reprices_the_complete_inventory_and_only_selected_proposals()
         ..east
     };
     let all = terms.forecast(&[west, east]).unwrap();
+    let snapshot = |workspace: &str, row: &str| {
+        seatwise::apps::grants::Grants::read(
+            format!(
+                "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+                     2025-01-01,custom,{workspace},{row},okta,group,dir,shared\n"
+            )
+            .as_bytes(),
+            "custom",
+            workspace,
+            east.as_of,
+        )
+        .unwrap()
+    };
+    let east_grants = snapshot("east", "jo@example.com,pro");
+    let west_grants = snapshot("west", "kim@example.com,standard");
+    assert!(
+        terms
+            .forecast(&[
+                AgreementMember {
+                    grants: Some(&east_grants),
+                    ..east
+                },
+                AgreementMember {
+                    grants: Some(&west_grants),
+                    ..west
+                },
+            ])
+            .unwrap_err()
+            .contains("inconsistent grant snapshots")
+    );
     assert_eq!(all.current_monthly_cents, 9500);
     assert_eq!(all.next_month_savings_cents, 2200);
     assert_eq!(all.renewal_annual_savings_cents, 26400);

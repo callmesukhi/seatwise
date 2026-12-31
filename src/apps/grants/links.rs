@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::{Assignment, GrantId, GrantKind, Membership, Owner, grant_key, valid_id};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Link {
     as_of: String,
@@ -34,10 +34,12 @@ impl Groups {
         stamp: &str,
         sources: &BTreeMap<GrantId, Vec<Assignment>>,
         owners: &BTreeMap<String, (String, Owner)>,
+        records: &mut super::Records,
     ) -> Result<Self, &'static str> {
         let mut groups = BTreeMap::new();
         for row in csv::Reader::from_reader(reader).deserialize::<Link>() {
             let link = row.map_err(|_| "invalid directory group link export")?;
+            records.record(&link.authority_id, &link)?;
             let authority = link.authority_id;
             if link.as_of != stamp
                 || owners

@@ -32,6 +32,7 @@ The Freshdesk example must retain four full-time assignments and attribute renew
 Linear must bill all three users, including the guest. Calendly must retain three assignments, flag the booking-only case for review and withhold estimates when invitations are pending.
 ClickUp must reconcile three standard assignments and two guest seats, with two reviews, one inactive member and no pricing or changes.
 The Zoom ownership comparison must exit 3 with one nested blocker and one direct Google assignment. The filtered audit must keep the nested grant in review even though the parent application isn't selected.
+Adding a contradictory Gong export for that directory must stop the filtered Zoom audit with exit 1 and no results.
 The shared quantity example must show USD 240 annual renewal opportunity with both downgrades and USD 180 when West is held unchanged. Replay the pooled report in history.
 The Docker Business example must match the assigned product roster and distinguish inactivity from browser-only use and missing analytics without pricing the assignments.
 For explicit invoice periods, check a month with no records and a partial currency total. The shared invoice must count once per month and pending amounts must not enter the confirmed total. Replay the saved January scope with three independent invoices followed by three months with two invoices each. The four-month report should count nine invoices, not eight or twelve. Confirm that `app plans miro --json` agrees with the saved flexible licensing profile.

@@ -7908,6 +7908,164 @@ fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
 }
 
 #[test]
+fn split_grant_exports_cannot_hide_a_shared_group_or_revive_an_old_worklist() {
+    let dir = Workspace::new("split-grants");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    let header = "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n";
+    let grant = |app: &str, key: &str, authority: &str| {
+        format!("{today},{app},{key},lee@example.com,pro,okta,group,{authority},group1\n")
+    };
+    for (key, app) in [("east", "custom"), ("west", "gong")] {
+        let profile = format!(
+            "version=1\napplication='{app}'\nworkspace='{key}'\ncsv='{key}.csv'\nas_of='{today}'\n\
+             grants='{key}-grants.csv'\n[policy]\nowner='hybrid'\ncoverage_days=90\n\
+             licenses.pro.inactive='unassign'\n[contract]\nmodel='per_assignment'\n\
+             currency='USD'\ntiers.pro.monthly_cents=2000\n"
+        );
+        fs::write(dir.0.join(format!("seatwise.d/{key}.toml")), profile).unwrap();
+        fs::write(
+            dir.0.join(format!("{key}.csv")),
+            format!(
+                "user_id,email,license,protected,assigned_on,last_active\n\
+                 {key}01,lee@example.com,pro,false,2025-01-01,2025-03-01\n"
+            ),
+        )
+        .unwrap();
+    }
+    let east = grant("custom", "east", "example-directory");
+    let west = grant("gong", "west", "example-directory");
+    let a = dir.0.join("east-grants.csv");
+    let b = dir.0.join("west-grants.csv");
+    fs::write(&a, format!("{header}{east}")).unwrap();
+    fs::write(&b, format!("{header}{}", grant("gong", "west", "other"))).unwrap();
+    let export = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "records",
+        "--export",
+        "review.json",
+    ]);
+    assert!(export.status.success(), "{}", text(&export.stderr));
+    assert!(text(&export.stdout).contains("potential annual renewal savings 480.00"));
+    let select = [
+        "review",
+        "--all",
+        "--from",
+        "review.json",
+        "--select",
+        "east:2",
+        "--export",
+        "work.json",
+    ];
+    assert!(run(&select).status.success());
+    fs::write(&b, format!("{header}{west}")).unwrap();
+    for args in [
+        &["audit", "--all", "--export", "wrong.json"][..],
+        &["audit", "--all", "--only", "west"],
+        &["audit", "--app", "east"],
+        &["app", "ownership", "east", "--json"],
+        &["report", "--all", "--export", "wrong.csv"],
+        &[
+            "review",
+            "--all",
+            "--from",
+            "review.json",
+            "--select",
+            "east:2",
+            "--preview",
+            "--json",
+        ],
+        &[
+            "review",
+            "--all",
+            "--from",
+            "review.json",
+            "--select",
+            "east:2",
+            "--export",
+            "wrong.json",
+        ],
+        &[
+            "verify",
+            "--app",
+            "east",
+            "--worklist",
+            "work.json",
+            "--template",
+            "--before",
+            "east.csv",
+            "--as-of",
+            &today.to_string(),
+            "--export",
+            "blank.csv",
+        ],
+    ] {
+        let result = run(args);
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?}");
+        let error = text(&result.stderr);
+        assert!(
+            error.contains("inconsistent grant snapshots"),
+            "{args:?}: {error}"
+        );
+        for private in ["@", "example-directory", "group1", "-grants.csv"] {
+            assert!(!error.contains(private));
+        }
+    }
+    for path in ["wrong.json", "wrong.csv", "blank.csv"] {
+        assert!(!dir.0.join(path).exists());
+    }
+    let partial = ["audit", "--all", "--only", "east"];
+    let yesterday = today.yesterday().unwrap().to_string();
+    for changed in [
+        west.replace("example-directory", "EXAMPLE-DIRECTORY"),
+        east.replace(&today.to_string(), &yesterday),
+        east.repeat(2),
+    ] {
+        fs::write(&b, format!("{header}{changed}")).unwrap();
+        let out = run(&partial);
+        assert!(text(&out.stderr).contains("inconsistent grant snapshots"));
+    }
+    // A disagreement confined to two other sources should not block East.
+    fs::write(
+        dir.0.join("seatwise.d/other.toml"),
+        "version=1\napplication='custom'\nworkspace='other'\ngrants='other.csv'\n[policy]\n",
+    )
+    .unwrap();
+    fs::write(&b, format!("{header}{}", grant("gong", "west", "other"))).unwrap();
+    fs::write(
+        dir.0.join("other.csv"),
+        format!("{header}{}", grant("custom", "other", "other")),
+    )
+    .unwrap();
+    assert!(run(&partial).status.success());
+    assert!(!run(&["audit", "--app", "west"]).status.success());
+    fs::remove_file(dir.0.join("seatwise.d/other.toml")).unwrap();
+    fs::write(&a, format!("{header}{east}{west}")).unwrap();
+    let extra = grant("custom", "other", "separate");
+    fs::write(
+        &b,
+        format!("{header}{west}{east}{extra}").replace("lee@", "Lee@"),
+    )
+    .unwrap();
+    let shared = run(&["audit", "--all"]);
+    assert!(shared.status.success(), "{}", text(&shared.stderr));
+    assert!(text(&shared.stdout).contains("proposals: 0 | reviews: 2"));
+    let ownership = run(&["app", "ownership", "east", "--json"]);
+    assert_eq!(ownership.status.code(), Some(3));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&ownership.stdout).unwrap()["counts"]["blocked"]
+            ["shared"],
+        1
+    );
+}
+
+#[test]
 fn shared_group_blocks_even_a_scoped_audit_and_changed_grants_invalidate_portfolio_review() {
     let dir = mapped_workspace("authority");
     let today = jiff::tz::TimeZone::UTC

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Grant-backed audits](docs/applications.md#manual-handoff-and-ownership) now check directory evidence across profiles, even for filtered runs and saved worklists. Replace split or contradictory exports with one complete dated snapshot per authority. Rust clients can check all snapshots with `Grants::check_consistency`.
 - [Compare assignment owners](docs/applications.md#compare-assignment-owners) offline with `app ownership PROFILE --json` or home option 20. Reused direct IDs and conflicting grant definitions block proposals. Grant-only assignments stop the subscription audit, including savings projections and manual handoff, until the roster is reconciled.
 - [Inspect native archives offline](docs/releasing.md#inspect-the-inner-archive-without-running-it) against an independently recorded digest and reviewed Git commit. Packaging and package-manager drafts check the installer and bundled source files as well as executable checksums. This is not publisher signing.
 - Preserve historical invoice coverage across catalog changes. A trusted billing snapshot can still be reconciled when its plan is no longer eligible for new pricing.

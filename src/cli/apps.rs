@@ -14,13 +14,14 @@ use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, writ
 use super::{ReportDetails, Show};
 use crate::apps::contracts::agreement::{Agreement, Contribution};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
-use crate::apps::grants::{Grants, Source as GrantSource};
+use crate::apps::grants::Source as GrantSource;
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
 
 pub(super) mod agreements;
 mod calendar;
+mod grants;
 pub(super) mod handoff;
 pub(super) mod invoices;
 pub use invoices::ContractCommand;
@@ -2253,7 +2254,9 @@ fn ownership(
     if date > crate::people::today() {
         return Err("future inventory date; check the UTC export date".into());
     }
-    let grants = read_grants(&profile, date, None)?.ok_or("missing grant evidence")?;
+    let grants = grants::Exports::default()
+        .read(&profile, date, None)?
+        .ok_or("missing grant evidence")?;
     let inventory = fs::File::open(path).map_err(|_| "cannot open assignment CSV")?;
     let counts = grants.compare(profile.scope(), inventory, policy, date)?;
     let matched = counts.reconciled();
@@ -2302,55 +2305,6 @@ fn ownership(
     })
 }
 
-fn read_grants(
-    profile: &Profile,
-    date: Date,
-    mut digest: Option<&mut Sha256>,
-) -> Result<Option<Grants>> {
-    let mut dependency = |path: &Path| {
-        let input = fs::read(path).map_err(|_| "cannot read assignment dependency export")?;
-        if let Some(digest) = digest.as_mut() {
-            digest.update(Sha256::digest(&input));
-        }
-        Ok::<_, &'static str>(input)
-    };
-    let grants = match &profile.grants {
-        None => None,
-        Some(GrantSource::Flat(path)) => Some(Grants::read(
-            dependency(path)?.as_slice(),
-            &profile.application,
-            &profile.workspace,
-            date,
-        )?),
-        Some(GrantSource::Directory {
-            assignments,
-            memberships,
-            group_links,
-        }) => {
-            let assignments = dependency(assignments)?;
-            let memberships = dependency(memberships)?;
-            Some(match group_links {
-                None => Grants::from_directory(
-                    assignments.as_slice(),
-                    memberships.as_slice(),
-                    &profile.application,
-                    &profile.workspace,
-                    date,
-                )?,
-                Some(path) => Grants::from_directory_with_links(
-                    assignments.as_slice(),
-                    memberships.as_slice(),
-                    dependency(path)?.as_slice(),
-                    &profile.application,
-                    &profile.workspace,
-                    date,
-                )?,
-            })
-        }
-    };
-    Ok(grants)
-}
-
 fn evaluate_bytes(
     profile: &Profile,
     bytes: &[u8],
@@ -2372,7 +2326,7 @@ fn evaluate_bytes(
     if let Some(terms) = &agreement {
         digest.update(Sha256::digest(serde_json::to_vec(terms)?));
     }
-    let grants = read_grants(profile, date, Some(&mut digest))?;
+    let grants = coverage.grants.read(profile, date, Some(&mut digest))?;
     let grants = if let Some(path) = &profile.access_checks {
         let checks = fs::read(path).map_err(|_| "cannot read access impact evidence")?;
         digest.update(Sha256::digest(&checks));

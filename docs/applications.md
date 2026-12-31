@@ -130,6 +130,10 @@ Both grants require review because the group serves multiple entitlements. The s
 
 Use one spelling and one owner per `authority_id`. A `grant_id` must have one spelling and kind within that authority. Matching ignores ASCII case when detecting collisions, not when accepting a route. A static group can serve several people on the same entitlement. A `direct` assignment ID belongs to one person; do not reuse it as a role or tier ID.
 
+**Use one complete, dated snapshot per authority across profiles.** Point profiles at the same export or equivalent copies. A file can include additional directories. Column order, row order and email capitalization can differ across copies, but dates, identifiers, bindings, duplicate counts, effective members and group links must agree. Do not mix flat and separate exports of one directory. Keep the original files byte-for-byte for review.
+
+When a selected profile uses grants, Seatwise checks the grant exports configured in `seatwise.d` even for `--app`, `--only` and `app ownership`. It does not need other inventories for this check. A missing, unreadable or invalid grant export stops the check because its scope cannot be established. Conflicting snapshots for a selected authority stop pricing, preview, worklist creation and verification. For example, splitting the two rows above between separate files is an error, not two dedicated groups. Regenerate a complete export, update all affected profiles and audit again. Profiles without grants do not initiate this comparison.
+
 **Separate directory exports.** Instead of repeating application assignments for every member, use `--assignments roles.csv --memberships members.csv` when adding a profile, or set `grants = { assignments = "roles.csv", memberships = "members.csv" }` above the profile tables. Use a complete pair of normalized, same-day exports. This is an offline join, not a live IdP scan.
 
 ```csv

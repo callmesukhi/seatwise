@@ -2,6 +2,10 @@
 //! This does not establish that a group can be modified safely.
 
 mod links;
+mod snapshots;
+
+pub(crate) use snapshots::Authorities;
+use snapshots::Records;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -17,7 +21,7 @@ use super::{
 };
 use crate::UserEmail;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum Source {
     Flat(PathBuf),
@@ -101,7 +105,7 @@ impl Ownership {
 
 type Route = Result<(Owner, GrantKind), Blocker>;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
     as_of: String,
@@ -139,7 +143,7 @@ impl Row {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Assignment {
     as_of: String,
@@ -152,7 +156,7 @@ struct Assignment {
     license: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Membership {
     as_of: String,
@@ -206,6 +210,7 @@ pub struct Grants {
     assignments: BTreeMap<Key, Route>,
     directory_ids: BTreeMap<Key, (String, String)>,
     checks: BTreeMap<Key, AccessCheck>,
+    authorities: BTreeMap<String, [u8; 32]>,
 }
 
 impl Grants {
@@ -225,6 +230,7 @@ impl Grants {
             assignments: BTreeMap::new(),
             directory_ids: BTreeMap::new(),
             checks: BTreeMap::new(),
+            authorities: BTreeMap::new(),
         }
     }
 
@@ -240,11 +246,12 @@ impl Grants {
             .trim(csv::Trim::All)
             .from_reader(reader);
         let mut authorities = BTreeMap::new();
+        let mut records = Records::default();
         let mut grants = BTreeMap::<GrantId, FlatGrant>::new();
         let mut selected = Vec::new();
         let stamp = date.to_string();
         for row in input.deserialize::<Row>() {
-            let row = row.map_err(|_| "invalid assignment dependency export")?;
+            let mut row = row.map_err(|_| "invalid assignment dependency export")?;
             if row.as_of != stamp
                 || !valid_key(&row.application)
                 || !valid_key(&row.workspace)
@@ -255,6 +262,8 @@ impl Grants {
                 return Err("check dependency date, application, workspace and stable grant IDs");
             }
             let email = UserEmail::parse(&row.email).map_err(|_| "invalid dependency principal")?;
+            email.as_str().clone_into(&mut row.email);
+            records.record(&row.authority_id, &row)?;
             let key = grant_key(&row.authority_id, &row.grant_id);
             let authority = authorities
                 .entry(key.0.clone())
@@ -289,6 +298,9 @@ impl Grants {
                     blocker: None,
                 });
         }
+        if authorities.is_empty() {
+            return Err("empty assignment dependency export");
+        }
         let mut assignments = BTreeMap::new();
         for (assignment, key, route) in selected {
             let route = if authorities[&key.0].is_none() {
@@ -303,6 +315,7 @@ impl Grants {
         }
         Ok(Self {
             assignments,
+            authorities: records.finish(),
             ..Self::empty(application, workspace, date)
         })
     }
@@ -352,8 +365,10 @@ impl Grants {
         let stamp = date.to_string();
         let mut sources = BTreeMap::<_, Vec<Assignment>>::new();
         let mut owners = BTreeMap::new();
+        let mut records = Records::default();
         for assignment in csv::Reader::from_reader(assignments).deserialize::<Assignment>() {
             let a = assignment.map_err(|_| "invalid directory assignment export")?;
+            records.record(&a.authority_id, &a)?;
             if a.as_of != stamp
                 || !valid_id(&a.authority_id)
                 || !valid_id(&a.grant_id)
@@ -387,7 +402,7 @@ impl Grants {
             routes.push(a);
         }
         let mut links = match group_links {
-            Some(input) => links::Groups::read(input, &stamp, &sources, &owners)?,
+            Some(input) => links::Groups::read(input, &stamp, &sources, &owners, &mut records)?,
             None => links::Groups::default(),
         };
         let mut result = Self::empty(application, workspace, date);
@@ -395,9 +410,11 @@ impl Grants {
         let mut users = BTreeMap::new();
         let mut principals = BTreeMap::new();
         for membership in csv::Reader::from_reader(memberships).deserialize::<Membership>() {
-            let m = membership.map_err(|_| "invalid directory membership export")?;
+            let mut m = membership.map_err(|_| "invalid directory membership export")?;
             let grant = grant_key(&m.authority_id, &m.grant_id);
             let email = UserEmail::parse(&m.email).map_err(|_| "invalid directory principal")?;
+            email.as_str().clone_into(&mut m.email);
+            records.record(&m.authority_id, &m)?;
             let identity = (m.authority_id.clone(), m.user_id.clone());
             if m.as_of != stamp
                 || !valid_id(&m.user_id)
@@ -453,7 +470,23 @@ impl Grants {
             return Err("incomplete directory membership coverage");
         }
         links.validate()?;
+        result.authorities = records.finish();
         Ok(result)
+    }
+
+    /// Check that every occurrence of an authority comes from the same complete
+    /// dated export. Include unselected subscriptions before filtering an audit.
+    /// Row order may differ, but do not mix flat and directory representations
+    /// of one authority. This cannot detect dependencies absent from every export.
+    pub fn check_consistency<'a>(
+        snapshots: impl IntoIterator<Item = &'a Self>,
+    ) -> Result<(), &'static str> {
+        let mut authorities = Authorities::default();
+        for grants in snapshots {
+            authorities.check(grants)?;
+            authorities.record(grants);
+        }
+        Ok(())
     }
 
     /// Compare both directions of a dated application inventory and a grant snapshot.
