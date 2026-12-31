@@ -286,12 +286,6 @@ def check_manual_bundle(directory, run):
             f"user-{key},lee@example.com,pro,false,2020-01-01,2020-02-02,2020-02-04,2020-02-01\n",
             encoding="ascii"
         )
-        (observed / f"{key}.csv").write_text(
-            "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n"
-            f"custom,{key},,{today},user-{key},lee@example.com,pro,false,true,false\n"
-            f"custom,{key},,{today},user-{key},lee@example.com,basic,true,true,false\n",
-            encoding="ascii"
-        )
     run("audit", "--all", "--only", "east,west", "--report-details", "records", "--export", "records.json")
     review = ("review", "--all", "--from", "records.json", "--select", "east:2,west:2")
     preview = run(*review, "--preview", "--json")
@@ -314,6 +308,14 @@ def check_manual_bundle(directory, run):
             raise SystemExit("Unexpected prefilled evidence or wrong verification scope")
         if os.name != "nt" and (path.stat().st_mode | templates.stat().st_mode) & 0o077:
             raise SystemExit("Unexpected public permissions on verification templates")
+        # Fill a copy of the actual template from a separate synthetic account snapshot.
+        effective = {"basic": "true", "pro": "false"}
+        with (observed / path.name).open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(dict(row, email="lee@example.com", assigned=effective[row["license"]],
+                                     access_active="true", admin="false"))
     result = run("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
                  "--observed", observed.name, "--as-of", today, "--export", "comparison.json")
     receipt = json.loads((directory / "comparison.json").read_bytes())
@@ -393,6 +395,10 @@ def smoke_test(directory, binary, version):
     if (calendar.count(b"BEGIN:VEVENT\r\n") != 2 or b"DTSTART;VALUE=DATE:20271102\r\n" not in calendar
             or b"SUMMARY:Notice deadline: demo\r\n" not in calendar or b"figma" in calendar):
         raise SystemExit("Unexpected private renewal calendar")
+    stamps = [line[8:] for line in calendar.split(b"\r\n") if line.startswith(b"DTSTAMP:")]
+    if len(stamps) != 2 or stamps[0] != stamps[1]:
+        raise SystemExit("Missing or inconsistent calendar timestamp")
+    datetime.strptime(stamps[0].decode("ascii"), "%Y%m%dT%H%M%SZ")
     portfolio = run("audit", "--all", "--export", "portfolio.json")
     data = (directory / "portfolio.json").read_text(encoding="utf-8")
     summary = json.loads(data)
