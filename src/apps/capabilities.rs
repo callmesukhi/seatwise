@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use super::evidence::{Action, Policy, Rule};
+use super::membership::Membership;
 use super::{Application, Collection, NativeReport, Provisioning};
 use crate::config::BillingModel;
 
@@ -133,6 +134,17 @@ impl Application {
         ];
         let options: &[ManualOption] = match (self.id, plan) {
             ("figma", _) => return None,
+            ("linear" | "calendly", _) if Membership::for_plan(self.id, plan).is_some() => &[
+                ManualOption {
+                    license: Some("seat"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("seat"),
+                    ..REVIEW
+                },
+            ],
+            ("linear" | "calendly", _) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
                 ManualOption {
                     license: Some("team"),
@@ -383,6 +395,8 @@ impl Application {
             "hubspot" => super::hubspot::PLANS,
             "onepassword" => &["business"],
             "freshdesk" => super::FRESHDESK_PLANS,
+            "linear" => super::membership::LINEAR,
+            "calendly" => super::membership::CALENDLY,
             "zendesk" => super::ZENDESK_PLANS,
             "docker" => super::DOCKER_PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
@@ -400,8 +414,9 @@ impl Application {
     }
 
     pub(crate) fn fixed_signals(&self, plan: &str) -> Option<&'static [&'static str]> {
-        (matches!(self.id, "freshdesk" | "zendesk" | "docker" | "onepassword")
-            && self.plan_keys().contains(&plan))
+        (Membership::for_plan(self.id, plan).is_some()
+            || (matches!(self.id, "freshdesk" | "zendesk" | "docker" | "onepassword")
+                && self.plan_keys().contains(&plan)))
         .then_some(self.signals)
     }
 
@@ -409,6 +424,7 @@ impl Application {
     pub fn capabilities(&self, plan: &str) -> Capabilities {
         use Support::*;
         let plan_keys = self.plan_keys();
+        let membership = Membership::for_plan(self.id, plan);
         let (activity_api, read_access) = match self.collection {
             Collection::People => (
                 match plan {
@@ -520,6 +536,20 @@ impl Application {
                 Unsupported,
                 Some(
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
+                ),
+            ),
+            Collection::Mapped if membership == Some(Membership::Linear) => (
+                Unsupported,
+                Some(if plan == "enterprise" {
+                    "Workspace owner: map Members CSV and independent activity. The 90-day audit log does not cover all work."
+                } else {
+                    "Workspace admin: map Members CSV, including any paid guests. Obtain individual activity separately."
+                }),
+            ),
+            Collection::Mapped if membership == Some(Membership::Calendly) => (
+                Unsupported,
+                Some(
+                    "Owner or admin: map People > Active users, reconcile Pending users separately and verify scheduling work independently.",
                 ),
             ),
             Collection::Mapped if self.id == "freshdesk" && plan_keys.contains(&plan) => (
@@ -658,6 +688,12 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "linear" if membership.is_some() => Some(
+                    "seat: review only. Bind one workspace, include guests in active_seats and reconcile guest_seats separately.",
+                ),
+                "calendly" if membership.is_some() => Some(
+                    "seat: review only. Bind one organization, include the protected owner in active_seats and report pending_invites separately.",
+                ),
                 "docker" if plan_keys.contains(&plan) => Some(
                     "desktop: review only. Count assigned product licenses, not seats or invitations. Confirm Desktop coverage and other activity independently.",
                 ),
@@ -794,7 +830,7 @@ impl Application {
                     .licenses
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
-            "outreach" | "zoominfo" => {
+            "outreach" | "zoominfo" | "linear" | "calendly" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

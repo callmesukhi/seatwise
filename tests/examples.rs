@@ -488,6 +488,103 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
 }
 
 #[test]
+fn paid_workspaces_bind_collectors_to_the_complete_membership_not_just_active_people() {
+    use seatwise::apps::{
+        Availability, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    for (app, role, counter, count) in [
+        ("linear", "guest", "guest_seats", 1),
+        ("calendly", "user", "pending_invites", 0),
+    ] {
+        let product = find(app).unwrap();
+        let scope = Scope {
+            application: app,
+            workspace: "example",
+            account: Some("studio"),
+        };
+        for plan in ["free", "unknown", "unlisted"] {
+            assert!(product.recommended_policy_for(plan).is_err());
+            assert!(product.capabilities(plan).pricing_models.is_empty());
+        }
+        let plan = product.plans().find(|p| p.plan == "enterprise").unwrap();
+        assert!(matches!(plan.provisioning.status, Availability::Documented));
+        assert_eq!(plan.capabilities.changes, Support::Unsupported);
+        let mut policy = product.recommended_policy_for(plan.plan).unwrap();
+        policy.coverage_days = Some(120);
+        assert!(
+            Scope {
+                account: None,
+                ..scope
+            }
+            .validate_policy(&policy)
+            .is_err()
+        );
+        let sources = scope.sources(&policy).unwrap();
+        assert_eq!(
+            sources.iter().map(|s| s.kind).collect::<Vec<_>>(),
+            [SourceKind::Mapped, SourceKind::Collector]
+        );
+        assert!(sources.iter().all(|s| s.license == Some("seat")
+            && s.roster.contains(&counter)
+            && s.roster.contains(&"user_id")));
+        let roster = format!(
+            "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,{counter}\n\
+             jo@example.com,seat,2025-01-01,true,studio,u1,active,owner,2,{count}\n\
+             lee@example.com,seat,2025-01-01,false,studio,u2,active,{role},2,{count}\n"
+        );
+        let template = String::from_utf8(
+            scope
+                .template(&policy, roster.as_bytes(), date, 120)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!template.contains("member_role") && !template.contains(counter));
+        let report = template.replace(",seat,,", ",seat,2026-09-01,2026-09-02");
+        let joined = scope
+            .import(&policy, roster.as_bytes(), report.as_bytes(), date, 120)
+            .unwrap();
+        let rows = scope.evaluate(&joined[..], &policy, date, None).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert_eq!(rows[1].classification, Classification::Inactive);
+        let joined = String::from_utf8(joined).unwrap();
+        for invalid in [
+            joined.replace(",true,", ",false,"),
+            joined.replace(",owner,", ",admin,"),
+            joined.replace(",active,", ",suspended,"),
+            joined.replace(",u2,", ",u1,"),
+            joined.replace(",studio,", ",elsewhere,"),
+            joined.replace(",2,", ",3,"),
+            joined.replace(",u2,", ",,"),
+            joined.replace("member_status", "private_notes"),
+        ] {
+            assert!(
+                scope
+                    .evaluate(invalid.as_bytes(), &policy, date, None)
+                    .is_err(),
+                "{invalid}"
+            );
+        }
+        policy.signal_days.insert(product.signals[0].into(), 130);
+        let rows = scope
+            .evaluate(roster.as_bytes(), &policy, date, None)
+            .unwrap();
+        assert_eq!(rows[1].classification, Classification::InsufficientEvidence);
+        assert!(
+            scope
+                .template(&policy, roster.as_bytes(), date, 120)
+                .is_err()
+        );
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Unassign;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+}
+
+#[test]
 fn freshdesk_collector_checks_the_paid_roster_and_keeps_role_evidence_local() {
     use seatwise::apps::{
         SourceKind,

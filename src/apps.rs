@@ -13,6 +13,7 @@ pub mod evidence;
 pub mod grants;
 pub(crate) mod graph;
 mod hubspot;
+mod membership;
 pub(crate) mod onepassword;
 mod reports;
 pub use reports::{NativeReport, Periods};
@@ -50,7 +51,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 29;
+pub const CATALOG_VERSION: u32 = 30;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -166,13 +167,16 @@ impl Application {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
             "docker" => &[],
+            "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
+                &[]
+            }
             "gemini" | "smartsheet" | "hubspot" | "onepassword" | "freshdesk" | "zendesk"
                 if !self.plan_keys().contains(&plan) =>
             {
                 &[]
             }
-            "onepassword" => &[PerAssignment],
-            "hubspot" | "freshdesk" | "zendesk" => &[Prepaid],
+            "onepassword" | "linear" => &[PerAssignment],
+            "hubspot" | "freshdesk" | "zendesk" | "calendly" => &[Prepaid],
             _ => &[Prepaid, PerAssignment],
         }
     }
@@ -188,6 +192,7 @@ impl Application {
                 Err("Docker product assignments cannot establish billed organization seats")
             }
             "hubspot" => hubspot::validate_pricing(self, plan, contract),
+            "linear" | "calendly" => membership::validate_pricing(self, plan, contract),
             "onepassword" => onepassword::validate_pricing(self, plan, contract),
             "freshdesk" | "zendesk" => {
                 let freshdesk = self.id == "freshdesk";
@@ -357,6 +362,23 @@ impl Application {
                 Conditional,
                 "Confirm SAML just-in-time provisioning and any IdP-specific Box API sync separately. Sign-in can create an account.",
                 "https://docs.box.com/en/box-admin-tools/box-security/setting-up-single-sign-on-sso-for-your-organization",
+            ),
+            "linear" | "calendly" => (
+                match plan {
+                    "enterprise" => Documented,
+                    _ if self.plan_keys().contains(&plan) => Unsupported,
+                    _ => Unknown,
+                },
+                if self.id == "linear" {
+                    "Enterprise SCIM can suspend workspace access. Check IdP-managed roles and teams; a guest is not a free seat."
+                } else {
+                    "Enterprise SCIM requires SSO. The IdP controls removals when enabled; roles are managed in Calendly. Removing a user does not remove a purchased seat."
+                },
+                if self.id == "linear" {
+                    "https://linear.app/docs/scim"
+                } else {
+                    "https://calendly.com/help/scim-user-provisioning-overview"
+                },
             ),
             "notion" => (
                 match plan {
@@ -712,13 +734,16 @@ pub const CATALOG: &[Application] = &[
         "https://monday.com/",
         "Check board automations and purchased seat blocks.",
     ),
-    template(
-        PROJECTS,
-        "linear",
-        "Linear",
-        "https://linear.app/",
-        "Review team membership and project leadership.",
-    ),
+    Application {
+        category: PROJECTS,
+        id: "linear",
+        name: "Linear",
+        collection: Collection::Mapped,
+        activity: "Map verified authored work and independent workspace use. Issue assignment, an issue update or absence of a login is not evidence of individual inactivity.",
+        actions: "Review only. Count unsuspended paid users including guests. Protect admins, workspace and team owners. Suspension cuts access; annual credits are not refunds.",
+        source: "https://linear.app/docs/billing-and-plans",
+        signals: &["last_contribution", "last_workspace_use"],
+    },
     template(
         PROJECTS,
         "clickup",
@@ -911,13 +936,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.airtable.com/",
         "Review base permissions, automations and integrations.",
     ),
-    template(
-        OPERATIONS,
-        "calendly",
-        "Calendly",
-        "https://calendly.com/",
-        "Review shared event types and routing before reassignment.",
-    ),
+    Application {
+        category: OPERATIONS,
+        id: "calendly",
+        name: "Calendly",
+        collection: Collection::Mapped,
+        activity: "Map the last invitee booking and independent scheduling work. A booking is not attendance. The 30-day event total includes cancellations.",
+        actions: "Review active paid seats only. Count owners and admins. Check pending invitations, shared event types and routing. Removing a user does not cancel a seat.",
+        source: "https://calendly.com/help/user-management",
+        signals: &["last_invitee_booking", "last_scheduling_work"],
+    },
     Application {
         id: "custom",
         category: "Custom",

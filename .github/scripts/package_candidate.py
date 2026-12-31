@@ -229,6 +229,33 @@ def check_evidence(directory, run):
             or bill["renewal_split"] != {"without_changes_cents": 24000, "from_changes_cents": 0}):
         raise SystemExit("Unexpected Freshdesk agent reviews, charges or disclosure")
 
+    for app, heading, plan, reviews, monthly, annual in (
+        ("linear", "Linear workspace members", "business", 1, 3600, 0),
+        ("calendly", "Calendly organization seats", "teams", 2, 6000, 18000),
+    ):
+        example = guide.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
+        run("app", "add", app, "--plan", plan, "--account", "studio",
+            "--recommended", "--coverage-days", "120")
+        inventory = example.split("```csv\n")[1].split("```")[0]
+        complete_roster(app, "mapped", f"{app}.csv", inventory)
+        with (directory / f"seatwise.d/{app}.toml").open("a", encoding="ascii") as profile:
+            profile.write("\n" + example.split("```toml\n")[1].split("```")[0])
+        audit = run("audit", "--app", app, f"{app}.csv", "--as-of", "2026-12-20",
+                    "--export", f"{app}.json")
+        summary = json.loads((directory / f"{app}.json").read_bytes())["summary"]
+        bill = summary["billing"]
+        if ("@" in audit or summary["changes"] or summary["reviews"] != reviews
+                or summary["opportunities"]["inactive"] != 1 or bill["current_monthly_cents"] != monthly
+                or bill["inventory"]["seat"]["projected"] != 3
+                or bill["renewal_split"] != {"without_changes_cents": annual, "from_changes_cents": 0}):
+            raise SystemExit(f"Unexpected {app} membership, review or billing result")
+        if app == "calendly":
+            complete_roster(app, "mapped", "waiting.csv", inventory.replace(",3,0,", ",3,1,"))
+            run("audit", "--app", app, "waiting.csv", "--as-of", "2026-12-20", "--export", "waiting.json")
+            waiting = json.loads((directory / "waiting.json").read_bytes())["summary"]
+            if waiting.get("billing") is not None or "pending" not in waiting["limitation"]:
+                raise SystemExit("Pending Calendly invitations must block pricing")
+
     example = guide.split("### 1Password Business\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "onepassword", "--plan", "business", "--account", "team-1",
         "--recommended", "--coverage-days", "120")

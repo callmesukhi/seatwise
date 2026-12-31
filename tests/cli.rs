@@ -3256,6 +3256,186 @@ fn docker_desktop_checks_product_assignments_and_analytics_not_organization_seat
 }
 
 #[test]
+fn linear_counts_paid_guests_and_disallows_free_conversions_and_suspension() {
+    let dir = Workspace::new("linear");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let setup = run(&[
+        "app",
+        "add",
+        "linear",
+        "--plan",
+        "business",
+        "--account",
+        "studio",
+        "--recommended",
+        "--coverage-days",
+        "120",
+    ]);
+    assert!(setup.status.success(), "{}", text(&setup.stderr));
+    let profile = dir.0.join("seatwise.d/linear.toml");
+    let config = format!(
+        "{}\n[contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.seat={{monthly_cents=1200}}\n",
+        fs::read_to_string(&profile).unwrap()
+    );
+    for invalid in [
+        config.replace("review", "suspend"),
+        config.replace("last_contribution", "last_login"),
+        config.replace("\"protected\"", "\"guest_seats\""),
+        config.replace("monthly_cents=1200", "monthly_cents=1200,included=1"),
+        config.replace("tiers.seat", "tiers.guest"),
+        config.replace("\"business\"", "\"free\""),
+    ] {
+        fs::write(&profile, &invalid).unwrap();
+        assert!(
+            !run(&["app", "check", "linear"]).status.success(),
+            "{invalid}"
+        );
+    }
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,guest_seats,last_contribution,last_workspace_use\n\
+        lee@example.com,seat,2025-01-01,true,studio,u1,active,admin,3,1,,\n\
+        jo@example.com,seat,2025-01-01,true,studio,u2,active,team-owner,3,1,,\n\
+        kim@example.com,seat,2025-01-01,false,studio,u3,active,guest,3,1,2026-09-01,2026-09-01\n";
+    let audit = |csv: &str| {
+        fs::write(dir.0.join("members.csv"), csv).unwrap();
+        run(&[
+            "audit",
+            "--app",
+            "linear",
+            "members.csv",
+            "--as-of",
+            "2026-12-20",
+            "--export",
+            "result.json",
+        ])
+    };
+    fs::write(&profile, config.replace("\"business\"", "\"basic\"")).unwrap();
+    assert!(
+        !audit(&roster.replace("team-owner", "member"))
+            .status
+            .success()
+    );
+    fs::write(&profile, &config).unwrap();
+    for invalid in [
+        roster.replace(",guest,", ",member,"),
+        roster.replace(",3,1,", ",3,0,"),
+        roster.replace(",true,studio,u2", ",false,studio,u2"),
+        roster.replace(",admin,", ",owner,"),
+        roster.replace(",seat,", ",free,"),
+        roster.replace(",active,", ",left,"),
+    ] {
+        let result = audit(&invalid);
+        assert!(!result.status.success() && !text(&result.stderr).contains('@'));
+    }
+    let result = audit(roster);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("result.json")).unwrap()).unwrap();
+    let summary = &report["summary"];
+    assert_eq!(summary["opportunities"]["inactive"], 1);
+    assert_eq!(summary["changes"], 0);
+    assert_eq!(summary["billing"]["current_monthly_cents"], 3600);
+    assert_eq!(summary["billing"]["renewal_annual_savings_cents"], 0);
+}
+
+#[test]
+fn calendly_separates_invitee_activity_and_pending_demand_from_host_use_and_spare_seats() {
+    let dir = Workspace::new("calendly");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let setup = run(&[
+        "app",
+        "add",
+        "calendly",
+        "--plan",
+        "teams",
+        "--account",
+        "studio",
+        "--recommended",
+        "--coverage-days",
+        "120",
+    ]);
+    assert!(setup.status.success(), "{}", text(&setup.stderr));
+    let profile = dir.0.join("seatwise.d/calendly.toml");
+    let config = format!(
+        "{}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.seat={{monthly_cents=1500,purchased=5}}\n",
+        fs::read_to_string(&profile).unwrap()
+    );
+    for invalid in [
+        config.replace("review", "deactivate"),
+        config
+            .replace("prepaid", "per_assignment")
+            .replace(",purchased=5", ""),
+        config.replace(
+            "purchased=5",
+            "purchased=5,access_loss_releases_license=true",
+        ),
+    ] {
+        fs::write(&profile, &invalid).unwrap();
+        assert!(
+            !run(&["app", "check", "calendly"]).status.success(),
+            "{invalid}"
+        );
+    }
+    fs::write(&profile, &config).unwrap();
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,pending_invites,last_invitee_booking,last_scheduling_work\n\
+        lee@example.com,seat,2025-01-01,true,studio,u1,active,owner,4,0,,\n\
+        jo@example.com,seat,2025-01-01,true,studio,u2,active,manager,4,0,,\n\
+        pat@example.com,seat,2025-01-01,false,studio,u3,active,user,4,0,2026-12-19,2026-09-01\n\
+        kim@example.com,seat,2025-01-01,false,studio,u4,active,user,4,0,2026-09-01,2026-12-19\n";
+    let audit = |csv: &str, out| {
+        fs::write(dir.0.join("active.csv"), csv).unwrap();
+        run(&[
+            "audit",
+            "--app",
+            "calendly",
+            "active.csv",
+            "--as-of",
+            "2026-12-20",
+            "--export",
+            out,
+        ])
+    };
+    for invalid in [
+        roster.replace("manager", "owner"),
+        roster.replace(",true,studio,u2", ",false,studio,u2"),
+        roster.replace("owner,4,0", "owner,4,1"),
+        roster.replace(",active,", ",pending,"),
+        roster.replace(",4,0,", ",4,,"),
+        roster.replace("last_scheduling_work", "event_name"),
+    ] {
+        assert!(
+            !audit(&invalid, "invalid.json").status.success(),
+            "{invalid}"
+        );
+    }
+    for (csv, out, pending) in [
+        (roster.to_owned(), "clear.json", false),
+        (roster.replace(",4,0,", ",4,1,"), "pending.json", true),
+    ] {
+        let result = audit(&csv, out);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        assert!(!text(&result.stdout).contains('@'));
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.0.join(out)).unwrap()).unwrap();
+        let summary = &report["summary"];
+        assert_eq!(summary["reviews"], 1);
+        assert_eq!(summary["keeps"], 3);
+        assert_eq!(summary["opportunities"]["inactive"], 0);
+        assert_eq!(summary["changes"], 0);
+        if pending {
+            assert!(summary["billing"].is_null());
+            assert!(summary["limitation"].as_str().unwrap().contains("pending"));
+        } else {
+            assert_eq!(summary["billing"]["inventory"]["seat"]["projected"], 4);
+            assert_eq!(
+                summary["billing"]["renewal_split"]["without_changes_cents"],
+                18000
+            );
+            assert_eq!(summary["billing"]["renewal_split"]["from_changes_cents"], 0);
+        }
+    }
+}
+
+#[test]
 fn freshdesk_counts_only_active_full_time_support_agents_and_never_releases_a_seat() {
     let dir = Workspace::new("freshdesk");
     let run = |args: &[&str]| run_in(&dir.0, args);

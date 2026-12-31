@@ -176,6 +176,18 @@ impl Scope<'_> {
                     .values()
                     .any(|r| r.extra_signals().next().is_some() || r.requires.is_some())
         };
+        if let Some(product) =
+            super::membership::Membership::for_plan(self.application, &policy.plan)
+        {
+            if self.account.is_none() {
+                return Err("bind the paid workspace or organization with --account");
+            }
+            if invalid_fixed_mapping(product.fields()) {
+                return Err(
+                    "use the required activity dates and reserve the membership fields shown by app roster",
+                );
+            }
+        }
         if self.docker_licenses(policy) {
             if self.account.is_none() {
                 return Err("bind the Docker organization with --account");

@@ -171,6 +171,10 @@ pub(super) fn configure(
             "Lowercase subdomain before .zendesk.com (required for paid seat review):"
         } else if app.id == "freshdesk" && capabilities.preset.is_some() {
             "Verified Freshdesk helpdesk label (required for full-time agent review):"
+        } else if app.id == "linear" && capabilities.preset.is_some() {
+            "Verified Linear workspace ID (required, not a team ID):"
+        } else if app.id == "calendly" && capabilities.preset.is_some() {
+            "Verified Calendly organization ID (required, not a team or personal link):"
         } else if app.id == "docker" && capabilities.preset.is_some() {
             "Docker organization label (required for assigned product license review):"
         } else if app.id == "gemini" {
@@ -466,7 +470,7 @@ fn contract_terms(
 ) -> Result<(Contract, Option<PathBuf>)> {
     let mut contract = pricing(ui, app, policy, shared_currency)?;
     let usage = if shared_currency.is_none()
-        && app.id != "freshdesk"
+        && !matches!(app.id, "freshdesk" | "linear" | "calendly")
         && ui.confirm("Include monthly active-user or consumption charges?", false)?
     {
         let path = ui.prompt("Usage CSV for the month before the inventory:")?;
@@ -506,6 +510,12 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     let original = fs::read_to_string(path)?;
     let mut profile = super::parse_profile(key, &original)?;
     let app = profile.validate()?;
+    let can_set_peak = profile.agreement.is_none()
+        && app.id != "calendly"
+        && profile
+            .contract
+            .as_ref()
+            .is_some_and(|c| c.model == BillingModel::Prepaid);
     let before = toml::to_string_pretty(&profile)?;
     let original_signals: BTreeSet<_> = profile
         .policy
@@ -540,12 +550,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         if profile.contract.is_some() {
             writeln!(ui.out, "  5  Update an existing tier")?;
         }
-        if profile.agreement.is_none()
-            && profile
-                .contract
-                .as_ref()
-                .is_some_and(|c| c.model == BillingModel::Prepaid)
-        {
+        if can_set_peak {
             writeln!(ui.out, "  6  Set or replace peak-seat true-up terms")?;
         }
         if !policy.licenses.is_empty() && app.fixed_signals(&policy.plan).is_none() {
@@ -665,11 +670,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 )?;
             }
         }
-        "6" if profile.agreement.is_none() && profile
-            .contract
-            .as_ref()
-            .is_some_and(|c| c.model == BillingModel::Prepaid) =>
-        {
+        "6" if can_set_peak => {
             let contract = profile.contract.as_mut().ok_or("missing pricing")?;
             let start = ui.prompt("First day of contract year YYYY-MM-DD (Enter to cancel):")?;
             if start.is_empty() {
@@ -1003,7 +1004,12 @@ fn pricing(
     let business = app.id == "onepassword";
     let zendesk = app.id == "zendesk";
     let freshdesk = app.id == "freshdesk";
-    if freshdesk {
+    let membership = matches!(app.id, "linear" | "calendly");
+    if app.id == "linear" {
+        ui.step("Price each unsuspended user, including guests. Use a monthly equivalent, not prorated credits.")?;
+    } else if app.id == "calendly" {
+        ui.step("Enter purchased seats, including owners and admins. Pending invitations block estimates.")?;
+    } else if freshdesk {
         ui.step("Enter purchased full-time agent seats only. Exclude occasional day passes, service accounts and add-ons.")?;
     } else if zendesk {
         ui.step("Enter purchased agent seats, not just seats used. Suspended agents still occupy seats.")?;
@@ -1054,7 +1060,7 @@ fn pricing(
                 ui,
                 "Monthly unit price in hundredths",
                 None,
-                u32::from(business)..=u32::MAX,
+                u32::from(business || membership)..=u32::MAX,
             )?
         };
         let unlimited = view_only
@@ -1121,13 +1127,22 @@ fn pricing(
         tiers,
         meters: BTreeMap::new(),
     };
-    let options = if shared_currency.is_some() {
+    let options = if membership && shared_currency.is_some() {
+        "Configure volume bands?"
+    } else if membership {
+        "Configure spend floor, volume bands or forecast growth?"
+    } else if shared_currency.is_some() {
         "Configure tier commitments, included seats or volume bands?"
     } else {
         "Configure spend floor, shared commitments, included seats, proration, volume bands or forecast growth?"
     };
     if ui.confirm(options, false)? {
-        advanced(ui, &mut contract, business, shared_currency.is_some())?;
+        advanced(
+            ui,
+            &mut contract,
+            business || membership,
+            shared_currency.is_some(),
+        )?;
     }
     contract.validate()?;
     Ok(contract)

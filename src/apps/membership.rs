@@ -1,0 +1,172 @@
+//! Paid organization rosters with independent counts, not activity-report populations.
+
+use super::{Application, contracts::Contract};
+
+pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
+pub(super) const CALENDLY: &[&str] = &[
+    "free",
+    "professional",
+    "standard",
+    "standard-plus",
+    "teams",
+    "teams-plus",
+    "enterprise",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Membership {
+    Linear,
+    Calendly,
+}
+
+impl Membership {
+    pub(super) fn for_plan(application: &str, plan: &str) -> Option<Self> {
+        match (application, plan) {
+            (_, "free") => None,
+            ("linear", _) if LINEAR.contains(&plan) => Some(Self::Linear),
+            ("calendly", _) if CALENDLY.contains(&plan) => Some(Self::Calendly),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Linear => &[
+                "member_status",
+                "member_role",
+                "active_seats",
+                "guest_seats",
+            ],
+            Self::Calendly => &[
+                "member_status",
+                "member_role",
+                "active_seats",
+                "pending_invites",
+            ],
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Population {
+    expected: Option<(usize, usize)>,
+    owners: usize,
+    admins: usize,
+    guests: usize,
+}
+
+impl Population {
+    pub(super) fn record<'a>(
+        &mut self,
+        product: Membership,
+        plan: &str,
+        license: &str,
+        protected: &str,
+        get: impl Fn(&str) -> &'a str,
+    ) -> Result<(), &'static str> {
+        if license != "seat" || get("member_status") != "active" {
+            return Err("include only active paid workspace users with license seat");
+        }
+        let total = get("active_seats")
+            .parse()
+            .map_err(|_| "include the independently confirmed active_seats on each row")?;
+        let other = match product {
+            Membership::Linear => get("guest_seats")
+                .parse()
+                .map_err(|_| "include the separate Linear guest_seats count")?,
+            Membership::Calendly => get("pending_invites")
+                .parse()
+                .map_err(|_| "include the separate Calendly pending_invites count")?,
+        };
+        if self
+            .expected
+            .replace((total, other))
+            .is_some_and(|n| n != (total, other))
+        {
+            return Err("inconsistent workspace population counts");
+        }
+        let privileged = match (product, get("member_role")) {
+            (Membership::Linear, "member") | (Membership::Calendly, "user") => false,
+            (Membership::Linear, "guest") if plan != "basic" => {
+                self.guests += 1;
+                false
+            }
+            (Membership::Linear, "team-owner") if plan != "basic" => true,
+            (Membership::Calendly, "manager") => true,
+            (_, "owner") if product == Membership::Calendly || plan == "enterprise" => {
+                self.owners += 1;
+                true
+            }
+            (_, "admin") => {
+                self.admins += 1;
+                true
+            }
+            _ => return Err("invalid member_role for this workspace and plan"),
+        };
+        if privileged && protected != "true" {
+            return Err("protect workspace owners, administrators and team or group managers");
+        }
+        Ok(())
+    }
+
+    pub(super) fn reconcile(
+        &self,
+        product: Membership,
+        plan: &str,
+        users: usize,
+    ) -> Result<Option<&'static str>, &'static str> {
+        let (total, other) = self.expected.ok_or("missing workspace population")?;
+        if total != users {
+            return Err(
+                "reconcile every active paid user, including protected roles, against active_seats",
+            );
+        }
+        match product {
+            Membership::Linear => {
+                if other != self.guests {
+                    return Err("Linear guest_seats must match all paid guests in the roster");
+                }
+                let administrators = if plan == "enterprise" {
+                    self.owners
+                } else {
+                    self.admins
+                };
+                if administrators == 0 {
+                    return Err("include the Linear workspace administrators or Enterprise owners");
+                }
+                Ok(None)
+            }
+            Membership::Calendly => {
+                if self.owners != 1 {
+                    return Err("include exactly one Calendly organization owner");
+                }
+                Ok((other != 0).then_some(
+                    "reconcile pending Calendly invitations before estimating unused seats",
+                ))
+            }
+        }
+    }
+}
+
+pub(super) fn validate_pricing(
+    app: &Application,
+    plan: &str,
+    contract: &Contract,
+) -> Result<(), &'static str> {
+    if !app.pricing_models(plan).contains(&contract.model)
+        || contract.tiers.len() != 1
+        || !contract.meters.is_empty()
+        || contract.true_up.is_some()
+        || !contract.tiers.get("seat").is_some_and(|t| {
+            t.monthly_cents > 0
+                && t.included.is_none()
+                && !t.unlimited
+                && !t.access_loss_releases_license
+        })
+    {
+        return Err(
+            "price only the paid seat tier: per_assignment for Linear or prepaid for Calendly, without meters or peak charges",
+        );
+    }
+    Ok(())
+}

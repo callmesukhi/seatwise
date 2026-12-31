@@ -589,11 +589,16 @@ pub(super) fn evaluate_for(
     let freshdesk = profile.is_some_and(|p| p.freshdesk_agents(policy));
     let docker = profile.is_some_and(|p| p.docker_licenses(policy));
     let hubspot = profile.is_some_and(|p| p.hubspot_seats(policy));
+    let membership =
+        profile.and_then(|p| super::membership::Membership::for_plan(p.application, &policy.plan));
+    let mut population = super::membership::Population::default();
     let mut business = profile
         .filter(|p| p.onepassword_business(policy))
         .map(|_| super::onepassword::Population::default());
-    if business.is_some() || zendesk || freshdesk || docker {
-        let fields: &[&str] = if docker {
+    if business.is_some() || zendesk || freshdesk || docker || membership.is_some() {
+        let fields: &[&str] = if let Some(product) = membership {
+            product.fields()
+        } else if docker {
             &["licenses_assigned", "desktop_coverage", "docker_id"]
         } else if zendesk {
             &["suspended", "seats_used"]
@@ -617,7 +622,9 @@ pub(super) fn evaluate_for(
                 && !fields.contains(&header.as_str())
                 && !super::collector::MARKERS.contains(&header.as_str())
             {
-                return Err(if docker {
+                return Err(if membership.is_some() {
+                    "unexpected workspace column; use only the starter roster, never issue or meeting contents"
+                } else if docker {
                     "unexpected Docker column; use only the starter roster"
                 } else if zendesk {
                     "unexpected Zendesk column; use only the starter roster, never ticket data"
@@ -669,7 +676,10 @@ pub(super) fn evaluate_for(
         }
         let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;
         let license = get(&policy.license);
-        let status_review = if let Some(population) = &mut business {
+        let status_review = if let Some(product) = membership {
+            population.record(product, &policy.plan, license, get(&policy.protected), get)?;
+            None
+        } else if let Some(population) = &mut business {
             if (license != "member" || get("team_status") != "active")
                 && !get("last_sign_in_or_use").is_empty()
             {
@@ -915,6 +925,15 @@ pub(super) fn evaluate_for(
                         Outcome::Review,
                         "Docker browser sign-in alone does not establish Desktop or other product use",
                     )
+                } else if membership == Some(super::membership::Membership::Calendly)
+                    && observations
+                        .iter()
+                        .any(|s| s.column == "last_scheduling_work" && s.recent == Some(false))
+                {
+                    (
+                        Outcome::Review,
+                        "a recent invitee booking alone does not confirm host activity",
+                    )
                 } else if zendesk
                     && observations
                         .iter()
@@ -1074,11 +1093,19 @@ pub(super) fn evaluate_for(
         || freshdesk
         || smartsheet_members
         || hubspot
+        || membership.is_some()
         || business.is_some()
     {
         let identities = super::collector::identities(&result)?;
         if let Some(population) = business {
             population.reconcile(identities.len())?;
+        }
+        if let Some(product) = membership {
+            if let Some(reason) = population.reconcile(product, &policy.plan, identities.len())? {
+                for row in &mut result {
+                    row.billing_limitation = Some(reason);
+                }
+            }
         }
     }
     for item in &mut result {

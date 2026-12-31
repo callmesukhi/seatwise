@@ -232,7 +232,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v29 contains 60 named products and `custom`. **30 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v30 contains 60 named products and `custom`. **28 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -282,6 +282,8 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
 | `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center and local Users API responses. A recent login can be token traffic. |
 | `freshdesk` | [Full-time support agents](#freshdesk-full-time-agents) with dated replies or notes and other verified work. Excludes occasional day passes. |
+| `linear` | [Workspace members](#linear-workspace-members), including billed guests. Map contributions and other workspace use. |
+| `calendly` | [Organization seats](#calendly-organization-seats). Check host work separately from invitee bookings and pending invitations. |
 | `docker` | [Team or Business product licenses](#docker-product-licenses), not organization seats. Optional Desktop Insights CSV on Business only. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
@@ -635,6 +637,68 @@ seatwise audit --app docker joined.csv --as-of 2026-12-20
 Jo qualifies for inactivity review. Lee's browser sign-in alone does not establish Desktop use, and Kim opted out of analytics. Both require evidence review. Pat has recent independent activity. No changes or savings are proposed.
 
 For `team`, or when Insights cannot cover the population or period, use `--source mapped` or `signals-v1`. Supply `last_desktop`, `last_browser_login` and `last_other_use` separately from trusted evidence. Keep `desktop_coverage=false` for gaps. Other plans allow only `keep`.
+
+### Linear workspace members
+
+For `basic`, `business` and `enterprise`, map one [Members CSV](https://linear.app/docs/exporting-data) per workspace. Use a workspace administrator, or an owner on Enterprise. Do not use an issue export or a team list. This is a mapped or `signals-v1` review, not a native importer. Free and unlisted plans allow only `keep` without pricing.
+
+```sh
+seatwise app add linear --plan business --account studio --recommended --coverage-days 120
+seatwise app roster linear --out members.csv
+```
+
+Independently reconcile the workspace ID, stable user IDs, current assignment dates and [unsuspended paid population](https://linear.app/docs/billing-and-plans). Repeat that total in `active_seats` and its guest subset in `guest_seats` on every row. Include guests at the **same** rate as members. Exclude suspended, departed and pending users. Use `admin` or `member`, plus `guest` and `team-owner` on Business and Enterprise, and `owner` on Enterprise. Map the highest applicable [role](https://linear.app/docs/members-roles). Protect all workspace and team administrators and owners, including inherited team owners. Seatwise requires a protected admin on Basic and Business or a protected owner on Enterprise.
+
+Use the UTC date of the person's last verified contribution, such as a comment they authored, and a separate date for other verified workspace use. An assignee is not necessarily the author. Do not infer individual activity from an issue's update date or from missing logins in the [90-day Enterprise audit log](https://linear.app/docs/audit-log). Leave unavailable dates blank. Never include issue text.
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,guest_seats,last_contribution,last_workspace_use
+lee@example.com,seat,2025-01-01,true,studio,u1,active,admin,3,1,,
+jo@example.com,seat,2025-01-01,false,studio,u2,active,member,3,1,2026-09-01,2026-12-18
+kim@example.com,seat,2025-01-01,false,studio,u3,active,guest,3,1,2026-09-01,2026-09-02
+```
+
+For this synthetic example, append to `seatwise.d/linear.toml`:
+
+```toml
+[contract]
+currency = "USD"
+model = "per_assignment"
+tiers.seat = { monthly_cents = 1200 }
+```
+
+Run `seatwise audit --app linear members.csv --as-of 2026-12-20`. One guest needs review, but all three seats still cost USD 36 per month together. Use monthly equivalents for annual agreements. This does not model prorated credits, future invoice adjustments or AI credits. Check [Enterprise SCIM](https://linear.app/docs/scim), team ownership and integrations before any manual decision. Suspension cuts access and can revoke OAuth authorizations. It is never a Seatwise proposal here.
+
+### Calendly organization seats
+
+Use `professional`, `standard`, `standard-plus`, `teams`, `teams-plus` or `enterprise` for a single paid organization. An owner or admin should [export Active users and Pending users separately](https://calendly.com/help/user-management). Map the data or use `signals-v1`; neither file is a native Seatwise input. Free and unlisted plans allow only `keep` without pricing.
+
+```sh
+seatwise app add calendly --plan teams --account studio --recommended --coverage-days 120
+seatwise app roster calendly --out active.csv
+```
+
+Confirm immutable organization and user IDs and current assignment dates independently. Include one row per active user, including the one `owner` and every `admin`. Normalize [group admins and team managers](https://calendly.com/help/user-roles-and-permissions) to `manager` unless they have a higher role. All three elevated roles require protection. Use `user` otherwise. Protect shared scheduling, routing and integration dependencies. Repeat the independently verified active and pending counts on each row; don't add invitees or pending users as active seats.
+
+Map the last meeting date based on invitee booking only when its UTC meaning is clear. A booking does not establish attendance or host activity. Supply an independent date for actual scheduling work, such as managing event types. A recent booking with stale host work triggers review, not inactivity. Leave missing dates blank. Do not derive dates from days-since fields or 30-day totals that include cancellations. Omit meeting details and personal links.
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,pending_invites,last_invitee_booking,last_scheduling_work
+lee@example.com,seat,2025-01-01,true,studio,u1,active,owner,3,0,,
+jo@example.com,seat,2025-01-01,false,studio,u2,active,user,3,0,2026-12-19,2026-09-02
+kim@example.com,seat,2025-01-01,false,studio,u3,active,user,3,0,2026-09-01,2026-09-02
+```
+
+For this synthetic example, append to `seatwise.d/calendly.toml`:
+
+```toml
+[contract]
+currency = "USD"
+model = "prepaid"
+tiers.seat = { monthly_cents = 1500, purchased = 4 }
+```
+
+Run `seatwise audit --app calendly active.csv --as-of 2026-12-20`. Two reviews, one inactive, no changes. Only the unused fourth paid seat contributes to the USD 180 annual renewal opportunity. **Any pending invitation blocks the estimate**: a direct invitation can require a purchase, but [Enterprise SCIM](https://calendly.com/help/scim-user-provisioning-overview) describes taking a seat on acceptance. Check the IdP, SSO and billing records. [Removing a user does not cancel a seat](https://calendly.com/help/how-to-add-or-remove-users-and-seats). A separate free account is not a free organization tier. Managed contracts may require an account manager to change quantities.
 
 ### Freshdesk full-time agents
 

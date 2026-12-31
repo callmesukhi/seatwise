@@ -186,8 +186,10 @@ impl Scope<'_> {
         let onepassword = self.onepassword_business(policy);
         let agents = self.zendesk_agents(policy);
         let freshdesk = self.freshdesk_agents(policy);
+        let membership = super::membership::Membership::for_plan(self.application, &policy.plan);
         let docker = self.docker_licenses(policy);
         let needs_id = onepassword
+            || membership.is_some()
             || docker
             || agents
             || freshdesk
@@ -211,7 +213,9 @@ impl Scope<'_> {
             if needs_id || id {
                 roster.push("user_id");
             }
-            if team {
+            if let Some(product) = membership {
+                roster.extend(product.fields());
+            } else if team {
                 roster.extend(["team_status", "licenses_used"]);
             } else if docker {
                 roster.extend(["licenses_assigned", "desktop_coverage"]);
@@ -239,7 +243,9 @@ impl Scope<'_> {
                 roster,
                 roster_activity,
                 supplied,
-                license: if team {
+                license: if membership.is_some() {
+                    Some("seat")
+                } else if team {
                     Some("team")
                 } else if docker {
                     Some("desktop")
