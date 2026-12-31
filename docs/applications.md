@@ -2101,9 +2101,18 @@ seatwise app check --all
 seatwise audit --all --scheduled --export reports/new.json
 ```
 
-Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. If using an importer or reader, deliver its joined CSV. Refresh independent grant files and deliver linked add-ons before their bases.
+Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. If using a live reader, deliver its joined CSV. Refresh independent grant files and deliver linked add-ons before their bases.
 
-Seatwise checks this profile offline against the supplied bytes, then copies those same bytes to `people-YYYY-MM-DD.csv`. It doesn't move the original, expose a partial CSV or replace an existing delivery. A same-day or newer file, an inconsistent delivery name, a shared inbox or an invalid inventory stops delivery. Keep other writers out; after an interruption inspect any `.seatwise-delivery.tmp` privately before retrying. The full file may contain personal information. Restrict access and apply your retention policy to both copies.
+For an offline native report or [external collector](#external-activity-collectors), join the files directly into a saved inbox. Choose **13**, import a report, enter `:deliver` and confirm, or replace `--out FILE` with `--deliver`:
+
+```sh
+seatwise app import training --format signals-v1 --roster roster.csv \
+  --report activity.csv --as-of YYYY-MM-DD --period 120 --deliver
+```
+
+Keep both input files outside the inbox. Use regular files, not symlinks, and the true coverage and UTC date. Seatwise joins the files in memory, runs the same delivery checks and saves only the resulting inventory. `--check-only` is a separate, narrower check of the join, not authorization to publish. Neither a blank template nor a standalone usage report can be delivered this way.
+
+Seatwise checks this profile offline against the completed inventory, then copies those same bytes to `people-YYYY-MM-DD.csv`. It doesn't move the originals, expose a partial CSV or replace an existing delivery. A same-day or newer file, an inconsistent delivery name, a shared inbox or an invalid inventory stops delivery. Keep other writers out; after an interruption inspect any `.seatwise-delivery.tmp` privately before retrying. The full file may contain personal information. Restrict access and apply your retention policy to all copies.
 
 **Stop the job if delivery fails.** A previous day's export may still qualify for pickup. Delivery cannot prove source authenticity, completeness or freshness, and success doesn't mean every assignment is understood or priced. After every required delivery succeeds, [check all profiles](#check-all-scheduled-audit-inputs) together before running the scheduled audit. Only the portfolio check tests combined coverage and totals. Neither step installs a scheduler or changes any license.
 

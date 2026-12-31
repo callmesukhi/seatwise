@@ -1216,6 +1216,21 @@ def smoke_test(directory, binary, version):
     (directory / "seatwise.d/unexpected.toml").unlink()
     (directory / "seatwise.d/trial.toml").unlink()
     delivery.unlink()
+    run("app", "add", "custom", "--name", "fresh", "--inbox", inbox.name)
+    (directory / "fresh-roster.csv").write_text(
+        "email,user_id,license,assigned_on,protected\nlee@example.com,u1,seat,2020-01-01,false\n",
+        encoding="ascii")
+    (directory / "fresh-report.csv").write_text(
+        "format,application,workspace,account,as_of,period,user_id,email,license,last_active\n"
+        f"signals-v1,custom,fresh,,{stamp},120,u1,lee@example.com,seat,\n", encoding="ascii")
+    join = ("app", "import", "fresh", "--format", "signals-v1", "--roster", "fresh-roster.csv",
+            "--report", "fresh-report.csv", "--period", "120", "--as-of", stamp)
+    joined = run(*join, "--deliver")
+    if ("@" in joined or inbox.name in joined or not json.loads(run(*check, "--expect-date", stamp))["ready"]
+            or b"signals-v1,custom,fresh," not in delivery.read_bytes()):
+        raise SystemExit("Direct collector delivery failed scheduled pickup or disclosed private inputs")
+    (directory / "seatwise.d/fresh.toml").unlink()
+    delivery.unlink()
     inbox.rmdir()
     shutil.copyfile(directory / "examples/custom.toml", directory / "seatwise.d/demo.toml")
     run("app", "add", "figma", "--config", "examples/seatwise.toml", "--csv",

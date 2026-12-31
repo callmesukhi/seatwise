@@ -6,7 +6,9 @@ use std::path::Path;
 
 use jiff::civil::Date;
 
-use super::{Coverage, Inventory, ReportDetails, Result, Terminal, collect, parse_date, profiles};
+use super::{
+    Coverage, Inventory, Profile, ReportDetails, Result, Terminal, collect, parse_date, profiles,
+};
 use crate::cli::{
     activity::{latest_delivery, trusted_inbox},
     write_private_file_as,
@@ -38,17 +40,25 @@ pub(in crate::cli::apps) fn deliver(
     csv: &Path,
     as_of: Date,
 ) -> Result<()> {
+    if !csv.extension().is_some_and(|ext| ext == "csv") {
+        return Err("supply a completed .csv inventory".into());
+    }
+    let message = publish(key, as_of, &[csv], |_| {
+        Ok(fs::read(csv).map_err(|_| "cannot read completed inventory")?)
+    })?;
+    writeln!(ui.out, "{message}")?;
+    Ok(())
+}
+
+pub(in crate::cli::apps) fn publish(
+    key: &str,
+    as_of: Date,
+    sources: &[&Path],
+    prepare: impl FnOnce(&Profile) -> Result<Vec<u8>>,
+) -> Result<String> {
     let date = today();
     if !fresh_export(as_of, date) {
         return Err("deliver only an actual export from today or yesterday UTC".into());
-    }
-    let name = csv
-        .file_name()
-        .and_then(|v| v.to_str())
-        .filter(|n| n.ends_with(".csv"))
-        .ok_or("supply a completed .csv inventory")?;
-    if delivery_date(name)?.is_some_and(|stamp| stamp != as_of) {
-        return Err("the delivery filename must match the UTC export date".into());
     }
     let entries = profiles()?;
     let (_, profile) = entries
@@ -60,11 +70,20 @@ pub(in crate::cli::apps) fn deliver(
         .as_deref()
         .ok_or("configure a dedicated inbox first with `seatwise app edit PROFILE` (setting 1)")?;
     let inbox = trusted_inbox(inbox)?.canonicalize()?;
-    if !csv.symlink_metadata()?.is_file() {
-        return Err("use a regular inventory file, not a link".into());
-    }
-    if csv.canonicalize()?.parent() == Some(&inbox) {
-        return Err("prepare the inventory outside the delivery directory".into());
+    for source in sources {
+        let name = source
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or("invalid delivery input filename")?;
+        if delivery_date(name)?.is_some_and(|stamp| stamp != as_of) {
+            return Err("the delivery filename must match the UTC export date".into());
+        }
+        if !source.symlink_metadata()?.is_file() {
+            return Err("use regular input files, not links".into());
+        }
+        if source.canonicalize()?.parent() == Some(&inbox) {
+            return Err("prepare all inputs outside the delivery directory".into());
+        }
     }
     let filename = format!("people-{as_of}.csv");
     for (other, p) in &entries {
@@ -91,9 +110,9 @@ pub(in crate::cli::apps) fn deliver(
         }
     }
     let inventory = Inventory {
-        path: csv.to_owned(),
+        path: inbox.join(&filename),
         as_of,
-        bytes: fs::read(csv).map_err(|_| "cannot read completed inventory")?,
+        bytes: prepare(profile)?,
     };
     if profile.policy.is_some() {
         profile.check_mapped_headers(&inventory.bytes)?;
@@ -131,10 +150,8 @@ pub(in crate::cli::apps) fn deliver(
     })?;
     fs::remove_file(stage)
         .map_err(|e| format!("delivered, but cannot remove staging file: {e}"))?;
-    writeln!(
-        ui.out,
+    Ok(format!(
         "Delivered {filename} for {key}: {} audited, {} excluded. Run `seatwise app check --all` before scheduling. No licenses changed.",
         entry.summary.audited, entry.summary.excluded
-    )?;
-    Ok(())
+    ))
 }

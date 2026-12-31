@@ -36,6 +36,7 @@ The GitHub Enterprise Cloud example must reconcile four assignments across two o
 The standalone JetBrains usage sample must count four All Products Pack sessions across three distinct allocations with a peak of two for 1,800 seconds and 16,200 allocation-seconds of use.
 
 `app deliver` must copy the exact synthetic People CSV. `app check --all --json` must distinguish the empty inbox from that fresh delivery with findings, without printing the inbox path or personal details. A mismatched `--expect-date`, a new subscription outside `--expect-scope` or a truncated People export under `--expect-counts` must block both the check and the scheduled report.
+The `signals-v1` import with `--deliver` must publish an audit-ready joined inventory directly to a saved inbox and pass the exact-date check without exposing identities or the inbox path.
 
 Combining Business Standard with Enterprise Plus for the same Google customer must yield five assignments, two reviews, three keeps, no proposals and USD 70 in synthetic monthly costs.
 The Freshdesk example must retain four full-time assignments and attribute renewal opportunity only to the unused fifth seat.

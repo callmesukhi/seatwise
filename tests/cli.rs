@@ -5225,6 +5225,8 @@ fn zendesk_reconciles_paid_agents_and_distinguishes_token_access_from_work() {
 #[test]
 fn outreach_joins_only_complete_unlocked_users_and_never_falls_back_to_previous_sign_in() {
     let dir = Workspace::new("outreach");
+    let inbox = dir.0.join("inbox");
+    fs::create_dir(&inbox).unwrap();
     let run = |args: &[&str]| run_in(&dir.0, args);
     let roster = "account,user_id,email,license,protected,assigned_on,last_outreach_activity\n\
         team-1,user-a,lee@example.com,seat,false,2025-01-01,2026-02-10\n\
@@ -5267,7 +5269,9 @@ fn outreach_joins_only_complete_unlocked_users_and_never_falls_back_to_previous_
             "team-1",
             "--recommended",
             "--coverage-days",
-            "120"
+            "120",
+            "--inbox",
+            "inbox",
         ])
         .status
         .success()
@@ -5361,6 +5365,32 @@ fn outreach_joins_only_complete_unlocked_users_and_never_falls_back_to_previous_
             && screen.contains("Inactive: 1")
             && !screen.contains('@'),
         "{screen}"
+    );
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let delivered = run(&[
+        "app",
+        "import",
+        "outreach",
+        "--format",
+        "outreach",
+        "--roster",
+        "roster.csv",
+        "--report",
+        "users.json",
+        "--as-of",
+        &day,
+        "--period",
+        "120",
+        "--deliver",
+    ]);
+    assert!(delivered.status.success(), "{}", text(&delivered.stderr));
+    assert!(!text(&delivered.stdout).contains('@'));
+    assert_eq!(
+        fs::read_to_string(inbox.join(format!("people-{day}.csv"))).unwrap(),
+        csv.replace("2026-12-20", &day)
     );
     fs::write(profile, config.replace("review", "unassign")).unwrap();
     assert!(check().is_none());
@@ -12332,6 +12362,95 @@ fn portfolio_fails_without_partial_output_for_duplicate_missing_or_stale_invento
         args.extend(flags);
         assert!(!run_in(&dir.0, &args).status.success() && !dir.0.join("partial.json").exists());
     }
+}
+
+#[test]
+fn collector_delivery_requires_a_valid_join_and_a_dedicated_fresh_inbox() {
+    let dir = Workspace::new("deliver-collector");
+    let inbox = dir.0.join("incoming");
+    fs::create_dir(&inbox).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&["app", "add", "custom", "--inbox", "incoming"])
+            .status
+            .success()
+    );
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let roster =
+        "email,user_id,license,assigned_on,protected\nlee@example.com,u1,seat,2020-01-01,false\n";
+    let report = format!(
+        "format,application,workspace,account,as_of,period,user_id,email,license,last_active\n\
+         signals-v1,custom,custom,,{day},120,u1,lee@example.com,seat,2021-01-01\n"
+    );
+    let roster_file = dir.0.join("roster.csv");
+    let report_file = dir.0.join("signals.csv");
+    fs::write(&roster_file, roster).unwrap();
+    fs::write(&report_file, &report).unwrap();
+    let import = |date: &str, report: &str, extra: &[&str]| {
+        let mut args = vec![
+            "app",
+            "import",
+            "custom",
+            "--format",
+            "signals-v1",
+            "--roster",
+            "roster.csv",
+            "--report",
+            report,
+            "--as-of",
+            date,
+            "--period",
+            "120",
+            "--deliver",
+        ];
+        args.extend_from_slice(extra);
+        let result = run(&args);
+        for stream in [&result.stdout, &result.stderr] {
+            assert!(!text(stream).contains('@') && !text(stream).contains("incoming"));
+        }
+        result
+    };
+    for extra in [&["--check-only"][..], &["--out", "extra.csv"]] {
+        assert_eq!(import(&day, "signals.csv", extra).status.code(), Some(2));
+    }
+    assert!(!dir.0.join("extra.csv").exists());
+    let deliver = || import(&day, "signals.csv", &[]);
+    fs::write(&report_file, report.replace(&day, "2023-01-01")).unwrap();
+    assert_eq!(
+        import("2023-01-01", "signals.csv", &[]).status.code(),
+        Some(1)
+    );
+    fs::write(&report_file, report.replace("u1,", "wrong,")).unwrap();
+    assert_eq!(deliver().status.code(), Some(1));
+    fs::write(&report_file, &report).unwrap();
+    fs::write(&roster_file, roster.replace("protected", "other")).unwrap();
+    assert_eq!(deliver().status.code(), Some(1));
+    fs::write(&roster_file, roster).unwrap();
+    fs::write(inbox.join("signals.csv"), &report).unwrap();
+    assert_eq!(
+        import(&day, "incoming/signals.csv", &[]).status.code(),
+        Some(1)
+    );
+    fs::remove_file(inbox.join("signals.csv")).unwrap();
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+    let result = deliver();
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let saved = inbox.join(format!("people-{day}.csv"));
+    let bytes = fs::read(&saved).unwrap();
+    assert!(text(&bytes).contains("signals-v1,custom,custom,"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 4);
+    fs::write(report_file, report.replace("2021-01-01", "2022-01-01")).unwrap();
+    assert_eq!(deliver().status.code(), Some(1));
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    assert!(
+        run(&["app", "check", "--all", "--expect-date", &day])
+            .status
+            .success()
+    );
 }
 
 #[test]

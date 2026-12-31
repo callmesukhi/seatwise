@@ -4,7 +4,8 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
-- Measure concurrent use from a standalone [JetBrains License Vault Cloud](docs/applications.md#jetbrains-license-vault-cloud) CSV with `app jetbrains-usage` or home option 30. Catalog v43 separates pool usage from named-seat templates. Regenerate detailed reviews with the new catalog.
+- Send a validated native or `signals-v1` import directly to a [scheduled inbox](docs/applications.md#deliver-an-inventory) with `app import --deliver` or guided `:deliver`, without an intermediate CSV.
+- Measure concurrent use from a standalone [JetBrains License Vault Cloud](docs/applications.md#jetbrains-license-vault-cloud) CSV with `app jetbrains-usage` or home option 30. Open sessions require the actual export time. Catalog v43 separates pool usage from named-seat templates. Regenerate detailed reviews with the new catalog.
 - Add `--expect-counts` to [scheduled scope checks](docs/applications.md#check-all-scheduled-audit-inputs) to block unexpected roster changes before saving forecasts. Offline Rust hosts can use `Workspace::check_scheduled_counts` and `Workspace::scheduled_with_counts`.
 - Check collector and native report joins without writing a CSV using `app import --check-only` or `:check` in guided setup. `app check PROFILE --json` exposes the exact `signals-v1` header. Rust hosts can use `Workspace::import_report` and `Workspace::grant_inputs` without a CLI or filesystem.
 - `Workspace::check_scheduled` reports inventory problems together, then checks the whole portfolio offline. Rust hosts and `app check --all` share the same minimized readiness JSON format.
