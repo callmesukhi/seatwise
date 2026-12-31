@@ -253,6 +253,7 @@ impl Scope<'_> {
                 | NativeReport::Box
                 | NativeReport::GithubCopilot
                 | NativeReport::Outreach
+                | NativeReport::Webex
                 | NativeReport::Salesforce => EvidenceDate::Export,
             };
             let activity = format.activity(policy);

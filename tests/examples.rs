@@ -62,6 +62,10 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         find,
     };
     for (application, plan, license, action, destination, allowed) in [
+        ("webex", "suite", "suite", Action::Review, None, true),
+        ("webex", "unknown", "suite", Action::Review, None, false),
+        ("webex", "suite", "basic", Action::Review, None, false),
+        ("webex", "suite", "suite", Action::Deactivate, None, false),
         ("box", "business", "managed", Action::Review, None, true),
         (
             "box",
@@ -249,6 +253,12 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         };
         let mut policy = Policy {
             plan: plan.into(),
+            signals: find(application)
+                .unwrap()
+                .signals
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             ..Policy::default()
         };
         let mut rule = Rule::new(action);

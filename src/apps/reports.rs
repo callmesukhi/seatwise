@@ -19,6 +19,7 @@ mod github_copilot;
 mod notion;
 mod outreach;
 mod salesforce;
+mod webex;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -52,6 +53,8 @@ pub enum NativeReport {
     Outreach,
     /// Google Admin SDK Reports v1 feature events for Gemini in Workspace apps.
     Gemini,
+    /// Webex Control Hub user management CSV, one site's Suite assignments.
+    Webex,
 }
 
 pub(super) struct Usage {
@@ -245,7 +248,10 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
                 maximum: None,
             }
         }
-        NativeReport::Chatgpt | NativeReport::Atlassian => Periods::Range {
+        NativeReport::Webex if scope.account.is_none() => {
+            return Err("configure the Webex site label as the account before import");
+        }
+        NativeReport::Chatgpt | NativeReport::Atlassian | NativeReport::Webex => Periods::Range {
             minimum,
             maximum: None,
         },
@@ -317,6 +323,7 @@ impl NativeReport {
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
             Self::Gemini => "gemini",
+            Self::Webex => "webex",
         }
     }
 
@@ -338,6 +345,7 @@ impl NativeReport {
             | Self::GithubCopilot
             | Self::Outreach
             | Self::Gemini
+            | Self::Webex
             | Self::Salesforce => &policy.signals[..1],
         }
     }
@@ -352,6 +360,7 @@ impl NativeReport {
             Self::GithubCopilot => Some("copilot"),
             Self::Outreach => Some("seat"),
             Self::Gemini => Some("expanded"),
+            Self::Webex => Some("suite"),
         }
     }
 
@@ -378,7 +387,7 @@ impl NativeReport {
                 for independent in &policy.signals[1..] {
                     column(fields, independent)?;
                 }
-                if matches!(self, Self::Outreach | Self::Gemini) {
+                if matches!(self, Self::Outreach | Self::Gemini | Self::Webex) {
                     column(fields, &policy.assigned)?;
                     column(fields, &policy.protected)?;
                 }
@@ -437,6 +446,11 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
+            Self::Webex => webex::parse(
+                report,
+                scope.account.ok_or("missing Webex site label")?,
+                date,
+            )?,
             Self::Gemini => gemini::parse(
                 report,
                 scope.account.ok_or("missing Google customer ID")?,
@@ -471,6 +485,7 @@ impl NativeReport {
                 | Self::GithubCopilot
                 | Self::Salesforce
                 | Self::Outreach
+                | Self::Webex
         ) && users.len() != people.len()
         {
             return Err("roster must match all workspace members in the report");
@@ -509,6 +524,7 @@ impl NativeReport {
                     | Self::Salesforce
                     | Self::Outreach
                     | Self::Gemini
+                    | Self::Webex
                     | Self::GithubCopilot => stable == id,
                 });
                 if !matches {

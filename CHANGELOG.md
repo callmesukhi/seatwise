@@ -4,7 +4,8 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
-- The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 37 are unverified CSV templates, not integrations.
+- The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 36 are unverified CSV templates, not integrations.
+- Catalog v22 imports [Webex Suite](docs/applications.md#webex-suite) service access from Control Hub by site and email. Replace former Webex template rules with `keep`, or `review` on `suite` with both catalog signals. Recreate detailed audits and worklists.
 - New archives include `BINARY.sha256` and an offline [per-user installer](docs/install.md#install-the-verified-cli-for-your-user). `install --upgrade-from` and `install --rollback-to` both require the previous executable's SHA-256. Verify the archive separately first.
 - [Link separately inventoried add-ons](docs/applications.md#protect-a-base-in-another-profile) in the base profile with `required_by` or `app edit` option 15. Required seats stay assigned and priced, even in filtered audits. Preserve both original inventories for verification.
 - Catalog v21 adds offline [Gemini in Workspace](docs/applications.md#gemini-in-workspace) activity JSON. Replace former Gemini template policies with `keep` or `review` for `expanded` on eligible plans. Other plans allow only `keep` without pricing. Don't include base Workspace costs. Regenerate detailed audits and worklists after upgrading.

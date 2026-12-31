@@ -2306,6 +2306,144 @@ fn github_copilot_report_matches_current_logins_and_never_infers_expired_activit
 }
 
 #[test]
+fn webex_reconciles_one_sites_suite_users_without_confusing_access_with_paid_usage() {
+    let dir = Workspace::new("webex");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |plan: &str| {
+        run(&[
+            "app",
+            "add",
+            "webex",
+            "--plan",
+            plan,
+            "--account",
+            "lab-site",
+            "--recommended",
+            "--coverage-days",
+            "120",
+        ])
+    };
+    assert!(!add("free").status.success());
+    assert!(add("suite").status.success());
+    let check = run(&["app", "check", "webex", "--json"]);
+    assert!(check.status.success() && !text(&check.stdout).contains("lab-site"));
+    let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let native = info["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["format"] == "webex")
+        .unwrap();
+    assert_eq!(
+        native["roster_activity"],
+        serde_json::json!(["last_paid_feature"])
+    );
+    assert_eq!(
+        native["supplied"],
+        serde_json::json!(["last_service_access"])
+    );
+    assert_eq!(info["capabilities"]["changes"], "unsupported");
+
+    let roster = "account,user_id,email,license,assigned_on,protected,last_paid_feature\n\
+        lab-site,usr1,lee@example.com,suite,2025-01-01,false,2026-05-02\n\
+        lab-site,usr2,jo@example.com,suite,2025-01-01,false,2026-12-15\n\
+        lab-site,usr3,kim@example.com,suite,2025-01-01,false,2026-05-03\n\
+        lab-site,usr4,sam@example.com,suite,2025-01-01,false,\n\
+        lab-site,usr5,kit@example.com,suite,2025-01-01,false,2026-04-01\n";
+    let users = "User ID/Email (Required),User Status,Last Service Accessed Time,Days since Last Service Accessed,lab-site.webex.com - WebEx Suite,other - WebEx Suite\n\
+        jo@example.com,Active,2026-02-10T13:00:00Z,313,TRUE,FALSE\n\
+        kim@example.com,Pending,2026-05-03T14:40:00Z,231,TRUE,FALSE\n\
+        extra@example.com,Active,,1,FALSE,TRUE\n\
+        kit@example.com,Active,2026-12-17T10:00:00Z,3,TRUE,FALSE\n\
+        sam@example.com,Active,,230,TRUE,TRUE\n\
+        LEE@example.com,Active,2026-03-01T00:15:00+01:00,295,TRUE,TRUE\n";
+    let import = |seats: &str, report: &str| {
+        fs::write(dir.0.join("roster.csv"), seats).unwrap();
+        fs::write(dir.0.join("users.csv"), report).unwrap();
+        run(&[
+            "app",
+            "import",
+            "webex",
+            "--format",
+            "webex",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "users.csv",
+            "--period",
+            "120",
+            "--as-of",
+            "2026-12-20",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    let path = dir.0.join("joined.csv");
+    for invalid in [
+        users.replace("lab-site.webex.com", "another"),
+        users.replace("other - WebEx Suite", "lab-site - WebEx Suite"),
+        users.replace(
+            "lab-site.webex.com - WebEx Suite",
+            "lab-site - WebEx Suite (Suspended)",
+        ),
+        users.replace("1,FALSE,TRUE", "1,TRUE,TRUE"),
+        users.replace("extra@", "lee@"),
+        users.replace("295,TRUE", "295,"),
+        users.replace("313,TRUE", "313,FALSE"),
+        users.replace("2026-02-10", "2026-12-21"),
+        users.replace("2026-02-10T13:00:00Z", "2026-02-10"),
+    ] {
+        let result = import(roster, &invalid);
+        assert!(!result.status.success() && !text(&result.stderr).contains('@') && !path.exists());
+    }
+    for invalid in [
+        roster.replace("usr2", "usr1"),
+        roster.replace("lab-site", "other"),
+        roster.replace("last_paid_feature", "last_sign_in"),
+        roster.replace(",suite,", ",basic,"),
+    ] {
+        assert!(!import(&invalid, users).status.success() && !path.exists());
+    }
+    let saved = import(roster, users);
+    assert!(saved.status.success(), "{}", text(&saved.stderr));
+    let csv = fs::read_to_string(&path).unwrap();
+    assert!(!csv.contains("extra@") && !csv.contains("Pending") && !csv.contains("other -"));
+    assert_eq!(
+        csv.lines()
+            .skip(1)
+            .map(|line| line.rsplit(',').next().unwrap())
+            .collect::<Vec<_>>(),
+        ["2026-02-28", "2026-02-10", "", "", "2026-12-17"]
+    );
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "webex",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    let result = audit();
+    let summary = text(&result.stdout);
+    assert!(
+        result.status.success()
+            && summary.contains("proposals: 0 | reviews: 4 | keeps: 1")
+            && summary.contains("Inactive: 1 |")
+            && !summary.contains('@'),
+        "{summary}"
+    );
+    fs::write(&path, csv.replace("usr3", "usr1")).unwrap();
+    assert!(!audit().status.success());
+    fs::write(&path, &csv).unwrap();
+    let profile = dir.0.join("seatwise.d/webex.toml");
+    let settings = fs::read_to_string(&profile).unwrap();
+    fs::write(&profile, settings.replace("\"review\"", "\"unassign\"")).unwrap();
+    assert!(!audit().status.success());
+}
+
+#[test]
 fn gemini_only_joins_individual_events_to_confirmed_expanded_assignments() {
     let dir = Workspace::new("gemini");
     let run = |args: &[&str]| run_in(&dir.0, args);

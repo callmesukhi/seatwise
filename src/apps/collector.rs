@@ -120,6 +120,17 @@ impl Scope<'_> {
     pub fn validate_policy(&self, policy: &Policy) -> Result<()> {
         let app = self.validate()?;
         policy.validate()?;
+        if self.application == "webex"
+            && policy
+                .licenses
+                .values()
+                .any(|rule| rule.inactive == evidence::Action::Review)
+            && policy.signals != app.signals
+        {
+            return Err(
+                "Webex review requires last_service_access and independent last_paid_feature",
+            );
+        }
         if self.dropbox_team(policy)
             && policy
                 .columns()

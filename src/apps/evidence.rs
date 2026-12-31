@@ -744,6 +744,15 @@ pub(super) fn evaluate_for(
                         Outcome::Propose(r.inactive),
                         "all configured activity outside window",
                     )
+                } else if profile.is_some_and(|p| p.application == "webex")
+                    && observations
+                        .iter()
+                        .any(|s| s.column == "last_paid_feature" && s.recent == Some(false))
+                {
+                    (
+                        Outcome::Review,
+                        "recent Webex service access may be automatic; check paid feature use",
+                    )
                 } else if premium_signal.is_some() {
                     (
                         Outcome::Propose(Action::Downgrade),

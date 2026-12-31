@@ -149,6 +149,8 @@ pub enum ImportFormat {
     Outreach,
     /// Google Reports API activity JSON for Gemini in Workspace apps.
     Gemini,
+    /// Webex Control Hub user management CSV for one Suite site.
+    Webex,
     /// External activity dates with exact account, user and entitlement matching.
     SignalsV1,
 }
@@ -165,6 +167,7 @@ impl ImportFormat {
             Self::Salesforce => Some(NativeReport::Salesforce),
             Self::Outreach => Some(NativeReport::Outreach),
             Self::Gemini => Some(NativeReport::Gemini),
+            Self::Webex => Some(NativeReport::Webex),
             Self::SignalsV1 => None,
         }
     }
@@ -469,6 +472,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Salesforce => ImportFormat::Salesforce,
         NativeReport::Outreach => ImportFormat::Outreach,
         NativeReport::Gemini => ImportFormat::Gemini,
+        NativeReport::Webex => ImportFormat::Webex,
     }
 }
 
@@ -534,6 +538,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Gemini) => {
             "Gemini Workspace events JSON (--format gemini, AI Expanded Access review only)"
+        }
+        SourceKind::Native(NativeReport::Webex) => {
+            "Webex Control Hub CSV (--format webex, site and email match, Suite review only)"
         }
         SourceKind::Native(NativeReport::Salesforce) => {
             "Salesforce active users (--format salesforce, one base license per user, review only)"
@@ -754,6 +761,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             .any(|s| matches!(s.kind, SourceKind::Native(_)))
         {
             let guidance = match app.id {
+                "webex" => {
+                    "Webex import requires the suite plan, site label as account and catalog signals."
+                }
                 "gemini" => {
                     "Gemini imports require an eligible Workspace plan, a Google customer ID, catalog signals and at most 180 days of Workspace activity."
                 }
@@ -1327,6 +1337,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         let prompt = match format {
             ImportFormat::Outreach => "Counted Outreach users JSON:",
             ImportFormat::Gemini => "Gemini Reports API activity pages JSON:",
+            ImportFormat::Webex => "Control Hub user management CSV with site license columns:",
             _ => "Activity report CSV:",
         };
         Some((format, PathBuf::from(ui.prompt(prompt)?)))

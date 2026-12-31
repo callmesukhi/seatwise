@@ -185,6 +185,19 @@ def check_evidence(directory, run):
                 or "Inactive: 1 |" not in audit or "@" in audit):
             raise SystemExit(f"Unexpected {app} license count, activity classification or disclosure")
 
+    example = guide.split("### Webex Suite\n", 1)[1].split("\n### ", 1)[0]
+    seats, users = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    run("app", "add", "webex", "--plan", "suite", "--account", "studio",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("webex", "webex", "suite-seats.csv", seats)
+    (directory / "control.csv").write_text(users, encoding="ascii")
+    run("app", "import", "webex", "--format", "webex", "--roster", "suite-seats.csv",
+        "--report", "control.csv", "--as-of", "2026-12-20", "--period", "120", "--out", "webex.csv")
+    audit = run("audit", "--app", "webex", "webex.csv", "--as-of", "2026-12-20")
+    if ("proposals: 0 | reviews: 2 | keeps: 1" not in audit
+            or "Inactive: 1 |" not in audit or "@" in audit or "studio" in audit):
+        raise SystemExit("Unexpected Webex site assignment, activity classification or disclosure")
+
     example = guide.split("### Gemini in Workspace\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "gemini", "--plan", "business-standard", "--account", "C123",
         "--recommended", "--coverage-days", "120", "--csv", "gemini.csv", "--as-of", "2026-12-20")
@@ -333,7 +346,7 @@ def check_evidence(directory, run):
     if os.name != "nt":
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
                      "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv",
-                     "outreach.csv"):
+                     "outreach.csv", "gemini.csv", "webex.csv"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 

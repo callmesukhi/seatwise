@@ -228,7 +228,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v21 contains 60 named products and `custom`. **37 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v22 contains 60 named products and `custom`. **36 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -270,6 +270,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
+| `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
 | `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
@@ -398,6 +399,43 @@ seatwise audit --app zoominfo sales.csv --as-of 2026-12-20
 With 120 confirmed days of coverage, recent activity retains the first seat despite an older login. The second needs inactivity review; the third lacks evidence. No seat is released. Count neither zero credits nor an empty [credit transactions report](https://www.zoominfo.com/release-notes-hub/unified-credit-report-dashboard) as inactivity. Price usage separately only if your agreement bills for it.
 
 ZoomInfo profiles allow `keep` and `review` only. Check [automatic provisioning](https://help.zoominfo.com/s/article/How-to-Set-Up-Auto-Provisioning-for-Admins) through SCIM or Salesforce subscription sets before relying on the admin console. [Deactivation](https://help.zoominfo.com/s/article/How-to-Manage-Users-from-the-Admin-Portal) removes access. Check every affected product, the user's saved lists, searches and tags, and actual reassignment rights separately.
+
+### Webex Suite
+
+Use `suite` only for a confirmed, separately billed Webex Suite package. Set `--account` to the exact site label before `.webex.com`. Have a Control Hub administrator [export the full user management CSV](https://help.webex.com/article/e2okky) with site licenses, not a basic user list or a Meetings site administration export. Do not upload the result back to Webex.
+
+```sh
+seatwise app add webex --plan suite --account studio --recommended --coverage-days 120
+seatwise app roster webex --source webex --out seats.csv
+```
+
+Supply the current paid assignments for that site in `seats.csv`. The report identifies users by email, **not immutable ID**. Independently verify each address against the roster's stable `user_id`, particularly after account or email changes. Protect admins and service accounts. Supply the most recent date of relevant paid use across the package, including calling, messaging and hosting. Leave unknown dates blank.
+
+```csv
+email,license,assigned_on,protected,account,user_id,last_paid_feature
+lee@example.com,suite,2025-01-01,false,studio,u1,2026-12-10
+jo@example.com,suite,2025-02-01,false,studio,u2,2026-08-11
+kim@example.com,suite,2025-03-01,false,studio,u3,2026-08-12
+```
+
+Example `control.csv` using the [documented fields](https://help.webex.com/en-us/article/afv3q8/Control-Hub-user-management-CSV-file-reference):
+
+```csv
+User ID/Email (Required),User Status,Last Service Accessed Time,studio - WebEx Suite,other - WebEx Suite
+jo@example.com,Active,2026-08-11T17:22:10.064Z,TRUE,FALSE
+lee@example.com,Active,2026-08-12T12:00:00Z,TRUE,TRUE
+kim@example.com,Pending,,TRUE,FALSE
+pat@example.com,Active,2026-12-19T16:00:00Z,FALSE,TRUE
+```
+
+```sh
+seatwise app import webex --format webex --roster seats.csv --report control.csv --as-of 2026-12-20 --period 120 --out usage.csv
+seatwise audit --app webex usage.csv --as-of 2026-12-20
+```
+
+Seatwise accepts one `studio - WebEx Suite` or `studio.webex.com - WebEx Suite` column. Its `TRUE` population must match the roster exactly. `FALSE` for this site never adds an assignment, even if another site is enabled. Active accounts supply the UTC service date; missing timestamps and other statuses leave the date unknown. Never substitute the days-since count. The sample keeps Lee, flags Jo for inactivity review and sends Kim for missing-evidence review. Nobody loses access.
+
+`--period` declares independently verified coverage, not a filter on the last-access snapshot. [Service access includes non-interactive token refreshes](https://help.webex.com/en-us/article/pf66vg/Log-and-analyze-user-sign-ins-and-sign-outs). Recent access with stale paid use goes to review, not a keep or an inactivity finding. Check [overlapping license assignments](https://help.webex.com/en-us/article/n3ijtao/) and contracts before pricing multiple sites. [Okta unassignment can deactivate Webex access](https://help.webex.com/en-us/article/nmm9pzdb/Synchronize-Okta-users-into-Control-Hub). No API calls or changes are offered.
 
 ### Gemini in Workspace
 

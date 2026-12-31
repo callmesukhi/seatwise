@@ -112,7 +112,7 @@ fn read<T: serde::de::DeserializeOwned>(response: Response<Body>) -> Result<T> {
     http::read_json(successful(response)?).map_err(|_| INVALID)
 }
 
-fn utc(t: Timestamp, today: Date) -> Result<Option<Date>> {
+pub(super) fn utc(t: Timestamp, today: Date) -> Result<Option<Date>> {
     let date = TimeZone::UTC.to_datetime(t).date();
     if date > today {
         return Err("activity occurs after the inventory date");

@@ -132,6 +132,14 @@ impl Application {
                 },
             ],
             ("gemini", _) => &[KEEP],
+            ("webex", "suite") => &[
+                KEEP,
+                ManualOption {
+                    license: Some("suite"),
+                    ..REVIEW
+                },
+            ],
+            ("webex", _) => &[KEEP],
             ("zoominfo", _) => &[KEEP, REVIEW],
             ("box", _) => &[
                 KEEP,
@@ -252,6 +260,7 @@ impl Application {
             "box" => super::BOX_PLANS,
             "dropbox" => super::DROPBOX_TEAMS,
             "gemini" => super::GEMINI_EXPANDED,
+            "webex" => &["suite"],
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["basic", "pro", "business", "education", "enterprise"],
@@ -377,6 +386,12 @@ impl Application {
                     "Admin: map the Usage Data CSV from Usage Insights; verify access for your subscription",
                 ),
             ),
+            Collection::Mapped if self.id == "webex" && plan == "suite" => (
+                Unsupported,
+                Some(
+                    "Control Hub administrator: full user management CSV with the exact site's WebEx Suite column; verify the roster email bindings separately",
+                ),
+            ),
             Collection::Mapped if self.id == "notion" => (
                 Unsupported,
                 Some(
@@ -402,6 +417,7 @@ impl Application {
             "box" if plan_keys.contains(&plan) => Some(NativeReport::Box),
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "outreach" => Some(NativeReport::Outreach),
+            "webex" if plan == "suite" => Some(NativeReport::Webex),
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
@@ -428,6 +444,7 @@ impl Application {
                     | "box"
                     | "github-copilot"
                     | "gemini"
+                    | "webex"
                     | "salesforce"
             ) && plan == "unknown"
             {
@@ -458,6 +475,9 @@ impl Application {
                 "gemini" if native_format.is_some() => Some(
                     "expanded: review only, using last_gemini_activity and independent last_other_ai_use",
                 ),
+                "webex" if native_format.is_some() => Some(
+                    "suite: review only, using last_service_access and independent last_paid_feature",
+                ),
                 "miro" if plan == "enterprise-flp" => Some(
                     "full or collaborate -> free-restricted: require last_miro_activity and last_active",
                 ),
@@ -472,7 +492,7 @@ impl Application {
                 ),
                 _ => None,
             },
-            changes: if matches!(self.id, "box" | "dropbox" | "zoominfo" | "gemini") {
+            changes: if matches!(self.id, "box" | "dropbox" | "zoominfo" | "gemini" | "webex") {
                 Unsupported
             } else if self.collection == Collection::People && plan == "enterprise" {
                 Conditional
@@ -500,6 +520,11 @@ impl Application {
             ..Policy::default()
         };
         match self.id {
+            "webex" => {
+                policy
+                    .licenses
+                    .insert("suite".into(), Rule::new(Action::Review));
+            }
             "gemini" => {
                 policy
                     .licenses

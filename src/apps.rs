@@ -48,7 +48,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 21;
+pub const CATALOG_VERSION: u32 = 22;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -206,6 +206,11 @@ impl Application {
                 Conditional,
                 "Confirm whether IdP SCIM, Salesforce subscription sets or an administrator controls product access. SSO alone does not establish ownership.",
                 "https://help.zoominfo.com/s/article/How-to-Set-Up-Auto-Provisioning-for-Admins",
+            ),
+            "webex" if plan == "suite" => (
+                Conditional,
+                "Okta SCIM is separate from automatic license assignment. Check Directory Connector and group templates. Unassigning the app in Okta can deactivate the account.",
+                "https://help.webex.com/en-us/article/nmm9pzdb/Synchronize-Okta-users-into-Control-Hub",
             ),
             "confluence" | "jira" => (
                 Conditional,
@@ -517,13 +522,16 @@ pub const CATALOG: &[Application] = &[
         "https://business.linkedin.com/sales-solutions/sales-navigator",
         "Check saved leads and CRM synchronization.",
     ),
-    template(
-        COMMUNICATION,
-        "webex",
-        "Webex",
-        "https://www.webex.com/",
-        "Review scheduled meetings, calling and recordings.",
-    ),
+    Application {
+        id: "webex",
+        category: COMMUNICATION,
+        name: "Webex",
+        collection: Collection::Mapped,
+        activity: "Control Hub user management CSV for one Webex Suite site. Last Service Accessed Time includes background token refreshes, not just sign-ins. Check paid feature use independently.",
+        actions: "Review only. Reconcile Suite assignments by site and email. Check calling, meetings, messaging, recordings and overlapping automatic assignments before counting licenses.",
+        source: "https://help.webex.com/en-us/article/afv3q8/Control-Hub-user-management-CSV-file-reference",
+        signals: &["last_service_access", "last_paid_feature"],
+    },
     Application {
         id: "notion",
         category: PRODUCTIVITY,
