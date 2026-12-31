@@ -21,6 +21,7 @@ use crate::apps::{
 
 pub(super) mod agreements;
 mod calendar;
+mod discovery;
 mod grants;
 pub(super) mod handoff;
 pub(super) mod invoices;
@@ -1545,11 +1546,11 @@ fn import(
 
 fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
     ui.step("Seatwise / Applications")?;
-    let entries = profiles()?;
+    let mut entries = profiles()?;
     if entries.is_empty() {
         writeln!(
             ui.out,
-            "No profiles yet. Choose 1 to connect an application."
+            "No profiles yet. Use a private working directory for your organization.\nBrowse offline or save a local profile in seatwise.d."
         )?;
     } else {
         list(ui, &entries)?;
@@ -1569,21 +1570,22 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         }
     }
     loop {
-        ui.step("\nWhat would you like to do?")?;
-        writeln!(
-            ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n 18  Change agreement members or split an invoice\n 19  Save a billing scope for past invoices\n 20  Compare inventory and assignment owners\n 21  Prepare assignment evidence templates\n 22  Compare a middleware dry run\n 23  Investigate manual reviews without emails\n  0  Browse the catalog"
-        )?;
-        let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
+        let choice = discovery::home_choice(ui, &entries)?;
         match choice.as_str() {
             "" => return Ok(()),
             "+" | "1" => {
-                connect(ui, config)?;
-                list(ui, &profiles()?)?;
+                if let Some(app) = discovery::application(ui)? {
+                    if connect(ui, config, app)? {
+                        entries = profiles()?;
+                        list(ui, &entries)?;
+                    }
+                }
             }
             "0" => {
-                let query = ui.prompt("Search by name or category (Enter for all):")?;
-                catalog(ui, &query, "unknown", false)?;
+                if let Some(app) = discovery::application(ui)? {
+                    compare_plans(ui, app, false)?;
+                    writeln!(ui.out, "Source: {}", app.source)?;
+                }
             }
             "3" | "7" => {
                 let dest = if choice == "7" {
@@ -1873,47 +1875,50 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     )
 }
 
-fn connect(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
-    let query = ui
-        .prompt("Search applications (Enter for all):")?
-        .to_ascii_lowercase();
-    let mut found = false;
-    for app in CATALOG.iter().filter(|app| matches_query(app, &query)) {
-        writeln!(
-            ui.out,
-            "  {:25} {} / {:?}",
-            app.id, app.name, app.collection
-        )?;
-        found = true;
-    }
-    if !found {
-        writeln!(
-            ui.out,
-            "No matches. Choose custom to map your own inventory."
-        )?;
-    }
-    let id = ui.prompt("Application key:")?;
-    let app = apps::find(&id).ok_or("unknown application")?;
-    let key = ui.prompt("Profile key (Enter for application key):")?;
-    let key = if key.is_empty() { &id } else { &key };
-    if path(key)?.try_exists()? {
-        return Err("profile already exists".into());
-    }
-    let figma = id == "figma";
+fn connect(ui: &mut Terminal<'_>, config: &Path, app: &apps::Application) -> Result<bool> {
+    let key = loop {
+        let key = ui.prompt(&format!(
+            "{} / Profile key [{}] (- to cancel):",
+            app.name, app.id
+        ))?;
+        if key == "-" {
+            return Ok(false);
+        }
+        let key = if key.is_empty() {
+            app.id.to_owned()
+        } else {
+            key
+        };
+        if !apps::valid_key(&key) {
+            writeln!(
+                ui.out,
+                "Use a lowercase key starting with a letter, then letters, digits or hyphens (up to 64 characters)."
+            )?;
+        } else if path(&key)?.try_exists()? {
+            writeln!(
+                ui.out,
+                "Profile already exists. Choose a different key for a separate subscription."
+            )?;
+        } else {
+            break key;
+        }
+    };
+    let figma = app.collection == apps::Collection::People;
     if figma && !config.try_exists()? {
         compare_plans(ui, app, false)?;
         setup::init(ui, config, false)?;
         if !config.try_exists()? {
-            return Ok(());
+            return Ok(false);
         }
     }
-    let mut profile = new_profile(app, key.to_owned(), figma.then(|| config.to_owned()));
+    let mut profile = new_profile(app, key.clone(), figma.then(|| config.to_owned()));
     if !figma {
         wizard::configure(ui, app, &mut profile)?;
     } else {
         wizard::source(ui, &mut profile)?;
     }
-    save(ui, key, &profile)
+    save(ui, &key, &profile)?;
+    Ok(true)
 }
 
 fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBuf>) -> Profile {

@@ -2,6 +2,14 @@
 
 Run `seatwise` in a terminal, or search `seatwise app catalog [text]`. Work in a trusted private directory per organization. Keep the `seatwise.d` subdirectory and all reports outside source control. Profile and CSV paths are relative to the **working directory**, not the profile. Profiles contain no credentials. Keep the same working directory in scheduled jobs.
 
+### Choose an application in the terminal
+
+Choose **0** to compare plans without creating a profile or **1** to connect. Search by name, key or category, or press Enter to browse eight results at a time. Use `n` and `p` to page, `/` to search again, or Enter at the selection prompt to cancel. Choose a displayed number or type a matching key. If nothing matches, `custom` starts with your own CSV and rules. An unverified template is not a vendor integration.
+
+When connecting, accept the suggested profile key, enter a new one for a separate subscription or type `-` to cancel. For mapped apps, choose a listed plan number, type an edition key, or choose `0` when unsure. `?` compares editions without changing the selection. Enter keeps the current plan (`unknown` on a new profile). Choose the actual authority for the license; leave `manual` if unsure. Figma uses its own setup.
+
+After setup the home screen shows common audit and reporting tasks. Type `?` for the full menu, including verification and shared agreements. Existing task numbers and saved profile keys work without expanding it.
+
 ## First mapped audit
 
 From a checkout or bundle with fictional data:

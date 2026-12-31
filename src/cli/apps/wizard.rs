@@ -16,23 +16,50 @@ use crate::config::BillingModel;
 fn choose_plan(ui: &mut Terminal<'_>, app: &Application, current: &str) -> Result<String> {
     let keys = app.plan_keys();
     if !keys.is_empty() {
-        writeln!(ui.out, "Known plan keys: {}", keys.join(", "))?;
+        ui.step("Which subscription do you have?")?;
+        for (i, key) in keys.iter().enumerate() {
+            writeln!(ui.out, " {:>2}  {key}", i + 1)?;
+        }
+        writeln!(ui.out, "  0  Not sure (unknown)")?;
     }
     writeln!(ui.out, "Enter ? to compare plans without selecting one.")?;
     let plan = loop {
-        let plan = ui.prompt(&format!("Subscription key [{current}]:"))?;
-        if plan != "?" {
+        let label = if keys.is_empty() {
+            "Subscription key"
+        } else {
+            "Number or subscription key"
+        };
+        let plan = ui
+            .prompt(&format!("{label} [{current}]:"))?
+            .to_ascii_lowercase();
+        if plan == "?" {
+            super::compare_plans(ui, app, false)?;
+        } else if plan.is_empty() {
+            break current.to_owned();
+        } else if !keys.is_empty() && plan == "0" {
+            break "unknown".to_owned();
+        } else if let Some(key) = plan
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| keys.get(n.checked_sub(1)?))
+        {
+            break (*key).to_owned();
+        } else if valid_key(&plan) {
             break plan;
+        } else {
+            writeln!(
+                ui.out,
+                "Choose a listed number or enter a valid subscription key."
+            )?;
         }
-        super::compare_plans(ui, app, false)?;
     };
-    let plan = if plan.is_empty() {
-        current.to_owned()
+    if plan == "unknown" || (!keys.is_empty() && !keys.contains(&plan.as_str())) {
+        writeln!(
+            ui.out,
+            "Plan: {plan}. No matching edition; verify plan-specific capabilities independently."
+        )?;
     } else {
-        plan
-    };
-    if !valid_key(&plan) {
-        return Err("use a lowercase subscription key".into());
+        writeln!(ui.out, "Plan: {plan}")?;
     }
     let provisioning = app.provisioning(&plan);
     writeln!(ui.out, "{:?}: {}", provisioning.status, provisioning.note)?;
@@ -267,11 +294,22 @@ pub(super) fn configure(
 }
 
 fn choose_owner(ui: &mut Terminal<'_>, current: Owner) -> Result<Owner> {
-    let owner = ui.prompt(&format!("{} [{current:?}]:", Owner::CHOICES))?;
-    if owner.is_empty() {
-        Ok(current)
-    } else {
-        Ok(owner.parse()?)
+    ui.step("Who controls each license? This routes review, not permission to make changes.")?;
+    writeln!(
+        ui.out,
+        "  manual       Not sure or manual review only\n  direct       Application administrator\n  direct_scim  Independent SCIM client\n  middleware   Custom script or workflow\n  hybrid       Different owners per assignment\n  Identity provider: okta, entra, pingone, google, onelogin,\n                     jumpcloud, keycloak, idp (other)"
+    )?;
+    let current_key = serde_json::to_value(current)?;
+    let current_key = current_key.as_str().ok_or("expected an owner key")?;
+    loop {
+        let owner = ui.prompt(&format!("Owner key [{current_key}]:"))?;
+        if owner.is_empty() {
+            return Ok(current);
+        }
+        match owner.to_ascii_lowercase().parse() {
+            Ok(owner) => return Ok(owner),
+            Err(message) => writeln!(ui.out, "{message}")?,
+        }
     }
 }
 
@@ -1383,6 +1421,30 @@ pub(super) fn prompt_commitment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guided_plan_comparison_does_not_overwrite_the_selection_or_guess_an_owner() {
+        let mut screen = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut &b"?\n\n999\n3\n0\ninvalid\n\nEntra\n"[..]),
+            out: &mut screen,
+            color: false,
+        };
+        let app = crate::apps::find("cursor").unwrap();
+        assert_eq!(choose_plan(&mut ui, app, "teams-x").unwrap(), "teams-x");
+        assert_eq!(choose_plan(&mut ui, app, "unknown").unwrap(), "enterprise");
+        assert_eq!(choose_plan(&mut ui, app, "enterprise").unwrap(), "unknown");
+        assert_eq!(
+            choose_owner(&mut ui, Owner::DirectScim).unwrap(),
+            Owner::DirectScim
+        );
+        assert_eq!(choose_owner(&mut ui, Owner::Manual).unwrap(), Owner::Entra);
+        let text = String::from_utf8(screen).unwrap();
+        assert!(
+            text.contains("Choose a listed number") && text.contains("Owner key [direct_scim]")
+        );
+        assert!(text.contains("Native report: `app import --format cursor`"));
+    }
 
     #[test]
     fn subscription_edits_require_confirmation_and_preserve_the_previous_file() {
