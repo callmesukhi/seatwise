@@ -857,6 +857,7 @@ seatwise app compare-connector workshop --format bound-flat \
 For a rehearsal, copy each reference to the corresponding candidate path and reorder only the data rows. Both should match. In the activity copy, change `2025-10-09` to `2025-10-08`. In the grant copy, change `assignment-3` to `replacement-3`. Expect one changed assignment and one changed authority respectively, even though the candidate grants still reconcile.
 
 - **Reports:** use `signals-v1` or a native file format listed by `app check PROFILE`, its original roster and `--period` as for `app import`. Each output goes through the same checked import. `changed_assignments` counts roster rows with any difference in the resulting fields, including blanks and protected users. Native fields and extra users ignored by that importer are **not** compared.
+- **Microsoft 365 E3/E5:** use `microsoft-licenses` for two licensing JSONs. To compare two [Graph activity CSVs](#join-microsoft-365-service-activity) instead, use `microsoft-usage` and `--licenses` with one common licensing JSON.
 - **Bound grants:** omit `--period`. Supply two complete `grants-v1` `bound-flat` exports, a profile with an account and a roster with stable application IDs.
 - **Directory grants:** omit `--period`. For a profile configured with [directory exports](#nested-directory-groups), supply two separate folders and a trusted inventory with `authority_id` and `directory_user_id`. Each folder must contain exactly `assignments.csv` and `memberships.csv`, plus `group-links.csv` if configured and `flat.csv` or `bound-flat.csv` if a [second source](#mixed-assignment-sources) is configured. These are the layout keys from `app check PROFILE`, not the paths saved in the profile. Don't include access checks, observations, subfolders, links or other files. Limit each folder to 64 MiB total.
 
@@ -2376,6 +2377,17 @@ Use a period export, not the single-day report. Collect it separately with `Repo
 Keep all five headers. Leave Exchange, Teams, SharePoint and OneDrive dates blank to fill them, or supply dates that agree exactly as in the [sample](../examples/microsoft-365.usage.csv). Each service needs its license flag, assignment date and last activity column. Deleted users, missing or invalid dates, unconfirmed licenses and activity before service assignment leave the affected dates unknown. Conflicting roster dates, missing users and duplicate principals stop the import. **Always supply `last_other_use` independently**, leaving it blank if unknown. Graph service dates cannot establish desktop, security or device use.
 
 Use the actual Graph period (30, 90 or 180 days), covering all policy windows. Check `app check PROFILE` for the available choices (`graph_usage_periods` in the native source's JSON); no choice is available beyond 180 days. Verify the period yourself when the CSV omits it. Keep `coverage_days` at the shortest confirmed continuous coverage across all workloads. The combined file contains normalized dates and the same licensing markers, not the original CSV or proof of its origin. Keep the inputs privately for replay.
+
+To check an updated activity collector, choose **31** and **Microsoft 365 Graph activity CSVs**, or supply two exports from the same frozen report:
+
+```sh
+seatwise app compare-connector productivity --format microsoft-usage \
+  --roster examples/microsoft-365.roster.csv --licenses examples/microsoft-365.licenses.json \
+  --reference examples/microsoft-365.usage.csv --candidate candidate.usage.csv \
+  --period 180 --as-of 2026-12-20 --json
+```
+
+Copy the sample usage CSV to `candidate.usage.csv` and reorder only the data rows. Expect five assignments and zero changes. Add an Exchange activity date of `2026-12-16` to the protected administrator's blank cell. Expect **one** changed assignment (exit 3), even though the person stays protected. A conflict with a nonblank roster date stops comparison (exit 1). Only normalized service dates for that SKU are compared. This does not compare all raw tenant activity, prove the identity behind a principal name or establish that either collector is complete.
 
 #### Combine E3 and E5 in one tenant
 

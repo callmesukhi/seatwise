@@ -672,6 +672,15 @@ def check_evidence(directory, run):
     expected = (directory / "reconciled.csv").read_text(encoding="ascii").replace(",120\n", ",180\n")
     if blank == roster or result != expected:
         raise SystemExit("Graph usage did not reconstruct the independent Microsoft 365 dates")
+    candidate = (directory / usage).read_text(encoding="ascii").replace("2026-09-01", "", 1)
+    (directory / "changed-usage.csv").write_text(candidate, encoding="ascii")
+    compare_usage = ("app", "compare-connector", "productivity", "--format", "microsoft-usage",
+                     "--licenses", report, "--reference", usage, "--candidate", "changed-usage.csv",
+                     "--period", "180", "--as-of", "2026-12-20", "--json", "--roster")
+    drift = json.loads(run(*compare_usage, "empty-dates.csv", expected=3))
+    if drift["matches"] or drift["assignments"] != 5 or drift["changed_assignments"] != 1:
+        raise SystemExit("Expected one changed Microsoft 365 activity record")
+    run(*compare_usage, "suite-users.csv", expected=1)
     audit = run("audit", "--app", "productivity", "reconciled.csv", "--as-of", "2026-12-20",
                 "--show", "follow-ups")
     if ("5 assigned of 8 enabled units | direct only: 2 | one group only: 2 | multiple paths: 1" not in audit

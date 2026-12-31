@@ -152,6 +152,19 @@ impl Profile {
         date: Date,
         period: u32,
     ) -> Result<Vec<u8>, &'static str> {
+        let (policy, inventory) = self.microsoft_inventory(roster, licenses, date, period)?;
+        let joined = graph::supplement_suite(&inventory, policy, usage, date, period)?;
+        self.check_import(&joined, date)?;
+        Ok(joined)
+    }
+
+    pub(super) fn microsoft_inventory(
+        &self,
+        roster: &[u8],
+        licenses: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<(&Policy, Vec<u8>), &'static str> {
         let policy = self
             .policy
             .as_ref()
@@ -167,9 +180,7 @@ impl Profile {
             );
         }
         let inventory = self.import_report(source, roster, licenses, date, period)?;
-        let joined = graph::supplement_suite(&inventory, policy, usage, date, period)?;
-        self.check_import(&joined, date)?;
-        Ok(joined)
+        Ok((policy, inventory))
     }
 
     pub(crate) fn import_report(

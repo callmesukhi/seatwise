@@ -4,7 +4,7 @@ use super::{
     CATALOG, CompareConnector, Profile, Result, Terminal, load, matches_query, parse_date,
     roster_key, show_source,
 };
-use crate::apps::{Application, Collection, SourceKind, find, grants::schema};
+use crate::apps::{Application, Collection, SourceKind, find, grants::schema, graph};
 
 const START: &[(&str, &str)] = &[
     ("1", "Connect an application"),
@@ -141,6 +141,13 @@ fn comparison(
         .filter(|s| matches!(s.kind, SourceKind::Collector | SourceKind::Native(_)))
         .map(|s| (roster_key(s.kind), super::source_label(s.kind)))
         .collect();
+    let suite = sources.iter().find(|s| !s.graph_usage_periods.is_empty());
+    if suite.is_some() {
+        options.push((
+            graph::SUITE_USAGE,
+            "Microsoft 365 Graph activity CSVs against one license export",
+        ));
+    }
     if profile.account.is_some() {
         options.push((
             schema::BOUND_FLAT.key,
@@ -175,13 +182,19 @@ fn comparison(
         .and_then(|n| options.get(n))
         .ok_or("choose an available connector source")?;
     let folders = format == schema::DIRECTORY;
-    let period = if let Some(source) = sources.iter().find(|s| roster_key(s.kind) == format) {
+    let graph_usage = format == graph::SUITE_USAGE;
+    let source = if graph_usage {
+        suite
+    } else {
+        sources.iter().find(|s| roster_key(s.kind) == format)
+    };
+    let period = if let Some(source) = source {
         show_source(ui, source)?;
         let days = ui.prompt("Continuous days covered by both reports (Enter to cancel):")?;
         if days.is_empty() {
             return Ok(None);
         }
-        Some(super::report_period(&days, source)?)
+        Some(super::report_period(&days, source, graph_usage)?)
     } else {
         if folders {
             let files = profile
@@ -215,7 +228,22 @@ fn comparison(
     if roster.is_empty() {
         return Ok(None);
     }
-    let kind = if folders { "folder" } else { "file" };
+    let licenses = if graph_usage {
+        let path = ui.prompt("Shared Microsoft 365 licensing JSON (Enter to cancel):")?;
+        if path.is_empty() {
+            return Ok(None);
+        }
+        Some(path.into())
+    } else {
+        None
+    };
+    let kind = if folders {
+        "folder"
+    } else if graph_usage {
+        "Graph CSV"
+    } else {
+        "file"
+    };
     let reference = ui.prompt(&format!(
         "Independently checked reference {kind} (Enter to cancel):"
     ))?;
@@ -232,6 +260,7 @@ fn comparison(
         period,
         as_of,
         roster: roster.into(),
+        licenses,
         reference: reference.into(),
         candidate: candidate.into(),
         json: false,
@@ -409,6 +438,20 @@ mod tests {
         assert_eq!(directory.unwrap().format, "directory");
         assert!(screen.contains("assignments.csv, memberships.csv, group-links.csv"));
         assert!(!screen.contains("Bound grants") && !screen.contains("roles.csv"));
+        assert!(!screen.contains("Graph activity CSVs"));
+        let suite = "version=1\napplication='microsoft-365'\nworkspace='ops'\n\
+            account='10000000-0000-0000-0000-000000000001'\n\
+            [policy]\nplan='spe-e5'\ncoverage_days=180\nlicenses.seat.inactive='review'\n\
+            signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']";
+        let prefix = "3\n180\n2026-12-20\nroster.csv\n";
+        assert!(choose(suite, &format!("{prefix}\n")).0.is_none());
+        let (usage, screen) = choose(suite, &format!("{prefix}sku.json\nref.csv\nnew.csv\n"));
+        let usage = usage.unwrap();
+        assert_eq!(usage.format, "microsoft-usage");
+        assert_eq!(usage.licenses.unwrap().to_str(), Some("sku.json"));
+        assert!(screen.contains("90 or 180") && screen.contains("candidate Graph CSV"));
+        let longer = format!("{suite}\nsignal_days.last_other_use=181");
+        assert!(!choose(&longer, "\n").1.contains("Graph activity CSVs"));
     }
 
     #[test]

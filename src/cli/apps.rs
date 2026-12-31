@@ -376,12 +376,20 @@ pub struct ImportSource {
 pub struct CompareConnector {
     /// Mapped profile key. Only its settings are read.
     profile: String,
-    /// signals-v1, a native file format from app check, bound-flat or directory.
+    /// signals-v1, a native file format from app check, microsoft-usage, bound-flat or directory.
     #[arg(long)]
     format: String,
     /// Original trusted assignment roster, common to both outputs.
     #[arg(long)]
     roster: PathBuf,
+    /// Only for microsoft-usage: shared Microsoft 365 E3/E5 licensing JSON for both Graph CSVs.
+    #[arg(
+        long,
+        value_name = "JSON",
+        required_if_eq("format", apps::graph::SUITE_USAGE),
+        requires = "period"
+    )]
+    licenses: Option<PathBuf>,
     /// Independently checked file, or a folder for directory grants.
     #[arg(long)]
     reference: PathBuf,
@@ -435,6 +443,9 @@ impl CompareConnector {
         if self.as_of > crate::people::today() {
             return Err("use a non-future export date".into());
         }
+        if self.licenses.is_some() != (self.format == apps::graph::SUITE_USAGE) {
+            return Err("use --licenses only with --format microsoft-usage".into());
+        }
         if self.period.is_some()
             && (self.format == schema::BOUND_FLAT.key || self.format == schema::DIRECTORY)
         {
@@ -444,7 +455,19 @@ impl CompareConnector {
             return Err("provide separate reference and candidate paths".into());
         }
         let roster = read_artifact(&self.roster, "trusted roster", 64)?;
-        let result = if self.format == schema::DIRECTORY {
+        let result = if let Some(path) = &self.licenses {
+            profile.compare_microsoft_usage(
+                &roster,
+                &read_artifact(path, "Microsoft 365 license export", 64)?,
+                [
+                    &read_artifact(&self.reference, "reference Graph CSV", 64)?,
+                    &read_artifact(&self.candidate, "candidate Graph CSV", 64)?,
+                ],
+                self.as_of,
+                self.period
+                    .ok_or("provide --period for report comparisons")?,
+            )?
+        } else if self.format == schema::DIRECTORY {
             let inputs = profile.directory_inputs()?;
             profile.compare_directory(
                 &roster,
@@ -1232,6 +1255,10 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
         writeln!(
             ui.out,
             "  Optional --graph-usage CSV: --period {choices}. Match tenant and refresh date. Leave the four service dates blank or supply matching dates. Include last_other_use separately."
+        )?;
+        writeln!(
+            ui.out,
+            "  Compare two Graph CSVs: app compare-connector PROFILE --format microsoft-usage --licenses JSON"
         )?;
     }
     match source.history {
@@ -2285,12 +2312,15 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
     }
 }
 
-fn report_period(input: &str, source: &apps::Source<'_>) -> Result<u32> {
+fn report_period(input: &str, source: &apps::Source<'_>, graph_usage: bool) -> Result<u32> {
     let days = input
         .parse::<u32>()
         .map_err(|_| "expected a whole number of days")?;
     if !source.periods.as_ref().is_some_and(|p| p.accepts(days)) {
         return Err("choose a report period matching the displayed coverage requirements".into());
+    }
+    if graph_usage && !source.graph_usage_periods.contains(&days) {
+        return Err("choose one of the displayed Graph coverage periods".into());
     }
     Ok(days)
 }
@@ -2483,10 +2513,11 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "UTC export date (YYYY-MM-DD):"
         },
     )?)?;
-    let period = report_period(&ui.prompt("Continuous coverage in days:")?, source)?;
-    if graph_usage.is_some() && !source.graph_usage_periods.contains(&period) {
-        return Err("choose one of the displayed Graph coverage periods".into());
-    }
+    let period = report_period(
+        &ui.prompt("Continuous coverage in days:")?,
+        source,
+        graph_usage.is_some(),
+    )?;
     let out = ui.prompt(if report.is_some() && p.inbox.is_some() {
         "New private CSV path, :check to validate or :deliver to send to the saved inbox (Enter to cancel):"
     } else if report.is_some() {

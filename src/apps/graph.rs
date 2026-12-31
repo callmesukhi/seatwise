@@ -10,6 +10,7 @@ use crate::UserEmail;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
+pub(crate) const SUITE_USAGE: &str = "microsoft-usage";
 const SUITE: &[(&str, Option<&str>)] = &[
     ("Exchange Last Activity Date", Some("Has Exchange License")),
     ("Teams Last Activity Date", Some("Has Teams License")),

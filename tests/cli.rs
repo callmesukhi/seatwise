@@ -2568,6 +2568,92 @@ fn microsoft_suite_import_validates_every_assignment_before_writing() {
 }
 
 #[test]
+fn microsoft_usage_comparison_requires_shared_licenses_and_returns_only_counts() {
+    let dir = &Workspace::new("microsoft-usage").0;
+    let run = |args: &[&str]| run_in(dir, args);
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "microsoft-365",
+            "--plan",
+            "spe-e3",
+            "--recommended",
+            "--account",
+            "10000000-0000-0000-0000-000000000001",
+            "--coverage-days",
+            "180",
+        ])
+        .status
+        .success()
+    );
+    let roster = include_str!("../examples/microsoft-365.roster.csv");
+    let usage = include_str!("../examples/microsoft-365.usage.csv");
+    fs::write(
+        dir.join("roster.csv"),
+        roster.replace("2026-09-01,2026-09-02,2026-09-03,2026-09-04,", ",,,,"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("licenses.json"),
+        include_bytes!("../examples/microsoft-365.licenses.json"),
+    )
+    .unwrap();
+    fs::write(dir.join("ref.csv"), usage).unwrap();
+    fs::write(dir.join("new.csv"), usage).unwrap();
+    let compare = |format, extra: &[&str]| {
+        run(&[
+            &[
+                "app",
+                "compare-connector",
+                "microsoft-365",
+                "--format",
+                format,
+                "--roster",
+                "roster.csv",
+                "--as-of",
+                "2026-12-20",
+                "--reference",
+                "ref.csv",
+                "--candidate",
+                "new.csv",
+                "--json",
+            ][..],
+            extra,
+        ]
+        .concat())
+    };
+    let full = ["--period", "180", "--licenses", "licenses.json"];
+    let result = compare("microsoft-usage", &full);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    fs::write(dir.join("new.csv"), usage.replacen("2026-09-01", "", 1)).unwrap();
+    let result = compare("microsoft-usage", &full);
+    assert_eq!(result.status.code(), Some(3));
+    assert!(result.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+        serde_json::json!({
+            "format":"microsoft-usage", "assignments":5, "changed_assignments":1,
+            "matches":false, "version":1, "kind":"connector_comparison",
+            "catalog_version":seatwise::apps::CATALOG_VERSION,
+        })
+    );
+    assert_eq!(
+        compare("microsoft-usage", &full[..2]).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        compare("microsoft-usage", &full[2..]).status.code(),
+        Some(2)
+    );
+    assert_eq!(compare("signals-v1", &full).status.code(), Some(1));
+    fs::write(dir.join("roster.csv"), roster).unwrap();
+    let conflict = compare("microsoft-usage", &full);
+    assert_eq!(conflict.status.code(), Some(1));
+    assert!(conflict.stdout.is_empty() && !text(&conflict.stderr).contains('@'));
+}
+
+#[test]
 fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() {
     let dir = Workspace::new("graph");
     let run = |args: &[&str]| run_in(&dir.0, args);

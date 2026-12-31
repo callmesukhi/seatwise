@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use jiff::civil::Date;
 use serde_json::{Value, json};
 
-use super::{CATALOG_VERSION, Profile, SourceKind, collector, grants};
+use super::{CATALOG_VERSION, Profile, SourceKind, collector, grants, graph};
 use grants::{Grants, schema};
 
 /// File format and coverage shared by both connector outputs.
@@ -176,6 +176,53 @@ impl Profile {
         })
     }
 
+    fn compare_imports(
+        &self,
+        format: &'static str,
+        [reference, candidate]: [&[u8]; 2],
+        date: Date,
+        join: impl Fn(&[u8]) -> Result<Vec<u8>, &'static str>,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let original = join(reference)?;
+        let assignments = self.check_import(&original, date)?;
+        let new = join(candidate)?;
+        let count = self.check_import(&new, date)?;
+        // Both imports write one record per assignment in trusted roster order.
+        let mut before = csv::Reader::from_reader(original.as_slice());
+        let mut after = csv::Reader::from_reader(new.as_slice());
+        let invalid = "incompatible normalized report layout";
+        if assignments != count
+            || before.headers().map_err(|_| invalid)? != after.headers().map_err(|_| invalid)?
+        {
+            return Err(invalid);
+        }
+        let mut changed_assignments = 0;
+        for (a, b) in before.byte_records().zip(after.byte_records()) {
+            if a.map_err(|_| invalid)? != b.map_err(|_| invalid)? {
+                changed_assignments += 1;
+            }
+        }
+        Ok(ConnectorComparison::Report {
+            format,
+            assignments,
+            changed_assignments,
+        })
+    }
+
+    pub(crate) fn compare_microsoft_usage(
+        &self,
+        roster: &[u8],
+        licenses: &[u8],
+        reports: [&[u8]; 2],
+        date: Date,
+        period: u32,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let (policy, inventory) = self.microsoft_inventory(roster, licenses, date, period)?;
+        self.compare_imports(graph::SUITE_USAGE, reports, date, |usage| {
+            graph::supplement_suite(&inventory, policy, usage, date, period)
+        })
+    }
+
     pub(crate) fn compare_connector(
         &self,
         input: ConnectorInput,
@@ -191,34 +238,8 @@ impl Profile {
                     SourceKind::Native(format) => format.key(),
                     _ => return Err("choose a native file import or signals-v1"),
                 };
-                let join = |report: &[u8]| {
-                    let csv = self.import_report(kind, roster, report, date, period)?;
-                    let count = self.check_import(&csv, date)?;
-                    Ok::<_, &'static str>((csv, count))
-                };
-                let (original, assignments) = join(reference)?;
-                let (new, count) = join(candidate)?;
-                // Both importers write exactly one record per original assignment,
-                // ordered by the roster, even when upstream reports are shuffled.
-                let mut before = csv::Reader::from_reader(original.as_slice());
-                let mut after = csv::Reader::from_reader(new.as_slice());
-                let invalid = "incompatible normalized report layout";
-                if assignments != count
-                    || before.headers().map_err(|_| invalid)?
-                        != after.headers().map_err(|_| invalid)?
-                {
-                    return Err(invalid);
-                }
-                let mut changed_assignments = 0;
-                for (a, b) in before.byte_records().zip(after.byte_records()) {
-                    if a.map_err(|_| invalid)? != b.map_err(|_| invalid)? {
-                        changed_assignments += 1;
-                    }
-                }
-                Ok(ConnectorComparison::Report {
-                    format,
-                    assignments,
-                    changed_assignments,
+                self.compare_imports(format, [reference, candidate], date, |report| {
+                    self.import_report(kind, roster, report, date, period)
                 })
             }
             ConnectorInput::BoundFlat => {

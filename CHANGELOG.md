@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare Microsoft 365 Graph activity exports](docs/applications.md#join-microsoft-365-service-activity) against one verified E3/E5 assignment snapshot using guided task 31, `app compare-connector --format microsoft-usage --licenses JSON` or `Workspace::compare_microsoft_usage`. Results show only aggregate differences.
 - [Scheduled audits](docs/applications.md#check-all-scheduled-audit-inputs) can now detect changed groups, direct grants and upstream identities with `--show-ownership-pin` and `--expect-ownership-pin`. This opt-in CLI and offline check requires directory or bound-flat evidence. Readiness JSON v6 leaves existing assignment pins and audit reports unchanged.
 - Catalog v53 adds [optional Graph service activity](docs/applications.md#join-microsoft-365-service-activity) to E3 and E5 imports. Use `--graph-usage CSV` or `Workspace::import_microsoft_suite` with the same day's license snapshot. Keep `last_other_use` independent. Regenerate detailed reviews.
 - Catalog v52 adds [Microsoft 365 suite license reviews](docs/applications.md#microsoft-365-suite-licenses). `spe-e3` and `spe-e5` require counted SKU assignments and five activity dates instead of custom change or pricing rules. Reconcile direct and inherited assignments with `microsoft-licenses`. Both editions can share a tenant with same-day, disjoint native inventories. Other profiles retain the `graph` activity import. Regenerate detailed reviews.

@@ -3640,15 +3640,60 @@ fn microsoft_suite_counts_people_not_paths_and_keeps_work_outside_graph() {
     }
 }
 
+const SUITE_PROFILE: &str = "version=1\napplication='microsoft-365'\nworkspace='productivity'\n\
+        account='10000000-0000-0000-0000-000000000001'\n\
+        [policy]\nplan='spe-e3'\ncoverage_days=180\nlicenses.seat.inactive='review'\n\
+        signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']";
+
+#[test]
+fn microsoft_suite_compares_normalized_graph_activity_for_every_licensed_principal() {
+    let settings = workspace(&[("seatwise.d/office.toml", SUITE_PROFILE)]).unwrap();
+    let blank = SUITE_ROSTER.replace("2026-09-01,2026-09-02,2026-09-03,2026-09-04,", ",,,,");
+    let compare = |roster: &str, licenses: &str, a: &str, b: &str, period| {
+        settings.compare_microsoft_usage(
+            "office",
+            roster.as_bytes(),
+            licenses.as_bytes(),
+            [a.as_bytes(), b.as_bytes()],
+            jiff::civil::date(2026, 12, 20),
+            period,
+        )
+    };
+    let (header, rows) = SUITE_USAGE.split_once('\n').unwrap();
+    let reordered = format!(
+        "{header}\n{}",
+        rows.lines().rev().collect::<Vec<_>>().join("\n")
+    );
+    assert!(
+        compare(&blank, SUITE_REPORT, SUITE_USAGE, &reordered, 180)
+            .unwrap()
+            .matches()
+    );
+    let protected = SUITE_USAGE.replace(
+        "True,False,True,True,,,,,",
+        "True,False,True,True,2026-12-16,,,,",
+    );
+    let changed = protected.replacen("2026-09-01,2026-09-04", ",2026-09-05", 1);
+    for (candidate, count) in [(&protected, 1), (&changed, 2)] {
+        let result = compare(&blank, SUITE_REPORT, SUITE_USAGE, candidate, 180).unwrap();
+        assert!(!result.matches());
+        assert_eq!(result.json()["changed_assignments"], count);
+    }
+    let missing = SUITE_USAGE.replace("lou@", "other@");
+    for (a, b) in [(&missing[..], SUITE_USAGE), (SUITE_USAGE, &missing[..])] {
+        assert!(compare(&blank, SUITE_REPORT, a, b, 180).is_err());
+    }
+    assert!(compare(SUITE_ROSTER, SUITE_REPORT, SUITE_USAGE, &changed, 180).is_err());
+    assert!(compare(&blank, SUITE_REPORT, SUITE_USAGE, SUITE_USAGE, 120).is_err());
+    let wrong_sku = SUITE_REPORT.replace("SPE_E3", "SPE_E5");
+    assert!(compare(&blank, &wrong_sku, SUITE_USAGE, SUITE_USAGE, 180).is_err());
+}
+
 #[test]
 fn microsoft_suite_joins_graph_workloads_without_losing_other_use_or_license_checks() {
     use seatwise::apps::{NativeReport, SourceKind, evidence::Classification, find};
     let day = jiff::civil::date(2026, 12, 20);
-    let profile = "version=1\napplication='microsoft-365'\nworkspace='productivity'\n\
-        account='10000000-0000-0000-0000-000000000001'\n\
-        [policy]\nplan='spe-e3'\ncoverage_days=180\nlicenses.seat.inactive='review'\n\
-        signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']";
-    let settings = workspace(&[("seatwise.d/office.toml", profile)]).unwrap();
+    let settings = workspace(&[("seatwise.d/office.toml", SUITE_PROFILE)]).unwrap();
     let source = SourceKind::Native(NativeReport::MicrosoftLicenses);
     let sources = settings.sources("office").unwrap();
     let native = sources.iter().find(|s| s.kind == source).unwrap();

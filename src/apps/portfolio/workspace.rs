@@ -293,6 +293,23 @@ impl<'a> Workspace<'a> {
         profile.import_microsoft_suite(roster, licenses, usage, date, period)
     }
 
+    /// Compare Graph active user detail CSVs `[reference, candidate]` for one
+    /// frozen Microsoft 365 E3 or E5 roster and license JSON. Both reports must
+    /// meet [`Self::import_microsoft_suite`] requirements. Only normalized
+    /// fields for licensed users are compared, including protected users.
+    pub fn compare_microsoft_usage(
+        &self,
+        key: &str,
+        roster: &[u8],
+        licenses: &[u8],
+        reports: [&[u8]; 2],
+        date: Date,
+        period: u32,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        profile.compare_microsoft_usage(roster, licenses, reports, date, period)
+    }
+
     /// Compare offline connector outputs for one profile against an independently
     /// trusted reference from the same snapshot. Supply the original roster and
     /// real UTC export date. Saved inventories, grant paths and other profiles
