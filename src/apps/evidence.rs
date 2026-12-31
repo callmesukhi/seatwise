@@ -514,6 +514,8 @@ pub(super) fn evaluate_for(
     let required_days = policy.required_days();
     let account = profile.and_then(|p| p.account);
     let interval = profile.and_then(|p| p.activity_interval(policy));
+    let dropbox_team = profile.is_some_and(|p| p.dropbox_team(policy));
+    let mut licenses_used = None;
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
@@ -553,6 +555,24 @@ pub(super) fn evaluate_for(
         }
         let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;
         let license = get(&policy.license);
+        let status_review = if dropbox_team {
+            let used = get("licenses_used")
+                .parse::<usize>()
+                .map_err(|_| "include the Dropbox dashboard licenses_used total on every row")?;
+            if license != "team" || licenses_used.replace(used).is_some_and(|n| n != used) {
+                return Err(
+                    "expected only Dropbox team licenses and one consistent licenses_used total",
+                );
+            }
+            match get("team_status") {
+                "active" => None,
+                "invited" => Some("pending invitation still uses a Dropbox team license"),
+                "suspended" => Some("suspended member still uses a Dropbox team license"),
+                _ => return Err("expected active, invited or suspended Dropbox team_status"),
+            }
+        } else {
+            None
+        };
         if email.as_str().chars().any(char::is_control) || !valid_key(license) {
             return Err("expected an email and a normalized license key on every record");
         }
@@ -641,19 +661,28 @@ pub(super) fn evaluate_for(
             ordinary.zip(bundled).map(|((a, _), (b, _))| a.max(b))
         };
         let active = ordinary.is_some_and(|(_, active)| active);
-        let (outcome, reason) = match (get(&policy.protected), assigned, rule, last_active) {
+        let (outcome, reason) = match (
+            get(&policy.protected),
+            assigned,
+            rule,
+            last_active,
+            status_review,
+        ) {
             ("true", ..) => (Outcome::Keep, "protected assignment"),
-            ("false", Some(day), _, _) if recent(day, as_of, policy.grace_days) => {
+            ("false", _, Some(r), _, Some(reason)) if r.inactive == Action::Review => {
+                (Outcome::Review, reason)
+            }
+            ("false", Some(day), ..) if recent(day, as_of, policy.grace_days) => {
                 (Outcome::Keep, "assignment in grace period")
             }
-            ("false", Some(_), Some(r), _) if r.inactive == Action::Keep => {
+            ("false", Some(_), Some(r), ..) if r.inactive == Action::Keep => {
                 (Outcome::Keep, "retained tier")
             }
-            ("false", Some(_), Some(_), _) if !bundle.is_empty() && bundled.is_none() => (
+            ("false", Some(_), Some(_), ..) if !bundle.is_empty() && bundled.is_none() => (
                 Outcome::Review,
                 "missing or invalid bundled service activity",
             ),
-            ("false", Some(_), Some(r), Some(_)) => {
+            ("false", Some(_), Some(r), Some(_), _) => {
                 if bundled.is_some_and(|(_, active)| active) {
                     (Outcome::Keep, "recent bundled service activity")
                 } else if premium_signal.is_some() && premium.is_none() {
@@ -677,8 +706,8 @@ pub(super) fn evaluate_for(
                     (Outcome::Keep, "recent activity")
                 }
             }
-            ("false", Some(_), None, _) => (Outcome::Review, "no rule for this license"),
-            ("false", Some(_), _, None)
+            ("false", Some(_), None, ..) => (Outcome::Review, "no rule for this license"),
+            ("false", Some(_), _, None, _)
                 if observations
                     .iter()
                     .any(|s| s.period_start.is_some() && s.recent.is_none()) =>
@@ -688,7 +717,9 @@ pub(super) fn evaluate_for(
                     "reported activity period crosses the inactivity cutoff",
                 )
             }
-            ("false", Some(_), _, None) => (Outcome::Review, "missing, invalid or future activity"),
+            ("false", Some(_), _, None, _) => {
+                (Outcome::Review, "missing, invalid or future activity")
+            }
             ("false", None, ..) => (
                 Outcome::Review,
                 "missing, invalid or future assignment date",
@@ -739,6 +770,11 @@ pub(super) fn evaluate_for(
     }
     if result.is_empty() {
         return Err("empty assignment inventory");
+    }
+    if licenses_used.is_some_and(|n| n != result.len()) {
+        return Err(
+            "Dropbox roster does not match licenses_used; include pending invitations and suspended members",
+        );
     }
     if !required_bases.is_subset(&grants) {
         return Err("incomplete roster: an add-on is missing its required base license");

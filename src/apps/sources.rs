@@ -113,7 +113,7 @@ pub struct Source<'a> {
     pub roster_activity: Vec<&'a str>,
     /// Activity supplied by the report or reader. Omit these from the input roster.
     pub supplied: Vec<&'a str>,
-    /// Exact license required for a single-entitlement native import, when applicable.
+    /// Exact license required for a single-entitlement source, when applicable.
     pub license: Option<&'static str>,
     /// Applicable `--period` choices for file imports only.
     pub periods: Option<Periods>,
@@ -182,6 +182,7 @@ impl Scope<'_> {
             .licenses
             .values()
             .any(|rule| rule.requires.is_some() || rule.inactive.access_risk());
+        let team = self.dropbox_team(policy);
         let mut add = |kind, supplied: Vec<&'p str>, id, license, periods, date, history| {
             let mut roster = vec![
                 policy.email.as_str(),
@@ -194,6 +195,9 @@ impl Scope<'_> {
             }
             if needs_id || id {
                 roster.push("user_id");
+            }
+            if team {
+                roster.extend(["team_status", "licenses_used"]);
             }
             if let SourceKind::Native(format) = kind {
                 roster.extend(format.input_only());
@@ -208,7 +212,7 @@ impl Scope<'_> {
                 roster,
                 roster_activity,
                 supplied,
-                license,
+                license: if team { Some("team") } else { license },
                 periods,
                 date,
                 history,

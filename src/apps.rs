@@ -47,7 +47,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 18;
+pub const CATALOG_VERSION: u32 = 19;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -99,6 +99,13 @@ const DESIGN: &str = "Design and collaboration";
 const SALES: &str = "Sales and intelligence";
 const COMMUNICATION: &str = "Communication";
 const PRODUCTIVITY: &str = "Productivity";
+const DROPBOX_TEAMS: &[&str] = &[
+    "standard",
+    "business",
+    "advanced",
+    "business-plus",
+    "enterprise",
+];
 const BOX_PLANS: &[&str] = &[
     "business",
     "business-plus",
@@ -219,6 +226,11 @@ impl Application {
                 },
                 "GitLab.com group SCIM requires group SAML SSO. Deprovisioning can remove group access; it is not a seat downgrade.",
                 "https://docs.gitlab.com/user/group/saml_sso/scim_setup/",
+            ),
+            "dropbox" if DROPBOX_TEAMS.contains(&plan) => (
+                Conditional,
+                "Microsoft Entra SCIM can provision and deprovision team members independently of SSO. Confirm assignment ownership and file transfers.",
+                "https://help.dropbox.com/integrations/microsoft-entra-id",
             ),
             "box" if BOX_PLANS.contains(&plan) => (
                 Conditional,
@@ -501,13 +513,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://developers.notion.com/reference/admin/create-user-activity-analytics-report",
         signals: &["last_page_activity", "last_active"],
     },
-    template(
-        PRODUCTIVITY,
-        "dropbox",
-        "Dropbox",
-        "https://www.dropbox.com/",
-        "Check file transfers and shared links.",
-    ),
+    Application {
+        id: "dropbox",
+        category: PRODUCTIVITY,
+        name: "Dropbox",
+        collection: Collection::Mapped,
+        activity: "Mapped team activity plus independent usage. Logs can lag 24 hours and miss co-authoring. Neither storage nor join dates prove use.",
+        actions: "Review only. Include pending invitations and suspended members in licenses_used. Suspension blocks access without releasing a license. Check storage before reducing capacity.",
+        source: "https://help.dropbox.com/plans/add-licenses-or-space",
+        signals: &["last_team_activity", "last_active"],
+    },
     Application {
         id: "box",
         category: PRODUCTIVITY,

@@ -12,6 +12,8 @@ For [Notion](applications.md#notion-member-activity), confirm UTC report generat
 
 For [Box](applications.md#box-managed-accounts), confirm the exact exported header names and UTC date representation. Include an inactive managed user, a group admin and a user who views files without a recent login. Check that every paid account remains assigned and no review can become a handoff.
 
+For [Dropbox](applications.md#dropbox-team-licenses), independently match team membership, invitations and suspensions against the used-license count. Omit one invitation and check that the audit stops. Include recent co-authoring outside the activity log. Confirm no status releases capacity or creates a worklist.
+
 For [Salesforce](applications.md#salesforce-base-licenses), reconcile active User counts by base license, verify the organization and check the relationship headers and timestamp format. Include a profile change, duplicate email, unverified email and recent CRM use despite an old login. Confirm the native path never offers a handoff or assumes all active accounts are paid.
 
 For [Outreach](applications.md#outreach-unlocked-seats), verify account, timestamp offsets, GUIDs, unlocked-seat counts and page boundaries. Include a missing current sign-in despite a known previous sign-in, a changed email, recent sequence activity and a truncated count. No user should be offered for a change from this source.

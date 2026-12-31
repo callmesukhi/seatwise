@@ -25,8 +25,9 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 | Offline [User Details report](docs/applications.md#box-managed-accounts) plus independent activity | Box Business and above (managed users, review only) |
 | Offline [active User query](docs/applications.md#salesforce-base-licenses) plus independent activity | Salesforce base licenses (review only) |
 | Offline [unlocked users JSON](docs/applications.md#outreach-unlocked-seats) plus independent activity | Outreach (review only) |
+| [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped CSV with product-specific guidance | GitHub Enterprise Cloud, Claude |
-| Operator-supplied evidence; native capabilities unverified | ZoomInfo, 39 named CSV templates and custom applications |
+| Operator-supplied evidence; native capabilities unverified | ZoomInfo, 38 named CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

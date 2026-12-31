@@ -210,7 +210,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v18 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v19 contains 60 named products and `custom`. **38 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -253,6 +253,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `jira`, `confluence` | [Cloud directory CSV](#atlassian-cloud-directory) per product and site, plus independent evidence. Never substitute the organization-wide date. |
 | `chatgpt-enterprise` | [Workspace user reports](#chatgpt-workspace-analytics) measure messages, not every use of a seat. Check the actual workspace and plan. |
 | `notion` | [Enterprise user activity](#notion-member-activity) measures page views and edits. Other plans use mapped evidence. |
+| `dropbox` | [Team roster and mapped activity](#dropbox-team-licenses). Invitations and suspended members still use licenses. |
 | `claude` | [Usage analytics](https://support.claude.com/en/articles/12883420-view-usage-analytics-for-team-and-enterprise-plans) are available to Team and Enterprise owners and to Enterprise admins (except Spend). Map the latest dated use across relevant products to `last_active`. Neither zero spend nor a weekly total establishes a last-use date. |
 
 For [Claude Team](https://support.claude.com/en/articles/12004354-purchase-and-manage-seats-on-team-plans), `premium` to `standard` is a possible manual downgrade. Check capacity, usage limits and reassignment restrictions; an additional Standard seat can cost money and freeing Premium doesn't guarantee a refund. Don't assume [Enterprise](https://support.claude.com/en/articles/13393991-purchase-and-manage-seats-on-enterprise-plans) has these tiers. Confirm legacy agreements separately. Apart from the Team downgrade, Seatwise allows `keep` and separately guarded `remove_access` on Team and Enterprise. Unrecognized plans allow only `keep`. [SCIM](https://support.claude.com/en/articles/13133195-set-up-jit-or-scim-provisioning) requires Enterprise, not just JIT. Removing a role group can remove membership, while removing a seat group alone may leave the current tier unchanged.
@@ -419,6 +420,32 @@ seatwise audit --app salesforce crm.csv --as-of 2026-12-20
 ```
 
 Expect one inactive review, one keep and zero proposals. The preset reviews the `salesforce` tier; map other base tiers explicitly to `keep` or `review`. Actionable rules make the native source unavailable, including for saved imports. Raw mapped CSVs remain a separate operator-defined path. The license ID is checked and omitted from the joined file. Missing, unverified, malformed, pre-assignment or future logins supply no date. Only explicit UTC timestamps (`Z`, `+00:00`, `+0000`) are accepted. Enter actual continuous coverage, not the age of the oldest login.
+
+### Dropbox team licenses
+
+Use `standard`, `business`, `advanced`, `business-plus` or `enterprise`. On these plans, compare your full roster to the [admin dashboard](https://help.dropbox.com/plans/add-licenses-or-space) on the same day. Map one `team` license per distinct member or pending invitation. Include `team_status` (`active`, `invited` or `suspended`) and repeat the dashboard's **used**, not purchased, license count in `licenses_used` on every row. These are Seatwise columns, not a native export format. A count mismatch stops the audit. Matching counts alone don't establish identity or completeness.
+
+On Business and Business Plus, the [member data report](https://help.dropbox.com/storage-space/export-member-data) can help identify statuses and admin roles. Confirm deleted entries are no longer billed before excluding them. Protect admins and integrations. Neither storage volume nor the date someone joined proves activity.
+
+Derive `last_team_activity` from [dated team events](https://help.dropbox.com/account-access/view-activity) and `last_active` from independent meaningful use. File operations are listed only for Business Plus, Advanced and Enterprise. Allow up to 24 hours for events to appear. Check Microsoft co-authoring and third-party Sign activity separately. Leave unknown dates blank.
+
+```csv
+email,license,protected,assigned_on,team_status,licenses_used,last_team_activity,last_active
+lee@example.com,team,false,2025-01-02,active,4,2026-09-01,2026-09-04
+jo@example.com,team,false,2025-02-03,active,4,2026-09-01,2026-12-17
+sam@example.com,team,false,2025-04-06,suspended,4,,
+kim@example.com,team,false,2026-12-19,invited,4,,
+```
+
+```sh
+seatwise app add dropbox --plan advanced --recommended --coverage-days 120
+seatwise app check dropbox
+seatwise audit --app dropbox team.csv --as-of 2026-12-20
+```
+
+The preset flags one inactive member, one suspended member and one invitation for separate review. One member has recent use. **All four remain assigned**, with no proposed changes. For `signals-v1`, retain both status and count in the trusted roster and supply a stable `user_id` for each assignment. If invitation IDs aren't available, use mapped CSV instead.
+
+[Suspension](https://help.dropbox.com/security/suspend-member) blocks access without releasing a license. Review shared links, file ownership, retention and [Entra provisioning](https://help.dropbox.com/integrations/microsoft-entra-id) separately from SSO. Check billing terms and team storage before acting on any unused prepaid capacity: reducing licenses can reduce available space.
 
 ### Box managed accounts
 

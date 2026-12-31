@@ -82,6 +82,10 @@ pub struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    pub(super) fn dropbox_team(&self, policy: &Policy) -> bool {
+        self.application == "dropbox" && super::DROPBOX_TEAMS.contains(&policy.plan.as_str())
+    }
+
     pub(super) fn validate(&self) -> Result<&'static super::Application> {
         let app = find(self.application).ok_or("expected a catalog application")?;
         if !valid_key(self.workspace) {
@@ -116,6 +120,19 @@ impl Scope<'_> {
     pub fn validate_policy(&self, policy: &Policy) -> Result<()> {
         let app = self.validate()?;
         policy.validate()?;
+        if self.dropbox_team(policy)
+            && policy
+                .columns()
+                .chain([
+                    &policy.email,
+                    &policy.license,
+                    &policy.assigned,
+                    &policy.protected,
+                ])
+                .any(|name| matches!(name.as_str(), "team_status" | "licenses_used"))
+        {
+            return Err("reserve team_status and licenses_used for the Dropbox team roster");
+        }
         if self.activity_interval(policy).is_some() {
             let account = self
                 .account
@@ -187,11 +204,14 @@ impl Scope<'_> {
         if period < policy.required_days() {
             return Err("collector coverage must span the activity policy window");
         }
-        let rows = evidence::evaluate(roster, policy, date)?;
         let mut input = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .from_reader(roster);
         let headers = input.headers().map_err(|_| "invalid roster")?.clone();
+        if headers.iter().any(|h| MARKERS.contains(&h)) {
+            return Err("use the original roster without previously imported evidence");
+        }
+        let rows = self.evaluate(roster, policy, date, None)?;
         let account = headers.iter().position(|h| h == "account");
         let signals = signals(policy)?;
         if signals.iter().any(|s| headers.iter().any(|h| h == *s)) {
@@ -305,6 +325,42 @@ mod tests {
     use super::*;
     use evidence::Action;
     use jiff::civil::date;
+
+    #[test]
+    fn dropbox_counts_billed_members_before_collecting_and_after_import() {
+        let scope = Scope {
+            application: "dropbox",
+            workspace: "files",
+            account: None,
+        };
+        let mut policy = find("dropbox")
+            .unwrap()
+            .recommended_policy_for("advanced")
+            .unwrap();
+        policy.coverage_days = Some(120);
+        let date = date(2026, 12, 20);
+        let roster = "user_id,email,license,assigned_on,protected,team_status,licenses_used\n\
+                      u1,lee@example.com,team,2025-01-01,false,suspended,1\n";
+        let incomplete = roster.replace("suspended,1", "suspended,2");
+        assert!(
+            scope
+                .template(&policy, incomplete.as_bytes(), date, 120)
+                .is_err()
+        );
+        let template = scope
+            .template(&policy, roster.as_bytes(), date, 120)
+            .unwrap();
+        let saved = scope
+            .import(&policy, roster.as_bytes(), &template, date, 120)
+            .unwrap();
+        let rows = scope.evaluate(&saved[..], &policy, date, None).unwrap();
+        assert_eq!(rows[0].outcome, evidence::Outcome::Review);
+        assert!(rows[0].reason.contains("suspended"));
+        let bad = String::from_utf8(saved)
+            .unwrap()
+            .replace("suspended,1", "suspended,2");
+        assert!(scope.evaluate(bad.as_bytes(), &policy, date, None).is_err());
+    }
 
     #[test]
     fn collector_preserves_bundled_dates_and_separate_add_on_decisions() {

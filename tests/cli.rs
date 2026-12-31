@@ -2439,6 +2439,141 @@ fn salesforce_user_export_corroborates_base_licenses_and_only_flags_inactivity()
 }
 
 #[test]
+fn dropbox_reconciles_team_license_usage_including_invitations_and_suspensions() {
+    let dir = Workspace::new("dropbox");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let roster = format!(
+        "user_id,email,license,protected,assigned_on,team_status,licenses_used,last_team_activity,last_active\n\
+        u1,lee@example.com,team,false,2024-01-01,active,4,2024-02-01,2024-02-01\n\
+        u2,jo@example.com,team,false,2024-01-01,active,4,2024-02-01,{today}\n\
+        u3,sam@example.com,team,false,2024-01-01,suspended,4,2024-02-01,2024-02-01\n\
+        u4,kim@example.com,team,false,{today},invited,4,,\n"
+    );
+    let added = run(&[
+        "app",
+        "add",
+        "dropbox",
+        "--plan",
+        "business-plus",
+        "--recommended",
+        "--coverage-days",
+        "120",
+        "--csv",
+        "team.csv",
+        "--as-of",
+        &today,
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let profile = dir.0.join("seatwise.d/dropbox.toml");
+    let config = format!(
+        "{}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.team={{ monthly_cents=1700, purchased=4 }}\n",
+        fs::read_to_string(&profile).unwrap()
+    );
+    for bad in [
+        config.replace("review", "suspend"),
+        config.replace("last_active", "licenses_used"),
+        config.replace("business-plus", "individual"),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert!(!run(&["app", "check", "dropbox"]).status.success());
+    }
+    fs::write(&profile, &config).unwrap();
+    let check = run(&["app", "check", "dropbox", "--json"]);
+    let data: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(data["capabilities"]["changes"], "unsupported");
+    assert_eq!(data["provisioning"]["status"], "conditional");
+    assert!(data["sources"].as_array().unwrap().iter().all(|s| {
+        s["license"] == "team"
+            && s["roster"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h == "licenses_used")
+            && s["roster"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h == "team_status")
+    }));
+    let path = dir.0.join("team.csv");
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "dropbox",
+            "--export",
+            "reviewed.json",
+            "--report-details",
+            "records",
+        ])
+    };
+    for bad in [
+        roster.lines().take(4).collect::<Vec<_>>().join("\n"),
+        roster.replacen(",4,", ",5,", 1),
+        roster.replace("team_status", "role"),
+        roster.replace("suspended", "deleted"),
+        roster.replace("licenses_used", "licenses_purchased"),
+        roster.replace(",team,", ",free,"),
+    ] {
+        fs::write(&path, bad).unwrap();
+        let failure = audit();
+        assert!(
+            !failure.status.success()
+                && !text(&failure.stderr).contains('@')
+                && !dir.0.join("reviewed.json").exists()
+        );
+    }
+    fs::write(&path, &roster).unwrap();
+    let result = audit();
+    assert!(
+        result.status.success() && !text(&result.stdout).contains('@'),
+        "{}",
+        text(&result.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("reviewed.json")).unwrap()).unwrap();
+    let summary = &report["summary"];
+    assert_eq!(summary["changes"], 0);
+    assert_eq!(summary["reviews"], 3);
+    assert_eq!(summary["opportunities"]["inactive"], 1);
+    assert_eq!(summary["billing"]["inventory"]["team"]["assigned"], 4);
+    assert_eq!(summary["billing"]["inventory"]["team"]["projected"], 4);
+    assert_eq!(summary["billing"]["inventory"]["team"]["unused_now"], 0);
+    assert_eq!(summary["billing"]["renewal_annual_savings_cents"], 0);
+    assert_eq!(report["records"][1]["outcome"], "keep");
+    assert!(
+        report["records"][2]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("suspended member")
+    );
+    assert!(
+        report["records"][3]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("pending invitation")
+    );
+    let selection = run(&[
+        "review",
+        "--app",
+        "dropbox",
+        "--from",
+        "reviewed.json",
+        "--record",
+        "2",
+        "--preview",
+        "--json",
+    ]);
+    assert!(
+        !selection.status.success() && text(&selection.stderr).contains("only proposed records")
+    );
+}
+
+#[test]
 fn box_user_details_keep_inactive_accounts_billable_and_never_offer_a_handoff() {
     let dir = Workspace::new("box");
     let run = |args: &[&str]| run_in(&dir.0, args);

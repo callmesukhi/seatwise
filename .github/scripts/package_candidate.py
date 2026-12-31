@@ -161,6 +161,14 @@ def check_evidence(directory, run):
         raise SystemExit("Unexpected GitHub Copilot evidence or disclosure")
 
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
+    example = guide.split("### Dropbox team licenses\n", 1)[1].split("\n### ", 1)[0]
+    team = example.split("```csv\n", 1)[1].split("```", 1)[0]
+    (directory / "team.csv").write_text(team, encoding="ascii")
+    run("app", "add", "dropbox", "--plan", "advanced", "--recommended", "--coverage-days", "120")
+    audit = run("audit", "--app", "dropbox", "team.csv", "--as-of", "2026-12-20")
+    if "proposals: 0 | reviews: 3 | keeps: 1" not in audit or "Inactive: 1 |" not in audit or "@" in audit:
+        raise SystemExit("Unexpected Dropbox license count, activity classification or disclosure")
+
     example = guide.split("### Outreach unlocked seats\n", 1)[1].split("\n### ", 1)[0]
     for name, kind in (("outreach-seats.csv", "csv"), ("users.json", "json")):
         contents = example.split(f"```{kind}\n", 1)[1].split("```", 1)[0]

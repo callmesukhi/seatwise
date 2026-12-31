@@ -110,6 +110,17 @@ impl Application {
         ];
         let options: &[ManualOption] = match (self.id, plan) {
             ("figma", _) => return None,
+            ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
+                ManualOption {
+                    license: Some("team"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("team"),
+                    ..REVIEW
+                },
+            ],
+            ("dropbox", _) => &[KEEP],
             ("box", _) => &[
                 KEEP,
                 ManualOption {
@@ -227,6 +238,7 @@ impl Application {
             "chatgpt-enterprise" => &["enterprise", "edu"],
             "notion" => &["free", "plus", "business", "enterprise"],
             "box" => super::BOX_PLANS,
+            "dropbox" => super::DROPBOX_TEAMS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["basic", "pro", "business", "education", "enterprise"],
@@ -312,6 +324,16 @@ impl Application {
                     "Workspace analytics CSV: analytics viewer, admin or owner on Enterprise or Edu",
                 ),
             ),
+            Collection::Mapped if self.id == "dropbox" && plan_keys.contains(&plan) => (
+                Unsupported,
+                Some(
+                    if matches!(plan, "advanced" | "business-plus" | "enterprise") {
+                        "Map admin activity including file operations; confirm missing event types separately"
+                    } else {
+                        "Map admin activity; file operations are not included on this team plan"
+                    },
+                ),
+            ),
             Collection::Mapped if self.id == "box" => (
                 Unsupported,
                 Some(
@@ -391,6 +413,9 @@ impl Application {
             plan_keys,
             audit: Supported,
             preset: match self.id {
+                "dropbox" if plan_keys.contains(&plan) => Some(
+                    "team: review only; supply team_status (active, invited or suspended) and the dashboard licenses_used count on each row",
+                ),
                 "box" if native_format.is_some() => Some(
                     "managed: review inactivity only; deactivation does not release a paid seat",
                 ),
@@ -414,7 +439,7 @@ impl Application {
                 ),
                 _ => None,
             },
-            changes: if self.id == "box" {
+            changes: if matches!(self.id, "box" | "dropbox") {
                 Unsupported
             } else if self.collection == Collection::People && plan == "enterprise" {
                 Conditional
@@ -442,6 +467,11 @@ impl Application {
             ..Policy::default()
         };
         match self.id {
+            "dropbox" => {
+                policy
+                    .licenses
+                    .insert("team".into(), Rule::new(Action::Review));
+            }
             "box" => {
                 policy
                     .licenses
