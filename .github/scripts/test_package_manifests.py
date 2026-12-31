@@ -6,15 +6,19 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import unittest
+import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import check_install
+import package_candidate as candidate
 import package_manifests as packages
 import release_checksums as release
 import verify_archive as review
+from verify_download import archive_name
 
 
 class InstallationRehearsal(unittest.TestCase):
@@ -98,6 +102,36 @@ class PackageDrafts(unittest.TestCase):
     def generate(self, signers=None):
         with patch.object(packages, "reviewed_files", return_value=self.sources):
             packages.generate(self.root, self.version, self.revision, self.output, signers)
+
+    def test_repackaging_preserves_bytes_without_local_ownership_or_file_times(self):
+        for target, (archive, _) in self.archives.items():
+            root, _ = archive_name(self.version, self.revision, target)
+            bundle = self.root / root
+            (bundle / "unrelated.csv").write_text("not part of the release")
+            first = self.evidence / archive.name
+            candidate.write_archive(bundle, first)
+            for path in bundle.rglob("*"):
+                if path.is_file():
+                    os.utime(path, (1600000000, 1600000000))
+                    path.chmod(0o600)
+            archive.unlink()
+            candidate.write_archive(bundle, archive)
+            self.assertEqual(archive.read_bytes(), first.read_bytes())
+            digest = hashlib.sha256(first.read_bytes()).hexdigest()
+            Path(str(archive) + ".sha256").write_bytes(f"{digest}  {archive.name}\n".encode())
+            review.verify(self.root, self.revision, target, self.sources, digest)
+            if target == packages.WINDOWS:
+                with zipfile.ZipFile(archive) as output:
+                    for entry in output.infolist():
+                        self.assertEqual(entry.date_time, (1980, 1, 1, 0, 0, 0))
+                        self.assertEqual(entry.external_attr >> 16, 0o100644)
+            else:
+                with tarfile.open(archive) as output:
+                    for entry in output:
+                        self.assertEqual((entry.uid, entry.gid, entry.uname, entry.gname, entry.mtime),
+                                         (0, 0, "", "", 0))
+                        executable = entry.name in (f"{root}/seatwise", f"{root}/install.command")
+                        self.assertEqual(entry.mode, 0o755 if executable else 0o644)
 
     def rehearsals(self):
         pins = {}

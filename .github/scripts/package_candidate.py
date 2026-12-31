@@ -2,12 +2,15 @@
 
 import argparse
 import csv
+import gzip
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1375,13 +1378,42 @@ def smoke_test(directory, binary, version):
     print(output)
 
 
+def write_archive(bundle, archive):
+    """Package only the staged payload, without inheriting the builder's file metadata."""
+    windows = archive.suffix == ".zip"
+    binary = "seatwise.exe" if windows else "seatwise"
+    installer = "install.cmd" if windows else "install.command"
+    paths = sorted((*FILES, binary, installer, "BINARY.sha256", "REVISION",
+                    "THIRD-PARTY-NOTICES.txt", "RUST-STD-NOTICES.html"))
+    if windows:
+        with zipfile.ZipFile(archive, "x") as output:
+            for path in paths:
+                entry = zipfile.ZipInfo(f"{bundle.name}/{path}")
+                entry.create_system = 3
+                entry.external_attr = 0o100644 << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                with (bundle / path).open("rb") as source, output.open(entry, "w") as dest:
+                    shutil.copyfileobj(source, dest)
+        return
+
+    with (archive.open("xb") as raw,
+          gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0, compresslevel=6) as compressed,
+          tarfile.open(fileobj=compressed, mode="w") as output):
+        for path in paths:
+            entry = tarfile.TarInfo(f"{bundle.name}/{path}")
+            entry.mode = 0o755 if path in (binary, installer) else 0o644
+            with (bundle / path).open("rb") as source:
+                entry.size = os.fstat(source.fileno()).st_size
+                output.addfile(entry, source)
+
+
 def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_only=False):
     windows = os.name == "nt"
     binary = "seatwise.exe" if windows else "seatwise"
     installed = bin_dir / binary
     _, version = subprocess.check_output([installed, "--version"], text=True).split()
     revision = os.environ["GITHUB_SHA"]
-    name, _ = archive_name(version, revision, target)
+    name, filename = archive_name(version, revision, target)
     output.mkdir()
 
     with TemporaryDirectory() as temp:
@@ -1392,18 +1424,13 @@ def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_on
             shutil.copyfile(path, destination)
         installer = "install.cmd" if windows else "install.command"
         shutil.copyfile(installer, bundle / installer)
-        if not windows:
-            (bundle / installer).chmod(0o755)
         write_notices(bundle, metadata)
-        shutil.copy2(installed, bundle / binary)
+        shutil.copyfile(installed, bundle / binary)
         binary_digest = hashlib.sha256((bundle / binary).read_bytes()).hexdigest()
         (bundle / "BINARY.sha256").write_bytes(f"{binary_digest}  {binary}\n".encode("ascii"))
         (bundle / "REVISION").write_text(revision + "\n", encoding="ascii")
-        archive = Path(
-            shutil.make_archive(
-                str(output / name), "zip" if windows else "gztar", root_dir=temp, base_dir=name
-            )
-        )
+        archive = output / filename
+        write_archive(bundle, archive)
 
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = f"{digest}  {archive.name}\n"
