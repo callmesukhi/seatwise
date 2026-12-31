@@ -292,9 +292,29 @@ def check_evidence(directory, run):
                 or any(value in output + str(data) for value in ("app-1", "extra-user", "orgA", "rule-pro"))
                 or (os.name != "nt" and receipt.stat().st_mode & 0o077)):
             raise SystemExit("Incorrect or identifying middleware simulation comparison")
+        saved = directory / ("unexpected.json" if extra else "ops-before.json")
+        run("snapshot", "--app", "ops", "--worklist", private.name, "--dry-run", "effects.json",
+            "--dry-run-sha256", data["dry_run_sha256"], "--export", saved.name, expected=1 if extra else 0)
+        if extra:
+            if saved.exists():
+                raise SystemExit("Unexpected effects must block middleware snapshot capture")
+        else:
+            pin = hashlib.sha256(saved.read_bytes()).hexdigest()
+            dry_run_pin = data["dry_run_sha256"]
     (directory / "ops.csv").write_text(roster.replace("app-1", "app-2"), encoding="ascii")
     if json.loads(run("app", "ownership", "ops", "--json", expected=3))["counts"]["blocked"] != {"mismatch": 1}:
         raise SystemExit("Recycled email must not identify a middleware assignment")
+    (directory / "ops-observed.csv").write_text(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n"
+        f"custom,ops,orgA,{today},app-1,lee@example.com,pro,false,true,false\n", encoding="ascii")
+    run("verify", "--app", "ops", "--worklist", private.name, "--snapshot", "ops-before.json",
+        "--snapshot-sha256", pin, "--observed", "ops-observed.csv", "--as-of", today,
+        "--whole-inventory", "--export", "ops-verified.json")
+    verified = json.loads((directory / "ops-verified.json").read_bytes())
+    if (verified["version"] != 4 or verified["dry_run_sha256"] != dry_run_pin
+            or verified["snapshot_sha256"] != pin or verified["records"] != {"2": "matches"}
+            or any(value in str(verified) for value in ("app-1", "orgA", "rule-pro", "@"))):
+        raise SystemExit("Incorrect middleware snapshot replay or disclosure")
 
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),

@@ -421,7 +421,7 @@ Here is a synthetic `effects.json` for the example above. Replace the placeholde
 }
 ```
 
-Use one effect per application user ID and source license, in any order. `target` is the new license for `downgrade`, explicitly `null` for `unassign` and `remove_addon`. Report the resulting access and administrator state. Preserve case and omit personal details. Keep both files private.
+Use one named JSON object per application user ID and source license, in any order. `action` must be a string. `target` is the new license for `downgrade`, explicitly `null` for `unassign` and `remove_addon`. Report the resulting access and administrator state. Preserve case and omit personal details. Keep both files private.
 
 ```sh
 seatwise verify --app ops --worklist dry-run.json --before ops.csv \
@@ -432,7 +432,28 @@ Home option **22** runs the same offline comparison. The original inventory and 
 
 The private `middleware_dry_run_comparison` v1 receipt lists results by original CSV record. `matches` requires the same grant, action and destination with active, non-admin access. `differs` indicates a conflict. `incomplete` means a selected effect was missing. `unexpected_effects` gives **one-based positions** in the response, not roster records. A different user or source license can produce both a missing and an unexpected effect. Check `exact_match`, not just `matched`: any difference or extra effect returns exit 3. Investigate and repeat the review.
 
-Exit 0 means the reported effects match, **not** that the report is authentic, complete in reality, approved or executed. Check provenance separately. Obtain independent approval and snapshot the original state before any external action. After synchronization, use [manual verification](#compare-the-outcome-of-manual-work) with `--app ops --worklist dry-run.json --before ops.csv` and `--observed` evidence from the application, never a simulation.
+Exit 0 means the reported effects match, **not** that the report is authentic, complete in reality, approved or executed. Check provenance separately. Obtain independent approval and snapshot the original state before any external action.
+
+### Preserve a middleware review
+
+For a simulation from **today UTC**, record `dry_run_sha256` separately from the reviewed, exact-match `simulation-check.json`. Supply the original response, not the comparison receipt. Choose **27**, then **1**, or replace `EFFECTS_PIN` below with that digest:
+
+```sh
+seatwise snapshot --app ops --worklist dry-run.json --dry-run effects.json \
+  --dry-run-sha256 EFFECTS_PIN --export ops-before.json
+```
+
+Seatwise replays every effect and rebuilds the request against the fresh saved inventory, grants and policy. A different response, extra effect, changed grant or stale simulation stops capture. This is for one middleware profile only. Ordinary manual worklists do not accept simulation flags.
+
+The private `middleware_assignment_snapshot` v1 contains the [original assignments](#save-original-assignments) for **all** users and the simulation digest, not the effects or grant IDs. Keep the printed **Snapshot SHA-256** separately. After synchronization, replace `SNAPSHOT_PIN` with that value and compare independent application evidence, even if the original workspace has changed:
+
+```sh
+seatwise verify --app ops --worklist dry-run.json --snapshot ops-before.json \
+  --snapshot-sha256 SNAPSHOT_PIN --as-of YYYY-MM-DD --whole-inventory \
+  --observed effective.csv --export verified.json
+```
+
+Use `--template` instead of `--observed effective.csv` with a new `.csv` output to prepare blank observations. The v4 comparison receipt links the request, dry run, snapshot and observation digests. Without a snapshot, [original-roster verification](#compare-the-outcome-of-manual-work) still requires the unchanged inputs. Never use a simulation as evidence of effective access.
 
 ### Compare assignment owners
 
@@ -574,7 +595,7 @@ seatwise verify --all --worklist bundle.json --snapshot before.assignments.json 
   --snapshot-sha256 PIN --as-of YYYY-MM-DD --observed observed --export comparison.json
 ```
 
-Use today's or yesterday's UTC observation date, no earlier than capture. Verify the order separately for same-day events. Add `--whole-inventory` to both verification commands to check all original users. The v3 receipt identifies the snapshot digest and `selection` or `whole_inventory` coverage. It compares against the **archived** selection, not today's policy. A digest checks bytes against the value you saved; it doesn't authenticate the source. Never use a snapshot for a middleware dry run, Figma provider verification or as permission to make changes.
+Use today's or yesterday's UTC observation date, no earlier than capture. Verify the order separately for same-day events. Add `--whole-inventory` to both verification commands to check all original users. The v3 manual receipt identifies the snapshot digest and `selection` or `whole_inventory` coverage. It compares against the **archived** selection, not today's policy. A digest checks bytes against the value you saved; it doesn't authenticate the source. Never substitute a snapshot for a fresh middleware dry run, Figma provider verification or permission to make changes. [Middleware snapshots](#preserve-a-middleware-review) require the original simulation at capture.
 
 ### Compare the outcome of manual work
 

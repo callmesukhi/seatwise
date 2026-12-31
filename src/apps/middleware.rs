@@ -198,6 +198,24 @@ impl Comparison {
     }
 }
 
+fn parse<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    entries: &str,
+    error: &'static str,
+) -> Result<T, &'static str> {
+    // Keep the typed pass for duplicate fields. Serde also accepts positional
+    // structs and object-valued unit variants, which aren't part of v1.
+    let document = serde_json::from_slice(bytes).map_err(|_| error)?;
+    let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| error)?;
+    if raw[entries]
+        .as_array()
+        .is_none_or(|items| items.iter().any(|item| !item["action"].is_string()))
+    {
+        return Err(error);
+    }
+    Ok(document)
+}
+
 /// Compare an independently produced `middleware_dry_run` v1 JSON with the exact
 /// bytes of a trusted `middleware_review_only` v1 worklist. The caller must first
 /// recheck the selection against fresh inventory, grants and policy and validate
@@ -207,11 +225,9 @@ pub fn compare_dry_run(
     simulation: &[u8],
     as_of: Date,
 ) -> Result<Comparison, &'static str> {
-    let review: Review =
-        serde_json::from_slice(worklist).map_err(|_| "invalid middleware review")?;
+    let review: Review = parse(worklist, "items", "invalid middleware review")?;
     review.validate()?;
-    let report: DryRun =
-        serde_json::from_slice(simulation).map_err(|_| "invalid middleware dry run")?;
+    let report: DryRun = parse(simulation, "effects", "invalid middleware dry run")?;
     let date: Date = review
         .as_of
         .parse()

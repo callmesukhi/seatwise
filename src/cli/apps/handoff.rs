@@ -112,7 +112,7 @@ pub struct Verify {
     /// Use every profile in a manual portfolio bundle, with one PROFILE.csv per profile.
     #[arg(long)]
     all: bool,
-    /// Manual JSON worklist saved by review.
+    /// Manual worklist, bundle or single middleware review saved by review.
     #[arg(long)]
     worklist: PathBuf,
     /// Original CSV with stable user_id values, or its directory with --all.
@@ -947,10 +947,27 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     }
     let app = (!all).then_some(app);
     if capture {
-        let worklist = ui.prompt("Manual worklist JSON (Enter to cancel):")?;
+        let worklist = ui.prompt("Manual worklist or middleware review JSON (Enter to cancel):")?;
         if worklist.is_empty() {
             return Ok(());
         }
+        let worklist = PathBuf::from(worklist);
+        let (dry_run, dry_run_sha256) = if !all
+            && read_review(&worklist)?["kind"] == middleware::REVIEW
+        {
+            let path = ui.prompt("Today's complete middleware dry-run JSON (Enter to cancel):")?;
+            if path.is_empty() {
+                return Ok(());
+            }
+            let pin =
+                ui.prompt("Reviewed dry_run_sha256 from the exact match (Enter to cancel):")?;
+            if pin.is_empty() {
+                return Ok(());
+            }
+            (Some(path.into()), Some(pin))
+        } else {
+            (None, None)
+        };
         let export = ui.prompt("New private snapshot (.json, Enter to cancel):")?;
         if !export.is_empty()
             && ui.confirm(
@@ -963,7 +980,9 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                 &Snapshot {
                     app,
                     all,
-                    worklist: worklist.into(),
+                    worklist,
+                    dry_run,
+                    dry_run_sha256,
                     export: export.into(),
                 },
             )?;
@@ -993,7 +1012,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
         } else {
             "Require effective evidence for all original users, including unselected people?"
         }, false)?,
-        worklist: ui.prompt(if dry_run { "Private middleware review JSON:" } else { "Manual worklist JSON:" })?.into(),
+        worklist: ui.prompt(if dry_run { "Private middleware review JSON:" } else { "Manual worklist or middleware review JSON:" })?.into(),
         before: if archived { None } else { Some(ui.prompt(if all {
             "Original roster directory (one PROFILE.csv per selected profile with stable user_id values):"
         } else {
@@ -1184,7 +1203,9 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     } else {
         verification::Coverage::Selection
     };
-    let version = if frozen.is_some() {
+    let version = if frozen.as_ref().is_some_and(|a| a.dry_run_sha256.is_some()) {
+        4
+    } else if frozen.is_some() {
         3
     } else if options.whole_inventory {
         2
@@ -1193,7 +1214,10 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     };
     for (key, work) in entries {
         let entry = match &mut frozen {
-            Some(snapshot) => snapshot.remove(key).ok_or("missing snapshot profile")?,
+            Some(snapshot) => snapshot
+                .profiles
+                .remove(key)
+                .ok_or("missing snapshot profile")?,
             None => {
                 let before = options.before.as_deref().ok_or("missing original roster")?;
                 snapshot::Entry::rebuild(
@@ -1236,6 +1260,9 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
             "matched":pass, "needs_review":review, "records":results
         });
         options.describe_coverage(&mut receipt);
+        if let Some(pin) = frozen.as_ref().and_then(|a| a.dry_run_sha256.as_ref()) {
+            receipt["dry_run_sha256"] = json!(pin);
+        }
         if options.whole_inventory {
             receipt["selected_records"] =
                 json!(entry.baseline.selection().into_keys().collect::<Vec<_>>());

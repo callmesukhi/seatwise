@@ -163,6 +163,13 @@ impl Baseline {
         self.users.values().map(|m| m.assignments.len()).sum()
     }
 
+    #[cfg(feature = "cli")]
+    pub(crate) fn owns_record(&self, user_id: &str, record: usize) -> bool {
+        self.users
+            .get(user_id)
+            .is_some_and(|member| member.assignments.iter().any(|a| a.record == record))
+    }
+
     /// Selected record, source license, action and destination, in original record order.
     pub fn selection(&self) -> BTreeMap<usize, (&str, Action, Option<&str>)> {
         self.users

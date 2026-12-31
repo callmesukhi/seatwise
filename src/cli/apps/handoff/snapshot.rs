@@ -15,9 +15,11 @@ use super::{
     read_artifact, rebuild_entry, source, today, verification_entries, write_private_file,
 };
 use crate::apps::contracts::agreement::SubscriptionIndex;
+use crate::apps::middleware;
 use crate::apps::verification::Baseline;
 
 const KIND: &str = "manual_assignment_snapshot";
+const MIDDLEWARE: &str = "middleware_assignment_snapshot";
 const MISMATCH: &str = "snapshot does not match the original worklist, scope or dates";
 
 /// Capture a private comparison baseline before independently approved manual work.
@@ -30,9 +32,20 @@ pub struct Snapshot {
     /// Include every selected profile in the manual bundle.
     #[arg(long)]
     pub(super) all: bool,
-    /// Original manual worklist or bundle, not a provider plan.
+    /// Original manual worklist, bundle or single middleware review, not a provider plan.
     #[arg(long)]
     pub(super) worklist: PathBuf,
+    /// For middleware only: replay today's complete simulation, not its receipt.
+    #[arg(long, requires_all = ["app", "dry_run_sha256"], conflicts_with = "all")]
+    pub(super) dry_run: Option<PathBuf>,
+    /// Independently retained digest of the reviewed simulation.
+    #[arg(
+        long,
+        requires = "dry_run",
+        conflicts_with = "all",
+        value_name = "SHA256"
+    )]
+    pub(super) dry_run_sha256: Option<String>,
     /// New private JSON with stable IDs and licenses for all users in scope.
     #[arg(long)]
     pub(super) export: PathBuf,
@@ -40,13 +53,15 @@ pub struct Snapshot {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Archive {
+pub(super) struct Archive {
     kind: String,
     version: u8,
     captured_on: String,
     worklist_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) dry_run_sha256: Option<String>,
     all: bool,
-    profiles: BTreeMap<String, Entry>,
+    pub(super) profiles: BTreeMap<String, Entry>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,33 +90,58 @@ impl Entry {
 
     fn check(&self, key: &str, work: &Value, captured: Date) -> Result<()> {
         let scope = self.baseline.scope();
-        let scenario = &work["selected_scenario"];
+        let middleware = work["kind"] == middleware::REVIEW;
+        let scenario = if middleware {
+            work
+        } else {
+            &work["selected_scenario"]
+        };
         let items = work["items"].as_array().ok_or(MISMATCH)?;
         let selected = self.baseline.selection();
-        if work["kind"] != "manual_review_only"
-            || work["profile"] != key
+        if work["profile"] != key
             || work["review_id"] != self.review_id
             || scenario["application"] != scope.application
             || scenario["workspace"] != scope.workspace
             || scenario["as_of"] != self.inventory_date
             || !fresh_export(parse_date(&self.inventory_date)?, captured)
-            || scenario["audited"] != self.baseline.assignments()
-            || scenario["changes"] != selected.len()
             || items.len() != selected.len()
         {
             return Err(MISMATCH.into());
         }
+        if middleware {
+            if work["version"] != 1
+                || work["account"].as_str().is_none()
+                || work["account"].as_str() != scope.account
+            {
+                return Err(MISMATCH.into());
+            }
+        } else if work["kind"] != "manual_review_only"
+            || scenario["audited"] != self.baseline.assignments()
+            || scenario["changes"] != selected.len()
+        {
+            return Err(MISMATCH.into());
+        }
         for (item, (record, (license, action, target))) in items.iter().zip(selected) {
-            let operation = match work["version"].as_u64() {
-                Some(1) => &item["outcome"]["propose"],
-                Some(2) => &item["action"],
+            let operation = match (middleware, work["version"].as_u64()) {
+                (true, Some(1)) => {
+                    if action.access_risk()
+                        || !self
+                            .baseline
+                            .owns_record(item["user_id"].as_str().ok_or(MISMATCH)?, record)
+                    {
+                        return Err(MISMATCH.into());
+                    }
+                    &item["action"]
+                }
+                (false, Some(1)) => &item["outcome"]["propose"],
+                (false, Some(2)) => &item["action"],
                 _ => return Err(MISMATCH.into()),
             };
             if item["record"] != record
                 || item["license"] != license
                 || operation != action.key()
                 || item["target"] != serde_json::json!(target)
-                || item["access_loss_review"] != action.access_risk()
+                || (!middleware && item["access_loss_review"] != action.access_risk())
             {
                 return Err(MISMATCH.into());
             }
@@ -137,10 +177,27 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
         return Err("use the exact original manual worklist from review".into());
     }
     let now = today();
+    let middleware = saved["kind"] == middleware::REVIEW;
+    let dry_run_sha256 = match (middleware, &options.dry_run, &options.dry_run_sha256) {
+        (false, None, None) => None,
+        (true, Some(path), Some(pin)) if !options.all => {
+            let simulation = read_artifact(path, "middleware dry run", 16)?;
+            let digest = hex_digest(Sha256::digest(&simulation));
+            if !digest.eq_ignore_ascii_case(pin) {
+                return Err("middleware dry run differs from the expected SHA-256".into());
+            }
+            if !middleware::compare_dry_run(&bytes, &simulation, now)?.exact_match() {
+                return Err("resolve every missing, different or unexpected effect before capture".into());
+            }
+            Some(digest)
+        }
+        (true, _, _) => return Err("middleware snapshots require --app, today's --dry-run and its reviewed --dry-run-sha256".into()),
+        _ => return Err("only a middleware review accepts a dry run".into()),
+    };
     let mut coverage = Coverage::default();
     let mut profiles = BTreeMap::new();
     for (key, work) in verification_entries(options.app.as_deref(), &saved)? {
-        if work["kind"] != "manual_review_only" {
+        if !middleware && work["kind"] != "manual_review_only" {
             return Err("snapshot requires a mapped manual worklist".into());
         }
         let entry = Entry::rebuild(key, work, &mut coverage, now, None)
@@ -149,10 +206,11 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
         profiles.insert(key.to_owned(), entry);
     }
     let archive = Archive {
-        kind: KIND.into(),
+        kind: if middleware { MIDDLEWARE } else { KIND }.into(),
         version: 1,
         captured_on: now.to_string(),
         worklist_sha256: hex_digest(Sha256::digest(&bytes)),
+        dry_run_sha256,
         all: options.all,
         profiles,
     };
@@ -179,7 +237,7 @@ pub(super) fn read(
     options: &Verify,
     worklist_sha256: &str,
     entries: &BTreeMap<&str, &Value>,
-) -> Result<Option<BTreeMap<String, Entry>>> {
+) -> Result<Option<Archive>> {
     let Some(path) = &options.snapshot else {
         return Ok(None);
     };
@@ -194,7 +252,22 @@ pub(super) fn read(
     let archive: Archive =
         serde_json::from_slice(&bytes).map_err(|_| "invalid assignment snapshot")?;
     let captured = parse_date(&archive.captured_on)?;
-    if archive.kind != KIND
+    let middleware = entries
+        .values()
+        .any(|work| work["kind"] == middleware::REVIEW);
+    let valid_binding = match archive.dry_run_sha256.as_deref() {
+        Some(pin) => {
+            middleware
+                && !options.all
+                && archive.kind == MIDDLEWARE
+                && pin.len() == 64
+                && pin
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        }
+        None => !middleware && archive.kind == KIND,
+    };
+    if !valid_binding
         || archive.version != 1
         || archive.worklist_sha256 != worklist_sha256
         || archive.all != options.all
@@ -213,5 +286,5 @@ pub(super) fn read(
         index.include(entry.baseline.scope(), None)?;
         entry.check(key, entries[key.as_str()], captured)?;
     }
-    Ok(Some(archive.profiles))
+    Ok(Some(archive))
 }

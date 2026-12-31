@@ -7564,6 +7564,175 @@ fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
 }
 
 #[test]
+fn middleware_snapshot_requires_pinned_exact_effects_and_preserves_the_original_subject() {
+    use serde_json::json;
+
+    let dir = Workspace::new("middleware-snapshot");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let day = today.to_string();
+    let profiles = dir.0.join("seatwise.d");
+    fs::create_dir(&profiles).unwrap();
+    fs::write(profiles.join("ops.toml"), format!(
+        "version=1\napplication='custom'\nworkspace='ops'\naccount='orgA'\n\
+        grants={{bound='rules.csv'}}\ncsv='roster.csv'\nas_of='{day}'\n\
+        [policy]\nowner='middleware'\ncoverage_days=180\n\
+        licenses.pro.inactive='downgrade'\nlicenses.pro.target='basic'\nlicenses.basic.inactive='keep'"
+    )).unwrap();
+    fs::write(
+        dir.0.join("roster.csv"),
+        "account,user_id,email,license,assigned_on,protected,last_active\n\
+        orgA,app-1,lee@example.com,pro,2020-01-01,false,2020-03-01\n\
+        orgA,app-2,jo@example.com,pro,2020-01-01,true,2020-03-01\n",
+    )
+    .unwrap();
+    let grants = format!(
+        "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        {day},custom,ops,orgA,app-1,lee@example.com,pro,middleware,middleware,flowA,rule1\n\
+        {day},custom,ops,orgA,app-2,jo@example.com,pro,middleware,middleware,flowA,rule2\n"
+    );
+    let rules = dir.0.join("rules.csv");
+    fs::write(&rules, &grants).unwrap();
+    for command in [
+        vec![
+            "audit",
+            "--app",
+            "ops",
+            "--report-details",
+            "records",
+            "--export",
+            "audit.json",
+        ],
+        vec![
+            "review",
+            "--app",
+            "ops",
+            "--from",
+            "audit.json",
+            "--record",
+            "2",
+            "--middleware",
+            "--export",
+            "review.json",
+        ],
+    ] {
+        let result = run(&command);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let review = fs::read(dir.0.join("review.json")).unwrap();
+    let response = json!({
+        "kind":"middleware_dry_run","version":1,"worklist_sha256":sha256(&review),
+        "application":"custom","workspace":"ops","account":"orgA","authority_id":"flowA",
+        "as_of":day,"complete":true,"effects":[{"user_id":"app-1","grant_id":"rule1",
+            "license":"pro","action":"downgrade","target":"basic","access_active":true,"admin":false}]
+    });
+    let simulation = dir.0.join("effects.json");
+    let snapshot = dir.0.join("before.json");
+    let capture = |extra: &[&str]| {
+        let mut args = vec![
+            "snapshot",
+            "--app",
+            "ops",
+            "--worklist",
+            "review.json",
+            "--export",
+            "before.json",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    };
+    let replay = |report: &serde_json::Value, pin: &str| {
+        fs::write(&simulation, report.to_string()).unwrap();
+        capture(&["--dry-run", "effects.json", "--dry-run-sha256", pin])
+    };
+    let pin = sha256(response.to_string().as_bytes());
+    assert_eq!(capture(&[]).status.code(), Some(1));
+    assert_eq!(
+        capture(&["--dry-run", "effects.json"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(replay(&response, &"0".repeat(64)).status.code(), Some(1));
+    let mut admin = response.clone();
+    admin["effects"][0]["admin"] = json!(true);
+    let mut missing = response.clone();
+    missing["effects"] = json!([]);
+    let mut stale = response.clone();
+    stale["as_of"] = json!(today.yesterday().unwrap().to_string());
+    for altered in [admin, missing, stale] {
+        assert_eq!(
+            replay(&altered, &sha256(altered.to_string().as_bytes()))
+                .status
+                .code(),
+            Some(1)
+        );
+    }
+    fs::write(&rules, grants.replace("rule2", "other-rule")).unwrap();
+    assert_eq!(replay(&response, &pin).status.code(), Some(1));
+    assert!(!snapshot.exists());
+    fs::write(&rules, grants).unwrap();
+    let result = replay(&response, &pin);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let bytes = fs::read(&snapshot).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved["kind"], "middleware_assignment_snapshot");
+    assert_eq!(saved["dry_run_sha256"], pin);
+    assert!(text(&result.stdout).contains(&sha256(&bytes)));
+    assert!(!text(&bytes).contains('@') && !text(&bytes).contains("rule1"));
+    fs::rename(profiles, dir.0.join("retired")).unwrap();
+    for path in [rules, simulation, dir.0.join("roster.csv")] {
+        fs::remove_file(path).unwrap();
+    }
+    let check = |data: &[u8], args: &[&str]| {
+        fs::write(&snapshot, data).unwrap();
+        let digest = sha256(data);
+        let mut options = vec![
+            "verify",
+            "--app",
+            "ops",
+            "--worklist",
+            "review.json",
+            "--snapshot",
+            "before.json",
+            "--snapshot-sha256",
+            &digest,
+            "--as-of",
+            &day,
+            "--whole-inventory",
+        ];
+        options.extend_from_slice(args);
+        run(&options)
+    };
+    let template = ["--template", "--export", "blank.csv"];
+    let swapped = text(&bytes).replace("\"app-1\":", "\"app-0\":");
+    assert_eq!(check(swapped.as_bytes(), &template).status.code(), Some(1));
+    assert!(!dir.0.join("blank.csv").exists());
+    assert!(check(&bytes, &template).status.success());
+    let blank = fs::read_to_string(dir.0.join("blank.csv")).unwrap();
+    assert!(blank.contains("app-1,,basic,,,") && blank.contains("app-2,,pro,,,"));
+    fs::write(dir.0.join("observed.csv"), format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,ops,orgA,{day},app-1,lee@example.com,pro,false,true,false\n\
+        custom,ops,orgA,{day},app-1,lee@example.com,basic,true,true,false\n\
+        custom,ops,orgA,{day},app-2,jo@example.com,pro,false,true,false\n"
+    )).unwrap();
+    let result = check(
+        &bytes,
+        &["--observed", "observed.csv", "--export", "receipt.json"],
+    );
+    assert_eq!(result.status.code(), Some(3), "{}", text(&result.stderr));
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt["version"], 4);
+    assert_eq!(receipt["dry_run_sha256"], pin);
+    assert_eq!(receipt["snapshot_sha256"], sha256(&bytes));
+    assert_eq!(receipt["records"], json!({"2":"matches","3":"differs"}));
+    assert_eq!(receipt["selected_records"], json!([2]));
+    assert!(!receipt.to_string().contains("app-"));
+}
+
+#[test]
 fn middleware_reviews_bind_one_authority_to_the_original_application_subjects() {
     let dir = Workspace::new("bound-grants");
     let run = |args: &[&str]| run_in(&dir.0, args);

@@ -3951,14 +3951,17 @@ fn middleware_simulations_compare_all_effects_against_the_exact_selection() {
             {"record":7,"user_id":"u2","grant_id":"g2","license":"extra","action":"remove_addon","target":null}
         ]
     }).to_string();
-    let mut digest = String::new();
-    for byte in Sha256::digest(request.as_bytes()) {
-        write!(digest, "{byte:02x}").unwrap();
-    }
+    let digest = |text: &str| {
+        let mut hex = String::new();
+        for byte in Sha256::digest(text.as_bytes()) {
+            write!(hex, "{byte:02x}").unwrap();
+        }
+        hex
+    };
     let mut response = json!({
         "kind":"middleware_dry_run","version":1,"complete":true,
         "application":"custom","workspace":"ops","account":"orgA","authority_id":"workflow",
-        "worklist_sha256":digest,"as_of":"2026-12-20",
+        "worklist_sha256":digest(&request),"as_of":"2026-12-20",
         "effects":[
             {"user_id":"u2","grant_id":"g2","license":"extra","action":"remove_addon","target":null,"access_active":true,"admin":false},
             {"user_id":"u1","grant_id":"g1","license":"pro","action":"downgrade","target":"basic","access_active":true,"admin":false}
@@ -3968,6 +3971,26 @@ fn middleware_simulations_compare_all_effects_against_the_exact_selection() {
         compare_dry_run(request.as_bytes(), response.to_string().as_bytes(), day)
     };
     assert!(compare(&response).unwrap().exact_match());
+    let mut positional = response.clone();
+    positional["effects"][0] = json!(["u2", "g2", "extra", "remove_addon", null, true, false]);
+    assert!(compare(&positional).is_err());
+    let mut alternative = response.clone();
+    alternative["effects"][1]["action"] = json!({"downgrade":null});
+    assert!(compare(&alternative).is_err());
+    let alternate_request = request.replace(
+        "\"action\":\"downgrade\"",
+        "\"action\":{\"downgrade\":null}",
+    );
+    let mut rebound = response.clone();
+    rebound["worklist_sha256"] = json!(digest(&alternate_request));
+    assert!(
+        compare_dry_run(
+            alternate_request.as_bytes(),
+            rebound.to_string().as_bytes(),
+            day
+        )
+        .is_err()
+    );
     assert!(
         compare_dry_run(
             format!("{request}\n").as_bytes(),
