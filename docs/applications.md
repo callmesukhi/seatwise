@@ -611,6 +611,16 @@ Renewal checks and invoice reconciliation reject duplicate workspaces or vendor 
 
 The private `renewal_notices` JSON (v1) lists matching `notices` in deadline order with signed `days_remaining` and lists profile keys without terms in `missing`. Negative days mean a missed notice date, not a confirmed renewal. Without `--scheduled`, `--export` is optional, all dates are shown unless filtered, and findings do not change the exit code.
 
+To plan a review in a calendar, choose **Review renewal deadlines** in the menu or run:
+
+```sh
+seatwise renewals --within 90 --export reports/renewals.ics
+```
+
+The notice deadline determines which subscriptions match, including overdue notices. Each match includes both the notice deadline and the contractual renewal date, even if renewal is later than the window. With zero notice days they share one event. These are tentative all-day reminders that leave you free, not invitations, alarms, cancellation requests or confirmed renewals. The file contains profile keys and dates, not vendor account IDs, prices or people. Protect it just like other reports. Import into a separate private calendar and replace that calendar when terms change; a snapshot cannot remove old events.
+
+Profiles without terms appear on screen only. No calendar is created if no dates match. Scheduled checks require JSON so a missing contract cannot disappear from the results.
+
 For Figma use [native billing](reports.md#estimate-billing-impact). For mapped applications see [the example](../examples/custom.toml). Each subscription has its own `[contract]`, currency and `tiers`, including zero-cost tiers. Supply negotiated monthly equivalents in hundredths, a per-tier `minimum` commitment and optional `maximum` allocation. Enter `purchased` for every prepaid tier and omit it for `per_assignment`. Apply `discount_bps` (100 basis points = 1%) to the total monthly seat amount before adding `fixed_monthly_cents`; rounding is to the nearest hundredth, ties up.
 
 The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. Renewal is a separate forecast, not an immediate refund.

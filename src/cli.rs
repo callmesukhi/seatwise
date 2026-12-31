@@ -87,10 +87,10 @@ pub enum Command {
         /// Include deadlines within this many days, plus overdue entries.
         #[arg(long)]
         within: Option<u16>,
-        /// Write a new private JSON report without reading inventories.
+        /// Write a private .json report or an all-day .ics calendar without reading inventories.
         #[arg(long)]
         export: Option<PathBuf>,
-        /// Check the next 90 days by default. Exit 3 for a due or missing deadline.
+        /// Require JSON and check the next 90 days by default. Exit 3 for a due or missing deadline.
         #[arg(long, requires = "export")]
         scheduled: bool,
     },

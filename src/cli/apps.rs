@@ -17,6 +17,7 @@ use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
 
+mod calendar;
 pub(super) mod handoff;
 pub(super) mod invoices;
 pub use invoices::ContractCommand;
@@ -1050,7 +1051,13 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "5" => contracts(ui)?,
             "6" => {
-                let _ = renewals(ui, None, None, false)?;
+                let path = ui.prompt("New private .ics or .json path (Enter for screen only):")?;
+                let _ = renewals(
+                    ui,
+                    None,
+                    (!path.is_empty()).then(|| Path::new(&path)),
+                    false,
+                )?;
             }
             "8" => {
                 let mut files = vec![PathBuf::from(ui.prompt("Portfolio summary JSON path:")?)];
@@ -1460,13 +1467,23 @@ pub(super) fn renewals(
     }
     entries.sort_by_key(|n| n.days_remaining);
     if let Some(path) = export {
-        export_json(
-            path,
-            &json!({
-                "kind": "renewal_notices", "version": 1, "as_of": today.to_string(),
-                "within_days": within, "profiles": count, "notices": entries, "missing": missing
-            }),
-        )?;
+        match path.extension().and_then(|s| s.to_str()) {
+            Some("json") => export_json(
+                path,
+                &json!({
+                    "kind": "renewal_notices", "version": 1, "as_of": today.to_string(),
+                    "within_days": within, "profiles": count, "notices": entries, "missing": missing
+                }),
+            )?,
+            _ if scheduled => {
+                return Err(
+                    "scheduled renewal checks require a .json report including missing terms"
+                        .into(),
+                );
+            }
+            Some("ics") => calendar::export(path, &entries)?,
+            _ => return Err("use a new .json or .ics file for renewal notices".into()),
+        }
     }
     writeln!(
         ui.out,

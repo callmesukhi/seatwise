@@ -3877,6 +3877,109 @@ fn renewal_alerts_use_notice_dates_without_reading_inventory_or_exposing_account
 }
 
 #[test]
+fn renewal_calendar_is_a_private_filtered_snapshot_not_an_invitation() {
+    let dir = Workspace::new("calendar");
+    let profiles = dir.0.join("seatwise.d");
+    fs::create_dir(&profiles).unwrap();
+    let write = |key: &str, date: &str, days: u16| {
+        let config = format!(
+            "version=1\napplication='custom'\nworkspace='hidden-{days}'\n\
+            account='private-{days}'\ninbox='unavailable'\n[policy]\n\
+            [renewal]\ndate='{date}'\nnotice_days={days}\n"
+        );
+        fs::write(profiles.join(format!("{key}.toml")), config).unwrap();
+    };
+    let run = |name: &str| run_in(&dir.0, &["renewals", "--within", "0", "--export", name]);
+    write("later", "9999-12-31", 10);
+    assert!(!run("empty.ics").status.success());
+    assert!(!dir.0.join("empty.ics").exists());
+    let key = "z".repeat(64);
+    write(&key, "2024-03-01", 1);
+    write("same-day", "2024-03-01", 0);
+    fs::write(
+        profiles.join("unknown.toml"),
+        "version=1\napplication='custom'\nworkspace='no-terms'\n[policy]\n",
+    )
+    .unwrap();
+    let result = run("review.ics");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("2 matching | 1 without terms"));
+    let path = dir.0.join("review.ics");
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(raw.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
+    assert!(raw.ends_with("END:VCALENDAR\r\n"));
+    assert!(
+        raw.split("\r\n")
+            .all(|line| line.len() <= 75 && !line.contains(['\n', '\r']))
+    );
+    let calendar = raw.replace("\r\n ", "");
+    let events = calendar
+        .split("BEGIN:VEVENT\r\n")
+        .skip(1)
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 3);
+    for (event, date, label) in [
+        (events[0], "20240229", format!("Notice deadline: {key}")),
+        (events[1], "20240301", format!("Review renewal: {key}")),
+        (events[2], "20240301", "Notice and renewal: same-day".into()),
+    ] {
+        assert!(event.contains(&format!("DTSTART;VALUE=DATE:{date}\r\n")));
+        assert!(event.contains(&format!("SUMMARY:{label}\r\n")));
+        for field in [
+            "CLASS:PRIVATE",
+            "STATUS:TENTATIVE",
+            "TRANSP:TRANSPARENT",
+            "END:VEVENT",
+        ] {
+            assert!(event.lines().any(|s| s == field));
+        }
+    }
+    for omitted in [
+        "unknown",
+        "later",
+        "private-",
+        "hidden-",
+        "unavailable",
+        "ATTENDEE",
+        "METHOD:",
+        "VALARM",
+    ] {
+        assert!(!calendar.contains(omitted));
+    }
+    let ids = |s: &str| {
+        s.lines()
+            .filter(|s| s.starts_with("UID:"))
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(ids(&raw).len(), 3);
+    assert!(run("again.ics").status.success());
+    assert_eq!(
+        ids(&raw),
+        ids(&fs::read_to_string(dir.0.join("again.ics")).unwrap())
+    );
+    assert!(!run("review.ics").status.success());
+    assert_eq!(raw, fs::read_to_string(&path).unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    assert!(
+        !run_in(
+            &dir.0,
+            &["renewals", "--scheduled", "--export", "scheduled.ics"]
+        )
+        .status
+        .success()
+    );
+    assert!(!dir.0.join("scheduled.ics").exists());
+    write("invalid", "0001-01-01", 5);
+    assert!(!run("invalid.ics").status.success());
+    assert!(!dir.0.join("invalid.ics").exists());
+}
+
+#[test]
 fn repeated_subscription_bindings_block_renewal_and_invoice_totals_before_filtering() {
     let dir = mapped_workspace("overlap");
     let profiles = dir.0.join("seatwise.d");

@@ -36,6 +36,7 @@ seatwise audit --app sales --export reviewed.json --report-details records
 seatwise audit --all --export portfolio.json
 seatwise report --all --export overview.html
 seatwise renewals --within 90
+seatwise renewals --export renewals.ics
 seatwise renewals --scheduled --export deadlines.json
 ```
 

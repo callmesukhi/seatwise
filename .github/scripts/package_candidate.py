@@ -263,7 +263,7 @@ def check_evidence(directory, run):
             raise SystemExit(f"Unexpected decisions or disclosure for {app}")
     if os.name != "nt":
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
-                     "deadlines.json", "portfolio.json", "box.csv", "copilot.csv", "crm.csv"):
+                     "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 
@@ -388,6 +388,11 @@ def smoke_test(directory, binary, version):
     if (notices["missing"] != ["figma"] or len(notices["notices"]) != 1
             or notices["notices"][0]["notice_deadline"] != "2027-11-02"):
         raise SystemExit("Unexpected renewal date coverage")
+    run("renewals", "--export", "review.ics")
+    calendar = (directory / "review.ics").read_bytes().replace(b"\r\n ", b"")
+    if (calendar.count(b"BEGIN:VEVENT\r\n") != 2 or b"DTSTART;VALUE=DATE:20271102\r\n" not in calendar
+            or b"SUMMARY:Notice deadline: demo\r\n" not in calendar or b"figma" in calendar):
+        raise SystemExit("Unexpected private renewal calendar")
     portfolio = run("audit", "--all", "--export", "portfolio.json")
     data = (directory / "portfolio.json").read_text(encoding="utf-8")
     summary = json.loads(data)

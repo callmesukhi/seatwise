@@ -9,6 +9,7 @@
 *.activity.json
 *.inventory.json
 *.receipt.jsonl
+*.ics
 *.csv
 !/examples/*.csv
 !/tests/fixtures/**/*.csv
