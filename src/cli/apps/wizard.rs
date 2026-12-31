@@ -157,6 +157,8 @@ pub(super) fn configure(
             "18-character Salesforce organization ID (required for SOQL imports, Enter to skip):"
         } else if app.id == "outreach" {
             "Confirmed Outreach account label (required for offline users JSON, Enter to skip):"
+        } else if app.id == "zendesk" && capabilities.native_format.is_some() {
+            "Lowercase subdomain before .zendesk.com (required for paid seat review):"
         } else if app.id == "gemini" {
             "Google customer ID beginning with C (required for offline activity JSON, Enter to skip):"
         } else if app.id == "webex" {
@@ -960,7 +962,11 @@ fn pricing(
     };
     let hubspot = app.id == "hubspot";
     let business = app.id == "onepassword";
-    let model = if hubspot {
+    let zendesk = app.id == "zendesk";
+    let model = if zendesk {
+        ui.step("Enter purchased agent seats, not just seats used. Suspended agents still occupy seats.")?;
+        BillingModel::Prepaid
+    } else if hubspot {
         ui.step("HubSpot uses prepaid stock. Include contracted minimums. Releasing a seat does not lower the current bill.")?;
         BillingModel::Prepaid
     } else if business {
@@ -1011,6 +1017,7 @@ fn pricing(
         };
         let unlimited = view_only
             || (!hubspot
+                && !zendesk
                 && model == BillingModel::Prepaid
                 && monthly_cents == 0
                 && ui.confirm(

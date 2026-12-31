@@ -557,12 +557,39 @@ pub(super) fn evaluate_for(
     let interval = profile.and_then(|p| p.activity_interval(policy));
     let dropbox_team = profile.is_some_and(|p| p.dropbox_team(policy));
     let smartsheet_members = profile.is_some_and(|p| p.smartsheet_members(policy));
+    let zendesk = profile.is_some_and(|p| p.zendesk_agents(policy));
     let hubspot = profile.is_some_and(|p| p.hubspot_seats(policy));
     let mut business = profile
         .filter(|p| p.onepassword_business(policy))
         .map(|_| super::onepassword::Population::default());
-    if business.is_some() {
-        super::onepassword::check_headers(policy, headers.keys().map(String::as_str))?;
+    if business.is_some() || zendesk {
+        let fields: &[&str] = if zendesk {
+            &["suspended", "seats_used"]
+        } else {
+            &super::onepassword::FIELDS
+        };
+        let mapped = [
+            &policy.email,
+            &policy.license,
+            &policy.assigned,
+            &policy.protected,
+        ];
+        for header in headers.keys() {
+            if !matches!(
+                header.as_str(),
+                "account" | "user_id" | "owner" | "authority_id" | "directory_user_id"
+            ) && !mapped.contains(&header)
+                && !policy.signals.contains(header)
+                && !fields.contains(&header.as_str())
+                && !super::collector::MARKERS.contains(&header.as_str())
+            {
+                return Err(if zendesk {
+                    "unexpected Zendesk column; use only the starter roster, never ticket data"
+                } else {
+                    "unexpected 1Password column; use only the starter roster, never vault or item data"
+                });
+            }
+        }
     }
     let mut licenses_used = None;
     for (i, row) in csv.records().enumerate() {
@@ -616,6 +643,25 @@ pub(super) fn evaluate_for(
                 get("member_count"),
                 get("guest_count"),
             )?
+        } else if zendesk {
+            let used = get("seats_used")
+                .parse::<usize>()
+                .map_err(|_| "include the Zendesk Admin Center seats_used total on every row")?;
+            if license != "agent"
+                || !super::usage::numeric_id(get("user_id"))
+                || licenses_used.replace(used).is_some_and(|n| n != used)
+            {
+                return Err(
+                    "expected paid Zendesk agent seats, numeric user IDs and one seats_used total",
+                );
+            }
+            match get("suspended") {
+                "false" => None,
+                "true" => {
+                    Some("suspended Zendesk agent still consumes a seat; check product roles")
+                }
+                _ => return Err("expected true or false for Zendesk suspended status"),
+            }
         } else if smartsheet_members {
             let count = get("assigned_members").parse::<usize>().map_err(
                 |_| "include the current Smartsheet assigned_members total on every row",
@@ -783,6 +829,15 @@ pub(super) fn evaluate_for(
                         Outcome::Propose(r.inactive),
                         "all configured activity outside window",
                     )
+                } else if zendesk
+                    && observations
+                        .iter()
+                        .any(|s| s.column == "last_agent_work" && s.recent == Some(false))
+                {
+                    (
+                        Outcome::Review,
+                        "recent Zendesk access may be API token traffic; check agent work",
+                    )
                 } else if profile.is_some_and(|p| p.application == "webex")
                     && observations
                         .iter()
@@ -882,6 +937,11 @@ pub(super) fn evaluate_for(
         return Err("empty assignment inventory");
     }
     if licenses_used.is_some_and(|n| n != result.len()) {
+        if zendesk {
+            return Err(
+                "Zendesk roster does not match seats_used; include suspended agents and all paid product roles",
+            );
+        }
         if smartsheet_members {
             return Err(
                 "Smartsheet roster does not match assigned_members; reconcile current paid seats",
@@ -913,6 +973,7 @@ pub(super) fn evaluate_for(
     }
     if !required_bases.is_empty()
         || collector
+        || zendesk
         || smartsheet_members
         || hubspot
         || business.is_some()

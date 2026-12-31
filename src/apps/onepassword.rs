@@ -1,42 +1,11 @@
 //! Normalized 1Password Business membership metadata, never vault activity logs.
 
-use super::{collector::MARKERS, contracts::Contract, evidence::Policy};
+use super::contracts::Contract;
 use crate::config::BillingModel;
 
 pub(crate) const INCLUDED_GUESTS: u32 = 20;
 pub(super) const FIELDS: [&str; 3] = ["team_status", "member_count", "guest_count"];
 pub(super) const MEMBERS_ONLY: &str = "leave 1Password activity blank except for active members";
-
-pub(super) fn check_headers<'a>(
-    policy: &Policy,
-    headers: impl Iterator<Item = &'a str>,
-) -> Result<(), &'static str> {
-    let mapped = [
-        &policy.email,
-        &policy.license,
-        &policy.assigned,
-        &policy.protected,
-    ];
-    for header in headers {
-        if !matches!(
-            header,
-            "account"
-                | "user_id"
-                | "owner"
-                | "authority_id"
-                | "directory_user_id"
-                | "last_sign_in_or_use"
-        ) && !mapped.iter().any(|name| *name == header)
-            && !FIELDS.contains(&header)
-            && !MARKERS.contains(&header)
-        {
-            return Err(
-                "unexpected 1Password column; use only the starter roster, never vault or item data",
-            );
-        }
-    }
-    Ok(())
-}
 
 #[derive(Default)]
 pub(super) struct Population {

@@ -98,6 +98,10 @@ impl Scope<'_> {
         self.application == "onepassword" && policy.plan == "business"
     }
 
+    pub(super) fn zendesk_agents(&self, policy: &Policy) -> bool {
+        self.application == "zendesk" && super::ZENDESK_PLANS.contains(&policy.plan.as_str())
+    }
+
     pub(super) fn validate(&self) -> Result<&'static super::Application> {
         let app = find(self.application).ok_or("expected a catalog application")?;
         if !valid_key(self.workspace) {
@@ -149,6 +153,27 @@ impl Scope<'_> {
             &policy.assigned,
             &policy.protected,
         ]);
+        if self.zendesk_agents(policy) {
+            if !self.account.is_some_and(|id| {
+                id.len() <= 63
+                    && !id.starts_with('-')
+                    && !id.ends_with('-')
+                    && !id.bytes().any(|b| b.is_ascii_uppercase())
+            }) {
+                return Err("bind the lowercase Zendesk subdomain with --account");
+            }
+            if mapped.any(|name| matches!(name.as_str(), "suspended" | "seats_used"))
+                || policy.signals != app.signals
+                || policy
+                    .licenses
+                    .values()
+                    .any(|r| r.extra_signals().next().is_some() || r.requires.is_some())
+            {
+                return Err(
+                    "use last_login_or_api and last_agent_work; reserve suspended and seats_used for the Zendesk roster",
+                );
+            }
+        }
         if self.onepassword_business(policy) {
             if self.account.is_none() {
                 return Err("bind the 1Password Business account with --account");

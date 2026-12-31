@@ -193,6 +193,9 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
             false,
         ),
         ("dropbox", "unknown", "team", Action::Unassign, None, false),
+        ("zendesk", "suite", "agent", Action::Review, None, true),
+        ("zendesk", "support", "agent", Action::Suspend, None, false),
+        ("zendesk", "unknown", "agent", Action::Review, None, false),
         ("zoominfo", "unknown", "seat", Action::Review, None, true),
         (
             "zoominfo",
@@ -355,7 +358,7 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         let scope = Scope {
             application,
             workspace: "example",
-            account: (application == "onepassword").then_some("demo"),
+            account: matches!(application, "onepassword" | "zendesk").then_some("demo"),
         };
         let mut policy = Policy {
             plan: plan.into(),

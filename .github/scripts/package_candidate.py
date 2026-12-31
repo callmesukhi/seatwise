@@ -185,6 +185,17 @@ def check_evidence(directory, run):
                 or "Inactive: 1 |" not in audit or "@" in audit):
             raise SystemExit(f"Unexpected {app} license count, activity classification or disclosure")
 
+    example = guide.split("### Zendesk agent seats\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "zendesk", "--plan", "suite", "--account", "example",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("zendesk", "zendesk", "agents.csv", example.split("```csv\n")[1].split("```")[0])
+    (directory / "agents.json").write_text(example.split("```json\n")[1].split("```")[0], encoding="ascii")
+    run("app", "import", "zendesk", "--format", "zendesk", "--roster", "agents.csv",
+        "--report", "agents.json", "--as-of", "2026-12-20", "--period", "120", "--out", "zendesk.csv")
+    audit = run("audit", "--app", "zendesk", "zendesk.csv", "--as-of", "2026-12-20")
+    if "proposals: 0 | reviews: 3 | keeps: 1" not in audit or "Inactive: 1 |" not in audit or "@" in audit:
+        raise SystemExit("Unexpected Zendesk agent classification or disclosure")
+
     example = guide.split("### 1Password Business\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "onepassword", "--plan", "business", "--account", "team-1",
         "--recommended", "--coverage-days", "120")

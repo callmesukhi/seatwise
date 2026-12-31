@@ -3060,6 +3060,158 @@ fn gemini_only_joins_individual_events_to_confirmed_expanded_assignments() {
 }
 
 #[test]
+fn zendesk_reconciles_paid_agents_and_distinguishes_token_access_from_work() {
+    let dir = Workspace::new("zendesk");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |plan: &str, account: &str| {
+        run(&[
+            "app",
+            "add",
+            "zendesk",
+            "--plan",
+            plan,
+            "--account",
+            account,
+            "--recommended",
+            "--coverage-days",
+            "120",
+        ])
+    };
+    assert!(!add("unknown", "demo").status.success());
+    assert!(!add("suite", "-bad").status.success());
+    assert!(add("support", "demo").status.success());
+    let profile = dir.0.join("seatwise.d/zendesk.toml");
+    let config = fs::read_to_string(&profile).unwrap();
+    let contract = "\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.agent={monthly_cents=1000,purchased=5}\n";
+    for bad in [
+        config.replace("review", "unassign"),
+        config.replace("last_agent_work", "last_ticket"),
+        format!(
+            "{config}{}",
+            contract
+                .replace("prepaid", "per_assignment")
+                .replace(",purchased=5", "")
+        ),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert!(!run(&["app", "check", "zendesk"]).status.success());
+    }
+    fs::write(&profile, format!("{config}{contract}")).unwrap();
+    let roster = "account,user_id,email,license,protected,assigned_on,suspended,seats_used,last_agent_work\n\
+        demo,101,lee@example.com,agent,false,2025-01-01,false,5,2026-01-01\n\
+        demo,102,jo@example.com,agent,false,2025-01-01,false,5,2026-01-01\n\
+        demo,103,pat@example.com,agent,false,2025-01-01,true,5,\n\
+        demo,104,kim@example.com,agent,true,2025-01-01,false,5,\n\
+        demo,105,sam@example.com,agent,false,2025-01-01,false,5,2026-12-15\n";
+    let user = |id: u64, name: &str, login: Option<&str>| {
+        serde_json::json!({
+            "id":id,"url":format!("https://demo.zendesk.com/api/v2/users/{id}.json"),
+            "active":true, "email":format!("{name}@example.com"), "notes":"private",
+            "role":if id == 104 {"admin"} else {"agent"}, "suspended":id==103,
+            "last_login_at":login
+        })
+    };
+    let old = Some("2026-02-03T04:05:06Z");
+    let first = serde_json::json!({"users":[user(104,"kim",None),user(102,"JO",Some("2026-12-17T23:00:00-05:00"))]});
+    let second =
+        serde_json::json!({"users":[user(105,"sam",old),user(101,"lee",old),user(103,"pat",None)]});
+    let batches = format!("{first}\n{second}");
+    let joined = dir.0.join("joined.csv");
+    let import = |roster: &str, report: &str| {
+        fs::write(dir.0.join("roster.csv"), roster).unwrap();
+        fs::write(dir.0.join("users.json"), report).unwrap();
+        run(&[
+            "app",
+            "import",
+            "zendesk",
+            "--format",
+            "zendesk",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "users.json",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "120",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    for bad in [
+        first.to_string(),
+        format!("{batches}\n{first}"),
+        batches.replace("demo.zendesk.com", "wrong.zendesk.com"),
+        batches.replace("users/101.", "users/102."),
+        batches.replace("lee@", "another@"),
+        batches.replace("\"admin\"", "\"end-user\""),
+        batches.replace("\"agent\"", "\"admin\""),
+        batches.replace("\"agent\"", "\"agent\",\"role_type\":1"),
+        batches.replace("\"active\":true", "\"active\":false"),
+        batches.replace("\"suspended\":true", "\"suspended\":false"),
+    ] {
+        let result = import(roster, &bad);
+        assert!(
+            !result.status.success() && !joined.exists() && !text(&result.stderr).contains('@')
+        );
+    }
+    for bad in [
+        roster.replace(",5,", ",6,"),
+        roster.replace(",102,", ",101,"),
+        roster.replace(",101,", ",0101,"),
+        roster.replace("last_agent_work", "last_access"),
+        roster.replace("last_agent_work\n", "last_agent_work,notes\n"),
+    ] {
+        assert!(!import(&bad, &batches).status.success() && !joined.exists());
+    }
+    let result = import(roster, &batches);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let contents = fs::read_to_string(&joined).unwrap();
+    assert!(!contents.contains("private") && !contents.contains("https://"));
+    assert!(
+        contents
+            .lines()
+            .nth(2)
+            .unwrap()
+            .ends_with(",120,2026-12-18")
+    );
+    let audit = run(&[
+        "audit",
+        "--app",
+        "zendesk",
+        "joined.csv",
+        "--as-of",
+        "2026-12-20",
+        "--export",
+        "audit.json",
+        "--report-details",
+        "records",
+    ]);
+    assert!(audit.status.success() && !text(&audit.stdout).contains('@'));
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("audit.json")).unwrap()).unwrap();
+    let summary = &report["summary"];
+    assert_eq!(summary["changes"], 0);
+    assert_eq!(summary["reviews"], 3);
+    assert_eq!(summary["keeps"], 2);
+    assert_eq!(summary["opportunities"]["inactive"], 1);
+    assert_eq!(summary["billing"]["inventory"]["agent"]["assigned"], 5);
+    assert_eq!(summary["billing"]["renewal_annual_savings_cents"], 0);
+    assert!(
+        report["records"][1]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("API token")
+    );
+    assert!(
+        report["records"][2]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("still consumes")
+    );
+}
+
+#[test]
 fn outreach_joins_only_complete_unlocked_users_and_never_falls_back_to_previous_sign_in() {
     let dir = Workspace::new("outreach");
     let run = |args: &[&str]| run_in(&dir.0, args);

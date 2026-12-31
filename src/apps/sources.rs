@@ -184,7 +184,9 @@ impl Scope<'_> {
         let members = self.smartsheet_members(policy);
         let hubspot = self.hubspot_seats(policy);
         let onepassword = self.onepassword_business(policy);
+        let agents = self.zendesk_agents(policy);
         let needs_id = onepassword
+            || agents
             || members
             || hubspot
             || policy
@@ -207,6 +209,8 @@ impl Scope<'_> {
             }
             if team {
                 roster.extend(["team_status", "licenses_used"]);
+            } else if agents {
+                roster.extend(["suspended", "seats_used"]);
             } else if members {
                 roster.push("assigned_members");
             } else if hubspot {
@@ -229,6 +233,8 @@ impl Scope<'_> {
                 supplied,
                 license: if team {
                     Some("team")
+                } else if agents {
+                    Some("agent")
                 } else if members {
                     Some("member")
                 } else {
@@ -271,6 +277,7 @@ impl Scope<'_> {
                 | NativeReport::Box
                 | NativeReport::GithubCopilot
                 | NativeReport::Outreach
+                | NativeReport::Zendesk
                 | NativeReport::Webex
                 | NativeReport::Smartsheet
                 | NativeReport::Salesforce => EvidenceDate::Export,

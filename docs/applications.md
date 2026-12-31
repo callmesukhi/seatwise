@@ -230,7 +230,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v25 contains 60 named products and `custom`. **33 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v26 contains 60 named products and `custom`. **32 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -270,6 +270,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
 | `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
+| `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center and local Users API responses. A recent login can be token traffic. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
@@ -582,6 +583,47 @@ seatwise audit --app gemini usage.csv --as-of 2026-12-20
 Seatwise keeps Lee's assignment, flags Jo for inactivity review and leaves Kim's missing date unknown. It doesn't propose any changes. Only the latest matching individual [feature event](https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gemini-in-workspace-apps) supplies `last_gemini_activity`. Both ID and email must agree. Unrelated Workspace users add no assignments. Unfinished pagination, duplicate events, ambiguous actors, agent actions and impersonation block import. A completely empty report cannot establish customer identity; use mapped evidence with unknown dates instead.
 
 Use up to 180 completed UTC days starting no earlier than 2025-06-20. Check that data has arrived before declaring coverage. The [Admin console usage summary](https://knowledge.workspace.google.com/admin/generative-ai/review-gemini-usage-in-your-organization) can lag by several days. Neither its 28-day totals nor the legacy Directory last-use column establishes a reliable last event. Even recent Gemini use doesn't establish that someone needs the paid add-on.
+
+### Zendesk agent seats
+
+Choose `suite` or `support` for a single confirmed [agent seat pool](https://support.zendesk.com/hc/en-us/articles/4408834934554-Understanding-and-checking-agent-seat-usage). Use the lowercase subdomain as the account. These are plan families, not guarantees of API access. Other plans allow only `keep`, without pricing.
+
+In Admin Center, check **Team members > Seats remaining** for the number **used**, not purchased. Independently identify each paid user across products, including the owner, administrators and [suspended agents](https://support.zendesk.com/hc/en-us/articles/4843811949338-Best-practices-for-managing-agent-seats). Light agents and contributors can consume seats through other product roles. Don't assume every `agent` is billed, count a user twice or omit uncertain seats. Stop if you cannot reconcile the pool. Protect owners, admins, integrations and special roles. Check ticket routing, queues, ownership and any [upstream provisioning](https://support.zendesk.com/hc/en-us/articles/11636288096410-Setting-up-and-managing-SCIM-user-provisioning-EAP) independently.
+
+```sh
+seatwise app add zendesk --plan suite --account example --recommended --coverage-days 120
+seatwise app roster zendesk --source zendesk --out agents.csv
+```
+
+Fill `agents.csv` with one row per paid assignment, the same `seats_used` on each row, numeric Zendesk user IDs and independently verified notification emails (not necessarily primary addresses). For `last_agent_work`, use a verified UTC date of actual work across the relevant products, such as a human ticket reply, not a login. Leave unknown dates blank. Never include ticket contents.
+
+```csv
+email,license,assigned_on,protected,account,user_id,suspended,seats_used,last_agent_work
+jo@example.com,agent,2025-01-01,false,example,101,false,4,2026-02-01
+lee@example.com,agent,2025-01-01,false,example,102,false,4,2026-03-07
+kim@example.com,agent,2025-01-01,false,example,103,true,4,
+pat@example.com,agent,2025-01-01,true,example,104,false,4,
+```
+
+An authorized agent with Users API access (`users:read` for OAuth) can separately save [Show Many Users](https://developer.zendesk.com/api-reference/ticketing/users/users/#show-many-users) responses for the same account and UTC date. Request `GET /api/v2/users/show_many?ids=101,102,103,104` with up to 100 paid user IDs at a time. Save one JSON object per batch, separated by newlines, in `users.json`. Keep responses private and omit credentials. Seatwise never follows the resource URLs. These synthetic responses omit unrelated fields:
+
+```json
+{"users":[
+  {"id":102,"url":"https://example.zendesk.com/api/v2/users/102","role":"agent","email":"lee@example.com","active":true,"suspended":false,"last_login_at":"2026-12-19T10:00:00Z"},
+  {"id":101,"url":"https://example.zendesk.com/api/v2/users/101","role":"agent","email":"jo@example.com","active":true,"suspended":false,"last_login_at":"2026-05-12T10:00:00Z"},
+  {"id":104,"url":"https://example.zendesk.com/api/v2/users/104","role":"admin","email":"pat@example.com","active":true,"suspended":false,"last_login_at":null},
+  {"id":103,"url":"https://example.zendesk.com/api/v2/users/103","role":"agent","email":"kim@example.com","active":true,"suspended":true,"last_login_at":null}
+]}
+```
+
+```sh
+seatwise app import zendesk --format zendesk --roster agents.csv --report users.json --as-of 2026-12-20 --period 120 --out joined.csv
+seatwise audit --app zendesk joined.csv --as-of 2026-12-20
+```
+
+The import requires every roster identity exactly once. Account, ID, email and suspension must agree. Deleted, shared and end-user records stop the import, as do unprotected admins, chat-only users and users with a `role_type` or `custom_role_id` value. `active` means not deleted, not recently active. Verify the capture date, assignments, complete role information and actual coverage yourself.
+
+`last_login_at` supplies `last_login_or_api`, including requests made with API tokens. You can also map both dates yourself. In the example, Jo has two stale dates, Lee has recent access without recent work and Kim is suspended. All three need review; only Jo is classified inactive. Pat is protected. No proposal releases a seat. For pricing, use a finite prepaid `agent` tier with the contracted **purchased** count, not just used seats.
 
 ### Outreach unlocked seats
 

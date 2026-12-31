@@ -103,7 +103,7 @@ pub enum AppCommand {
         /// Native usage report or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Activity report for this roster and date (Outreach and Gemini: JSON, otherwise CSV).
+        /// Activity report for this roster and date (Outreach, Zendesk and Gemini: JSON, otherwise CSV).
         #[arg(long)]
         report: PathBuf,
     },
@@ -149,6 +149,8 @@ pub enum ImportFormat {
     Salesforce,
     /// Outreach REST v2 unlocked users JSON for seat review.
     Outreach,
+    /// Zendesk Show Many Users JSON for paid agent seat review.
+    Zendesk,
     /// Google Reports API activity JSON for Gemini in Workspace apps.
     Gemini,
     /// Webex Control Hub user management CSV for one Suite site.
@@ -170,6 +172,7 @@ impl ImportFormat {
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::Salesforce => Some(NativeReport::Salesforce),
             Self::Outreach => Some(NativeReport::Outreach),
+            Self::Zendesk => Some(NativeReport::Zendesk),
             Self::Gemini => Some(NativeReport::Gemini),
             Self::Webex => Some(NativeReport::Webex),
             Self::Smartsheet => Some(NativeReport::Smartsheet),
@@ -563,6 +566,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::Salesforce => ImportFormat::Salesforce,
         NativeReport::Outreach => ImportFormat::Outreach,
+        NativeReport::Zendesk => ImportFormat::Zendesk,
         NativeReport::Gemini => ImportFormat::Gemini,
         NativeReport::Webex => ImportFormat::Webex,
         NativeReport::Smartsheet => ImportFormat::Smartsheet,
@@ -628,6 +632,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         SourceKind::Native(NativeReport::Box) => "Box User Details (--format box)",
         SourceKind::Native(NativeReport::Outreach) => {
             "Outreach unlocked users JSON (--format outreach, one seat per user, review only)"
+        }
+        SourceKind::Native(NativeReport::Zendesk) => {
+            "Zendesk Show Many Users JSON (--format zendesk, paid agent seats, review only)"
         }
         SourceKind::Native(NativeReport::Gemini) => {
             "Gemini Workspace events JSON (--format gemini, AI Expanded Access review only)"
@@ -880,6 +887,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "outreach" => {
                     "Outreach users JSON requires an account, catalog signals and only keep or review rules for standalone seats."
+                }
+                "zendesk" => {
+                    "Zendesk agent imports require the suite or support plan family and the lowercase account subdomain."
                 }
                 "salesforce" => {
                     "Salesforce imports require a listed edition, 18-character organization ID, catalog signals and only keep or review rules for base licenses."
@@ -1395,7 +1405,10 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             ui.out,
             "3  Import a native {} {} (--format {})",
             app.name,
-            if matches!(format, NativeReport::Outreach | NativeReport::Gemini) {
+            if matches!(
+                format,
+                NativeReport::Outreach | NativeReport::Zendesk | NativeReport::Gemini
+            ) {
                 "JSON"
             } else {
                 "CSV"
@@ -1448,6 +1461,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     let report = if let Some(format) = format {
         let prompt = match format {
             ImportFormat::Outreach => "Counted Outreach users JSON:",
+            ImportFormat::Zendesk => "Zendesk Show Many Users JSON for all paid seats:",
             ImportFormat::Gemini => "Gemini Reports API activity pages JSON:",
             ImportFormat::Webex => "Control Hub user management CSV with site license columns:",
             ImportFormat::Smartsheet => "Smartsheet Seat type report CSV for this plan:",

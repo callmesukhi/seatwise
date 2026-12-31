@@ -21,6 +21,7 @@ mod outreach;
 mod salesforce;
 pub(super) mod smartsheet;
 mod webex;
+mod zendesk;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -52,6 +53,8 @@ pub enum NativeReport {
     Salesforce,
     /// Counted Outreach REST v2 users JSON for unlocked seats.
     Outreach,
+    /// Zendesk Support Show Many Users responses for an independently counted seat roster.
+    Zendesk,
     /// Google Admin SDK Reports v1 feature events for Gemini in Workspace apps.
     Gemini,
     /// Webex Control Hub user management CSV, one site's Suite assignments.
@@ -261,6 +264,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             return Err("configure the Webex site label as the account before import");
         }
         NativeReport::Chatgpt
+        | NativeReport::Zendesk
         | NativeReport::Atlassian
         | NativeReport::Webex
         | NativeReport::Smartsheet => Periods::Range {
@@ -335,6 +339,7 @@ impl NativeReport {
             Self::GithubCopilot => "github-copilot",
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
+            Self::Zendesk => "zendesk",
             Self::Gemini => "gemini",
             Self::Webex => "webex",
             Self::Smartsheet => "smartsheet",
@@ -359,6 +364,7 @@ impl NativeReport {
             | Self::Box
             | Self::GithubCopilot
             | Self::Outreach
+            | Self::Zendesk
             | Self::Gemini
             | Self::Webex
             | Self::Salesforce => &policy.signals[..1],
@@ -377,6 +383,7 @@ impl NativeReport {
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
             Self::Outreach => Some("seat"),
+            Self::Zendesk => Some("agent"),
             Self::Gemini => Some("expanded"),
             Self::Webex => Some("suite"),
         }
@@ -412,7 +419,7 @@ impl NativeReport {
                 }
                 if matches!(
                     self,
-                    Self::Outreach | Self::Gemini | Self::Webex | Self::Smartsheet
+                    Self::Outreach | Self::Zendesk | Self::Gemini | Self::Webex | Self::Smartsheet
                 ) {
                     column(fields, &policy.assigned)?;
                     column(fields, &policy.protected)?;
@@ -474,6 +481,13 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
+            Self::Zendesk => zendesk::parse(
+                report,
+                roster,
+                policy,
+                scope.account.ok_or("missing Zendesk subdomain")?,
+                date,
+            )?,
             Self::Smartsheet => smartsheet::parse(report, date)?,
             Self::Webex => webex::parse(
                 report,
@@ -514,6 +528,7 @@ impl NativeReport {
                 | Self::GithubCopilot
                 | Self::Salesforce
                 | Self::Outreach
+                | Self::Zendesk
                 | Self::Webex
                 | Self::Smartsheet
         ) && users.len() != people.len()
@@ -550,6 +565,7 @@ impl NativeReport {
                     | Self::Box
                     | Self::Salesforce
                     | Self::Outreach
+                    | Self::Zendesk
                     | Self::Gemini
                     | Self::Webex
                     | Self::Smartsheet

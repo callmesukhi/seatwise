@@ -171,6 +171,17 @@ impl Application {
                 },
             ],
             ("onepassword", _) => &[KEEP],
+            ("zendesk", plan) if super::ZENDESK_PLANS.contains(&plan) => &[
+                ManualOption {
+                    license: Some("agent"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("agent"),
+                    ..REVIEW
+                },
+            ],
+            ("zendesk", _) => &[KEEP],
             ("hubspot", "starter-seats") => &[KEEP, CORE_TO_VIEW],
             ("hubspot", "professional-seats" | "enterprise-seats") => &[
                 KEEP,
@@ -313,6 +324,7 @@ impl Application {
             "smartsheet" => super::SMARTSHEET_PLANS,
             "hubspot" => super::hubspot::PLANS,
             "onepassword" => &["business"],
+            "zendesk" => super::ZENDESK_PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["basic", "pro", "business", "education", "enterprise"],
@@ -426,6 +438,12 @@ impl Application {
                     "Offline REST v2 users JSON: users.read and complete visibility of unlocked users; confirm API entitlement separately",
                 ),
             ),
+            Collection::Mapped if self.id == "zendesk" && plan_keys.contains(&plan) => (
+                Unsupported,
+                Some(
+                    "Offline Show Many Users v2: authorized agent, users:read for OAuth. Check API entitlement and reconcile every paid seat independently in Admin Center.",
+                ),
+            ),
             Collection::Mapped if self.id == "gemini" && plan_keys.contains(&plan) => (
                 Unsupported,
                 Some(
@@ -487,6 +505,7 @@ impl Application {
             "box" if plan_keys.contains(&plan) => Some(NativeReport::Box),
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "outreach" => Some(NativeReport::Outreach),
+            "zendesk" if plan_keys.contains(&plan) => Some(NativeReport::Zendesk),
             "webex" if plan == "suite" => Some(NativeReport::Webex),
             "smartsheet" if plan_keys.contains(&plan) => Some(NativeReport::Smartsheet),
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
@@ -517,6 +536,7 @@ impl Application {
                     | "gemini"
                     | "webex"
                     | "smartsheet"
+                    | "zendesk"
                     | "salesforce"
             ) && plan == "unknown"
             {
@@ -543,6 +563,9 @@ impl Application {
                 ),
                 "zoominfo" => Some(
                     "seat: review only, using last_login and last_active for one confirmed package",
+                ),
+                "zendesk" if native_format.is_some() => Some(
+                    "agent: review only. Bind the subdomain, count suspended agents and separate last_login_or_api from last_agent_work",
                 ),
                 "gemini" if native_format.is_some() => Some(
                     "expanded: review only, using last_gemini_activity and independent last_other_ai_use",
@@ -578,7 +601,14 @@ impl Application {
             },
             changes: if matches!(
                 self.id,
-                "box" | "dropbox" | "zoominfo" | "gemini" | "webex" | "smartsheet" | "onepassword"
+                "box"
+                    | "dropbox"
+                    | "zoominfo"
+                    | "gemini"
+                    | "webex"
+                    | "smartsheet"
+                    | "onepassword"
+                    | "zendesk"
             ) || (self.id == "hubspot" && !plan_keys.contains(&plan))
             {
                 Unsupported
@@ -608,6 +638,11 @@ impl Application {
             ..Policy::default()
         };
         match self.id {
+            "zendesk" => {
+                policy
+                    .licenses
+                    .insert("agent".into(), Rule::new(Action::Review));
+            }
             "onepassword" => {
                 policy
                     .licenses

@@ -50,7 +50,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 25;
+pub const CATALOG_VERSION: u32 = 26;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -127,6 +127,7 @@ const BOX_PLANS: &[&str] = &[
 const ENGINEERING: &str = "Engineering";
 const PROJECTS: &str = "Project management";
 const SUPPORT: &str = "Customer support";
+const ZENDESK_PLANS: &[&str] = &["suite", "support"];
 const AI: &str = "AI tools";
 const HR: &str = "HR and recruiting";
 const SECURITY: &str = "Security and IT";
@@ -160,6 +161,7 @@ impl Application {
             "smartsheet" => SMARTSHEET_PLANS.contains(&plan),
             "hubspot" => hubspot::PLANS.contains(&plan),
             "onepassword" => plan == "business",
+            "zendesk" => ZENDESK_PLANS.contains(&plan),
             _ => true,
         }
     }
@@ -236,6 +238,11 @@ impl Application {
                 Documented,
                 "SCIM provisioning is separate from SSO and can suspend accounts. Check upstream ownership and recovery roles. Never use suspension to infer a seat release.",
                 "https://support.1password.com/provisioning/",
+            ),
+            "zendesk" if ZENDESK_PLANS.contains(&plan) => (
+                Conditional,
+                "SCIM is an early access program. Confirm enrollment, SAML, OAuth and product role mappings before assuming IdP control.",
+                "https://support.zendesk.com/hc/en-us/articles/11636288096410-Setting-up-and-managing-SCIM-user-provisioning-EAP",
             ),
             "confluence" | "jira" => (
                 Conditional,
@@ -653,13 +660,16 @@ pub const CATALOG: &[Application] = &[
         "https://clickup.com/",
         "Review spaces, automations and guest access.",
     ),
-    template(
-        SUPPORT,
-        "zendesk",
-        "Zendesk",
-        "https://www.zendesk.com/",
-        "Review ticket routing, queues and agent roles.",
-    ),
+    Application {
+        id: "zendesk",
+        category: SUPPORT,
+        name: "Zendesk",
+        collection: Collection::Mapped,
+        activity: "Offline Support Users v2 JSON. Last login includes API token traffic. Supply independent dated agent work and the Admin Center used seat count.",
+        actions: "Review only. Suspended agents still consume seats. Check ticket routing, ownership, integrations and roles across all products.",
+        source: "https://developer.zendesk.com/api-reference/ticketing/users/users/#show-many-users",
+        signals: &["last_login_or_api", "last_agent_work"],
+    },
     template(
         SUPPORT,
         "intercom",
@@ -1008,6 +1018,18 @@ impl Profile {
                     match app.id {
                         "hubspot" => hubspot::validate_pricing(app, &policy.plan, contract)?,
                         "onepassword" => onepassword::validate_pricing(&policy.plan, contract)?,
+                        "zendesk"
+                            if !app.can_price(&policy.plan)
+                                || contract.model != crate::config::BillingModel::Prepaid
+                                || contract.tiers.len() != 1
+                                || contract.tiers.get("agent").is_none_or(|tier| {
+                                    tier.unlimited || tier.access_loss_releases_license
+                                }) =>
+                        {
+                            return Err(
+                                "price only purchased Zendesk Suite or Support agent seats",
+                            );
+                        }
                         "gemini"
                             if !app.can_price(&policy.plan)
                                 || contract.tiers.keys().any(|key| key != "expanded") =>
