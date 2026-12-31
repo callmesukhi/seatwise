@@ -623,13 +623,13 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v37 contains 60 named products and `custom`. **22 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v38 contains 60 named products and `custom`. **22 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
 Run `seatwise app plans slack` with an exact catalog key, or enter `?` at the subscription prompt when connecting or editing a mapped profile. Comparing plans does not select an edition, read accounts or create a profile. Press Enter afterward to keep the existing selection. `unknown` shows what is available without a declared edition. It's the only row if no plan keys are listed.
 
-Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Import** and **API** describe separate native activity sources, not the Figma People file or your own CSV. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
+Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Import** names the native report and **API** describes live activity collection. `github-licenses` checks inventory only: `activity_import` is unsupported and `app check --json` lists no supplied dates. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
 
 `seatwise app plans freshdesk --json` returns `application_plans` v1 with the catalog revision, application metadata and one `capabilities` and `provisioning` assessment per plan. `pricing_models` lists allowed billing bases (empty when disabled). A non-null `fixed_signals` lists mandatory date columns in order; other plans can still have source- or rule-specific restrictions. Use `app check PROFILE` for the eligible sources after setup.
 
@@ -692,7 +692,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
 | `microsoft-365-copilot` | [Copilot usage detail](https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail). Track separately from the base subscription. |
 | `salesforce` | [Active User SOQL export](#salesforce-base-licenses) for base licenses. For mapped [Login History](https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5), filter successes, include API activity and check actual use. [Freezing](https://help.salesforce.com/s/articleView?id=users_freeze.htm&language=en_US&type=0) does not release a license. |
-| `github` | [Enterprise dormancy](https://docs.github.com/en/enterprise-cloud@latest/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is a 30-day classification, not a last-use date. It can miss private Git operations, SSH, token and app access. Check actual usage separately. |
+| `github` | [Enterprise license CSV](#github-enterprise-cloud-licenses) for inventory only. [Enterprise dormancy](https://docs.github.com/en/enterprise-cloud@latest/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is a 30-day classification, not a last-use date. It can miss private Git operations, SSH, token and app access. Check actual usage separately. |
 | `github-copilot` | [Organization activity CSV](#github-copilot-organization-activity) or [organization seats API](https://docs.github.com/en/rest/copilot/copilot-user-management). Both need independent evidence. |
 | `gitlab` | [Billable group members](https://docs.gitlab.com/api/group_members/#list-all-billable-group-members) include subgroup and project access. Check every role: [Guest is normally billable on Premium, but not on Ultimate if it is the only role](https://docs.gitlab.com/subscriptions/manage_seats/). Verify custom permissions separately. |
 | `jira`, `confluence` | [Cloud directory CSV](#atlassian-cloud-directory) per product and site, plus independent evidence. Never substitute the organization-wide date. |
@@ -1660,6 +1660,47 @@ aaaaaaaa-1111-4111-8111-000000000001,2026-07-01,2026-12-20,bbbbbbbb-2222-4222-82
 Use lowercase, hyphenated UUIDs. The importer checks unique IDs and emails across the whole file, excludes `page_guest`, then requires a one-to-one match of all remaining identities. Only `member` rows with consistent positive activity and an in-range timestamp supply a UTC date. Other roles, missing timestamps, contradictory counts and zero activity stay unknown. The example needs review until rules are configured.
 
 Only `keep` and, for `member` on Plus, Business or Enterprise, guarded `remove_access` review are available. Never assume a guest retains member access. Check private pages, ownership and [SCIM scope](https://www.notion.com/help/provision-users-and-groups-with-scim) separately. [Released capacity](https://www.notion.com/help/billing) can normally be reused until the next billing cycle, not refunded mid-cycle. Confirm negotiated terms.
+
+### GitHub Enterprise Cloud licenses
+
+Use **Billing & licensing > Licensing** to [download the enterprise license usage CSV](https://docs.github.com/en/enterprise-cloud@latest/billing/how-tos/products/download-license-use), not a Copilot, security or dormant-user report. The [license fields](https://docs.github.com/en/enterprise-cloud@latest/billing/reference/license-reports) don't establish the enterprise slug, export day, numeric user ID or last work date. Verify these independently. `cloud-personal` and `cloud-managed` are Seatwise keys for GitHub.com enterprises with personal accounts and Enterprise Managed Users respectively, not price plans.
+
+```sh
+seatwise app add github --name code --plan cloud-personal --account sample-cloud --recommended --coverage-days 120
+seatwise app check code
+seatwise app roster code --source github-licenses --out paid.csv
+```
+
+Fill `paid.csv` with every [license consumer](https://docs.github.com/en/enterprise-cloud@latest/billing/reference/github-license-users) once, even across multiple organizations. `member_status=active` means assigned, **not** recently used. Check `active_seats` independently; `collaborator_seats` is the subset paid only as collaborators. Use `owner` for any enterprise or organization owner, otherwise `member` for organization members or `collaborator` for paid repository-only access. Protect owners, other administrators, automation and uncertain assignments. Use the plan key as `product_scope`.
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,collaborator_seats,pending_invites,product_scope,github_login,last_enterprise_activity
+lee@example.com,seat,2025-01-01,false,sample-cloud,101,active,member,4,1,0,cloud-personal,example-lee,2026-12-18
+jo@example.com,seat,2025-01-01,false,sample-cloud,102,active,member,4,1,0,cloud-personal,example-jo,2026-07-12
+kim@example.com,seat,2025-01-01,false,sample-cloud,103,active,collaborator,4,1,0,cloud-personal,example-kim,
+sam@example.com,seat,2025-01-01,true,sample-cloud,104,active,owner,4,1,0,cloud-personal,example-sam,
+```
+
+Use independent UTC dates of meaningful work across the enterprise, including private Git and non-browser activity. Never convert a dormant flag into a date. Leave unknown dates blank. `--period` describes actual continuous coverage of that independent evidence, not the age of the license report.
+
+Example `licenses.csv` with just the required report columns:
+
+```csv
+GitHub com login,GitHub com verified domain emails,GitHub com member roles,GitHub com enterprise roles,GitHub com user,License type,Total user accounts,GitHub com orgs with pending invites,Enterprise server user,Enterprise server user ids,Visual studio subscription user,Ghe license active
+example-jo,jo@example.com,sample-org:Member,Member,true,Enterprise,1,,false,,false,false
+example-lee,lee@example.com,"sample-org:Member,other-org:Member",Member,true,Enterprise,1,,false,,false,false
+example-sam,sam@example.com,sample-org:Owner,Member,true,Enterprise,1,,false,,false,false
+example-kim,kim@example.com,sample-org/example-repo:Collaborator,Outside collaborator,true,Enterprise,1,,false,,false,false
+```
+
+Confirm one current login and one matching verified domain email per user. For `cloud-managed`, expect `Repository collaborator` instead of `Outside collaborator`. Stop for pending invitations, Server or Visual Studio subscriptions, GHE.com, ambiguous roles or missing identities. Don't filter out unsupported assignments to make totals match. The import drops logins, repository names and other report-only data. The resulting CSV still contains private roster data.
+
+```sh
+seatwise app import code --format github-licenses --roster paid.csv --report licenses.csv --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app code checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+Expect two keeps and two reviews: one inactive member and one collaborator with unknown activity. Neither can generate a worklist item. A snapshot cannot establish usage-based charges across a billing cycle, so these profiles do not project savings. Existing operator-defined GitHub profiles remain separate.
 
 ### GitHub Copilot organization activity
 

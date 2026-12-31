@@ -306,6 +306,7 @@ impl Scope<'_> {
                 | NativeReport::Airtable
                 | NativeReport::Box
                 | NativeReport::GithubCopilot
+                | NativeReport::GithubLicenses
                 | NativeReport::GoogleWorkspace
                 | NativeReport::Outreach
                 | NativeReport::Clickup
@@ -315,7 +316,9 @@ impl Scope<'_> {
                 | NativeReport::Salesforce => EvidenceDate::Export,
             };
             let activity = format.activity(policy);
-            let history = if format.bounded_events() {
+            let history = if activity.is_empty() {
+                ActivityHistory::OperatorDefined
+            } else if format.bounded_events() {
                 ActivityHistory::events(policy.window_for(activity[0]), &periods)
             } else {
                 ActivityHistory::LastSeen

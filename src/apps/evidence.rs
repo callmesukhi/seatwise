@@ -640,6 +640,9 @@ pub(super) fn inspect(
             ) && !mapped.contains(&header)
                 && !policy.signals.contains(header)
                 && !fields.contains(&header.as_str())
+                && !(membership == Some(super::membership::Membership::Github)
+                    && !enriched
+                    && header == "github_login")
                 && !super::collector::MARKERS.contains(&header.as_str())
             {
                 return Err(if membership.is_some() {

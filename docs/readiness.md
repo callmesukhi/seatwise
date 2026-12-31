@@ -86,6 +86,8 @@ For a [Workspace edition](applications.md#google-workspace-editions), compare th
 
 For [Gemini](applications.md#gemini-in-workspace), compare the organization-paid add-on roster with the customer, profile IDs and UTC event range. Include a bundled-only user, an assignment without events and out-of-order use across pages. Confirm that only the paid roster remains, missing dates are unknown and no recommendation releases capacity. Test partial pagination, failed events, impersonation and account drift separately.
 
+For [GitHub Enterprise Cloud](applications.md#github-enterprise-cloud-licenses), independently verify the enterprise, export date, login-to-ID bindings and paid population. Mix personal and managed collaborator roles, omit an owner protection, substitute a verified email and add a pending invitation. Each must stop import. Confirm that missing activity remains unknown and no repository names or logins reach the output.
+
 For [GitHub Copilot](applications.md#github-copilot-organization-activity), compare the organization activity export against the full billed roster, including pending cancellations. Check renamed logins, older assignments, missing IDE telemetry and the 90-day boundary. Authentication alone must not supply activity or release a seat.
 
 Exercise [manual outcome comparison](applications.md#compare-the-outcome-of-manual-work) on synthetic data before relying on a worklist. Omit the old tier, then the new one. Simulate a changed ID, disabled access, another entitlement lost and an administrator role change. None may produce a matching receipt. Reconcile against the original roster, not a later export with reordered rows.

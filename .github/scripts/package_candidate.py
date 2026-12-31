@@ -504,6 +504,21 @@ def check_evidence(directory, run):
             or "Inactive: 1 |" not in audit or "@" in audit or "studio" in audit):
         raise SystemExit("Unexpected Webex site assignment, activity classification or disclosure")
 
+    example = guide.split("### GitHub Enterprise Cloud licenses\n", 1)[1].split("\n### ", 1)[0]
+    roster, licenses = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    run("app", "add", "github", "--name", "code", "--plan", "cloud-personal",
+        "--account", "sample-cloud", "--recommended", "--coverage-days", "120")
+    complete_roster("code", "github-licenses", "code-paid.csv", roster)
+    (directory / "licenses.csv").write_text(licenses, encoding="ascii")
+    run("app", "import", "code", "--format", "github-licenses", "--roster", "code-paid.csv",
+        "--report", "licenses.csv", "--as-of", "2026-12-20", "--period", "120", "--out", "code.csv")
+    audit = run("audit", "--app", "code", "code.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    joined = (directory / "code.csv").read_text(encoding="ascii")
+    if ("assignments: 4 | proposals: 0 | reviews: 2 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "@" in audit or "sample-cloud" in audit
+            or any(key in joined for key in ("github_login", "example-lee", "sample-org", "example-repo"))):
+        raise SystemExit("Unexpected GitHub license reconciliation, activity counts or disclosure")
+
     example = guide.split("### Google Workspace editions\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "google-workspace", "--name", "office", "--plan", "business-standard",
         "--account", "C123", "--recommended", "--coverage-days", "120")

@@ -198,6 +198,8 @@ pub(super) fn configure(
             "Numeric Box enterprise ID (required for User Details, Enter to skip):"
         } else if app.id == "salesforce" {
             "18-character Salesforce organization ID (required for SOQL imports, Enter to skip):"
+        } else if app.id == "github" && capabilities.preset.is_some() {
+            "GitHub.com enterprise slug (required, not an organization login):"
         } else if app.id == "outreach" {
             "Confirmed Outreach account label (required for offline users JSON, Enter to skip):"
         } else if app.id == "zendesk" && capabilities.native_format.is_some() {

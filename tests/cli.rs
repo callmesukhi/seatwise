@@ -3000,6 +3000,102 @@ fn webex_reconciles_one_sites_suite_users_without_confusing_access_with_paid_usa
 }
 
 #[test]
+fn github_cloud_checks_the_whole_report_before_saving_private_roster_evidence() {
+    let dir = Workspace::new("cloud-licenses");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let mut add = vec![
+        "app",
+        "add",
+        "github",
+        "--plan",
+        "cloud-personal",
+        "--recommended",
+        "--coverage-days",
+        "120",
+    ];
+    assert!(!run(&add).status.success());
+    add.extend(["--account", "sample-cloud"]);
+    assert!(run(&add).status.success());
+    let check = run(&["app", "check", "github", "--json"]);
+    let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(info["capabilities"]["native_format"], "github-licenses");
+    assert_eq!(info["capabilities"]["activity_import"], "unsupported");
+    assert!(
+        run(&[
+            "app",
+            "roster",
+            "github",
+            "--source",
+            "github-licenses",
+            "--out",
+            "roster.csv"
+        ])
+        .status
+        .success()
+    );
+    let roster = dir.0.join("roster.csv");
+    let header = fs::read_to_string(&roster).unwrap();
+    fs::write(&roster, format!("{header}lee@example.com,seat,2025-01-01,true,sample-cloud,101,active,owner,1,0,0,cloud-personal,example-lee,\n")).unwrap();
+    let report = "GitHub com login,GitHub com verified domain emails,GitHub com member roles,GitHub com enterprise roles,GitHub com user,License type,Total user accounts,GitHub com orgs with pending invites,Enterprise server user,Enterprise server user ids,Visual studio subscription user,Ghe license active,GitHub com saml name\n\
+        example-lee,lee@example.com,example-team:Member,Owner,true,Enterprise,1,,false,,false,false,private-name\n";
+    let saved = dir.0.join("checked.csv");
+    let import = |data: &str| {
+        fs::write(dir.0.join("licenses.csv"), data).unwrap();
+        run(&[
+            "app",
+            "import",
+            "github",
+            "--format",
+            "github-licenses",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "licenses.csv",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "120",
+            "--out",
+            "checked.csv",
+        ])
+    };
+    for invalid in [
+        report.replace("Member,Owner", "Member,Member"),
+        report.replace("lee@example.com", "\"lee@example.com,alias@example.com\""),
+        report.replace("false,false,private-name", "false,true,private-name"),
+        report.replace("GitHub com saml name", "GitHub com login"),
+        format!(
+            "{report}extra,other@example.com,other:Member,Member,true,Enterprise,1,,false,,false,false,other\n"
+        ),
+    ] {
+        let out = import(&invalid);
+        assert!(!out.status.success() && !saved.exists());
+        assert!(!text(&out.stderr).contains('@') && !text(&out.stderr).contains("example-lee"));
+    }
+    assert!(import(report).status.success());
+    let joined = fs::read_to_string(&saved).unwrap();
+    assert!(joined.contains(",cloud-personal,,github,github,2026-12-20,120"));
+    for private in [
+        "github_login",
+        "example-lee",
+        "example-team",
+        "private-name",
+    ] {
+        assert!(!joined.contains(private));
+    }
+    assert!(!import(report).status.success());
+    assert_eq!(fs::read_to_string(&saved).unwrap(), joined);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            saved.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
 fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
     use serde_json::json;
 

@@ -136,15 +136,15 @@ pub enum AppCommand {
     },
     /// Create a private, blank signals-v1 CSV from a trusted assignment roster.
     Template(ImportSource),
-    /// Join offline activity to a trusted assignment inventory.
+    /// Reconcile an offline license or activity report with a trusted inventory.
     Import {
         /// Profile, roster, date, reporting period and destination.
         #[command(flatten)]
         source: ImportSource,
-        /// Native usage report or a completed external collector template.
+        /// Native license or activity report, or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Activity report for this roster and date (Airtable, Asana, ClickUp, Cursor, Outreach, Postman, Zendesk, Google Workspace and Gemini: JSON, otherwise CSV).
+        /// Report for this roster and date (Airtable, Asana, ClickUp, Cursor, Outreach, Postman, Zendesk, Google Workspace and Gemini: JSON, otherwise CSV).
         #[arg(long)]
         report: PathBuf,
     },
@@ -171,7 +171,7 @@ pub enum AppCommand {
     List,
 }
 
-/// Input contract for a local activity report.
+/// Input contract for a local vendor or collector report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum ImportFormat {
     /// Microsoft 365, Teams or licensed Microsoft 365 Copilot usage detail.
@@ -186,6 +186,8 @@ pub enum ImportFormat {
     Box,
     /// GitHub Copilot organization activity report, not usage metrics.
     GithubCopilot,
+    /// GitHub.com Enterprise licenses CSV. Activity comes from the roster.
+    GithubLicenses,
     /// Salesforce active User SOQL export for base-license review.
     Salesforce,
     /// Outreach REST v2 unlocked users JSON for seat review.
@@ -225,6 +227,7 @@ impl ImportFormat {
             Self::Atlassian => Some(NativeReport::Atlassian),
             Self::Box => Some(NativeReport::Box),
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
+            Self::GithubLicenses => Some(NativeReport::GithubLicenses),
             Self::Salesforce => Some(NativeReport::Salesforce),
             Self::Outreach => Some(NativeReport::Outreach),
             Self::Clickup => Some(NativeReport::Clickup),
@@ -620,10 +623,17 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             notes.entry(("SKU", sku)).or_default().push(row.plan);
         }
     }
-    writeln!(
-        ui.out,
-        "Import and API refer to native activity sources, not the inventory."
-    )?;
+    if app.id == "github" {
+        writeln!(
+            ui.out,
+            "Import checks license inventory only. Supply activity separately, not a dormant flag."
+        )?;
+    } else {
+        writeln!(
+            ui.out,
+            "Import and API refer to native activity sources, not the inventory."
+        )?;
+    }
     for ((topic, note), plans) in notes {
         if plans.len() == app.plan_keys().len() + 1 {
             writeln!(ui.out, "{topic}: {note}")?;
@@ -728,6 +738,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Atlassian => ImportFormat::Atlassian,
         NativeReport::Box => ImportFormat::Box,
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
+        NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
         NativeReport::Salesforce => ImportFormat::Salesforce,
         NativeReport::Outreach => ImportFormat::Outreach,
         NativeReport::Clickup => ImportFormat::Clickup,
@@ -850,6 +861,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::GithubCopilot) => {
             "GitHub Copilot organization activity (--format github-copilot)"
+        }
+        SourceKind::Native(NativeReport::GithubLicenses) => {
+            "GitHub.com Enterprise license inventory (--format github-licenses, independent activity required)"
         }
         SourceKind::Api => "Optional reader (app fetch)",
     }
@@ -1158,6 +1172,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "salesforce" => {
                     "Salesforce imports require a listed edition, 18-character organization ID, catalog signals and only keep or review rules for base licenses."
+                }
+                "github" => {
+                    "GitHub license CSV needs cloud-personal or cloud-managed, the enterprise slug and independent last_enterprise_activity."
                 }
                 "github-copilot" => {
                     "GitHub Copilot imports require Business or Enterprise, an organization login, catalog signals and at most 90 days of Copilot activity."
@@ -1484,7 +1501,7 @@ fn import(
     let csv = match input {
         None => p.scope().template(policy, &roster, *as_of, *period)?,
         Some((format, file)) => {
-            let report = fs::read(file).map_err(|_| "cannot read activity report")?;
+            let report = fs::read(file).map_err(|_| "cannot read input report")?;
             if let Some(native) = format.native() {
                 let csv = native.import(p.scope(), policy, &roster, &report, *as_of, *period)?;
                 if native.bounded_events() {
@@ -1792,10 +1809,17 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     };
     show_source(ui, source)?;
     let roster = ui
-        .prompt("Trusted roster CSV without the supplied activity columns:")?
+        .prompt(if format == Some(ImportFormat::GithubLicenses) {
+            "Trusted roster CSV with verified logins, IDs and independent activity:"
+        } else {
+            "Trusted roster CSV without the supplied activity columns:"
+        })?
         .into();
     let report = if let Some(format) = format {
         let prompt = match format {
+            ImportFormat::GithubLicenses => {
+                "GitHub.com Enterprise license CSV (verify enterprise and date separately):"
+            }
             ImportFormat::Outreach => "Counted Outreach users JSON:",
             ImportFormat::Asana => "Redacted Asana login pages JSON (never raw audit logs):",
             ImportFormat::Postman => {

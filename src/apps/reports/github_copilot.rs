@@ -7,7 +7,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use super::{Finding, Policy, Result, Usage, column, report_headers};
 use crate::{UserEmail, apps::usage::COPILOT_RETENTION, audit::recent};
 
-fn login(value: &str) -> Result<String> {
+pub(super) fn login(value: &str) -> Result<String> {
     if !(1..=39).contains(&value.len())
         || !value
             .bytes()

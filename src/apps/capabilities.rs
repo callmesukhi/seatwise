@@ -72,7 +72,8 @@ pub struct Capabilities {
     pub inventory: Support,
     /// Offline import of a separate, vendor-format usage report.
     pub activity_import: Support,
-    /// Native usage format accepted by `app import --format` for this edition.
+    /// Native report format accepted by `app import --format`. Inventory-only
+    /// reports do not supply activity dates.
     pub native_format: Option<NativeReport>,
     /// Vendor SKU required on every assignment in the native import, if applicable.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -385,6 +386,7 @@ impl Application {
         match self.id {
             "figma" => &["professional", "organization", "enterprise"],
             "slack" => &["free", "pro", "business-plus", "enterprise"],
+            "github" => super::membership::GITHUB,
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
             "miro" => &[
@@ -579,6 +581,12 @@ impl Application {
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Github) => (
+                Unsupported,
+                Some(
+                    "Enterprise Billing & licensing: download the full GitHub.com license usage CSV. Verify the enterprise, date, stable IDs and work separately. No server, Visual Studio or pending seats.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::AirtableWorkspace) => (
                 Unsupported,
                 Some(if plan == "team" {
@@ -733,6 +741,7 @@ impl Application {
             "smartsheet" if plan_keys.contains(&plan) => Some(NativeReport::Smartsheet),
             "google-workspace" if plan_keys.contains(&plan) => Some(NativeReport::GoogleWorkspace),
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
+            "github" if membership.is_some() => Some(NativeReport::GithubLicenses),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
@@ -759,12 +768,16 @@ impl Application {
             manual_policy,
             collector_format: (self.collection != Collection::People)
                 .then_some(super::collector::FORMAT),
-            inventory: if self.collection == Collection::People {
+            inventory: if self.collection == Collection::People
+                || native_format == Some(NativeReport::GithubLicenses)
+            {
                 Supported
             } else {
                 Manual
             },
-            activity_import: if native_format.is_some() {
+            activity_import: if native_format == Some(NativeReport::GithubLicenses) {
+                Unsupported
+            } else if native_format.is_some() {
                 Supported
             } else if matches!(
                 self.id,
@@ -799,6 +812,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "github" if membership.is_some() => Some(
+                    "seat: review only. Use cloud-personal for personal accounts or cloud-managed for managed users. Count paid collaborators within active_seats, protect owners and supply last_enterprise_activity independently.",
+                ),
                 "airtable" if membership == Some(Membership::AirtableWorkspace) => Some(
                     "seat: review only. Bind a single workspace without Portals. Check each user's highest permissions on all three surfaces and protect owners and admins.",
                 ),
@@ -971,7 +987,7 @@ impl Application {
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
             "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
-            | "postman" | "airtable" | "cursor" => {
+            | "postman" | "airtable" | "cursor" | "github" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

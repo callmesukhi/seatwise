@@ -8,6 +8,7 @@ use crate::audit::recent;
 pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
 pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
 pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
+pub(super) const GITHUB: &[&str] = &["cloud-personal", "cloud-managed"];
 pub(super) const ASANA: &[&str] = &[
     "personal",
     "starter",
@@ -35,6 +36,7 @@ pub(super) enum Membership {
     Calendly,
     Clickup,
     Cursor,
+    Github,
     Monday,
     Asana,
     Postman,
@@ -73,6 +75,7 @@ impl Membership {
             ("calendly", _) if CALENDLY.contains(&plan) => Some(Self::Calendly),
             ("clickup", _) if CLICKUP.contains(&plan) => Some(Self::Clickup),
             ("cursor", _) if CURSOR.contains(&plan) => Some(Self::Cursor),
+            ("github", _) if GITHUB.contains(&plan) => Some(Self::Github),
             ("monday", _) if MONDAY.contains(&plan) => Some(Self::Monday),
             _ => None,
         }
@@ -80,6 +83,14 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Github => &[
+                "member_status",
+                "member_role",
+                "active_seats",
+                "collaborator_seats",
+                "pending_invites",
+                "product_scope",
+            ],
             Self::AirtableWorkspace => &[
                 "member_status",
                 "workspace_permission",
@@ -189,7 +200,7 @@ impl Membership {
                 "last_scheduling_work",
                 "a recent invitee booking alone does not confirm host activity",
             ),
-            Self::Linear => return None,
+            Self::Linear | Self::Github => return None,
         };
         signals
             .iter()
@@ -280,6 +291,19 @@ impl Population {
             );
         }
         let other = match product {
+            Membership::Github => {
+                if !super::usage::numeric_id(get("user_id"))
+                    || get("product_scope") != plan
+                    || get("pending_invites") != "0"
+                {
+                    return Err(
+                        "confirm numeric GitHub IDs, the configured Cloud account model and no pending invitations",
+                    );
+                }
+                get("collaborator_seats")
+                    .parse()
+                    .map_err(|_| "count paid GitHub collaborators separately")?
+            }
             Membership::AirtableWorkspace => {
                 if get("product_scope") != "workspace-no-portals" {
                     return Err("confirm one self-serve Airtable workspace without Portals");
@@ -453,6 +477,15 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
+            (Membership::Github, "member") => false,
+            (Membership::Github, "owner") => true,
+            (Membership::Github, "collaborator") => {
+                self.guests += 1;
+                false
+            }
+            (Membership::Github, _) => {
+                return Err("expected GitHub member, owner or paid collaborator");
+            }
             (Membership::AirtableWorkspace, _) => {
                 let owner = get("workspace_permission") == "owner";
                 self.owners += usize::from(owner);
@@ -519,6 +552,12 @@ impl Population {
             );
         }
         match product {
+            Membership::Github => {
+                if self.guests != other {
+                    return Err("reconcile all GitHub collaborators against collaborator_seats");
+                }
+                Ok(None)
+            }
             Membership::AirtableWorkspace if self.owners == 0 => {
                 Err("include the protected Airtable workspace owners")
             }

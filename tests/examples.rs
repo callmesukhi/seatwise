@@ -1413,6 +1413,142 @@ fn airtable_checks_every_permission_surface_and_separates_organization_seats() {
 }
 
 #[test]
+fn github_license_inventory_supplies_no_activity_or_permission_to_change_access() {
+    use seatwise::apps::{
+        ActivityHistory, NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("github").unwrap();
+    let format = NativeReport::GithubLicenses;
+    let scope = Scope {
+        application: app.id,
+        workspace: "code",
+        account: Some("sample-cloud"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    assert!(app.capabilities("unknown").native_format.is_none());
+    for (plan, role) in [
+        ("cloud-personal", "Outside collaborator"),
+        ("cloud-managed", "Repository collaborator"),
+    ] {
+        let caps = app.capabilities(plan);
+        assert_eq!(caps.inventory, Support::Supported);
+        assert_eq!(caps.activity_import, Support::Unsupported);
+        assert_eq!(caps.changes, Support::Unsupported);
+        assert!(caps.pricing_models.is_empty());
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        let sources = scope.sources(&policy).unwrap();
+        let native = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Native(format))
+            .unwrap();
+        assert!(native.supplied.is_empty());
+        assert_eq!(native.roster_activity, ["last_enterprise_activity"]);
+        assert_eq!(native.history, ActivityHistory::OperatorDefined);
+        let roster = format!(
+            "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,collaborator_seats,pending_invites,product_scope,github_login,last_enterprise_activity\n\
+             jo@example.com,seat,2025-01-01,false,sample-cloud,101,active,collaborator,2,1,0,{plan},sample-jo,\n\
+             lee@example.com,seat,2025-01-01,false,sample-cloud,102,active,member,2,1,0,{plan},sample-lee,2026-08-01\n"
+        );
+        let report = format!(
+            "GitHub com login,GitHub com verified domain emails,GitHub com member roles,GitHub com enterprise roles,GitHub com user,License type,Total user accounts,GitHub com orgs with pending invites,Enterprise server user,Enterprise server user ids,Visual studio subscription user,Ghe license active\n\
+             sample-lee,LEE@example.com,\"org:Member,second:Member\",Member,true,Enterprise,1,,false,,false,false\n\
+             SAMPLE-JO,jo@example.com,org/repo:Collaborator,{role},true,Enterprise,1,,false,,false,false\n"
+        );
+        let import = |input: &str, file: &str, days| {
+            format.import(
+                scope,
+                &policy,
+                input.as_bytes(),
+                file.as_bytes(),
+                date,
+                days,
+            )
+        };
+        let csv = String::from_utf8(import(&roster, &report, 120).unwrap()).unwrap();
+        let collector = roster
+            .lines()
+            .map(|row| row.rsplit_once(',').unwrap().0)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            scope
+                .template(&policy, collector.as_bytes(), date, 120)
+                .is_err()
+        );
+        let without_logins = collector
+            .lines()
+            .map(|row| row.rsplit_once(',').unwrap().0)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            scope
+                .template(&policy, without_logins.as_bytes(), date, 120)
+                .is_ok()
+        );
+        assert!(
+            !csv.contains("sample-jo")
+                && !csv.contains("github_login")
+                && !csv.contains("org/repo")
+        );
+        let findings = scope.evaluate(csv.as_bytes(), &policy, date, None).unwrap();
+        assert_eq!(
+            findings[0].classification,
+            Classification::InsufficientEvidence
+        );
+        assert_eq!(findings[1].classification, Classification::Inactive);
+        assert!(findings.iter().all(|row| row.outcome == Outcome::Review));
+        assert!(import(&roster, &report, 89).is_err());
+        for invalid in [
+            report.replace("org:Member", "org:Owner"),
+            report.replace("second:Member", "ORG:Member"),
+            report.replace("SAMPLE-JO", "SAMPLE-LEE"),
+            report.replace("LEE@example.com", "jo@example.com"),
+            report.replace("Enterprise,1,,", "Enterprise,1,invited,"),
+            report.replace("false,,false,false", "true,server-id,false,false"),
+            report.replace("false,,false,false", "false,,true,false"),
+            report.replace("Enterprise,1", "Enterprise,2"),
+            report.replace(
+                role,
+                if plan == "cloud-personal" {
+                    "Repository collaborator"
+                } else {
+                    "Outside collaborator"
+                },
+            ),
+        ] {
+            assert!(import(&roster, &invalid, 120).is_err(), "{invalid}");
+        }
+        for invalid in [
+            roster.replace("102", "101"),
+            roster.replace(",2,1,0,", ",2,0,0,"),
+            roster.replace(",2,1,0,", ",2,1,1,"),
+            roster.replace("sample-lee", "sample-jo"),
+            roster.replace("last_enterprise_activity", "dormant"),
+        ] {
+            assert!(import(&invalid, &report, 120).is_err(), "{invalid}");
+        }
+        for invalid in [
+            csv.lines().take(2).collect::<Vec<_>>().join("\n"),
+            csv.replace(",2,1,0,", ",2,1,1,"),
+            csv.replace(plan, "unknown"),
+            csv.replace(",member,", ",owner,"),
+        ] {
+            assert!(
+                scope
+                    .evaluate(invalid.as_bytes(), &policy, date, None)
+                    .is_err()
+            );
+        }
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::RemoveAccess;
+        assert!(scope.evaluate(csv.as_bytes(), &policy, date, None).is_err());
+    }
+}
+
+#[test]
 fn google_workspace_native_import_binds_each_edition_to_the_licensed_directory_population() {
     use seatwise::apps::{
         ActivityHistory, EvidenceDate, NativeReport, SourceKind,

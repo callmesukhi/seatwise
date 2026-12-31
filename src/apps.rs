@@ -54,7 +54,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 37;
+pub const CATALOG_VERSION: u32 = 38;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -192,6 +192,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
+            "github" if self.plan_keys().contains(&plan) => &[],
             "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
@@ -214,6 +215,9 @@ impl Application {
     ) -> Result<(), &'static str> {
         contract.validate()?;
         match self.id {
+            "github" if !self.can_price(plan) => {
+                Err("a GitHub license snapshot cannot establish full-cycle billable seats")
+            }
             "docker" => {
                 Err("Docker product assignments cannot establish billed organization seats")
             }
@@ -640,9 +644,9 @@ pub const CATALOG: &[Application] = &[
         category: ENGINEERING,
         name: "GitHub Enterprise Cloud",
         collection: Collection::Mapped,
-        activity: "Mapped CSV. The 30-day dormant flag misses private Git operations, SSH, token and app access. Use independent dated enterprise activity.",
-        actions: "Manual only. Check outside collaborators, automation, repository ownership and managed accounts.",
-        source: "https://docs.github.com/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users",
+        activity: "Cloud license CSV checks inventory only. Supply independent dated enterprise work. The 30-day dormant flag misses private Git operations, SSH, token and app access.",
+        actions: "Cloud presets are review only. Protect owners and automation. Check collaborators and provisioning separately from Copilot.",
+        source: "https://docs.github.com/en/enterprise-cloud@latest/billing/reference/license-reports",
         signals: &["last_enterprise_activity"],
     },
     Application {

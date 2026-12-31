@@ -175,6 +175,12 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Github
+                && (!self.account.is_some_and(super::usage::github_org)
+                    || uses_reserved(&["github_login"]))
+            {
+                return Err("bind the GitHub enterprise slug and reserve github_login for imports");
+            }
             if let Some(prefix) = product.airtable_prefix() {
                 if !self
                     .account
@@ -360,6 +366,14 @@ impl Scope<'_> {
         let headers = input.headers().map_err(|_| "invalid roster")?.clone();
         if headers.iter().any(|h| MARKERS.contains(&h)) {
             return Err("use the original roster without previously imported evidence");
+        }
+        if self.application == "github"
+            && super::membership::GITHUB.contains(&policy.plan.as_str())
+            && headers.iter().any(|h| h == "github_login")
+        {
+            return Err(
+                "omit github_login from the signals-v1 roster; use it only for github-licenses",
+            );
         }
         let rows = self.evaluate(roster, policy, date, None)?;
         let account = headers.iter().position(|h| h == "account");

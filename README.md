@@ -19,6 +19,7 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | Mapped inventory with optional read-only API enrichment | Slack, GitLab.com, [Gong daily call stats](docs/applications.md#gong-daily-call-activity), [Miro Enterprise](docs/applications.md#miro-enterprise) |
 | [Paid edition reconciliation](docs/applications.md#google-workspace-editions) with offline Licensing and Directory JSON, or mapped inventory with optional Directory reads | Google Workspace Business and Enterprise Starter, Standard and Plus (offline import is review only) |
 | Mapped dates or optional [host report intervals](docs/applications.md#zoom-host-reports) plus independent paid-feature evidence | Zoom Pro, Business and Enterprise for the reader |
+| Offline [license inventory CSV](docs/applications.md#github-enterprise-cloud-licenses) plus independent dated work | GitHub Enterprise Cloud on GitHub.com (personal or managed accounts, review only) |
 | Offline [organization activity report](docs/applications.md#github-copilot-organization-activity) or optional seats API | GitHub Copilot Business and Enterprise (90-day retention) |
 | Mapped roster with offline Graph CSV import | Microsoft 365, Microsoft Teams |
 | Offline Graph CSV import or optional read-only Graph enrichment | Microsoft 365 Copilot (licensed add-on only) |
@@ -46,7 +47,7 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | [Team and Adoption Reports](docs/applications.md#1password-business) mapped to members and guests | 1Password Business (review only) |
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
-| Mapped CSV with product-specific guidance | GitHub Enterprise Cloud, Claude |
+| Mapped CSV with product-specific guidance | Claude |
 | Operator-supplied evidence; native capabilities unverified | 22 named CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.

@@ -1,4 +1,4 @@
-//! Offline vendor usage reports joined to an independent assignment roster.
+//! Offline vendor reports joined to an independent assignment roster.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +21,7 @@ mod cursor;
 mod docker;
 mod gemini;
 mod github_copilot;
+mod github_licenses;
 mod notion;
 mod outreach;
 mod postman;
@@ -56,6 +57,9 @@ pub enum NativeReport {
     /// GitHub Copilot organization activity, not the usage metrics export.
     #[serde(rename = "github-copilot")]
     GithubCopilot,
+    /// GitHub Enterprise Cloud license CSV, without activity dates.
+    #[serde(rename = "github-licenses")]
+    GithubLicenses,
     /// Active Salesforce base licenses from a User SOQL query.
     Salesforce,
     /// Counted Outreach REST v2 users JSON for unlocked seats.
@@ -167,7 +171,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
     let format = app
         .capabilities(&policy.plan)
         .native_format
-        .ok_or("no native activity import for this application and plan")?;
+        .ok_or("no native report import for this application and plan")?;
     if format == NativeReport::Smartsheet {
         if scope.account.is_none() || !smartsheet::report_policy(policy) {
             return Err(
@@ -190,12 +194,16 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
     {
         return Err("mapped column conflicts with a native roster field");
     }
-    let minimum = format
-        .activity(policy)
-        .iter()
-        .map(|s| policy.window_for(s))
-        .max()
-        .ok_or("missing report signals")?;
+    let minimum = if format == NativeReport::GithubLicenses {
+        policy.required_days()
+    } else {
+        format
+            .activity(policy)
+            .iter()
+            .map(|s| policy.window_for(s))
+            .max()
+            .ok_or("missing report signals")?
+    };
     let periods = match format {
         NativeReport::Graph => {
             let monthly = if app.id == "microsoft-365-copilot" {
@@ -324,6 +332,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             return Err("configure the Webex site label as the account before import");
         }
         NativeReport::Chatgpt
+        | NativeReport::GithubLicenses
         | NativeReport::Airtable
         | NativeReport::Clickup
         | NativeReport::Cursor
@@ -416,6 +425,7 @@ impl NativeReport {
             Self::Atlassian => "atlassian",
             Self::Box => "box",
             Self::GithubCopilot => "github-copilot",
+            Self::GithubLicenses => "github-licenses",
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
             Self::Clickup => "clickup",
@@ -435,6 +445,7 @@ impl NativeReport {
     pub(super) fn input_only(self) -> &'static [&'static str] {
         match self {
             Self::GithubCopilot => &["github_login", "pending_cancellation"],
+            Self::GithubLicenses => &["github_login"],
             Self::Docker => &["docker_id"],
             Self::Salesforce => &["salesforce_license_id"],
             _ => &[],
@@ -443,6 +454,7 @@ impl NativeReport {
 
     pub(super) fn activity(self, policy: &Policy) -> Vec<&str> {
         match self {
+            Self::GithubLicenses => return Vec::new(),
             Self::Smartsheet => return super::SMARTSHEET_SIGNALS.to_vec(),
             Self::Docker => &policy.signals[..2],
             Self::Graph => &policy.signals,
@@ -478,6 +490,7 @@ impl NativeReport {
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
             Self::Outreach
+            | Self::GithubLicenses
             | Self::Clickup
             | Self::Cursor
             | Self::Airtable
@@ -521,6 +534,7 @@ impl NativeReport {
                 if matches!(
                     self,
                     Self::Outreach
+                        | Self::GithubLicenses
                         | Self::Clickup
                         | Self::Cursor
                         | Self::Airtable
@@ -597,6 +611,7 @@ impl NativeReport {
             Self::Graph => graph::parse(scope.application, report, date, period)?,
             Self::Box => box_users::parse(report, date)?,
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
+            Self::GithubLicenses => github_licenses::parse(report, roster, &people, &policy.plan)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
             Self::Cursor => cursor::parse(
@@ -686,6 +701,7 @@ impl NativeReport {
                 | Self::Notion
                 | Self::Box
                 | Self::GithubCopilot
+                | Self::GithubLicenses
                 | Self::Salesforce
                 | Self::Outreach
                 | Self::Clickup
@@ -743,6 +759,7 @@ impl NativeReport {
                     | Self::GoogleWorkspace
                     | Self::Webex
                     | Self::Smartsheet
+                    | Self::GithubLicenses
                     | Self::GithubCopilot => stable == id,
                 });
                 if !matches {
