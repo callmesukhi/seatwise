@@ -53,7 +53,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 34;
+pub const CATALOG_VERSION: u32 = 35;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -168,7 +168,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
-            "docker" | "clickup" | "monday" | "asana" | "postman" => &[],
+            "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -199,6 +199,9 @@ impl Application {
             "monday" => Err("monday.com seat blocks and guest groups require separate pricing"),
             "asana" => Err("reconcile Asana seat blocks and paused licenses separately"),
             "postman" => Err("reconcile Postman Auto-Flex, add-ons and billed capacity separately"),
+            "airtable" => Err(
+                "reconcile Airtable billing cycles, unused seats and negotiated terms separately",
+            ),
             "hubspot" => hubspot::validate_pricing(self, plan, contract),
             "linear" | "calendly" => membership::validate_pricing(self, plan, contract),
             "onepassword" => onepassword::validate_pricing(self, plan, contract),
@@ -370,6 +373,17 @@ impl Application {
                 Conditional,
                 "Confirm SAML just-in-time provisioning and any IdP-specific Box API sync separately. Sign-in can create an account.",
                 "https://docs.box.com/en/box-admin-tools/box-security/setting-up-single-sign-on-sso-for-your-organization",
+            ),
+            "airtable" => (
+                match plan {
+                    "business-self-serve" | "business-sales-led" | "enterprise-scale" => {
+                        Conditional
+                    }
+                    "free" | "team" => Unsupported,
+                    _ => Unknown,
+                },
+                "Confirm SCIM eligibility and SSO. Business does not support group provisioning. Removing access is not a seat downgrade.",
+                "https://support.airtable.com/articles/1437991116-managing-users-via-idp-sync",
             ),
             "postman" => (
                 match plan {
@@ -981,13 +995,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://help.smartsheet.com/articles/2483201/User-type-report",
         signals: SMARTSHEET_SIGNALS,
     },
-    template(
-        OPERATIONS,
-        "airtable",
-        "Airtable",
-        "https://www.airtable.com/",
-        "Review base permissions, automations and integrations.",
-    ),
+    Application {
+        category: OPERATIONS,
+        id: "airtable",
+        name: "Airtable",
+        collection: Collection::Mapped,
+        activity: "Compare scoped content activity with independent paid work. Opening a base or interface can count as activity; sign-in alone does not.",
+        actions: "Review only. Check all workspace, base, interface and group permissions, automations and ownership. Separate Portal Editors. No pricing or changes.",
+        source: "https://support.airtable.com/articles/1636857517-how-airtable-collaborators-impact-billing",
+        signals: &["last_content_activity", "last_paid_work"],
+    },
     Application {
         category: OPERATIONS,
         id: "calendly",

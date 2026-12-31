@@ -295,6 +295,7 @@ impl Scope<'_> {
                 | NativeReport::Postman => EvidenceDate::CompletedDay,
                 NativeReport::Chatgpt => EvidenceDate::PeriodEnd,
                 NativeReport::Atlassian
+                | NativeReport::Airtable
                 | NativeReport::Box
                 | NativeReport::GithubCopilot
                 | NativeReport::Outreach

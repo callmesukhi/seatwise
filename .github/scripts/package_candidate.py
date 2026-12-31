@@ -286,6 +286,25 @@ def check_evidence(directory, run):
             or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
         raise SystemExit("Unexpected Asana member reviews, charges or disclosure")
 
+    example = guide.split("### Airtable paid collaborators\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "airtable", "--name", "boards", "--plan", "team", "--account", "wspSample",
+        "--recommended", "--coverage-days", "180")
+    complete_roster("boards", "mapped", "workspace.csv", example.split("```csv\n")[1].split("```")[0])
+    audit = run("audit", "--app", "boards", "workspace.csv", "--as-of", "2026-12-20")
+    if "@" in audit or "proposals: 0 | reviews: 1 | keeps: 1" not in audit or "Inactive: 1" not in audit:
+        raise SystemExit("Unexpected Airtable Team Commenter review")
+    run("app", "add", "airtable", "--plan", "enterprise-scale", "--account", "entExample",
+        "--recommended", "--coverage-days", "180")
+    complete_roster("airtable", "airtable", "editors.csv", example.split("```csv\n")[2].split("```")[0])
+    (directory / "snapshot.json").write_text(example.split("```json\n")[1].split("```")[0], encoding="ascii")
+    run("app", "import", "airtable", "--format", "airtable", "--roster", "editors.csv",
+        "--report", "snapshot.json", "--period", "180", "--as-of", "2026-12-20", "--out", "airtable.csv")
+    audit = run("audit", "--app", "airtable", "airtable.csv", "--as-of", "2026-12-20", "--export", "at.json")
+    summary = json.loads((directory / "at.json").read_bytes())["summary"]
+    if ("@" in audit or summary["changes"] or summary["reviews"] != 2 or summary["keeps"] != 1
+            or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
+        raise SystemExit("Unexpected Airtable Editor reconciliation")
+
     example = guide.split("### Postman team seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "postman", "--plan", "enterprise", "--account", "7009",
         "--recommended", "--coverage-days", "180")

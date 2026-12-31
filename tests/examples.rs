@@ -488,6 +488,107 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
 }
 
 #[test]
+fn airtable_checks_every_permission_surface_and_separates_organization_seats() {
+    use seatwise::apps::{
+        NativeReport,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+
+    let app = find("airtable").unwrap();
+    let scope = Scope {
+        application: "airtable",
+        workspace: "ops",
+        account: Some("wspSample"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    for plan in ["free", "business", "unknown"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+    }
+    let csv = "email,license,assigned_on,protected,account,user_id,member_status,workspace_permission,base_permission,interface_permission,admin,active_seats,pending_invites,product_scope,last_content_activity,last_paid_work\n\
+        jo@example.com,seat,2025-01-01,true,wspSample,usrJo,active,owner,none,none,false,2,0,workspace-no-portals,,\n\
+        lee@example.com,seat,2025-01-01,false,wspSample,usrLee,active,read-only,none,editor,false,2,0,workspace-no-portals,2026-08-31,2026-08-30\n";
+    for plan in ["team", "business-self-serve"] {
+        let mut p = app.recommended_policy_for(plan).unwrap();
+        p.coverage_days = Some(180);
+        let run = |input: &str| scope.evaluate(input.as_bytes(), &p, date, None);
+        let rows = run(csv).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].classification, Classification::Inactive);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        for permissions in [
+            "commenter,none,none",
+            "none,commenter,none",
+            "none,none,commenter",
+        ] {
+            assert_eq!(
+                run(&csv.replace("read-only,none,editor", permissions)).is_ok(),
+                plan == "team"
+            );
+        }
+        assert!(run(&csv.replace("read-only,none,editor", "none,creator,read-only")).is_ok());
+        for bad in [
+            csv.replace("read-only,none,editor", "read-only,none,none"),
+            csv.replace("read-only,none,editor", "none,owner,none"),
+            csv.replace("read-only,none,editor", "none,none,creator"),
+            csv.replace("owner,none", "editor,none"),
+            csv.replace("true,wsp", "false,wsp"),
+            csv.replace("editor,false", "editor,true"),
+            csv.replace("usrLee", "usrJo"),
+            csv.replace("usrLee", "recLee"),
+            csv.replace(",2,0,", ",1,0,"),
+            csv.replace(",2,0,", ",2,1,"),
+            csv.replace("workspace-no-portals", "organization"),
+        ] {
+            assert!(run(&bad).is_err(), "{bad}");
+        }
+        assert!(
+            Scope {
+                account: Some("entSample"),
+                ..scope
+            }
+            .validate_policy(&p)
+            .is_err()
+        );
+        p.licenses.get_mut("seat").unwrap().inactive = Action::Unassign;
+        assert!(scope.validate_policy(&p).is_err());
+    }
+    let org = Scope {
+        account: Some("entSample"),
+        ..scope
+    };
+    let csv = "email,license,assigned_on,protected,account,user_id,member_status,member_role,seat_type,active_seats,active_viewers,portal_editors,active_users,pending_invites,product_scope,last_content_activity,last_paid_work\n\
+        lee@example.com,seat,2025-01-01,false,entSample,usrLee,active,member,editor,1,3,1,5,0,organization,2026-12-01,2026-08-30\n";
+    for plan in ["business-sales-led", "enterprise-scale"] {
+        let mut p = app.recommended_policy_for(plan).unwrap();
+        p.coverage_days = Some(180);
+        assert!(scope.validate_policy(&p).is_err());
+        let caps = app.capabilities(plan);
+        assert!(caps.pricing_models.is_empty());
+        assert_eq!(
+            caps.native_format,
+            (plan == "enterprise-scale").then_some(NativeReport::Airtable)
+        );
+        let run = |input: &str| org.evaluate(input.as_bytes(), &p, date, None);
+        assert!(run(csv).unwrap()[0].reason.contains("paid work"));
+        assert_eq!(
+            run(&csv.replace("2026-08-30", "2026-11-30")).unwrap()[0].outcome,
+            Outcome::Keep
+        );
+        for bad in [
+            csv.replace(",editor,", ",portalEditor,"),
+            csv.replace(",member,", ",admin,"),
+            csv.replace(",member,", ",owner,"),
+            csv.replace(",5,0,", ",4,0,"),
+            csv.replace(",organization,", ",unit,"),
+        ] {
+            assert!(run(&bad).is_err());
+        }
+    }
+}
+
+#[test]
 fn postman_counts_people_not_roles_or_support_accounts() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

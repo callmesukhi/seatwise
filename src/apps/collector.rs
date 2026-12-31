@@ -179,6 +179,16 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if let Some(prefix) = product.airtable_prefix() {
+                if !self
+                    .account
+                    .is_some_and(|id| super::membership::airtable_id(id, prefix))
+                {
+                    return Err(
+                        "bind an Airtable workspace (wsp) for self-serve or root enterprise account (ent) for sales-led plans",
+                    );
+                }
+            }
             if product == super::membership::Membership::Clickup
                 && !self.account.is_some_and(super::usage::numeric_id)
             {

@@ -3572,6 +3572,139 @@ fn freshdesk_counts_only_active_full_time_support_agents_and_never_releases_a_se
 }
 
 #[test]
+fn airtable_editor_import_checks_complete_account_and_each_batch() {
+    use serde_json::{Value, json};
+    let dir = Workspace::new("airtable");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let added = run(&[
+        "app",
+        "add",
+        "airtable",
+        "--plan",
+        "enterprise-scale",
+        "--account",
+        "entExample",
+        "--recommended",
+        "--coverage-days",
+        "180",
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,seat_type,active_seats,active_viewers,portal_editors,active_users,pending_invites,product_scope,last_paid_work\n\
+        jo@example.com,seat,2025-01-01,true,entExample,usrJo,active,admin,editor,2,1,0,3,0,organization,\n\
+        lee@example.com,seat,2025-01-01,false,entExample,usrLee,active,member,editor,2,1,0,3,0,organization,2026-08-30\n";
+    fs::write(dir.0.join("editors.csv"), roster).unwrap();
+    let data = json!({
+        "as_of":"2026-12-20",
+        "enterprise":{"id":"entExample","rootEnterpriseAccountId":"entExample",
+            "descendantEnterpriseAccountIds":[],"userIds":["usrLee","usrKim","usrJo"]},
+        "batches":[
+            {"enterpriseAccountId":"entExample","users":[
+                {"id":"usrKim","state":"provisioned","licenseType":"viewerRestricted","isServiceAccount":false},
+                {"id":"usrLee","state":"provisioned","licenseType":"editor","isServiceAccount":false,"isAdmin":false,
+                 "email":"LEE@example.com","lastActivityTime":"2026-08-31T23:59:59-01:00"}
+            ]},
+            {"enterpriseAccountId":"entExample","users":[
+                {"id":"usrJo","state":"provisioned","licenseType":"editor","isServiceAccount":false,"isAdmin":true,
+                 "email":"jo@example.com","lastActivityTime":null}
+            ]}
+        ]
+    });
+    let import = |value: &Value| {
+        fs::write(dir.0.join("snapshot.json"), value.to_string()).unwrap();
+        run(&[
+            "app",
+            "import",
+            "airtable",
+            "--format",
+            "airtable",
+            "--roster",
+            "editors.csv",
+            "--report",
+            "snapshot.json",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "180",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    let path = dir.0.join("joined.csv");
+    for (pointer, replacement) in [
+        ("/as_of", json!("2026-12-19")),
+        ("/enterprise/id", json!("entWrong")),
+        ("/enterprise/rootEnterpriseAccountId", json!("entParent")),
+        (
+            "/enterprise/descendantEnterpriseAccountIds",
+            json!(["entChild"]),
+        ),
+        ("/enterprise/userIds/0", json!("usrJo")),
+        ("/enterprise/userIds/0", json!("usrOther")),
+        ("/batches/1/enterpriseAccountId", json!("entWrong")),
+        ("/batches/1/users", json!([])),
+        ("/batches/1/users/0/id", json!("usrLee")),
+        ("/batches/0/users/0/licenseType", json!("portalEditor")),
+        ("/batches/0/users/1/licenseType", json!("builder")),
+        ("/batches/0/users/1/state", json!("deactivated")),
+        ("/batches/0/users/1/isServiceAccount", json!(true)),
+        ("/batches/0/users/1/isAdmin", json!(true)),
+        ("/batches/0/users/1/email", json!("other@example.com")),
+        (
+            "/batches/0/users/1/lastActivityTime",
+            json!("2026-12-21T00:00:00Z"),
+        ),
+    ] {
+        let mut bad = data.clone();
+        *bad.pointer_mut(pointer).unwrap() = replacement;
+        let result = import(&bad);
+        assert!(!result.status.success() && !path.exists(), "{pointer}");
+        let message = text(&result.stderr);
+        assert!(
+            !message.contains('@')
+                && !message.contains("usrLee")
+                && !message.contains("entExample")
+        );
+    }
+    let mut bad = data.clone();
+    bad["batches"][0]["users"][1]["isAgentUser"] = json!(true);
+    assert!(!import(&bad).status.success());
+    let mut unredacted = data.clone();
+    unredacted["batches"][0]["users"][0]["email"] = json!("kim@example.com");
+    assert!(!import(&unredacted).status.success());
+    let mut missing = data.clone();
+    missing["batches"][1]["users"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("lastActivityTime");
+    assert!(!import(&missing).status.success());
+    let mut partial = data.clone();
+    partial["batches"].as_array_mut().unwrap().pop();
+    assert!(!import(&partial).status.success());
+    let result = import(&data);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let joined = fs::read_to_string(&path).unwrap();
+    assert!(joined.contains("2026-09-01") && !joined.contains("usrKim"));
+    let audit = run(&[
+        "audit",
+        "--app",
+        "airtable",
+        "joined.csv",
+        "--as-of",
+        "2026-12-20",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let summary = text(&audit.stdout);
+    assert!(
+        summary.contains("proposals: 0 | reviews: 1 | keeps: 1") && summary.contains("Inactive: 1")
+    );
+    assert!(!summary.contains('@') && !summary.contains("usrLee"));
+    let profile = dir.0.join("seatwise.d/airtable.toml");
+    let original = fs::read_to_string(&profile).unwrap();
+    fs::write(&profile, format!("{original}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.seat={{purchased=3, monthly_cents=1000}}\n")).unwrap();
+    assert!(!run(&["app", "check", "airtable"]).status.success());
+}
+
+#[test]
 fn postman_import_requires_complete_scoped_pages_and_joins_by_user_id() {
     use serde_json::{Value, json};
     let dir = Workspace::new("postman");

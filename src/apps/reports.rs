@@ -11,6 +11,7 @@ use super::evidence::{self, Finding, Policy};
 use super::{find, graph};
 use crate::UserEmail;
 
+mod airtable;
 mod asana;
 mod atlassian;
 mod box_users;
@@ -59,6 +60,8 @@ pub enum NativeReport {
     Outreach,
     /// ClickUp Enterprise Workspace seats and Get User snapshot.
     Clickup,
+    /// Redacted Airtable Enterprise Scale account and user snapshots.
+    Airtable,
     /// Redacted Asana organization audit log pages for successful user logins.
     Asana,
     /// Postman Enterprise Active users Analytics pages for one team.
@@ -305,6 +308,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             return Err("configure the Webex site label as the account before import");
         }
         NativeReport::Chatgpt
+        | NativeReport::Airtable
         | NativeReport::Clickup
         | NativeReport::Zendesk
         | NativeReport::Atlassian
@@ -393,6 +397,7 @@ impl NativeReport {
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
             Self::Clickup => "clickup",
+            Self::Airtable => "airtable",
             Self::Asana => "asana",
             Self::Postman => "postman",
             Self::Zendesk => "zendesk",
@@ -424,6 +429,7 @@ impl NativeReport {
             | Self::GithubCopilot
             | Self::Outreach
             | Self::Clickup
+            | Self::Airtable
             | Self::Asana
             | Self::Postman
             | Self::Zendesk
@@ -444,7 +450,9 @@ impl NativeReport {
             Self::Atlassian => Some("user"),
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
-            Self::Outreach | Self::Clickup | Self::Asana | Self::Postman => Some("seat"),
+            Self::Outreach | Self::Clickup | Self::Airtable | Self::Asana | Self::Postman => {
+                Some("seat")
+            }
             Self::Zendesk => Some("agent"),
             Self::Docker => Some("desktop"),
             Self::Gemini => Some("expanded"),
@@ -484,6 +492,7 @@ impl NativeReport {
                     self,
                     Self::Outreach
                         | Self::Clickup
+                        | Self::Airtable
                         | Self::Asana
                         | Self::Postman
                         | Self::Zendesk
@@ -552,6 +561,12 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
+            Self::Airtable => airtable::parse(
+                report,
+                roster,
+                scope.account.ok_or("missing Airtable enterprise ID")?,
+                date,
+            )?,
             Self::Asana => asana::parse(
                 report,
                 scope.account.ok_or("missing Asana organization GID")?,
@@ -621,6 +636,7 @@ impl NativeReport {
                 | Self::Salesforce
                 | Self::Outreach
                 | Self::Clickup
+                | Self::Airtable
                 | Self::Asana
                 | Self::Postman
                 | Self::Zendesk
@@ -662,6 +678,7 @@ impl NativeReport {
                     | Self::Salesforce
                     | Self::Outreach
                     | Self::Clickup
+                    | Self::Airtable
                     | Self::Asana
                     | Self::Postman
                     | Self::Zendesk

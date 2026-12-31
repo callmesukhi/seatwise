@@ -144,7 +144,10 @@ impl Application {
                     ..REVIEW
                 },
             ],
-            ("linear" | "calendly" | "clickup" | "monday" | "asana" | "postman", _) => &[KEEP],
+            (
+                "linear" | "calendly" | "clickup" | "monday" | "asana" | "postman" | "airtable",
+                _,
+            ) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
                 ManualOption {
                     license: Some("team"),
@@ -398,6 +401,13 @@ impl Application {
             "linear" => super::membership::LINEAR,
             "asana" => super::membership::ASANA,
             "postman" => &["free", "solo", "team", "enterprise"],
+            "airtable" => &[
+                "free",
+                "team",
+                "business-self-serve",
+                "business-sales-led",
+                "enterprise-scale",
+            ],
             "clickup" => super::membership::CLICKUP,
             "monday" => super::membership::MONDAY,
             "calendly" => super::membership::CALENDLY,
@@ -554,6 +564,22 @@ impl Application {
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::AirtableWorkspace) => (
+                Unsupported,
+                Some(if plan == "team" {
+                    "Map one self-serve workspace, including base and interface access. Commenters are billable on Team."
+                } else {
+                    "Map one self-serve workspace, including base and interface access. Commenter-only access is not billable on self-serve Business."
+                }),
+            ),
+            Collection::Mapped if membership == Some(Membership::AirtableOrganization) => (
+                Unsupported,
+                Some(if plan == "enterprise-scale" {
+                    "Map organization-wide Editor seats or import redacted non-Hub enterprise and users JSON. Enterprise admin exports require enterprise.account:read and enterprise.user:read."
+                } else {
+                    "Map organization-wide Editor seats and Last activity from the Users admin panel. No native API import for Business."
+                }),
+            ),
             Collection::Mapped if membership == Some(Membership::Postman) => (
                 Unsupported,
                 Some(if plan == "enterprise" {
@@ -669,6 +695,7 @@ impl Application {
             "outreach" => Some(NativeReport::Outreach),
             "asana" if asana_logs => Some(NativeReport::Asana),
             "postman" if plan == "enterprise" => Some(NativeReport::Postman),
+            "airtable" if plan == "enterprise-scale" => Some(NativeReport::Airtable),
             "clickup" if plan == "enterprise" => Some(NativeReport::Clickup),
             "zendesk" if plan_keys.contains(&plan) => Some(NativeReport::Zendesk),
             "docker" if plan == "business" => Some(NativeReport::Docker),
@@ -719,6 +746,7 @@ impl Application {
                     | "clickup"
                     | "asana"
                     | "postman"
+                    | "airtable"
                     | "docker"
                     | "salesforce"
             ) && plan == "unknown"
@@ -734,6 +762,12 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "airtable" if membership == Some(Membership::AirtableWorkspace) => Some(
+                    "seat: review only. Bind a single workspace without Portals. Check each user's highest permissions on all three surfaces and protect owners and admins.",
+                ),
+                "airtable" if membership == Some(Membership::AirtableOrganization) => Some(
+                    "seat: review only. Bind the root organization, count active Editors once and reconcile Viewers and Portal Editors separately. Protect owners and admins.",
+                ),
                 "postman" if membership.is_some() => Some(
                     "seat: review only. One row per active paid member, including protected privileged roles. Confirm support users separately and zero pending invites.",
                 ),
@@ -889,7 +923,7 @@ impl Application {
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
             "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
-            | "postman" => {
+            | "postman" | "airtable" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

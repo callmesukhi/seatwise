@@ -28,6 +28,8 @@ pub(super) const CALENDLY: &[&str] = &[
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Membership {
+    AirtableWorkspace,
+    AirtableOrganization,
     Linear,
     Calendly,
     Clickup,
@@ -47,9 +49,21 @@ pub(super) fn unambiguous_day(day: Date, assigned: Option<Date>, as_of: Date, wi
 }
 
 impl Membership {
+    pub(super) fn airtable_prefix(self) -> Option<&'static str> {
+        match self {
+            Self::AirtableWorkspace => Some("wsp"),
+            Self::AirtableOrganization => Some("ent"),
+            _ => None,
+        }
+    }
+
     pub(super) fn for_plan(application: &str, plan: &str) -> Option<Self> {
         match (application, plan) {
             (_, "free") => None,
+            ("airtable", "team" | "business-self-serve") => Some(Self::AirtableWorkspace),
+            ("airtable", "business-sales-led" | "enterprise-scale") => {
+                Some(Self::AirtableOrganization)
+            }
             ("asana", "personal") => None,
             ("asana", _) if ASANA.contains(&plan) => Some(Self::Asana),
             ("postman", "team" | "enterprise") => Some(Self::Postman),
@@ -63,6 +77,27 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::AirtableWorkspace => &[
+                "member_status",
+                "workspace_permission",
+                "base_permission",
+                "interface_permission",
+                "admin",
+                "active_seats",
+                "pending_invites",
+                "product_scope",
+            ],
+            Self::AirtableOrganization => &[
+                "member_status",
+                "member_role",
+                "seat_type",
+                "active_seats",
+                "active_viewers",
+                "portal_editors",
+                "active_users",
+                "pending_invites",
+                "product_scope",
+            ],
             Self::Postman => &[
                 "member_status",
                 "member_role",
@@ -112,6 +147,10 @@ impl Membership {
     /// A recent secondary signal alone need not justify the license.
     pub(super) fn work_review(self, signals: &[Observation]) -> Option<&'static str> {
         let (work, reason) = match self {
+            Self::AirtableWorkspace | Self::AirtableOrganization => (
+                "last_paid_work",
+                "recent Airtable content activity alone does not establish paid work",
+            ),
             Self::Postman => (
                 "last_team_work",
                 "recent Postman activity alone does not confirm team work",
@@ -139,6 +178,33 @@ impl Membership {
             .any(|s| s.column == work && s.recent == Some(false))
             .then_some(reason)
     }
+}
+
+pub(super) fn airtable_id(id: &str, prefix: &str) -> bool {
+    id.strip_prefix(prefix)
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn airtable_permissions<'a>(plan: &str, get: impl Fn(&str) -> &'a str) -> Result<(), &'static str> {
+    let mut paid = false;
+    for field in [
+        "workspace_permission",
+        "base_permission",
+        "interface_permission",
+    ] {
+        paid |= match get(field) {
+            "owner" if field == "workspace_permission" => true,
+            "creator" if field != "interface_permission" => true,
+            "editor" => true,
+            "commenter" => plan == "team",
+            "read-only" | "none" => false,
+            _ => return Err("check Airtable permission levels on every surface"),
+        };
+    }
+    if !paid {
+        return Err("include only billable Airtable collaborators for this workspace plan");
+    }
+    Ok(())
 }
 
 fn postman_privileged(roles: &str, plan: &str) -> Result<bool, &'static str> {
@@ -187,7 +253,46 @@ impl Population {
         let total: usize = get("active_seats")
             .parse()
             .map_err(|_| "include the independently confirmed active_seats on each row")?;
+        if product.airtable_prefix().is_some()
+            && (!airtable_id(get("user_id"), "usr") || get("pending_invites") != "0")
+        {
+            return Err(
+                "use Airtable user IDs beginning with usr and confirm no pending invitations",
+            );
+        }
         let other = match product {
+            Membership::AirtableWorkspace => {
+                if get("product_scope") != "workspace-no-portals" {
+                    return Err("confirm one self-serve Airtable workspace without Portals");
+                }
+                airtable_permissions(plan, &get)?;
+                0
+            }
+            Membership::AirtableOrganization => {
+                if get("product_scope") != "organization" || get("seat_type") != "editor" {
+                    return Err("include only Airtable Editors at the top organization level");
+                }
+                let viewers = get("active_viewers")
+                    .parse()
+                    .map_err(|_| "count both Airtable Viewer types")?;
+                let portals = get("portal_editors")
+                    .parse()
+                    .map_err(|_| "count Airtable Portal Editors separately")?;
+                let users = get("active_users")
+                    .parse()
+                    .map_err(|_| "include all active Airtable users")?;
+                if self.viewers.replace(viewers).is_some_and(|n| n != viewers)
+                    || total
+                        .checked_add(viewers)
+                        .and_then(|n| n.checked_add(portals))
+                        != Some(users)
+                {
+                    return Err(
+                        "reconcile Airtable Editors, Viewers and Portal Editors against active_users",
+                    );
+                }
+                portals
+            }
             Membership::Postman => {
                 if !super::usage::numeric_id(get("user_id")) {
                     return Err("expected a numeric Postman user ID");
@@ -289,6 +394,16 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
+            (Membership::AirtableWorkspace, _) => {
+                let owner = get("workspace_permission") == "owner";
+                self.owners += usize::from(owner);
+                match get("admin") {
+                    "true" => true,
+                    "false" => owner,
+                    _ => return Err("confirm Airtable admin status on every workspace row"),
+                }
+            }
+            (Membership::AirtableOrganization, "member") => false,
             (Membership::Postman, roles) => postman_privileged(roles, plan)?,
             (
                 Membership::Linear | Membership::Clickup | Membership::Monday | Membership::Asana,
@@ -338,7 +453,12 @@ impl Population {
             );
         }
         match product {
-            Membership::Postman => Ok(None),
+            Membership::AirtableWorkspace if self.owners == 0 => {
+                Err("include the protected Airtable workspace owners")
+            }
+            Membership::AirtableWorkspace
+            | Membership::AirtableOrganization
+            | Membership::Postman => Ok(None),
             Membership::Asana => {
                 if self.owners != 1 || self.admins == 0 {
                     return Err("include the protected Asana administrators and one billing owner");

@@ -177,6 +177,12 @@ pub(super) fn configure(
             "Verified Linear workspace ID (required, not a team ID):"
         } else if app.id == "asana" && capabilities.preset.is_some() {
             "Verified Asana organization GID (required, not a team or division):"
+        } else if app.id == "airtable" && capabilities.preset.is_some() {
+            if matches!(p.plan.as_str(), "team" | "business-self-serve") {
+                "Airtable workspace ID beginning with wsp (required, not a base ID):"
+            } else {
+                "Airtable root enterprise account ID beginning with ent (required, not an org unit):"
+            }
         } else if app.id == "postman" && capabilities.preset.is_some() {
             "Numeric Postman team ID (required, not an organization or workspace ID):"
         } else if app.id == "clickup" && capabilities.preset.is_some() {

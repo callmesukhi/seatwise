@@ -361,7 +361,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v34 contains 60 named products and `custom`. **24 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v35 contains 60 named products and `custom`. **23 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -405,6 +405,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 
 | Key | Source or limitation |
 |---|---|
+| `airtable` | [Paid collaborators](#airtable-paid-collaborators) across every permission surface or organization-wide Editor seats. Opening a base does not establish paid work. |
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
 | `monday` | [Work Management](#monday-work-management) account day and independent board work. Confirm the single-product scope and reconcile guest groups separately. |
 | `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
@@ -800,6 +801,72 @@ tiers.seat = { monthly_cents = 1200 }
 ```
 
 Run `seatwise audit --app linear members.csv --as-of 2026-12-20`. One guest needs review, but all three seats still cost USD 36 per month together. Use monthly equivalents for annual agreements. This does not model prorated credits, future invoice adjustments or AI credits. Check [Enterprise SCIM](https://linear.app/docs/scim), team ownership and integrations before any manual decision. Suspension cuts access and can revoke OAuth authorizations. It is never a Seatwise proposal here.
+
+### Airtable paid collaborators
+
+Run `seatwise app plans airtable`. Distinguish self-serve from sales-led Business before setup. Free, unspecified `business` and unknown plans are keep-only. Use one `seat` row per active paid person, with a stable `usr` ID, verified assignment date (not the account creation or join date) and **independent** occupied count `active_seats`. Confirm zero pending invitations, including those outside the admin panel's pending list. Protect owners, administrators and people responsible for critical automations. No pricing, access changes or deactivation. A freed self-serve seat can be reused; it does not reduce the current invoice.
+
+Use mapped dates or `signals-v1` for both signals. `last_content_activity` is the latest qualifying use in the billing scope, not a login. The [Users panel](https://support.airtable.com/articles/5536012687-users-airtable-enterprise-admin-panel) counts actions such as opening a base or viewing an interface, but not loading the home screen or submitting a form. `last_paid_work` must independently show work requiring the paid permission, such as editing a record or, on Team, commenting. Don't substitute a general activity date. Leave unknown dates blank. Recent content activity alone with stale paid work requires review.
+
+**Self-serve:** choose `team` or `business-self-serve` and bind one [workspace ID](https://support.airtable.com/articles/4688931572-finding-airtable-ids) starting with `wsp`. Use only workspaces without Portals. Reconcile [all three permission surfaces](https://support.airtable.com/articles/1636857517-how-airtable-collaborators-impact-billing) for people with access to at least one base or interface. Record the highest confirmed level on each: `none`, `read-only`, `commenter`, `editor`, `creator` (not interfaces), `owner` (workspace only). Include inherited grants. `none` means confirmed absent, not unchecked. At least one workspace owner must be included and protected. **Commenter-only access is billable on Team, not self-serve Business.** Don't use organization-wide activity for a single workspace.
+
+```sh
+seatwise app add airtable --name boards --plan team --account wspSample --recommended --coverage-days 180
+seatwise app roster boards --out workspace.csv
+```
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,workspace_permission,base_permission,interface_permission,admin,active_seats,pending_invites,product_scope,last_content_activity,last_paid_work
+jo@example.com,seat,2025-01-01,true,wspSample,usrJo,active,owner,none,none,false,2,0,workspace-no-portals,,
+lee@example.com,seat,2025-01-01,false,wspSample,usrLee,active,read-only,none,commenter,false,2,0,workspace-no-portals,2026-08-31,2026-08-30
+```
+
+`seatwise audit --app boards workspace.csv --as-of 2026-12-20` reviews Lee for inactivity and keeps Jo. On self-serve Business the same roster must fail: Lee is not billable.
+
+**Sales-led:** choose `business-sales-led` or `enterprise-scale`. Bind the root enterprise account (`ent`), never a base or [org unit](https://support.airtable.com/articles/3229589304-enterprise-hub-in-airtable). Map the unfiltered active population across the organization. Include every Editor once, including external Editors, using their highest [organization seat](https://support.airtable.com/articles/1046253295-airtable-enterprise-permissions), not base permissions. Use `member_role=admin` for administrators, `owner` for non-admin workspace owners, otherwise `member`. Count both Viewer types in `active_viewers` and Portal Editors separately. Together with Editors they must equal `active_users`. If other licenses, service accounts, agents or unclear terms prevent this reconciliation, stop. Check groups and [IdP sync](https://support.airtable.com/articles/1437991116-managing-users-via-idp-sync) separately; Business does not support group provisioning.
+
+**Optional offline Enterprise Scale import:** for a non-Hub root account, an enterprise admin can supply saved [Get enterprise](https://airtable.com/developers/web/api/get-enterprise) and [Get users by ID or email](https://airtable.com/developers/web/api/get-users-by-id-or-email) responses (`enterprise.account:read` and `enterprise.user:read`). Use the same UTC export date and enterprise account for every request. No token is needed by Seatwise. For mapped input instead, use `--source mapped` and add `last_content_activity` from the Users CSV (UTC).
+
+```sh
+seatwise app add airtable --plan enterprise-scale --account entExample --recommended --coverage-days 180
+seatwise app roster airtable --source airtable --out editors.csv
+```
+
+Fill `editors.csv` independently of the responses:
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,seat_type,active_seats,active_viewers,portal_editors,active_users,pending_invites,product_scope,last_paid_work
+jo@example.com,seat,2025-01-01,true,entExample,usrJo,active,admin,editor,3,1,1,5,0,organization,
+lee@example.com,seat,2025-01-01,false,entExample,usrLee,active,member,editor,3,1,1,5,0,organization,2026-08-30
+kim@example.com,seat,2025-01-01,false,entExample,usrKim,active,member,editor,3,1,1,5,0,organization,2026-08-29
+```
+
+Prepare `snapshot.json` locally. `as_of`, `enterprise`, `batches` and each batch's request `enterpriseAccountId` are operator-supplied context, not proof of origin. Keep only the response fields shown. Include every enterprise `userIds` entry exactly once across all `users` lists. Preserve `isAgentUser` when returned (absent means false). Never include credentials, names or collaboration details. Keep email, `isAdmin` and `lastActivityTime` only for Editors. If admin status or the license type is unavailable, use independently verified mapped evidence instead.
+
+```json
+{
+  "as_of":"2026-12-20",
+  "enterprise":{"id":"entExample","rootEnterpriseAccountId":"entExample","descendantEnterpriseAccountIds":[],"userIds":["usrJo","usrLee","usrKim","usrSam","usrPat"]},
+  "batches":[
+    {"enterpriseAccountId":"entExample","users":[
+      {"id":"usrLee","email":"lee@example.com","state":"provisioned","licenseType":"editor","isAdmin":false,"isServiceAccount":false,"lastActivityTime":"2026-08-31T10:00:00Z"},
+      {"id":"usrSam","state":"provisioned","licenseType":"viewerRestricted","isServiceAccount":false},
+      {"id":"usrKim","email":"kim@example.com","state":"provisioned","licenseType":"editor","isAdmin":false,"isServiceAccount":false,"lastActivityTime":"2026-12-15T09:00:00Z"}
+    ]},
+    {"enterpriseAccountId":"entExample","users":[
+      {"id":"usrJo","email":"jo@example.com","state":"provisioned","licenseType":"editor","isAdmin":true,"isServiceAccount":false,"lastActivityTime":null},
+      {"id":"usrPat","state":"provisioned","licenseType":"portalEditor","isServiceAccount":false}
+    ]}
+  ]
+}
+```
+
+```sh
+seatwise app import airtable --format airtable --roster editors.csv --report snapshot.json --as-of 2026-12-20 --period 180 --out joined.csv
+seatwise audit --app airtable joined.csv --as-of 2026-12-20
+```
+
+Expect three Editors: one protected keep and two reviews. Only Lee is inactive. Kim has recent general activity, not recent confirmed paid work. A null activity timestamp is unknown. The period is your confirmed coverage, not a retention guarantee.
 
 ### Postman team seats
 
