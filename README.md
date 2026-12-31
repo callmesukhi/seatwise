@@ -84,7 +84,7 @@ For an external review across mapped applications, choose **24** or use [`review
 
 For [separate teams](docs/applications.md#review-separate-subscriptions-privately), use **26** or `--for-profile` to share only one subscription's proposals. Use `--collect-decisions` to combine independently checked replies. Missing replies stay pending.
 
-For assignment data from a directory, application or script, run [`seatwise app grant-formats`](docs/applications.md#assignment-connector-files). It lists the CSV columns and can create blank files before you configure any profiles.
+For assignment data from a directory, application or script, run [`seatwise app grant-formats`](docs/applications.md#assignment-connector-files). It lists the CSV columns and can create blank files before you configure any profiles. Before upgrading a connector, [compare its outputs](docs/applications.md#compare-connector-outputs) against a trusted export of the same snapshot with `seatwise app compare-connector`.
 
 If a provisioning workflow manages access, [match grants by application account and user ID](docs/applications.md#middleware-reviews-with-stable-identities) before handing off a selection. `review --middleware` saves a private request for one workflow owner. [Compare their simulation](docs/applications.md#compare-a-middleware-dry-run) with `verify --dry-run` before anyone acts. Seatwise never sends, approves or executes the request.
 

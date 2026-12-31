@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 mod capabilities;
 pub use capabilities::{Capabilities, ManualOption, ManualPolicy, PlanAssessment, Support};
 pub mod collector;
+mod comparison;
+pub use comparison::{ConnectorComparison, ConnectorInput};
 pub mod contracts;
 pub mod evidence;
 pub mod grants;

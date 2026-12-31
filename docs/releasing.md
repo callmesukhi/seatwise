@@ -43,7 +43,7 @@ The Mural tiered example must keep the platform fee, hold a stale report for rev
 The `signals-v1` import with `--deliver` must publish an audit-ready joined inventory directly to a saved inbox and pass the exact-date check without exposing identities or the inbox path.
 Add `--require-ownership` to that check and scheduled job. Without independent grants the check must identify an ownership blocker and the job must produce neither forecast nor report.
 `app ownership --all` must flag profiles without independent grants and report the same nested group discrepancy as the single-profile comparison, without CSV locations by default.
-The [connector example](applications.md#check-a-custom-connector) must reject a swapped protected identity, reconcile four assignments, propose only record 2 and withdraw that proposal when the group also serves another workspace.
+The [connector example](applications.md#check-a-custom-connector) must reject a swapped protected identity, reconcile four assignments, propose only record 2 and withdraw that proposal when the group also serves another workspace. `app compare-connector` must accept reordered outputs and detect a changed protected activity date and a replacement grant ID without disclosing them.
 
 Combining Business Standard with Enterprise Plus for the same Google customer must yield five assignments, two reviews, three keeps, no proposals and USD 70 in synthetic monthly costs.
 The Freshdesk example must retain four full-time assignments and attribute renewal opportunity only to the unused fifth seat.

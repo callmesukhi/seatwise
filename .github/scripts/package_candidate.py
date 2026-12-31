@@ -1185,6 +1185,29 @@ def check_connector(directory, run):
             or collector["roster"] != header(roster)):
         raise SystemExit("Connector discovery disagrees with the reference files")
 
+    compare = ("app", "compare-connector", "workshop", "--roster", roster,
+               "--as-of", "2026-01-31", "--json", "--candidate", "candidate.csv")
+    candidate = directory / "candidate.csv"
+    for reference, options, field, change in (
+        (signals, ("--format", "signals-v1", "--period", "120"),
+         "changed_assignments", ("2025-10-09", "2025-10-08")),
+        ("examples/connector.grants.csv", ("--format", "bound-flat"),
+         "changed_authorities", ("assignment-3", "replacement-3")),
+    ):
+        first, *rows = (directory / reference).read_text(encoding="ascii").splitlines()
+        reordered = "\n".join([first, *reversed(rows)])
+        args = (*compare, "--reference", reference, *options)
+        candidate.write_text(reordered, encoding="ascii")
+        if not json.loads(run(*args))["matches"]:
+            raise SystemExit("A reordered connector export should match")
+        candidate.write_text(reordered.replace(*change), encoding="ascii")
+        drift = run(*args, expected=3)
+        result = json.loads(drift)
+        if (result["matches"] or result[field] != 1 or result["assignments"] != 4
+                or any(s in drift for s in ("@", "app-9", "demo-", "2025-", "replacement-3"))):
+            raise SystemExit("Expected one private connector difference")
+    candidate.unlink()
+
     join = ("app", "import", "workshop", "--format", "signals-v1", "--roster", roster,
             "--period", "120", "--as-of", "2026-01-31", "--report")
     swapped = (directory / signals).read_text(encoding="ascii").replace("app-9", "other")

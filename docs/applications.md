@@ -786,6 +786,26 @@ The [roster](../examples/connector.roster.csv) sets the record numbers and prote
 
 The second workspace doesn't need a profile: the extra grant alone shows why removing the first group membership could affect another subscription. Restore the original files after the exercise. A matching result checks these formats and rules, not vendor completeness or permission to change access.
 
+### Compare connector outputs
+
+An adapter upgrade can change a protected user's activity date or a grant ID without changing any audit totals. Run both versions against **the same frozen source**. Keep the checked output separate from the candidate. With the `workshop` profile above, compare your adapter's two files to the synthetic references:
+
+```sh
+seatwise app compare-connector workshop --format signals-v1 --period 120 \
+  --as-of 2026-01-31 --roster examples/connector.roster.csv \
+  --reference examples/connector.signals.csv --candidate candidate.signals.csv --json
+seatwise app compare-connector workshop --format bound-flat \
+  --as-of 2026-01-31 --roster examples/connector.roster.csv \
+  --reference examples/connector.grants.csv --candidate candidate.grants.csv --json
+```
+
+For a rehearsal, copy each reference to the corresponding candidate path and reorder only the data rows. Both should match. In the activity copy, change `2025-10-09` to `2025-10-08`. In the grant copy, change `assignment-3` to `replacement-3`. Expect one changed assignment and one changed authority respectively, even though the candidate grants still reconcile.
+
+- **Reports:** use `signals-v1` or a native file format listed by `app check PROFILE`, its original roster and `--period` as for `app import`. Each output goes through the same checked import. `changed_assignments` counts roster rows with any difference in the resulting fields, including blanks and protected users. Native fields and extra users ignored by that importer are **not** compared.
+- **Grants:** omit `--period`. Supply two complete `grants-v1` `bound-flat` exports, a profile with an account and a roster with stable application IDs. The reference must reconcile to the roster. `changed_authorities` counts added, missing or changed authorities across the **entire** export, including other subscriptions and duplicate rows. `candidate_reconciled` checks just the selected subscription against the roster. Grant column order and normalized email case don't matter.
+
+Exit **0** means the normalized evidence matches. Exit **3** means a difference or unresolved candidate grants. An invalid input stops the comparison without a result (exit **1**; syntax errors **2**). `connector_comparison` JSON v1 includes `matches`, catalog version, format and aggregate counts only. Each input must be a regular file of at most 64 MiB. No joined file is written. The command only reads the named profile and supplied files, not saved inventories or other authorities. It doesn't certify the connector, authenticate either source or establish that the original roster was complete.
+
 ### ChatGPT workspace analytics
 
 Use the [workspace user report](https://help.openai.com/en/articles/10875114-workspace-analytics-for-chatgpt-enterprise-and-edu) for an Enterprise or Edu workspace with standard ChatGPT seats. In Admin Console, an analytics viewer, admin or owner can choose **Usage > Overview > Export > Workspace reports**. The export ignores page filters. Confirm the exact UTC range, last refresh and account independently. Reports can lag by up to 48 hours. Don't change the date to make a report look fresh.

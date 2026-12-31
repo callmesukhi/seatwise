@@ -17,7 +17,7 @@ use crate::Config;
 use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
 use crate::apps::{
-    Profile, Source, SourceKind,
+    ConnectorComparison, ConnectorInput, Profile, Source, SourceKind,
     grants::{Grants, schema},
     valid_key,
 };
@@ -273,6 +273,23 @@ impl<'a> Workspace<'a> {
         let csv = profile.import_report(kind, roster, report, date, period)?;
         profile.check_import(&csv, date)?;
         Ok(csv)
+    }
+
+    /// Compare offline connector outputs for one profile against an independently
+    /// trusted reference from the same snapshot. Supply the original roster and
+    /// real UTC export date. Saved inventories, grant paths and other profiles
+    /// are not consulted. No individual evidence is returned.
+    pub fn compare_connector(
+        &self,
+        key: &str,
+        input: ConnectorInput,
+        roster: &[u8],
+        reference: &[u8],
+        candidate: &[u8],
+        date: Date,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        profile.compare_connector(input, roster, reference, candidate, date)
     }
 
     /// Private inputs for [`crate::apps::contracts::invoices::reconcile`] or

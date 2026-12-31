@@ -2194,6 +2194,107 @@ fn licensed_copilot_report_is_not_suite_evidence_and_conflicts_go_to_review() {
 }
 
 #[test]
+fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs() {
+    let dir = Workspace::new("compare-connector");
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    fs::write(
+        dir.0.join("seatwise.d/workshop.toml"),
+        include_str!("../examples/connector.toml"),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("roster.csv"),
+        include_str!("../examples/connector.roster.csv"),
+    )
+    .unwrap();
+    let compare = |format, candidate, options: &[&str]| {
+        let mut args = vec![
+            "app",
+            "compare-connector",
+            "workshop",
+            "--format",
+            format,
+            "--as-of",
+            "2026-01-31",
+            "--roster",
+            "roster.csv",
+            "--reference",
+            "approved.csv",
+            "--candidate",
+            candidate,
+            "--json",
+        ];
+        args.extend_from_slice(options);
+        run_in(&dir.0, &args)
+    };
+    let period = ["--period", "120"];
+    for (format, original, changed, options, field) in [
+        (
+            "signals-v1",
+            include_str!("../examples/connector.signals.csv"),
+            ("2025-10-09", "2025-10-08"),
+            period.as_slice(),
+            "changed_assignments",
+        ),
+        (
+            "bound-flat",
+            include_str!("../examples/connector.grants.csv"),
+            ("assignment-3", "other"),
+            &[][..],
+            "changed_authorities",
+        ),
+    ] {
+        fs::write(dir.0.join("approved.csv"), original).unwrap();
+        fs::write(dir.0.join("candidate.csv"), original).unwrap();
+        let same = compare(format, "candidate.csv", options);
+        assert!(same.status.success(), "{}", text(&same.stderr));
+        let ok: serde_json::Value = serde_json::from_slice(&same.stdout).unwrap();
+        assert_eq!(ok["matches"], true);
+        assert_eq!(ok[field], 0);
+        fs::write(
+            dir.0.join("candidate.csv"),
+            original.replace(changed.0, changed.1),
+        )
+        .unwrap();
+        let drift = compare(format, "candidate.csv", options);
+        assert_eq!(drift.status.code(), Some(3), "{}", text(&drift.stderr));
+        let result: serde_json::Value = serde_json::from_slice(&drift.stdout).unwrap();
+        assert_eq!(result["matches"], false);
+        assert_eq!(result[field], 1);
+        assert_eq!(result["assignments"], 4);
+        for private in [
+            "@",
+            "app-9",
+            "2025-",
+            "assignment-3",
+            "workshop",
+            "demo-",
+            ".csv",
+        ] {
+            assert!(!text(&drift.stdout).contains(private));
+        }
+        fs::write(
+            dir.0.join("candidate.csv"),
+            original.replace("demo-team", "other"),
+        )
+        .unwrap();
+        for bad in [
+            compare(format, "candidate.csv", options),
+            compare(format, "./approved.csv", options),
+            compare(
+                format,
+                "candidate.csv",
+                if options.is_empty() { &period } else { &[] },
+            ),
+        ] {
+            assert_eq!(bad.status.code(), Some(1));
+            assert!(bad.stdout.is_empty() && !text(&bad.stderr).contains('@'));
+        }
+    }
+    assert!(!dir.0.join("joined.csv").exists());
+}
+
+#[test]
 fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() {
     let dir = Workspace::new("graph");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -2271,6 +2372,31 @@ fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() 
         assert!(checked.status.success(), "{}", text(&checked.stderr));
         assert!(text(&checked.stdout).contains("Import checked: 2 assignments"));
         assert!(!text(&checked.stdout).contains('@') && !dir.0.join(&dest).exists());
+        fs::write(
+            dir.0.join("old.csv"),
+            report.replace("2026-08-01", "2026-07-31"),
+        )
+        .unwrap();
+        let drift = run(&[
+            "app",
+            "compare-connector",
+            key,
+            "--roster",
+            "roster.csv",
+            "--reference",
+            "old.csv",
+            "--candidate",
+            "usage.csv",
+            "--format",
+            "graph",
+            "--period",
+            "180",
+            "--as-of",
+            "2026-12-20",
+        ]);
+        assert_eq!(drift.status.code(), Some(3), "{}", text(&drift.stderr));
+        let expected = if key == "microsoft-teams" { 1 } else { 2 };
+        assert!(text(&drift.stdout).contains(&format!("{expected} changed after import")));
         let result = import(&report, "180");
         assert!(result.status.success(), "{}", text(&result.stderr));
         let settings = fs::read(&path).unwrap();

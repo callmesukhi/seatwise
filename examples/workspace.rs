@@ -5,7 +5,7 @@
 use seatwise::{
     Seat,
     apps::{
-        SourceKind,
+        ConnectorInput, SourceKind,
         contracts::invoices,
         evidence::{Classification, Owner},
         grants::Blocker,
@@ -34,6 +34,15 @@ fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("missing collector columns")?;
     assert_eq!(signals.lines().next().unwrap(), columns.join(","));
     let grants = include_str!("connector.grants.csv");
+    let comparison = settings.compare_connector(
+        "workshop",
+        ConnectorInput::BoundFlat,
+        include_bytes!("connector.roster.csv"),
+        grants.as_bytes(),
+        grants.replace("assignment-3", "replacement-3").as_bytes(),
+        day,
+    )?;
+    assert!(!comparison.matches());
     let inputs = settings.grant_inputs("workshop")?;
     assert_eq!(inputs[0].key, "bound-flat");
     assert_eq!(grants.lines().next().unwrap(), inputs[0].columns.join(","));

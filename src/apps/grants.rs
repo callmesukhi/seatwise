@@ -775,6 +775,20 @@ impl Grants {
         Ok(())
     }
 
+    pub(super) fn changed_authorities(&self, other: &Self) -> usize {
+        let changed_or_removed = self
+            .authorities
+            .iter()
+            .filter(|(id, fingerprint)| other.authorities.get(*id) != Some(*fingerprint))
+            .count();
+        changed_or_removed
+            + other
+                .authorities
+                .keys()
+                .filter(|id| !self.authorities.contains_key(*id))
+                .count()
+    }
+
     /// Compare both directions of a dated application inventory and a grant snapshot.
     /// Unlike an audit this can report extra grants, but it returns no proposals.
     pub fn compare(

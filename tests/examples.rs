@@ -189,6 +189,87 @@ fn scheduled_check_reports_all_delivery_issues_without_evaluating_a_subset() {
 }
 
 #[test]
+fn connector_replay_counts_normalized_changes_even_for_retained_assignments() {
+    use seatwise::apps::{ConnectorComparison, ConnectorInput, SourceKind};
+    let saved = workspace(&[(
+        "seatwise.d/workshop.toml",
+        include_str!("../examples/connector.toml"),
+    )])
+    .unwrap();
+    let signals = include_str!("../examples/connector.signals.csv");
+    let grants = include_str!("../examples/connector.grants.csv");
+    let compare = |input, reference: &str, candidate: &str| {
+        saved.compare_connector(
+            "workshop",
+            input,
+            include_bytes!("../examples/connector.roster.csv"),
+            reference.as_bytes(),
+            candidate.as_bytes(),
+            jiff::civil::date(2026, 1, 31),
+        )
+    };
+    let report = ConnectorInput::Report {
+        kind: SourceKind::Collector,
+        period: 120,
+    };
+    let bound = ConnectorInput::BoundFlat;
+    for (input, original) in [(report, signals), (bound, grants)] {
+        let mut lines: Vec<_> = original.lines().collect();
+        lines[1..].reverse();
+        let reordered = lines.join("\r\n").replace("tay@", "TAY@");
+        assert!(compare(input, original, &reordered).unwrap().matches());
+        assert!(
+            compare(
+                input,
+                original,
+                &reordered.replace("2026-01-31", "2026-01-30")
+            )
+            .is_err()
+        );
+    }
+    let changed = signals
+        .replace("2025-10-09", "2025-10-08")
+        .replace("2025-10-12", "2025-10-11")
+        .replace("2025-10-16,", "2025-10-16,2025-10-01");
+    let difference = compare(report, signals, &changed).unwrap();
+    assert!(!difference.matches());
+    assert!(matches!(
+        difference,
+        ConnectorComparison::Report {
+            assignments: 4,
+            changed_assignments: 2,
+            ..
+        }
+    ));
+    assert!(compare(report, signals, &signals.replace("app-9", "other")).is_err());
+
+    let extra = "2026-01-31,custom,other,second,u1,li@example.com,pro,direct,direct,elsewhere,a1\n";
+    let outside = format!("{}\n{extra}", grants.trim_end());
+    let replacement = grants.replace("assignment-3", "alternate-3");
+    for (before, after, count) in [
+        (grants, outside.as_str(), 1),
+        (outside.as_str(), replacement.as_str(), 2),
+        (grants, replacement.as_str(), 1),
+    ] {
+        let result = compare(bound, before, after).unwrap();
+        assert!(!result.matches());
+        assert!(matches!(result, ConnectorComparison::BoundFlat {
+            changed_authorities, candidate_reconciled: true, ..
+        } if changed_authorities == count));
+    }
+    let swap = grants.replace("app-9", "other");
+    assert!(compare(bound, &swap, &swap).is_err());
+    assert!(matches!(
+        compare(bound, grants, &swap).unwrap(),
+        ConnectorComparison::BoundFlat {
+            changed_authorities: 1,
+            candidate_reconciled: false,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn strict_schedules_check_current_grants_even_for_retained_users() {
     use seatwise::apps::portfolio::{CheckBlocker, Schedule};
     let day = jiff::civil::date(2026, 1, 31);

@@ -4,6 +4,8 @@ Start offline. A valid configuration, successful login or matching group name do
 
 ## Mapped applications
 
+Before replacing a collector or assignment connector, [replay a frozen snapshot](applications.md#compare-connector-outputs). Check reordered rows, a changed date on a protected assignment and a changed grant on an unrelated subscription. Review differences privately; equal totals alone are insufficient.
+
 Try [inventory delivery](applications.md#deliver-an-inventory) with an incorrect account, a missing activity column and a second delivery for the same day. None should replace an earlier export. Check both the source and delivered file for appropriate access restrictions.
 
 Run [the scheduled input check](applications.md#check-all-scheduled-audit-inputs) before writing a report. Leave one inbox empty and one saved inventory stale. Check that both are identified and no paths or assignments appear. Restore current evidence and compare `scheduled_attention` with `audit --all --scheduled --export NEW.json`. A finding should not block a ready audit.

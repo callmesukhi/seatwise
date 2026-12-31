@@ -144,6 +144,8 @@ pub enum AppCommand {
         #[arg(long, requires = "template")]
         out: Option<PathBuf>,
     },
+    /// Compare two offline connector outputs from the same snapshot. Exit 3 on drift.
+    CompareConnector(Box<CompareConnector>),
     /// Compare a mapped inventory with independent grant evidence. Exit 3 for unresolved assignments.
     Ownership {
         /// Local profile key with a configured grant source.
@@ -343,6 +345,112 @@ pub struct ImportSource {
     /// Actual coverage in days (Graph: 30, 90 or 180; Copilot: 90 or 180).
     #[arg(long)]
     period: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct CompareConnector {
+    /// Mapped profile key. Only its settings are read.
+    profile: String,
+    /// signals-v1, a native file format from app check, or bound-flat for grants.
+    #[arg(long)]
+    format: String,
+    /// Original trusted assignment roster, common to both outputs.
+    #[arg(long)]
+    roster: PathBuf,
+    /// Independently checked connector output for this snapshot.
+    #[arg(long)]
+    reference: PathBuf,
+    /// Output from the connector under review.
+    #[arg(long)]
+    candidate: PathBuf,
+    /// Actual UTC export date for both files.
+    #[arg(long, value_parser = parse_date)]
+    as_of: Date,
+    /// Coverage days for file imports. Omit for bound-flat grants.
+    #[arg(long)]
+    period: Option<u32>,
+    /// Print only aggregate comparison JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+impl CompareConnector {
+    fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
+        use super::managed::read_artifact;
+        use apps::{ConnectorComparison, ConnectorInput};
+
+        if self.as_of > crate::people::today() {
+            return Err("use a non-future export date".into());
+        }
+        let profile = load(&self.profile)?;
+        let input = if self.format == apps::grants::schema::BOUND_FLAT.key {
+            if self.period.is_some() {
+                return Err("omit --period for bound-flat grants".into());
+            }
+            ConnectorInput::BoundFlat
+        } else {
+            let kind = profile
+                .sources()?
+                .into_iter()
+                .map(|s| s.kind)
+                .find(|&kind| {
+                    matches!(kind, SourceKind::Collector | SourceKind::Native(_))
+                        && roster_key(kind) == self.format
+                })
+                .ok_or("use bound-flat or a file import from `seatwise app check PROFILE`")?;
+            ConnectorInput::Report {
+                kind,
+                period: self
+                    .period
+                    .ok_or("provide --period for report comparisons")?,
+            }
+        };
+        if self.reference.canonicalize()? == self.candidate.canonicalize()? {
+            return Err("provide separate reference and candidate files".into());
+        }
+        let result = profile.compare_connector(
+            input,
+            &read_artifact(&self.roster, "trusted roster", 64)?,
+            &read_artifact(&self.reference, "reference export", 64)?,
+            &read_artifact(&self.candidate, "candidate export", 64)?,
+            self.as_of,
+        )?;
+        if self.json {
+            writeln!(ui.out, "{}", result.json())?;
+        } else {
+            match result {
+                ConnectorComparison::Report {
+                    format,
+                    assignments,
+                    changed_assignments,
+                } => {
+                    writeln!(
+                        ui.out,
+                        "{format} | {assignments} assignments | {changed_assignments} changed after import"
+                    )?;
+                }
+                ConnectorComparison::BoundFlat {
+                    assignments,
+                    changed_authorities,
+                    candidate_reconciled,
+                } => {
+                    writeln!(
+                        ui.out,
+                        "bound-flat | {assignments} assignments | {changed_authorities} changed authorities | candidate reconciled: {candidate_reconciled}"
+                    )?;
+                }
+            }
+            writeln!(
+                ui.out,
+                "Compared normalized evidence only. No files or licenses changed."
+            )?;
+        }
+        Ok(if result.matches() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(3)
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -1423,6 +1531,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             (None, None) => grants::formats(ui, *json),
             _ => Err("use --template and --out together".into()),
         },
+        Some(AppCommand::CompareConnector(args)) => return args.run(ui),
         Some(AppCommand::Ownership {
             profile,
             csv,
