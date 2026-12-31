@@ -57,6 +57,9 @@ pub enum AppCommand {
         /// Print aggregate runs and differences without profile or agreement names.
         #[arg(long)]
         json: bool,
+        /// Compare application forecasts separately, without local names.
+        #[arg(long, conflicts_with = "dashboard")]
+        by_application: bool,
     },
     /// Browse supported applications, optionally filtering by product name.
     Catalog {
@@ -1618,7 +1621,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             files,
             dashboard,
             json,
-        }) => portfolio::history(ui, files, dashboard.as_deref(), *json),
+            by_application,
+        }) => portfolio::history(ui, files, dashboard.as_deref(), *json, *by_application),
         Some(AppCommand::JetbrainsUsage {
             csv,
             license,
@@ -2206,7 +2210,18 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 )?;
             }
             "8" => {
-                let mut files = vec![PathBuf::from(ui.prompt("Portfolio summary JSON path:")?)];
+                let first =
+                    ui.prompt("Portfolio summary JSON path (:apps to compare by application):")?;
+                let by_application = first == ":apps";
+                let first = if by_application {
+                    ui.prompt("First portfolio summary JSON path:")?
+                } else {
+                    first
+                };
+                if first.is_empty() {
+                    continue;
+                }
+                let mut files = vec![PathBuf::from(first)];
                 loop {
                     let path = ui.prompt("Another summary path (Enter to finish):")?;
                     if path.is_empty() {
@@ -2214,7 +2229,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     }
                     files.push(path.into());
                 }
-                portfolio::history(ui, &files, None, false)?;
+                portfolio::history(ui, &files, None, false, by_application)?;
             }
             "9" => {
                 let key = ui.prompt("Profile key:")?;

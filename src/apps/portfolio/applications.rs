@@ -80,6 +80,18 @@ impl<Level> Document<Level> {
     }
 }
 
+impl Summary {
+    pub(super) fn priced_across_applications(&self) -> bool {
+        self.agreement.as_ref().is_some_and(|share| {
+            share.terms.members.iter().any(|member| {
+                member
+                    .split_once('/')
+                    .is_some_and(|(key, _)| key != self.application)
+            })
+        })
+    }
+}
+
 // Inputs have already passed portfolio-wide membership, count and pricing checks.
 fn overview<'a>(
     rows: impl Iterator<Item = &'a Summary>,
@@ -120,12 +132,7 @@ fn overview<'a>(
                 app.without_estimate += 1;
                 continue;
             };
-            let shared = share.terms.members.iter().any(|member| {
-                member
-                    .split_once('/')
-                    .is_some_and(|(key, _)| key != s.application)
-            });
-            let costs = if shared {
+            let costs = if s.priced_across_applications() {
                 app.priced_across_applications += 1;
                 &mut cross_application
             } else {

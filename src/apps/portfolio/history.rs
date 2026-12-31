@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{
-    Summary, Totals,
+    ApplicationOverview, Costs, Summary, Totals,
     document::{Document, SUMMARY_LIMIT, VERSION},
     totals::{INVALID, totals},
 };
@@ -253,14 +253,35 @@ impl History {
     }
 
     /// Group one saved run using only its recorded subscription and pricing evidence.
-    pub fn by_application(
-        &self,
-        date: Date,
-    ) -> Result<super::ApplicationOverview<'_>, &'static str> {
+    pub fn by_application(&self, date: Date) -> Result<ApplicationOverview<'_>, &'static str> {
         self.series
             .get(&date)
             .ok_or("no portfolio for that run date")?
             .by_application()
+    }
+
+    /// Compare saved forecasts by application and currency without exposing local keys.
+    /// A subscription moving onto or off a multi-application invoice changes
+    /// coverage in both subtotals, even if portfolio pricing is still comparable.
+    pub fn application_history(&self) -> Result<ApplicationHistory<'_>, &'static str> {
+        let mut runs = BTreeMap::new();
+        for p in self.series.values() {
+            runs.insert(p.run_date.as_str(), p.by_application()?);
+        }
+        let reports = self.series.values();
+        let trends = reports
+            .clone()
+            .zip(reports.skip(1))
+            .map(|(a, b)| {
+                ApplicationTrend::between(
+                    a,
+                    b,
+                    &runs[a.run_date.as_str()],
+                    &runs[b.run_date.as_str()],
+                )
+            })
+            .collect();
+        Ok(ApplicationHistory { runs, trends })
     }
 
     /// Compare consecutive supplied runs, oldest pair first. No interpolation,
@@ -323,7 +344,62 @@ pub struct CostChange {
     pub renewal_annual_savings_cents: i128,
 }
 
+/// Saved application summaries and like-for-like comparisons in chronological order.
+#[derive(Debug, Serialize)]
+pub struct ApplicationHistory<'a> {
+    /// Grouped forecasts keyed by UTC run date, not inventory date.
+    pub runs: BTreeMap<&'a str, ApplicationOverview<'a>>,
+    /// Adjacent pairs only. A single run has no differences.
+    pub trends: Vec<ApplicationTrend<'a>>,
+}
+
+/// Changes in application forecasts, not observed payments or entitlement changes.
+#[derive(Debug, Serialize)]
+pub struct ApplicationTrend<'a> {
+    /// Earlier UTC run date.
+    pub from: &'a str,
+    /// Later UTC run date.
+    pub to: &'a str,
+    /// Assignment and separately attributable price changes by catalog key.
+    pub applications: BTreeMap<&'a str, ApplicationChange>,
+    /// Multi-application invoices only. `None` means priced membership changed.
+    pub cross_application: BTreeMap<String, Option<CostChange>>,
+}
+
+/// Later minus earlier for a single application, across all its workspaces.
+#[derive(Debug, Default, Serialize)]
+pub struct ApplicationChange {
+    /// Change in accepted assignments including excluded guests.
+    pub assigned_delta: i128,
+    /// Change in proposals, not completed actions.
+    pub proposals_delta: i128,
+    /// Change in assignments needing investigation.
+    pub reviews_delta: i128,
+    /// Subscriptions with the same inventory date on both runs.
+    pub unchanged_dates: usize,
+    /// Subscriptions whose inventory date went backwards.
+    pub older_dates: usize,
+    /// Attributable costs only. `None` means priced membership changed.
+    pub currencies: BTreeMap<String, Option<CostChange>>,
+}
+
 impl Document<String> {
+    fn paired<'a>(&'a self, later: &'a Self) -> impl Iterator<Item = (&'a Summary, &'a Summary)> {
+        // History::add guarantees identical scopes, even if profile keys changed.
+        let before: BTreeMap<_, _> = self
+            .reports
+            .values()
+            .map(|entry| {
+                let s = &entry.summary;
+                ((&s.application, &s.workspace), s)
+            })
+            .collect();
+        later.reports.values().map(move |entry| {
+            let new = &entry.summary;
+            (before[&(&new.application, &new.workspace)], new)
+        })
+    }
+
     fn priced_currency<'a>(&'a self, summary: &'a Summary) -> Option<&'a str> {
         if let Some(share) = &summary.agreement {
             let group = &self.totals.agreements[&share.terms.id];
@@ -334,24 +410,92 @@ impl Document<String> {
     }
 }
 
+// Any currency whose priced members changed is already marked incomparable.
+fn compare_costs(
+    changes: &mut BTreeMap<String, Option<CostChange>>,
+    before: &BTreeMap<String, Costs>,
+    after: &BTreeMap<String, Costs>,
+) {
+    for (code, current) in after {
+        if changes.contains_key(code) {
+            continue;
+        }
+        let previous = &before[code];
+        changes.insert(
+            code.clone(),
+            Some(CostChange {
+                subscriptions: current.subscriptions,
+                current_monthly_cents: current.current_monthly_cents
+                    - previous.current_monthly_cents,
+                next_month_savings_cents: current.next_month_savings_cents
+                    - previous.next_month_savings_cents,
+                renewal_annual_savings_cents: current.renewal_annual_savings_cents
+                    - previous.renewal_annual_savings_cents,
+            }),
+        );
+    }
+}
+
+impl<'a> ApplicationTrend<'a> {
+    fn between(
+        a: &'a Document<String>,
+        b: &'a Document<String>,
+        before: &ApplicationOverview<'a>,
+        after: &ApplicationOverview<'a>,
+    ) -> Self {
+        let mut applications = BTreeMap::new();
+        let mut cross_application = BTreeMap::new();
+        for (old, new) in a.paired(b) {
+            let change = applications
+                .entry(new.application.as_str())
+                .or_insert_with(ApplicationChange::default);
+            change.unchanged_dates += usize::from(new.as_of == old.as_of);
+            change.older_dates += usize::from(new.as_of < old.as_of);
+            let previous = a
+                .priced_currency(old)
+                .map(|code| (code, old.priced_across_applications()));
+            let current = b
+                .priced_currency(new)
+                .map(|code| (code, new.priced_across_applications()));
+            if previous != current {
+                for (code, shared) in previous.into_iter().chain(current) {
+                    let bucket = if shared {
+                        &mut cross_application
+                    } else {
+                        &mut change.currencies
+                    };
+                    bucket.insert(code.to_owned(), None);
+                }
+            }
+        }
+        for (&key, change) in &mut applications {
+            let old = &before.applications[key];
+            let new = &after.applications[key];
+            change.assigned_delta = new.assigned as i128 - old.assigned as i128;
+            change.proposals_delta = new.changes as i128 - old.changes as i128;
+            change.reviews_delta = new.reviews as i128 - old.reviews as i128;
+            compare_costs(&mut change.currencies, &old.currencies, &new.currencies);
+        }
+        compare_costs(
+            &mut cross_application,
+            &before.cross_application,
+            &after.cross_application,
+        );
+        Self {
+            from: &a.run_date,
+            to: &b.run_date,
+            applications,
+            cross_application,
+        }
+    }
+}
+
 impl Trend {
     fn between(a: &Document<String>, b: &Document<String>) -> Self {
         let mut unchanged_dates = 0;
         let mut older_dates = 0;
         let mut currencies = BTreeMap::new();
-        let before: BTreeMap<_, _> = a
-            .reports
-            .values()
-            .map(|entry| {
-                let s = &entry.summary;
-                ((&s.application, &s.workspace), s)
-            })
-            .collect();
-        // History::add guarantees identical scopes. Counts alone miss a swap
-        // between a priced subscription and one without an estimate.
-        for entry in b.reports.values() {
-            let new = &entry.summary;
-            let old = before[&(&new.application, &new.workspace)];
+        for (old, new) in a.paired(b) {
             unchanged_dates += usize::from(new.as_of == old.as_of);
             older_dates += usize::from(new.as_of < old.as_of);
             let previous = a.priced_currency(old);
@@ -362,24 +506,7 @@ impl Trend {
                 }
             }
         }
-        for (code, current) in &b.totals.currencies {
-            if currencies.contains_key(code) {
-                continue;
-            }
-            let previous = &a.totals.currencies[code];
-            currencies.insert(
-                code.clone(),
-                Some(CostChange {
-                    subscriptions: current.subscriptions,
-                    current_monthly_cents: current.current_monthly_cents
-                        - previous.current_monthly_cents,
-                    next_month_savings_cents: current.next_month_savings_cents
-                        - previous.next_month_savings_cents,
-                    renewal_annual_savings_cents: current.renewal_annual_savings_cents
-                        - previous.renewal_annual_savings_cents,
-                }),
-            );
-        }
+        compare_costs(&mut currencies, &a.totals.currencies, &b.totals.currencies);
         Self {
             from: a.run_date.clone(),
             to: b.run_date.clone(),

@@ -925,6 +925,7 @@ fn history_compares_exact_priced_scopes_per_currency_not_counts_or_local_names()
         .add(&snapshot(next, "", "USD", 900, "seatwise.d/renamed.toml"))
         .unwrap();
     assert!(history.trends().next().is_none());
+    assert!(history.application_history().unwrap().trends.is_empty());
     history.add(&start).unwrap();
     let trend = history.trends().next().unwrap();
     assert_eq!((trend.unchanged_dates, trend.older_dates), (3, 0));
@@ -933,6 +934,17 @@ fn history_compares_exact_priced_scopes_per_currency_not_counts_or_local_names()
     assert_eq!(euro.current_monthly_cents, -300);
     assert_eq!(euro.next_month_savings_cents, -300);
     assert_eq!(euro.renewal_annual_savings_cents, -3600);
+    let grouped = history.application_history().unwrap();
+    let custom = &grouped.trends[0].applications["custom"];
+    assert_eq!((custom.unchanged_dates, custom.assigned_delta), (3, 0));
+    assert!(custom.currencies["USD"].is_none());
+    assert_eq!(
+        custom.currencies["EUR"]
+            .as_ref()
+            .unwrap()
+            .current_monthly_cents,
+        -300
+    );
 
     let mut changed = History::new(next);
     changed.add(&start).unwrap();
@@ -941,6 +953,55 @@ fn history_compares_exact_priced_scopes_per_currency_not_counts_or_local_names()
         .unwrap();
     let trend = changed.trends().next().unwrap();
     assert!(trend.currencies["USD"].is_none() && trend.currencies["CAD"].is_none());
+    let grouped = changed.application_history().unwrap();
+    let costs = &grouped.trends[0].applications["custom"].currencies;
+    assert!(costs["USD"].is_none() && costs["CAD"].is_none());
+}
+
+#[test]
+fn application_history_explains_offsetting_changes_in_an_unchanged_portfolio() {
+    use seatwise::apps::portfolio::History;
+    let earlier = jiff::civil::date(2026, 12, 20);
+    let later = earlier.tomorrow().unwrap();
+    let mut history = History::new(later);
+    for (day, first, second) in [(later, 2000, 2000), (earlier, 1000, 3000)] {
+        let profile = |app: &str, cents| {
+            format!(
+                "version=1\napplication='{app}'\nworkspace='sample'\ncsv='{app}.csv'\nas_of='{day}'\n\
+            policy.licenses.pro.inactive='unassign'\n[contract]\ncurrency='USD'\nmodel='per_assignment'\n\
+            tiers.pro.monthly_cents={cents}"
+            )
+        };
+        let files = [
+            ("seatwise.d/first.toml", profile("custom", first)),
+            ("seatwise.d/second.toml", profile("gong", second)),
+            ("custom.csv", "email,license,protected,assigned_on,last_active\nada@example.com,pro,false,2020-01-01,2021-02-01\n".to_owned()),
+            ("gong.csv", "email,license,protected,assigned_on,last_active\njo@example.com,pro,false,2020-01-01,2021-02-01\n".to_owned()),
+        ];
+        let saved = seatwise::apps::portfolio::Workspace::from_files(
+            files.iter().map(|(path, data)| (*path, data.as_bytes())),
+        )
+        .unwrap();
+        history
+            .add(&saved.scheduled(day).unwrap().summary_json)
+            .unwrap();
+    }
+    let portfolio = history.trends().next().unwrap();
+    assert_eq!(
+        portfolio.currencies["USD"]
+            .as_ref()
+            .unwrap()
+            .current_monthly_cents,
+        0
+    );
+    let grouped = history.application_history().unwrap();
+    let change = &grouped.trends[0];
+    assert!(change.cross_application.is_empty());
+    for (key, expected) in [("custom", 1000), ("gong", -1000)] {
+        let usd = change.applications[key].currencies["USD"].as_ref().unwrap();
+        assert_eq!(usd.current_monthly_cents, expected);
+        assert_eq!(usd.renewal_annual_savings_cents, expected * 12);
+    }
 }
 
 #[test]

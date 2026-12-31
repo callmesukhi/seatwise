@@ -102,6 +102,8 @@ Use `totals.currencies` for costs. Never add agreement components or shared invo
 
 Use `portfolio.by_application()?` on an audit or selection, or `history.by_application(run_date)?` on a saved summary, for the [application overview](docs/applications.md#compare-applications). Each currency total includes standalone costs and every priced invoice once. Never allocate a multi-application invoice by member count. Each member retains its physical prepaid inventory, not a share of the invoice price.
 
+Use `history.application_history()?` for [grouped comparisons](docs/applications.md#compare-portfolio-runs). Preserve `None` when membership of an application or cross-application currency subtotal changes, even when the overall cost is comparable.
+
 To integrate another directory, see the [provider SDK](docs/providers.md#custom-providers) and run `cargo run --locked --no-default-features --example provider`. Read private exports with `provider::Local::parse(&bytes, connection, Some(export_date))`, then `Mapping::inspect(&source, connection.groups())`. The export must match both tenants and be from today or yesterday UTC. Resolving a group does not prove that moving a member preserves access.
 
 For [offline assignment connectors](docs/applications.md#assignment-connector-files), use `seatwise::apps::grants::schema::FILES` for the `grants-v1` headers. `schema::flat_routes(owner)` lists compatible manual routes, not verified vendor capabilities. Keep `app grant-formats --json`, readers and templates on these same definitions. Give incompatible changes a new format name. Exercise complete exports through the public API, including comparisons against independent application observations.

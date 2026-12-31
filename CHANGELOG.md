@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare saved application forecasts](docs/applications.md#compare-portfolio-runs) with `app history --by-application`, task 8 (`:apps`) or `History::application_history`. See offsetting price changes without showing local names or comparing different sets of priced subscriptions.
 - [Group subscriptions by application](docs/applications.md#compare-applications) with task 33 or `report --all --by-application`. Compare assignment counts, prepaid capacity and renewal forecasts without splitting multi-product invoices. Available in JSON, portfolio dashboards and offline Rust audits, selections and history.
 - [Compare Microsoft 365 Graph activity exports](docs/applications.md#join-microsoft-365-service-activity) against one verified E3/E5 assignment snapshot using guided task 31, `app compare-connector --format microsoft-usage --licenses JSON` or `Workspace::compare_microsoft_usage`. Results show only aggregate differences.
 - [Scheduled audits](docs/applications.md#check-all-scheduled-audit-inputs) can now detect changed groups, direct grants and upstream identities with `--show-ownership-pin` and `--expect-ownership-pin`. This opt-in CLI and offline check requires directory or bound-flat evidence. Readiness JSON v6 leaves existing assignment pins and audit reports unchanged.

@@ -12932,6 +12932,81 @@ fn portfolio_history_compares_saved_forecasts_without_exposing_subscription_deta
         "later.json",
     ]);
     assert!(!invalid.status.success() && invalid.stdout.is_empty());
+
+    let grouped = [
+        "app",
+        "history",
+        "--by-application",
+        "later.json",
+        "earlier.json",
+    ];
+    let mut json = grouped.to_vec();
+    json.push("--json");
+    let output = run(&json);
+    assert!(output.status.success() && output.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["kind"], "application_history");
+    assert_eq!(report["version"], 1);
+    assert_eq!(
+        report["runs"][&yesterday]["applications"]["gong"]["assigned"],
+        1
+    );
+    let interval = &report["trends"][0];
+    assert_eq!(interval["from"], yesterday);
+    assert_eq!(interval["to"], day.to_string());
+    assert_eq!(
+        interval["cross_application"]["USD"]["current_monthly_cents"],
+        100
+    );
+    assert_eq!(interval["applications"]["gong"]["reviews_delta"], 1);
+    assert_eq!(interval["applications"]["gong"]["proposals_delta"], -1);
+    assert_eq!(
+        interval["applications"]["custom"]["currencies"],
+        serde_json::json!({})
+    );
+    let screen = run(&grouped);
+    assert!(text(&screen.stdout).contains("gong | assigned +0 | proposals -1 | reviews +1"));
+    for output in [output, screen] {
+        for private in [
+            "suite", "\"west\"", "\"east\"", "west /", "east /", "@", "2020-02",
+        ] {
+            assert!(!text(&output.stdout).contains(private), "{private}");
+        }
+    }
+    let mut dashboard = grouped.to_vec();
+    dashboard.extend(["--dashboard", "names.html"]);
+    assert!(!run(&dashboard).status.success());
+    assert!(!dir.0.join("names.html").exists());
+
+    // The same priced subscriptions now have separate invoices. The portfolio
+    // remains comparable but neither subtotal has like-for-like coverage.
+    fs::remove_file(terms).unwrap();
+    for key in ["east", "west"] {
+        let path = dir.0.join(format!("seatwise.d/{key}.toml"));
+        let profile = fs::read_to_string(&path)
+            .unwrap()
+            .replace("agreement='suite'\n", "");
+        fs::write(path, profile).unwrap();
+    }
+    export("split.json");
+    fs::rename(dir.0.join("seatwise.d"), dir.0.join("detached")).unwrap();
+    let mut compare = vec!["app", "history", "--json", "earlier.json", "split.json"];
+    let overall: serde_json::Value = serde_json::from_slice(&run(&compare).stdout).unwrap();
+    assert_eq!(
+        overall["trends"][0]["currencies"]["USD"]["current_monthly_cents"],
+        -500
+    );
+    compare.push("--by-application");
+    let split: serde_json::Value = serde_json::from_slice(&run(&compare).stdout).unwrap();
+    let interval = &split["trends"][0];
+    let changed = serde_json::json!({"USD": null});
+    assert_eq!(interval["cross_application"], changed);
+    for key in ["custom", "gong"] {
+        assert_eq!(interval["applications"][key]["currencies"], changed);
+    }
+    compare.push("earlier.json");
+    let invalid = run(&compare);
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
 }
 
 #[test]

@@ -24,8 +24,8 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     portfolio::{
-        ApplicationOverview, Costs, History, InputStatus, MappedChecks, PortfolioOwnership,
-        Prepaid, Proposal, ScheduleGuard, Totals, Trend,
+        ApplicationHistory, ApplicationOverview, CostChange, Costs, History, InputStatus,
+        MappedChecks, PortfolioOwnership, Prepaid, Proposal, ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -839,7 +839,14 @@ pub(in crate::cli) fn applications(
         writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
         return Ok(());
     }
-    let overview = report.overview;
+    display_applications(ui, &p, &report.overview)
+}
+
+fn display_applications<Level>(
+    ui: &mut Terminal<'_>,
+    p: &Document<Level>,
+    overview: &ApplicationOverview<'_>,
+) -> Result<()> {
     writeln!(
         ui.out,
         "{} UTC | applications: {} | subscriptions: {} | without estimates: {}",
@@ -857,7 +864,7 @@ pub(in crate::cli) fn applications(
         p.totals.quarantined
     )?;
     display_currencies(ui, overview.currencies)?;
-    for (key, a) in overview.applications {
+    for (key, a) in &overview.applications {
         write!(
             ui.out,
             "\n{key} | subscriptions: {} | inventory {}",
@@ -889,9 +896,9 @@ pub(in crate::cli) fn applications(
                 stock.unused_now, stock.reclaimable, stock.spares_used, stock.additional_needed
             )?;
         }
-        for (code, c) in a.currencies {
+        for (code, c) in &a.currencies {
             write!(ui.out, "  ")?;
-            display_forecast(ui, &code, &c)?;
+            display_forecast(ui, code, c)?;
         }
     }
     if !overview.cross_application.is_empty() {
@@ -977,13 +984,26 @@ fn trend_lines(trend: &Trend) -> Vec<String> {
         "{} to {} UTC | audited {:+} | proposals {:+} | reviews {:+}",
         trend.from, trend.to, trend.audited_delta, trend.proposals_delta, trend.reviews_delta
     )];
-    if trend.unchanged_dates != 0 || trend.older_dates != 0 {
+    lines.extend(change_lines(
+        trend.unchanged_dates,
+        trend.older_dates,
+        &trend.currencies,
+    ));
+    lines
+}
+
+fn change_lines(
+    unchanged: usize,
+    older: usize,
+    currencies: &BTreeMap<String, Option<CostChange>>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if unchanged != 0 || older != 0 {
         lines.push(format!(
-            "Inventory dates: {} unchanged, {} moved backwards.",
-            trend.unchanged_dates, trend.older_dates
+            "Inventory dates: {unchanged} unchanged, {older} moved backwards."
         ));
     }
-    for (code, change) in &trend.currencies {
+    for (code, change) in currencies {
         lines.push(match change {
             None => format!("{code}: not comparable; priced subscriptions changed."),
             Some(c) => format!(
@@ -999,11 +1019,62 @@ fn trend_lines(trend: &Trend) -> Vec<String> {
 const TREND_NOTE: &str =
     "Differences between runs (later minus earlier). Estimates, not realized savings.";
 
+fn application_history(ui: &mut Terminal<'_>, history: &History, json: bool) -> Result<()> {
+    #[derive(Serialize)]
+    struct Report<'a> {
+        kind: &'static str,
+        version: u8,
+        #[serde(flatten)]
+        history: ApplicationHistory<'a>,
+    }
+    let grouped = history.application_history()?;
+    if json {
+        let report = Report {
+            kind: "application_history",
+            version: 1,
+            history: grouped,
+        };
+        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
+    }
+    for p in history.series.values() {
+        display_applications(ui, p, &grouped.runs[p.run_date.as_str()])?;
+    }
+    if !grouped.trends.is_empty() {
+        writeln!(ui.out, "{TREND_NOTE}")?;
+    }
+    for interval in grouped.trends {
+        writeln!(ui.out, "{} to {} UTC", interval.from, interval.to)?;
+        for (app, change) in interval.applications {
+            writeln!(
+                ui.out,
+                "{app} | assigned {:+} | proposals {:+} | reviews {:+}",
+                change.assigned_delta, change.proposals_delta, change.reviews_delta
+            )?;
+            for line in change_lines(
+                change.unchanged_dates,
+                change.older_dates,
+                &change.currencies,
+            ) {
+                writeln!(ui.out, "  {line}")?;
+            }
+        }
+        if !interval.cross_application.is_empty() {
+            writeln!(ui.out, "Cross-application invoices:")?;
+            for line in change_lines(0, 0, &interval.cross_application) {
+                writeln!(ui.out, "  {line}")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn history(
     ui: &mut Terminal<'_>,
     files: &[PathBuf],
     dashboard: Option<&Path>,
     json: bool,
+    by_application: bool,
 ) -> Result<()> {
     let mut history = History::new(today());
     for path in files {
@@ -1012,6 +1083,9 @@ pub(super) fn history(
             "portfolio summary",
             SUMMARY_LIMIT_MIB,
         )?)?;
+    }
+    if by_application {
+        return application_history(ui, &history, json);
     }
     let trends: Vec<_> = history.trends().collect();
     if let Some(path) = dashboard {

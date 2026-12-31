@@ -1389,6 +1389,12 @@ def check_agreement(directory, run):
                 "renewal_annual_savings_cents": -12000}
             or any(key in result for key in ("east", "west", "suite", "@"))):
         raise SystemExit("Incorrect shared forecast difference or unexpected subscription detail")
+    grouped = json.loads(run("app", "history", "pooled.json", "prior.json", "--by-application", "--json"))
+    interval = grouped["trends"][0]
+    if (grouped["kind"] != "application_history" or grouped["version"] != 1
+            or interval["cross_application"]
+            or interval["applications"]["custom"]["currencies"] != trends["trends"][0]["currencies"]):
+        raise SystemExit("Application comparison lost the effect of the pooled commitment")
 
 
 def check_peaks(directory, run):

@@ -200,6 +200,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     history.add(&next.summary_json)?;
     let trend = history.trends().next().ok_or("missing comparison")?;
     assert_eq!((trend.unchanged_dates, trend.proposals_delta), (2, 0));
+    let grouped = history.application_history()?;
+    assert_eq!(grouped.trends[0].applications["custom"].unchanged_dates, 1);
+    assert!(
+        grouped.trends[0].applications["figma"]
+            .currencies
+            .is_empty()
+    );
     let review = workspace.review(today)?;
     let report = review.portfolio;
     let (_, totals) = history.runs().next().ok_or("missing scheduled report")?;

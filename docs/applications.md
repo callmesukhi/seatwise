@@ -2613,11 +2613,16 @@ Use **8** at home or supply private summary files in any order:
 ```sh
 seatwise app history earlier.json later.json --dashboard comparison.html
 seatwise app history earlier.json later.json --json
+seatwise app history earlier.json later.json --by-application --json
 ```
 
 Each comparison subtracts the earlier run from the next supplied run. Missing days aren't filled in. Check how many inventory dates stayed the same or went backwards before interpreting the differences. A policy edit alone can change proposal counts. A fee increase can raise the monthly forecast even if no assignments changed.
 
 For each currency, Seatwise compares costs only if the **same application/workspace pairs** were priced both times. Changing a local profile name is fine. Replacing one priced subscription with another, switching currency or losing a shared estimate makes the affected currency totals incomparable, even if the priced count hasn't changed. Other currencies still compare. Each shared invoice counts once.
+
+To see increases and decreases that cancel out in the portfolio total, use `--by-application` or enter `:apps` at the first path prompt in **8**. Supply the original portfolio summaries, not grouped exports. This works without today's profiles or prices. The terminal and `--json` omit local names. Request `--dashboard` separately: it includes subscription details.
+
+With both `--by-application` and `--json`, `application_history` v1 contains `runs` keyed by UTC run date and a `trends` array, oldest interval first. Each interval compares `applications` separately and keeps `cross_application` invoices together. If two products move from one shared invoice to separate bills, the change in total spend can still be calculated. Their individual price changes and the shared subtotal are `null` for that currency: neither product had its own comparable price before. Assignment, proposal and review differences remain available.
 
 `--json` prints `portfolio_history` v1 with chronological `runs` and `trends`, without profile names, agreement identifiers or individual records. A single run has an empty `trends` array. Amounts are in hundredths of the currency. In `trends[].currencies`, `null` means coverage changed, not zero. For example, an annual opportunity moving from USD 360 to USD 240 yields `renewal_annual_savings_cents: -12000`. That's a smaller forecast, not money spent or saved. Use [confirmed invoices](#reconcile-paid-invoices) for realized savings. Keep comparisons private and retain the original summaries for future comparisons.
 
