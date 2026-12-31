@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -342,7 +343,22 @@ class PackageDrafts(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows and WinGet")
     def test_winget_client_validates_the_manifest_directory(self):
+        version = subprocess.check_output(["winget", "--version"], text=True, timeout=30).strip()
+        match = re.fullmatch(r"v(\d+)\.(\d+)\.\d+", version)
+        self.assertIsNotNone(match, f"Unexpected WinGet version: {version}")
+        if tuple(map(int, match.groups())) < (1, 28):
+            self.skipTest(f"WinGet {version} lacks the community 1.28 schema; validate with 1.28+ before submission")
         self.generate()
+        self.validate_winget()
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows and WinGet")
+    def test_winget_portable_fields_are_compatible_with_the_1_10_schema(self):
+        # Exercise the same fields on older clients. Never ship this test-only draft.
+        with patch.object(packages, "WINGET_SCHEMA", "1.10.0"):
+            self.generate()
+        self.validate_winget()
+
+    def validate_winget(self):
         subprocess.run(["winget", "validate", "--manifest", self.winget, "--disable-interactivity"],
                        stdin=subprocess.DEVNULL, check=True, timeout=60)
 
