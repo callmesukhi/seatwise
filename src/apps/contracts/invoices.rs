@@ -160,7 +160,10 @@ fn entries(subscriptions: &[Subscription]) -> Result<Vec<Entry>, &'static str> {
             workspace: &s.workspace,
             account: s.account.as_deref(),
         };
-        scope.validate()?;
+        let app = scope.validate()?;
+        if s.currency.is_some() && !app.can_price(&s.plan) {
+            return Err("billing is not supported for this application and plan");
+        }
         index.include(scope)?;
         if let Some(terms) = &s.agreement {
             if s.currency.as_ref() != Some(&terms.currency) {
@@ -193,8 +196,10 @@ fn ledger(entries: &[Entry]) -> Result<Ledger<'_>, &'static str> {
         agreements: 0,
     };
     for s in entries {
-        let app = crate::apps::find(&s.application).ok_or("expected a catalog application")?;
-        if !crate::apps::valid_key(&s.workspace)
+        // Historical invoice identities outlive the catalog's current pricing rules.
+        if s.application == "agreement"
+            || !crate::apps::valid_key(&s.application)
+            || !crate::apps::valid_key(&s.workspace)
             || !crate::apps::valid_key(&s.plan)
             || !seen.insert((&s.application, &s.workspace))
         {
@@ -214,9 +219,6 @@ fn ledger(entries: &[Entry]) -> Result<Ledger<'_>, &'static str> {
             ledger.unpriced += 1;
             continue;
         };
-        if !app.can_price(&s.plan) {
-            return Err("billing is not supported for this application and plan");
-        }
         if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
             return Err("expected three-letter uppercase billing currency");
         }
@@ -376,6 +378,7 @@ pub fn reconcile(
 
 /// Reconcile one invoice CSV using only trusted snapshots. They must exactly
 /// tile the requested completed UTC months, with no gaps or overlaps.
+/// Replay checks the saved bindings, not today's application or plan eligibility.
 /// Check each snapshot's origin and effective dates independently.
 /// The same report size limit applies as for [`reconcile`].
 pub fn reconcile_history(

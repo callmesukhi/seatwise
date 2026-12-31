@@ -1198,6 +1198,44 @@ fn invoice_scope_counts_each_agreement_once_and_rejects_ambiguous_bindings() {
 }
 
 #[test]
+fn replay_preserves_prior_catalog_billing_without_enabling_new_pricing() {
+    use seatwise::apps::contracts::invoices::{
+        Snapshot, Subscription, reconcile, reconcile_history,
+    };
+
+    // Captured by catalog 29, before Linear required a recognized paid plan.
+    let saved = r#"{
+        "kind":"billing_scope","version":1,"from":"2025-01","through":"2025-01",
+        "subscriptions":[{"application":"linear","workspace":"linear","plan":"legacy",
+                          "currency":"USD","agreement":null}],
+        "sha256":"4e34d31b258d5ca01b12884d91fa0cd6817c2d9022e73b430b1a603bdd58dd32"
+    }"#;
+    let today = jiff::civil::date(2025, 2, 1);
+    let window = "2025-01"..="2025-01";
+    let input = "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n\
+                 linear,linear,2025-01,USD,2400,1200,true\n";
+    let replay = |data: &str| {
+        let snapshot: Snapshot = serde_json::from_str(data).unwrap();
+        reconcile_history(&[snapshot], input.as_bytes(), today, window.clone())
+    };
+    let report = replay(saved).unwrap();
+    let usd = &report.period.currencies["USD"];
+    assert_eq!(usd.amounts.as_ref().unwrap().realized_savings_cents, 1200);
+    assert!(replay(&saved.replace("legacy", "business")).is_err());
+
+    let current = [Subscription {
+        application: "linear".into(),
+        workspace: "linear".into(),
+        account: None,
+        plan: "legacy".into(),
+        currency: Some("USD".into()),
+        agreement: None,
+    }];
+    assert!(Snapshot::capture(&current, today, window.clone()).is_err());
+    assert!(reconcile(&current, input.as_bytes(), today, Some(window)).is_err());
+}
+
+#[test]
 fn invoice_snapshots_require_contiguous_complete_billing_history() {
     use seatwise::apps::contracts::invoices::{Snapshot, Subscription, reconcile_history};
 
