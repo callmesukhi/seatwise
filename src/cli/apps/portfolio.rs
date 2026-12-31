@@ -714,38 +714,40 @@ fn schedule_guard(
     Ok(history.guard(date, profiles.iter().map(|(_, p)| p.scope()), counts)?)
 }
 
+fn selected_profiles(only: &[String]) -> Result<Vec<(String, Profile)>> {
+    if only.is_empty() {
+        return profiles();
+    }
+    let selection: BTreeSet<_> = only.iter().collect();
+    if selection.len() != only.len() {
+        return Err("duplicate profile selection".into());
+    }
+    selection
+        .into_iter()
+        .map(|key| Ok((key.clone(), load(key)?)))
+        .collect()
+}
+
 fn collect_portfolio(
-    only: &[String],
+    entries: &[(String, Profile)],
     schedule: Option<ScheduleFiles<'_>>,
     date: Date,
     level: ReportDetails,
     mut display: Option<(&mut Terminal<'_>, Option<Show>)>,
 ) -> Result<Portfolio> {
+    if entries.is_empty() {
+        return Err("no application profiles; run `seatwise app` first".into());
+    }
     let window = match &schedule {
         Some(s) => InventoryWindow::Fresh {
             expected: s.expected_date,
         },
         None => InventoryWindow::Historical,
     };
-    let entries = if only.is_empty() {
-        profiles()?
-    } else {
-        let selection: BTreeSet<_> = only.iter().collect();
-        if selection.len() != only.len() {
-            return Err("duplicate profile selection".into());
-        }
-        selection
-            .into_iter()
-            .map(|key| Ok((key.clone(), load(key)?)))
-            .collect::<Result<Vec<_>>>()?
-    };
-    if entries.is_empty() {
-        return Err("no application profiles; run `seatwise app` first".into());
-    }
     let guard = schedule
         .as_ref()
         .and_then(|s| s.reference)
-        .map(|r| schedule_guard(r, date, &entries))
+        .map(|r| schedule_guard(r, date, entries))
         .transpose()?;
     if let Some(change) = guard.as_ref().map(|g| &g.scope).filter(|s| !s.matches()) {
         return Err(format!(
@@ -766,9 +768,9 @@ fn collect_portfolio(
             writeln!(screen.out, "\n{key} / {}", p.application)?;
         }
         let inventory =
-            Inventory::read(&p, date, window).map_err(|(_, e)| format!("profile {key}: {e}"))?;
+            Inventory::read(p, date, window).map_err(|(_, e)| format!("profile {key}: {e}"))?;
         let entry = collect(
-            (&key, &p),
+            (key, p),
             &mut coverage,
             &inventory,
             display
@@ -797,7 +799,7 @@ fn collect_portfolio(
                 writeln!(screen.out, "Renewal notice due by {deadline}.")?;
             }
         }
-        reports.insert(key, entry);
+        reports.insert(key.clone(), entry);
     }
     coverage.mapped.validate().map_err(|(_, message)| message)?;
     let (version, totals) = consolidate(reports.values().map(|entry| &entry.summary))?;
@@ -809,6 +811,133 @@ fn collect_portfolio(
         totals,
         reports,
     })
+}
+
+pub(super) fn home_summary(entries: &[(String, Profile)]) -> Result<Vec<u8>> {
+    let date = today();
+    let p = collect_portfolio(entries, None, date, ReportDetails::Summary, None)?;
+    render_home(&p, date)
+}
+
+fn bill_change(savings: i128) -> String {
+    match savings.cmp(&0) {
+        std::cmp::Ordering::Less => format!("{} more", decimal(-savings)),
+        std::cmp::Ordering::Greater => format!("{} less", decimal(savings)),
+        std::cmp::Ordering::Equal => "no change".into(),
+    }
+}
+
+fn render_home<Level>(p: &Document<Level>, date: Date) -> Result<Vec<u8>> {
+    use std::cmp::Reverse;
+    use std::io::Write;
+
+    let overview = p.by_application()?;
+    let mut rows: Vec<_> = overview.applications.into_iter().collect();
+    rows.sort_by_key(|(_, a)| Reverse((a.reviews, a.changes)));
+    let mut out = Vec::new();
+    let t = &p.totals;
+    let assigned = t
+        .audited
+        .checked_add(t.excluded)
+        .ok_or("assignment count overflow")?;
+    writeln!(
+        out,
+        "Apps: {} | subscriptions: {} | assigned: {assigned} | proposals: {} | reviews: {}",
+        rows.len(),
+        p.reports.len(),
+        t.changes,
+        t.reviews
+    )?;
+    let mut oldest = p.run_date.as_str();
+    let mut newest = "";
+    let mut due = None;
+    let mut gaps = 0;
+    for entry in p.reports.values() {
+        let inventory = entry.summary.as_of.as_str();
+        oldest = oldest.min(inventory);
+        newest = newest.max(inventory);
+        gaps += usize::from(entry.summary.activity_gaps);
+        if let Some(deadline) = entry.due_notice(date)? {
+            due = Some(due.map_or(deadline, |d: &str| d.min(deadline)));
+        }
+    }
+    write!(out, "Inventory: {oldest}")?;
+    if newest != oldest {
+        write!(out, " to {newest}")?;
+    }
+    write!(out, " UTC")?;
+    if !fresh_export(parse_date(oldest)?, date) {
+        write!(
+            out,
+            " | historical data; collect fresh evidence before review"
+        )?;
+    }
+    writeln!(out)?;
+    if t.excluded > 0 || t.quarantined > 0 || gaps > 0 {
+        writeln!(
+            out,
+            "Excluded: {} | quarantined: {} | subscriptions with activity gaps: {gaps}",
+            t.excluded, t.quarantined
+        )?;
+    }
+    if let Some(deadline) = due {
+        writeln!(
+            out,
+            "Earliest renewal notice deadline: {deadline} UTC (6 for all deadlines)"
+        )?;
+    }
+    const LIMIT: usize = 5;
+    writeln!(
+        out,
+        "{:<24} {:>9} {:>9} {:>8} {:>12}",
+        "Application", "Assigned", "Proposals", "Reviews", "Reclaimable"
+    )?;
+    for (key, a) in rows.iter().take(LIMIT) {
+        let reclaimable = a
+            .prepaid
+            .map_or_else(|| "-".to_owned(), |s| s.reclaimable.to_string());
+        writeln!(
+            out,
+            "{key:<24} {:>9} {:>9} {:>8} {reclaimable:>12}",
+            a.assigned, a.changes, a.reviews
+        )?;
+    }
+    if rows.len() > LIMIT {
+        writeln!(
+            out,
+            "Showing {LIMIT} by reviews, then proposals. Choose 33 for all {}.",
+            rows.len()
+        )?;
+    }
+    if overview.without_estimate > 0 {
+        writeln!(
+            out,
+            "Subscriptions without estimates: {} of {}. Choose 3 for details.",
+            overview.without_estimate,
+            p.reports.len()
+        )?;
+    }
+    for (currency, c) in overview.currencies {
+        writeln!(
+            out,
+            "{currency} {}/mo | next month: {} | annual renewal: {}",
+            decimal(c.current_monthly_cents),
+            bill_change(c.next_month_savings_cents),
+            bill_change(c.renewal_annual_savings_cents)
+        )?;
+        if let Some(stock) = c.prepaid {
+            writeln!(
+                out,
+                "  Prepaid: {} unused | {} reclaimable | {} extra needed",
+                stock.unused_now, stock.reclaimable, stock.additional_needed
+            )?;
+        }
+    }
+    writeln!(
+        out,
+        "Reclaimable: priced prepaid seats only. Forecasts, not realized savings."
+    )?;
+    Ok(out)
 }
 
 pub(in crate::cli) fn applications(
@@ -825,7 +954,13 @@ pub(in crate::cli) fn applications(
         #[serde(flatten)]
         overview: ApplicationOverview<'a>,
     }
-    let p = collect_portfolio(only, None, today(), ReportDetails::Summary, None)?;
+    let p = collect_portfolio(
+        &selected_profiles(only)?,
+        None,
+        today(),
+        ReportDetails::Summary,
+        None,
+    )?;
     let report = Report {
         kind: "application_overview",
         version: 1,
@@ -931,7 +1066,13 @@ pub(in crate::cli) fn run(
         color: ui.color,
     };
     let date = today();
-    let portfolio = collect_portfolio(only, schedule, date, level, Some((&mut screen, show)))?;
+    let portfolio = collect_portfolio(
+        &selected_profiles(only)?,
+        schedule,
+        date,
+        level,
+        Some((&mut screen, show)),
+    )?;
     let attention = scheduled && portfolio.needs_attention(date)?;
     if let Some(path) = export {
         if level == ReportDetails::Summary && !scheduled {
@@ -1136,6 +1277,86 @@ pub(super) fn history(
 mod tests {
     use super::*;
     use jiff::civil::date;
+
+    #[test]
+    fn home_groups_workspaces_and_distinguishes_a_top_up_from_the_renewal_forecast() {
+        use crate::apps::portfolio::Workspace;
+
+        let profile =
+            include_str!("../../../examples/custom.toml").replace("2028-01-01", "2027-03-01");
+        let second = profile
+            .replace("\"sample\"", "\"other\"")
+            .replace("examples/licenses.sample.csv", "other.csv")
+            .replace("2026-12-20", "2026-12-19")
+            .replace("USD", "CAD");
+        let inventory = include_str!("../../../examples/licenses.sample.csv");
+        let other = inventory.replace("@example.com", "2@example.com");
+        let day = date(2026, 12, 20);
+        let workspace = Workspace::from_files([
+            ("seatwise.d/private.toml", profile.as_bytes()),
+            ("seatwise.d/second.toml", second.as_bytes()),
+            ("examples/licenses.sample.csv", inventory.as_bytes()),
+            ("other.csv", other.as_bytes()),
+        ])
+        .unwrap();
+        let saved = workspace.scheduled(day).unwrap();
+        let p: Document<String> = serde_json::from_slice(&saved.summary_json).unwrap();
+        let screen = String::from_utf8(render_home(&p, day).unwrap()).unwrap();
+        assert!(
+            screen
+                .contains("Apps: 1 | subscriptions: 2 | assigned: 10 | proposals: 4 | reviews: 2")
+        );
+        assert!(screen.contains("2026-12-19 to 2026-12-20 UTC"));
+        assert!(screen.contains("Earliest renewal notice deadline: 2026-12-31 UTC"));
+        assert_eq!(
+            screen.lines().filter(|s| s.starts_with("custom ")).count(),
+            1
+        );
+        for currency in ["CAD", "USD"] {
+            assert!(screen.contains(&format!(
+                "{currency} 109.00/mo | next month: 4.50 more | annual renewal: 378.00 less"
+            )));
+        }
+        assert!(
+            !screen.contains("historical data")
+                && !screen.contains("private")
+                && !screen.contains('@')
+        );
+        let later = String::from_utf8(render_home(&p, day.tomorrow().unwrap()).unwrap()).unwrap();
+        assert!(later.contains("historical data"));
+    }
+
+    #[test]
+    fn home_limits_the_table_but_not_totals_or_incomplete_coverage_warnings() {
+        use crate::apps::portfolio::Workspace;
+
+        let day = date(2026, 12, 20);
+        let mut files = Vec::new();
+        for app in ["canva", "apollo", "datadog", "lever", "jamf", "workday"] {
+            files.push((format!("seatwise.d/{app}.toml"), format!(
+                "version=1\napplication='{app}'\nworkspace='private'\ncsv='{app}.csv'\nas_of='{day}'\n\
+                 policy.licenses.pro.inactive='unassign'\npolicy.coverage_days=120"
+            )));
+            let activity = if app == "workday" { "" } else { "2026-12-11" };
+            files.push((format!("{app}.csv"), format!(
+                "email,license,protected,assigned_on,last_active\n{app}@example.com,pro,false,2025-01-01,{activity}\n"
+            )));
+        }
+        let workspace = Workspace::from_files(
+            files
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_bytes())),
+        )
+        .unwrap();
+        let saved = workspace.scheduled(day).unwrap();
+        let p: Document<String> = serde_json::from_slice(&saved.summary_json).unwrap();
+        let screen = String::from_utf8(render_home(&p, day).unwrap()).unwrap();
+        assert!(screen.contains("assigned: 6 | proposals: 0 | reviews: 1"));
+        assert!(screen.contains("Subscriptions without estimates: 6 of 6"));
+        assert!(screen.contains("33 for all 6"));
+        assert!(screen.find("workday").unwrap() < screen.find("apollo").unwrap());
+        assert!(!screen.contains("lever") && !screen.contains("/mo"));
+    }
 
     #[test]
     fn linked_reads_and_counted_profiles_must_share_one_snapshot_in_either_order() {

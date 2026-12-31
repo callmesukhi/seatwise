@@ -2131,39 +2131,51 @@ fn import(
     Ok(())
 }
 
-fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
-    ui.step("Seatwise / Applications")?;
-    let mut entries = profiles()
-        .map_err(|e| format!("{e}. Run `seatwise app check --all` to diagnose saved inputs."))?;
+fn overview(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<()> {
     if entries.is_empty() {
         writeln!(
             ui.out,
             "No profiles yet. Use a private working directory for your organization.\nBrowse offline or save a local profile in seatwise.d."
         )?;
+    } else if entries
+        .iter()
+        .any(|(_, p)| p.csv.is_none() && p.inbox.is_none())
+    {
+        writeln!(
+            ui.out,
+            "Save a dated source for each profile to unlock the overview. Choose 28 to check inputs."
+        )?;
     } else {
-        list(ui, &entries)?;
-        if entries
-            .iter()
-            .all(|(_, p)| p.csv.is_some() || p.inbox.is_some())
-        {
-            ui.step("\nLicense and financial overview")?;
-            if let Err(err) = portfolio::run(ui, &[], None, None, None, ReportDetails::Summary) {
+        match portfolio::home_summary(entries) {
+            Ok(summary) => ui.out.write_all(&summary)?,
+            Err(err) => {
                 writeln!(
                     ui.out,
                     "Overview unavailable: {err}\nChoose 28 to check scheduled audit inputs."
                 )?;
             }
-        } else {
-            writeln!(
-                ui.out,
-                "Save a dated source for each profile to unlock the overview. Choose 28 to check inputs."
-            )?;
         }
     }
+    Ok(())
+}
+
+fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
+    ui.step("Seatwise / Applications")?;
+    let mut entries = profiles()
+        .map_err(|e| format!("{e}. Run `seatwise app check --all` to diagnose saved inputs."))?;
+    overview(ui, &entries)?;
     loop {
         let choice = discovery::home_choice(ui, &entries)?;
         match choice.as_str() {
             "" => return Ok(()),
+            ":list" | ":refresh" => {
+                entries = profiles()?;
+                if choice == ":list" {
+                    list(ui, &entries)?;
+                } else {
+                    overview(ui, &entries)?;
+                }
+            }
             "32" => super::demo::run(ui, false)?,
             "33" => {
                 portfolio::applications(ui, &[], None, false)?;

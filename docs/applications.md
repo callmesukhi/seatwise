@@ -2563,7 +2563,9 @@ Hosting, attending, listening, sharing, commenting, giving or requesting feedbac
 
 ## Portfolio audits
 
-When all profiles have saved sources, the interactive home screen computes an offline overview on entry. Enter a profile key to audit it, or use the numbered menu to add a subscription, review recommendations, inspect settings, compare history, list terms and deadlines or export an executive report. `seatwise review --app sales` opens a fresh profile review without generating a worklist. Redirected output defaults to totals only.
+When all profiles have saved sources, the interactive home screen computes an offline overview on entry. Type `:refresh` to reread the local profiles and inventories, not to fetch vendor data. Type `:list` to see profile keys, workspaces, plans and owners. Enter a key to audit it or choose **3** for all subscription details. `seatwise review --app sales` opens a fresh profile review without generating a worklist. Redirected output defaults to totals only.
+
+The table shows up to five applications, ranked by manual reviews and then proposals. Choose **33** for the complete [application overview](#compare-applications). Counts and forecasts above and below the table cover the whole portfolio, not just those five. Reclaimable seats cover priced prepaid stock only (`-` means none measured). Monthly costs, next-month changes and potential annual changes at renewal are separate for each currency. For example, a required top-up can make next month more expensive even when renewal would cost less. Check the inventory dates and choose **6** for all notice deadlines, including overdue notices.
 
 ```sh
 seatwise audit --all --export portfolio.json

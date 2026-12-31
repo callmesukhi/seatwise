@@ -73,7 +73,7 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
         } else if entries.is_empty() {
             "Number, ? for all tasks, + to add, Enter to quit:"
         } else {
-            "Number or profile key, ? for all tasks, + to add, Enter to quit:"
+            "Number or profile key, :list, :refresh, ? for all tasks, Enter to quit:"
         })?;
         match choice.as_str() {
             "?" if !expanded => {
@@ -91,7 +91,7 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
                 expanded = true;
             }
             "?" => writeln!(ui.out, "All tasks are listed above.")?,
-            "" | "+" => return Ok(choice),
+            "" | "+" | ":list" | ":refresh" => return Ok(choice),
             _ if [START, DEMO, COMMON, EVIDENCE, REVIEW, FINANCE]
                 .into_iter()
                 .flatten()
@@ -458,7 +458,7 @@ mod tests {
     #[test]
     fn first_run_is_compact_but_keeps_advanced_shortcuts() {
         let mut out = Vec::new();
-        let mut input = &b"32\n21\nmissing\n?\n22\n"[..];
+        let mut input = &b"32\n21\nmissing\n?\n22\n:list\n:refresh\n"[..];
         let mut ui = Terminal {
             input: Some(&mut input),
             out: &mut out,
@@ -467,6 +467,8 @@ mod tests {
         assert_eq!(home_choice(&mut ui, &[]).unwrap(), "32");
         assert_eq!(home_choice(&mut ui, &[]).unwrap(), "21");
         assert_eq!(home_choice(&mut ui, &[]).unwrap(), "22");
+        assert_eq!(home_choice(&mut ui, &[]).unwrap(), ":list");
+        assert_eq!(home_choice(&mut ui, &[]).unwrap(), ":refresh");
         let screen = String::from_utf8(out).unwrap();
         let (initial, expanded) = screen.split_once("Choose a task number").unwrap();
         assert!(
