@@ -270,6 +270,66 @@ fn connector_replay_counts_normalized_changes_even_for_retained_assignments() {
 }
 
 #[test]
+fn directory_replay_includes_nested_groups_and_mixed_grants_outside_the_subscription() {
+    use std::collections::BTreeMap;
+
+    let profile = "version=1\napplication='custom'\nworkspace='ops'\naccount='demo'\n\
+        grants={assignments='roles.csv',memberships='users.csv',group_links='links.csv',flat={bound='other.csv'}}\n\
+        [policy]\nowner='hybrid'\ncoverage_days=180\nlicenses.pro.inactive='keep'";
+    let saved = workspace(&[("seatwise.d/ops.toml", profile)]).unwrap();
+    let roster = b"account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active\n\
+        demo,app-1,lee@example.com,pro,2025-01-01,true,idp,d1,2025-03-01\n";
+    let assignments = "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-01-31,idp,engineering,okta,group,custom,ops,pro\n\
+        2026-01-31,idp,reporting,okta,group,gong,sales,paid\n";
+    let members = "as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-01-31,idp,engineering,d1,lee@example.com,false\n\
+        2026-01-31,idp,reporting,d2,jo@example.com,true\n\
+        2026-01-31,idp,west,d2,jo@example.com,false\n";
+    let links = "as_of,authority_id,child_group_id,parent_group_id\n\
+        2026-01-31,idp,west,reporting\n";
+    let flat = "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        2026-01-31,custom,elsewhere,other,app-3,tay@example.com,pro,direct,direct,vendor,a1\n";
+    let reference = BTreeMap::from([
+        ("assignments", assignments.to_owned()),
+        ("memberships", members.to_owned()),
+        ("group-links", links.to_owned()),
+        ("bound-flat", flat.to_owned()),
+    ]);
+    let compare = |before: &BTreeMap<&str, String>, after: &BTreeMap<&str, String>| {
+        saved.compare_directory("ops", roster, before, after, jiff::civil::date(2026, 1, 31))
+    };
+    let mut candidate = reference.clone();
+    candidate.insert("memberships", members.replace("lee@", "LEE@"));
+    assert!(compare(&reference, &candidate).unwrap().matches());
+    candidate.insert("group-links", links.replace("west", "east"));
+    assert!(compare(&reference, &candidate).is_err());
+    candidate.insert("memberships", members.replace("west", "east"));
+    let result = compare(&reference, &candidate).unwrap().json();
+    assert_eq!(result["layout"], "directory");
+    assert_eq!(result["changed_authorities"], 1);
+    assert_eq!(result["candidate_reconciled"], true);
+    assert_eq!(result["matches"], false);
+    candidate.insert("bound-flat", flat.replace("a1", "a2"));
+    let result = compare(&reference, &candidate).unwrap().json();
+    assert_eq!(result["changed_authorities"], 2);
+    candidate.insert(
+        "memberships",
+        members.replace("west", "east").replace("d1,", "d9,"),
+    );
+    let result = compare(&reference, &candidate).unwrap().json();
+    assert_eq!(result["candidate_reconciled"], false);
+    assert!(compare(&candidate, &reference).is_err());
+    for key in reference.keys() {
+        let mut incomplete = reference.clone();
+        incomplete.remove(key);
+        assert!(compare(&reference, &incomplete).is_err());
+    }
+    candidate.insert("access-checks", String::new());
+    assert!(compare(&reference, &candidate).is_err());
+}
+
+#[test]
 fn strict_schedules_check_current_grants_even_for_retained_users() {
     use seatwise::apps::portfolio::{CheckBlocker, Schedule};
     let day = jiff::civil::date(2026, 1, 31);

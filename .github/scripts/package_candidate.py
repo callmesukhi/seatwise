@@ -219,6 +219,31 @@ def check_evidence(directory, run):
     audit = run("audit", "--all", "--only", "meetings")
     if "proposals: 1 | reviews: 1" not in audit or "@" in audit or "example-directory" in audit:
         raise SystemExit("Filtered audit must check nested grants without disclosing directory identities")
+    # In this separate fixture only the direct assignment belongs to meetings.
+    # The nested branch still matters to the directory connector.
+    exports = {"assignments": roles.replace(",hosts,google,group,zoom,meetings,", ",hosts,google,group,zoom,other,"),
+               "group-links": links, "memberships": members}
+    direct_roster = "\n".join(line for line in roster.splitlines() if not line.startswith("lee@"))
+    (directory / "direct.csv").write_text(direct_roster, encoding="ascii")
+    for name in ("trusted-dir", "candidate-dir"):
+        folder = directory / name
+        folder.mkdir()
+        for layout, content in exports.items():
+            (folder / f"{layout}.csv").write_text(content, encoding="ascii")
+    replay = ("app", "compare-connector", "meetings", "--format", "directory",
+              "--as-of", "2026-12-20", "--roster", "direct.csv", "--reference", "trusted-dir",
+              "--candidate", "candidate-dir", "--json")
+    if not json.loads(run(*replay))["matches"]:
+        raise SystemExit("Matching structured directory exports must reconcile")
+    for layout in ("group-links", "memberships"):
+        (directory / "candidate-dir" / f"{layout}.csv").write_text(
+            exports[layout].replace("regional", "east"), encoding="ascii")
+    drift = run(*replay, expected=3)
+    changes = json.loads(drift)
+    if (changes["layout"] != "directory" or changes["changed_authorities"] != 1
+            or not changes["candidate_reconciled"] or changes["matches"]
+            or any(value in drift for value in ("@", "regional", "east", "example-directory"))):
+        raise SystemExit("Missing nested dependency drift or unexpected directory disclosure")
     run("app", "add", "gong", "--name", "sales-check", "--owner", "hybrid",
         "--grants", "sales-check.csv")
     (directory / "sales-check.csv").write_text(

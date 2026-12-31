@@ -70,6 +70,19 @@ impl Source {
         date: Date,
         mut dependency: impl FnMut(&Path) -> Result<B, &'static str>,
     ) -> Result<Grants, &'static str> {
+        self.parse_inputs(assignments, application, workspace, date, |path, _| {
+            dependency(path)
+        })
+    }
+
+    pub(super) fn parse_inputs<B: AsRef<[u8]>>(
+        &self,
+        assignments: &[u8],
+        application: &str,
+        workspace: &str,
+        date: Date,
+        mut dependency: impl FnMut(&Path, schema::Input) -> Result<B, &'static str>,
+    ) -> Result<Grants, &'static str> {
         match self {
             Self::Flat(FlatSource::Legacy(_)) => {
                 Grants::read(assignments, application, workspace, date)
@@ -83,7 +96,7 @@ impl Source {
                 flat,
                 ..
             } => {
-                let members = dependency(memberships)?;
+                let members = dependency(memberships, schema::MEMBERSHIPS)?;
                 let directory = match group_links {
                     None => Grants::from_directory(
                         assignments,
@@ -95,7 +108,7 @@ impl Source {
                     Some(path) => Grants::from_directory_with_links(
                         assignments,
                         members.as_ref(),
-                        dependency(path)?.as_ref(),
+                        dependency(path, schema::GROUP_LINKS)?.as_ref(),
                         application,
                         workspace,
                         date,
@@ -103,11 +116,10 @@ impl Source {
                 };
                 match flat {
                     Some(FlatSource::Legacy(path)) => {
-                        directory.with_flat_grants(dependency(path)?.as_ref())
+                        directory.with_flat_grants(dependency(path, schema::FLAT)?.as_ref())
                     }
-                    Some(FlatSource::Bound { bound }) => {
-                        directory.with_bound_flat_grants(dependency(bound)?.as_ref())
-                    }
+                    Some(FlatSource::Bound { bound }) => directory
+                        .with_bound_flat_grants(dependency(bound, schema::BOUND_FLAT)?.as_ref()),
                     None => Ok(directory),
                 }
             }

@@ -1,10 +1,12 @@
 //! Offline replay against an independently trusted output for the same input.
 
+use std::collections::BTreeMap;
+
 use jiff::civil::Date;
 use serde_json::{Value, json};
 
 use super::{CATALOG_VERSION, Profile, SourceKind, collector, grants};
-use grants::Grants;
+use grants::{Grants, schema};
 
 /// File format and coverage shared by both connector outputs.
 #[derive(Clone, Copy, Debug)]
@@ -33,8 +35,17 @@ pub enum ConnectorComparison {
         /// Assignments where at least one normalized field differs.
         changed_assignments: usize,
     },
-    /// Complete grant snapshots, with a reconciled reference.
+    /// Complete bound-flat grant snapshots, with a reconciled reference.
     BoundFlat {
+        /// Assignments in the selected subscription's roster.
+        assignments: usize,
+        /// Added, missing or changed authorities in the entire export.
+        changed_authorities: usize,
+        /// Whether the candidate also reconciles to the scoped roster.
+        candidate_reconciled: bool,
+    },
+    /// Complete directory snapshots, including any configured supplements.
+    Directory {
         /// Assignments in the selected subscription's roster.
         assignments: usize,
         /// Added, missing or changed authorities in the entire export.
@@ -56,6 +67,10 @@ impl ConnectorComparison {
                 changed_authorities: 0,
                 candidate_reconciled: true,
                 ..
+            } | Self::Directory {
+                changed_authorities: 0,
+                candidate_reconciled: true,
+                ..
             }
         )
     }
@@ -74,8 +89,14 @@ impl ConnectorComparison {
                 assignments,
                 changed_authorities,
                 candidate_reconciled,
+            }
+            | Self::Directory {
+                assignments,
+                changed_authorities,
+                candidate_reconciled,
             } => json!({
-                "format": grants::schema::FORMAT, "layout": grants::schema::BOUND_FLAT.key,
+                "format": schema::FORMAT,
+                "layout": if matches!(self, Self::Directory { .. }) { schema::DIRECTORY } else { schema::BOUND_FLAT.key },
                 "assignments": assignments, "changed_authorities": changed_authorities,
                 "candidate_reconciled": candidate_reconciled,
             }),
@@ -89,6 +110,72 @@ impl ConnectorComparison {
 }
 
 impl Profile {
+    fn compare_grants(
+        &self,
+        roster: &[u8],
+        reference: &Grants,
+        candidate: &Grants,
+        date: Date,
+    ) -> Result<(usize, usize, bool), &'static str> {
+        let policy = self
+            .policy
+            .as_ref()
+            .ok_or("use a mapped application profile")?;
+        let scope = self.scope();
+        let counts = reference.compare(scope, roster, policy, date)?;
+        if !counts.reconciled() {
+            return Err("reconcile the reference grants with the complete roster first");
+        }
+        Ok((
+            counts.inventory,
+            reference.changed_authorities(candidate),
+            candidate.compare(scope, roster, policy, date)?.reconciled(),
+        ))
+    }
+
+    pub(crate) fn directory_inputs(&self) -> Result<Vec<schema::Input>, &'static str> {
+        if !matches!(self.grants, Some(grants::Source::Directory { .. })) {
+            return Err("choose a profile configured with directory assignments and memberships");
+        }
+        Ok(self
+            .grant_inputs()
+            .into_iter()
+            .filter(|file| file.key != schema::ACCESS_CHECKS.key)
+            .collect())
+    }
+
+    pub(crate) fn compare_directory<B: AsRef<[u8]>>(
+        &self,
+        roster: &[u8],
+        reference: &BTreeMap<&str, B>,
+        candidate: &BTreeMap<&str, B>,
+        date: Date,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let expected = self.directory_inputs()?;
+        let source = self.grants.as_ref().ok_or("missing directory source")?;
+        let read = |files: &BTreeMap<&str, B>| {
+            let invalid = "provide exactly the configured directory grant layouts";
+            if files.len() != expected.len() {
+                return Err(invalid);
+            }
+            let get = |input: schema::Input| files.get(input.key).map(AsRef::as_ref).ok_or(invalid);
+            source.parse_inputs(
+                get(schema::ASSIGNMENTS)?,
+                &self.application,
+                &self.workspace,
+                date,
+                |_, input| get(input),
+            )
+        };
+        let (assignments, changed_authorities, candidate_reconciled) =
+            self.compare_grants(roster, &read(reference)?, &read(candidate)?, date)?;
+        Ok(ConnectorComparison::Directory {
+            assignments,
+            changed_authorities,
+            candidate_reconciled,
+        })
+    }
+
     pub(crate) fn compare_connector(
         &self,
         input: ConnectorInput,
@@ -97,10 +184,6 @@ impl Profile {
         candidate: &[u8],
         date: Date,
     ) -> Result<ConnectorComparison, &'static str> {
-        let policy = self
-            .policy
-            .as_ref()
-            .ok_or("use a mapped application profile")?;
         match input {
             ConnectorInput::Report { kind, period } => {
                 let format = match kind {
@@ -143,16 +226,12 @@ impl Profile {
                 let read = |data: &[u8]| {
                     Grants::read_bound(data, scope.application, scope.workspace, date)
                 };
-                let original = read(reference)?;
-                let counts = original.compare(scope, roster, policy, date)?;
-                if !counts.reconciled() {
-                    return Err("reconcile the reference grants with the complete roster first");
-                }
-                let new = read(candidate)?;
+                let (assignments, changed_authorities, candidate_reconciled) =
+                    self.compare_grants(roster, &read(reference)?, &read(candidate)?, date)?;
                 Ok(ConnectorComparison::BoundFlat {
-                    assignments: counts.inventory,
-                    changed_authorities: original.changed_authorities(&new),
-                    candidate_reconciled: new.compare(scope, roster, policy, date)?.reconciled(),
+                    assignments,
+                    changed_authorities,
+                    candidate_reconciled,
                 })
             }
         }

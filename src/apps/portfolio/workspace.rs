@@ -292,6 +292,23 @@ impl<'a> Workspace<'a> {
         profile.compare_connector(input, roster, reference, candidate, date)
     }
 
+    /// Compare two complete directory connector outputs for one frozen roster.
+    /// Key each map by the configured [`Self::grant_inputs`] layout names, without
+    /// extensions, excluding access checks. Include unselected subscriptions,
+    /// nested groups and any configured flat supplement. The host must supply
+    /// the actual nonfuture UTC date and independently check the reference.
+    pub fn compare_directory<B: AsRef<[u8]>>(
+        &self,
+        key: &str,
+        roster: &[u8],
+        reference: &BTreeMap<&str, B>,
+        candidate: &BTreeMap<&str, B>,
+        date: Date,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        profile.compare_directory(roster, reference, candidate, date)
+    }
+
     /// Private inputs for [`crate::apps::contracts::invoices::reconcile`] or
     /// [`crate::apps::contracts::invoices::Snapshot::capture`]. Includes effective
     /// vendor account identifiers. Reads Figma policies but not inventories.

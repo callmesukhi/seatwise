@@ -351,22 +351,22 @@ pub struct ImportSource {
 pub struct CompareConnector {
     /// Mapped profile key. Only its settings are read.
     profile: String,
-    /// signals-v1, a native file format from app check, or bound-flat for grants.
+    /// signals-v1, a native file format from app check, bound-flat or directory.
     #[arg(long)]
     format: String,
     /// Original trusted assignment roster, common to both outputs.
     #[arg(long)]
     roster: PathBuf,
-    /// Independently checked connector output for this snapshot.
+    /// Independently checked file, or a folder for directory grants.
     #[arg(long)]
     reference: PathBuf,
-    /// Output from the connector under review.
+    /// Candidate file, or a separate folder for directory grants.
     #[arg(long)]
     candidate: PathBuf,
-    /// Actual UTC export date for both files.
+    /// Actual UTC export date for both outputs.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
-    /// Coverage days for file imports. Omit for bound-flat grants.
+    /// Coverage days for report imports. Omit for grants.
     #[arg(long)]
     period: Option<u32>,
     /// Print only aggregate comparison JSON.
@@ -375,46 +375,87 @@ pub struct CompareConnector {
 }
 
 impl CompareConnector {
+    fn read_directory(
+        path: &Path,
+        inputs: &[apps::grants::schema::Input],
+    ) -> Result<BTreeMap<&'static str, Vec<u8>>> {
+        if !path.symlink_metadata()?.is_dir() {
+            return Err("expected an export directory, not a file or link".into());
+        }
+        let mut files = BTreeMap::new();
+        let mut total = 0;
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let input = inputs
+                .iter()
+                .find(|i| entry.file_name() == format!("{}.csv", i.key).as_str())
+                .ok_or("unexpected directory entry; include only configured grant CSVs")?;
+            if !entry.file_type()?.is_file() {
+                return Err("directory exports must be regular files, not links".into());
+            }
+            let bytes = super::managed::read_artifact(&entry.path(), "directory export", 64)?;
+            total += bytes.len();
+            if total > 64 * 1024 * 1024 {
+                return Err("each directory export set must fit within 64 MiB".into());
+            }
+            files.insert(input.key, bytes);
+        }
+        Ok(files)
+    }
+
     fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         use super::managed::read_artifact;
-        use apps::{ConnectorComparison, ConnectorInput};
+        use apps::{ConnectorComparison, ConnectorInput, grants::schema};
 
         if self.as_of > crate::people::today() {
             return Err("use a non-future export date".into());
         }
         let profile = load(&self.profile)?;
-        let input = if self.format == apps::grants::schema::BOUND_FLAT.key {
-            if self.period.is_some() {
-                return Err("omit --period for bound-flat grants".into());
-            }
-            ConnectorInput::BoundFlat
-        } else {
-            let kind = profile
-                .sources()?
-                .into_iter()
-                .map(|s| s.kind)
-                .find(|&kind| {
-                    matches!(kind, SourceKind::Collector | SourceKind::Native(_))
-                        && roster_key(kind) == self.format
-                })
-                .ok_or("use bound-flat or a file import from `seatwise app check PROFILE`")?;
-            ConnectorInput::Report {
-                kind,
-                period: self
-                    .period
-                    .ok_or("provide --period for report comparisons")?,
-            }
-        };
-        if self.reference.canonicalize()? == self.candidate.canonicalize()? {
-            return Err("provide separate reference and candidate files".into());
+        if self.period.is_some()
+            && (self.format == schema::BOUND_FLAT.key || self.format == schema::DIRECTORY)
+        {
+            return Err("omit --period for grant comparisons".into());
         }
-        let result = profile.compare_connector(
-            input,
-            &read_artifact(&self.roster, "trusted roster", 64)?,
-            &read_artifact(&self.reference, "reference export", 64)?,
-            &read_artifact(&self.candidate, "candidate export", 64)?,
-            self.as_of,
-        )?;
+        if self.reference.canonicalize()? == self.candidate.canonicalize()? {
+            return Err("provide separate reference and candidate paths".into());
+        }
+        let roster = read_artifact(&self.roster, "trusted roster", 64)?;
+        let result = if self.format == schema::DIRECTORY {
+            let inputs = profile.directory_inputs()?;
+            profile.compare_directory(
+                &roster,
+                &Self::read_directory(&self.reference, &inputs)?,
+                &Self::read_directory(&self.candidate, &inputs)?,
+                self.as_of,
+            )?
+        } else {
+            let input = if self.format == schema::BOUND_FLAT.key {
+                ConnectorInput::BoundFlat
+            } else {
+                let kind = profile
+                    .sources()?
+                    .into_iter()
+                    .map(|s| s.kind)
+                    .find(|&kind| {
+                        matches!(kind, SourceKind::Collector | SourceKind::Native(_))
+                            && roster_key(kind) == self.format
+                    })
+                    .ok_or("use directory, bound-flat or a file import from `seatwise app check PROFILE`")?;
+                ConnectorInput::Report {
+                    kind,
+                    period: self
+                        .period
+                        .ok_or("provide --period for report comparisons")?,
+                }
+            };
+            profile.compare_connector(
+                input,
+                &roster,
+                &read_artifact(&self.reference, "reference export", 64)?,
+                &read_artifact(&self.candidate, "candidate export", 64)?,
+                self.as_of,
+            )?
+        };
         if self.json {
             writeln!(ui.out, "{}", result.json())?;
         } else {
@@ -433,10 +474,16 @@ impl CompareConnector {
                     assignments,
                     changed_authorities,
                     candidate_reconciled,
+                }
+                | ConnectorComparison::Directory {
+                    assignments,
+                    changed_authorities,
+                    candidate_reconciled,
                 } => {
                     writeln!(
                         ui.out,
-                        "bound-flat | {assignments} assignments | {changed_authorities} changed authorities | candidate reconciled: {candidate_reconciled}"
+                        "{} | {assignments} assignments | {changed_authorities} changed authorities | candidate reconciled: {candidate_reconciled}",
+                        self.format
                     )?;
                 }
             }

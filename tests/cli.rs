@@ -2251,6 +2251,10 @@ fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs()
         let ok: serde_json::Value = serde_json::from_slice(&same.stdout).unwrap();
         assert_eq!(ok["matches"], true);
         assert_eq!(ok[field], 0);
+        let wrong_period = if options.is_empty() { &period[..] } else { &[] };
+        let rejected = compare(format, "candidate.csv", wrong_period);
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(text(&rejected.stderr).contains("--period"));
         fs::write(
             dir.0.join("candidate.csv"),
             original.replace(changed.0, changed.1),
@@ -2281,17 +2285,97 @@ fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs()
         for bad in [
             compare(format, "candidate.csv", options),
             compare(format, "./approved.csv", options),
-            compare(
-                format,
-                "candidate.csv",
-                if options.is_empty() { &period } else { &[] },
-            ),
         ] {
             assert_eq!(bad.status.code(), Some(1));
             assert!(bad.stdout.is_empty() && !text(&bad.stderr).contains('@'));
         }
     }
     assert!(!dir.0.join("joined.csv").exists());
+}
+
+#[test]
+fn directory_connector_uses_only_explicit_complete_export_folders() {
+    let dir = Workspace::new("directory-replay");
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    fs::write(
+        dir.0.join("seatwise.d/ops.toml"),
+        "version=1\napplication='custom'\nworkspace='ops'\n\
+        grants={assignments='not-here.csv',memberships='also-missing.csv'}\n\
+        [policy]\nowner='hybrid'\nlicenses.pro.inactive='keep'",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("roster.csv"),
+        "email,license,assigned_on,protected,authority_id,directory_user_id,last_active\n\
+        lee@example.com,pro,2025-01-01,true,idp,d1,2025-03-01\n",
+    )
+    .unwrap();
+    let compare = |candidate| {
+        run_in(
+            &dir.0,
+            &[
+                "app",
+                "compare-connector",
+                "ops",
+                "--format",
+                "directory",
+                "--as-of",
+                "2026-01-31",
+                "--roster",
+                "roster.csv",
+                "--reference",
+                "reference",
+                "--candidate",
+                candidate,
+                "--json",
+            ],
+        )
+    };
+    let assignments = "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-01-31,idp,engineering,okta,group,custom,ops,pro\n";
+    for folder in ["reference", "candidate"] {
+        let path = dir.0.join(folder);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("assignments.csv"), assignments).unwrap();
+        fs::write(
+            path.join("memberships.csv"),
+            "as_of,authority_id,grant_id,user_id,email,inherited\n\
+            2026-01-31,idp,engineering,d1,lee@example.com,false\n",
+        )
+        .unwrap();
+    }
+    let result = compare("candidate");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(compare("./reference").status.code(), Some(1));
+    let candidate = dir.0.join("candidate");
+    fs::write(
+        candidate.join("assignments.csv"),
+        format!("{assignments}2026-01-31,idp,engineering,okta,group,gong,sales,paid\n"),
+    )
+    .unwrap();
+    let output = compare("candidate");
+    assert_eq!(output.status.code(), Some(3));
+    let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data["changed_authorities"], 1);
+    assert_eq!(data["candidate_reconciled"], false);
+    assert_eq!(data["matches"], false);
+    for value in ["@", "engineering", "sales", "idp", "d1", "ops"] {
+        assert!(!text(&output.stdout).contains(value));
+    }
+    fs::write(candidate.join("other.csv"), "unconfigured").unwrap();
+    assert_eq!(compare("candidate").status.code(), Some(1));
+    fs::remove_file(candidate.join("other.csv")).unwrap();
+    fs::remove_file(candidate.join("memberships.csv")).unwrap();
+    assert_eq!(compare("candidate").status.code(), Some(1));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            "../reference/memberships.csv",
+            candidate.join("memberships.csv"),
+        )
+        .unwrap();
+        assert_eq!(compare("candidate").status.code(), Some(1));
+    }
 }
 
 #[test]

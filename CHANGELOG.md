@@ -5,7 +5,7 @@
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
 - [Preserve middleware assignments](docs/applications.md#preserve-a-middleware-review) after an exact, pinned simulation. Compare independent observations later without the original workspace. Middleware comparisons now reject positional JSON records and non-string actions.
-- [Compare connector outputs](docs/applications.md#compare-connector-outputs) with `app compare-connector` or `Workspace::compare_connector`. Replays check normalized native or collector imports and complete bound grants without returning individual evidence.
+- [Compare connector outputs](docs/applications.md#compare-connector-outputs) with `app compare-connector`, `Workspace::compare_connector` or `Workspace::compare_directory`. Check normalized native or collector imports, bound grants, or directory assignments with effective memberships, nested groups and configured supplements. Only aggregate differences are returned.
 - Catalog v45 adds [Mural tiered membership](docs/applications.md#mural-tiered-members). Replace old Mural template rules and pricing, confirm the company-wide licensing model and regenerate detailed reviews. Only `enterprise-tiered` allows manual Full to Limited proposals.
 - Offline Rust clients can investigate [manual reviews](docs/applications.md#investigate-manual-reviews) with `Workspace::follow_ups` without exposing emails, user IDs or activity dates. These cases remain separate from selectable proposals.
 - Candidate archives no longer record the builder's file times, permissions or local owner and group names. Identical staged files can be repacked consistently with the same toolchain.

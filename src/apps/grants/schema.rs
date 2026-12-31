@@ -11,6 +11,9 @@ use crate::apps::Profile;
 /// Independent of the application catalog. The CSVs have no version column.
 pub const FORMAT: &str = "grants-v1";
 
+/// Connector comparison layout for assignments, memberships and configured supplements.
+pub const DIRECTORY: &str = "directory";
+
 /// A canonical header for a single UTF-8 CSV. Input column order may vary.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Input {
