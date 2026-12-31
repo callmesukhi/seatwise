@@ -7,6 +7,14 @@ use crate::audit::recent;
 
 pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
 pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
+pub(super) const ASANA: &[&str] = &[
+    "personal",
+    "starter",
+    "advanced",
+    "enterprise",
+    "enterprise-compliance",
+    "enterprise-plus",
+];
 pub(super) const MONDAY: &[&str] = &["free", "basic", "standard", "pro", "enterprise"];
 pub(super) const CALENDLY: &[&str] = &[
     "free",
@@ -24,6 +32,7 @@ pub(super) enum Membership {
     Calendly,
     Clickup,
     Monday,
+    Asana,
 }
 
 // The monday.com calendar day has no offset. Its earliest and latest possible
@@ -40,6 +49,8 @@ impl Membership {
     pub(super) fn for_plan(application: &str, plan: &str) -> Option<Self> {
         match (application, plan) {
             (_, "free") => None,
+            ("asana", "personal") => None,
+            ("asana", _) if ASANA.contains(&plan) => Some(Self::Asana),
             ("linear", _) if LINEAR.contains(&plan) => Some(Self::Linear),
             ("calendly", _) if CALENDLY.contains(&plan) => Some(Self::Calendly),
             ("clickup", _) if CLICKUP.contains(&plan) => Some(Self::Clickup),
@@ -50,6 +61,18 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Asana => &[
+                "member_status",
+                "member_role",
+                "billing_owner",
+                "active_seats",
+                "active_guests",
+                "active_viewers",
+                "paused_seats",
+                "joined_users",
+                "pending_invites",
+                "product_scope",
+            ],
             Self::Monday => &[
                 "member_status",
                 "member_role",
@@ -83,6 +106,7 @@ pub(super) struct Population {
     admins: usize,
     guests: usize,
     viewers: Option<usize>,
+    paused: Option<usize>,
 }
 
 impl Population {
@@ -101,9 +125,9 @@ impl Population {
             .parse()
             .map_err(|_| "include the independently confirmed active_seats on each row")?;
         let other = match product {
-            Membership::Monday => {
-                if get("product_scope") != "work-management-only" || get("pending_invites") != "0" {
-                    return Err("confirm Work Management only and zero pending invitations");
+            Membership::Monday | Membership::Asana => {
+                if get("pending_invites") != "0" {
+                    return Err("confirm zero pending invitations before reviewing paid seats");
                 }
                 let guests: usize = get("active_guests")
                     .parse()
@@ -112,18 +136,56 @@ impl Population {
                     .parse()
                     .map_err(|_| "include the active_viewers count")?;
                 if self.viewers.replace(viewers).is_some_and(|n| n != viewers) {
-                    return Err("inconsistent monday.com viewer counts");
+                    return Err("inconsistent viewer counts");
                 }
-                let guest_units = match plan {
-                    "basic" if guests > 0 => return Err("Basic does not support guests"),
-                    "standard" => guests / 4,
-                    _ => 0,
-                };
-                let used = get("seats_used")
-                    .parse()
-                    .map_err(|_| "include seats_used, not the purchased seat block")?;
-                if total.checked_add(guest_units) != Some(used) {
-                    return Err("reconcile seats_used against active members and guest groups");
+                if product == Membership::Asana {
+                    if get("product_scope") != "organization" {
+                        return Err("confirm one organization-wide Asana subscription");
+                    }
+                    if viewers != 0 && matches!(plan, "starter" | "advanced") {
+                        return Err("check Asana View only eligibility on this plan");
+                    }
+                    let paused = get("paused_seats")
+                        .parse()
+                        .map_err(|_| "include the separate paused_seats count")?;
+                    let joined = get("joined_users")
+                        .parse()
+                        .map_err(|_| "include all accepted Asana users in joined_users")?;
+                    if self.paused.replace(paused).is_some_and(|n| n != paused)
+                        || total
+                            .checked_add(guests)
+                            .and_then(|n| n.checked_add(viewers))
+                            .and_then(|n| n.checked_add(paused))
+                            != Some(joined)
+                    {
+                        return Err(
+                            "reconcile paid, guest, View only and paused users against joined_users",
+                        );
+                    }
+                    match get("billing_owner") {
+                        "true" if protected == "true" => self.owners += 1,
+                        "false" => (),
+                        _ => {
+                            return Err(
+                                "confirm billing_owner on each row and protect the billing owner",
+                            );
+                        }
+                    }
+                } else {
+                    if get("product_scope") != "work-management-only" {
+                        return Err("confirm Work Management only");
+                    }
+                    let guest_units = match plan {
+                        "basic" if guests > 0 => return Err("Basic does not support guests"),
+                        "standard" => guests / 4,
+                        _ => 0,
+                    };
+                    let used = get("seats_used")
+                        .parse()
+                        .map_err(|_| "include seats_used, not the purchased seat block")?;
+                    if total.checked_add(guest_units) != Some(used) {
+                        return Err("reconcile seats_used against active members and guest groups");
+                    }
                 }
                 guests
             }
@@ -142,7 +204,10 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
-            (Membership::Linear | Membership::Clickup | Membership::Monday, "member")
+            (
+                Membership::Linear | Membership::Clickup | Membership::Monday | Membership::Asana,
+                "member",
+            )
             | (Membership::Calendly, "user") => false,
             (Membership::Linear, "guest") if plan != "basic" => {
                 self.guests += 1;
@@ -151,11 +216,12 @@ impl Population {
             (Membership::Linear, "team-owner") if plan != "basic" => true,
             (Membership::Calendly, "manager") => true,
             (Membership::Monday, "owner") => return Err("use only monday.com admins and members"),
+            (Membership::Asana, "owner") => return Err("record Asana billing_owner separately"),
             (_, "owner") if product != Membership::Linear || plan == "enterprise" => {
                 self.owners += 1;
                 true
             }
-            (_, "admin") => {
+            (_, "admin") | (Membership::Asana, "super-admin") => {
                 self.admins += 1;
                 true
             }
@@ -186,6 +252,12 @@ impl Population {
             );
         }
         match product {
+            Membership::Asana => {
+                if self.owners != 1 || self.admins == 0 {
+                    return Err("include the protected Asana administrators and one billing owner");
+                }
+                Ok(None)
+            }
             Membership::Monday => {
                 if self.admins == 0 {
                     return Err("include the protected monday.com account administrators");

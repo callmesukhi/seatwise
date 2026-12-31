@@ -53,7 +53,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 32;
+pub const CATALOG_VERSION: u32 = 33;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -168,7 +168,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
-            "docker" | "clickup" | "monday" => &[],
+            "docker" | "clickup" | "monday" | "asana" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -197,6 +197,7 @@ impl Application {
                 "ClickUp guest demand can require open paid seats; reconcile billing separately",
             ),
             "monday" => Err("monday.com seat blocks and guest groups require separate pricing"),
+            "asana" => Err("reconcile Asana seat blocks and paused licenses separately"),
             "hubspot" => hubspot::validate_pricing(self, plan, contract),
             "linear" | "calendly" => membership::validate_pricing(self, plan, contract),
             "onepassword" => onepassword::validate_pricing(self, plan, contract),
@@ -368,6 +369,15 @@ impl Application {
                 Conditional,
                 "Confirm SAML just-in-time provisioning and any IdP-specific Box API sync separately. Sign-in can create an account.",
                 "https://docs.box.com/en/box-admin-tools/box-security/setting-up-single-sign-on-sso-for-your-organization",
+            ),
+            "asana" => (
+                match plan {
+                    "enterprise" | "enterprise-compliance" | "enterprise-plus" => Conditional,
+                    "starter" | "advanced" | "personal" => Unsupported,
+                    _ => Unknown,
+                },
+                "SCIM requires a service account in an Enterprise domain. Users excludes guests. Deprovisioning is not a license downgrade.",
+                "https://developers.asana.com/docs/scim",
             ),
             "monday" => (
                 match plan {
@@ -740,13 +750,16 @@ pub const CATALOG: &[Application] = &[
         "https://docs.datadoghq.com/",
         "Separate user seats from metered infrastructure and review on-call coverage.",
     ),
-    template(
-        PROJECTS,
-        "asana",
-        "Asana",
-        "https://asana.com/",
-        "Check project ownership and recurring tasks.",
-    ),
+    Application {
+        category: PROJECTS,
+        id: "asana",
+        name: "Asana",
+        collection: Collection::Mapped,
+        activity: "Compare successful Asana logins with independently dated organization work. An invitation, task assignment or membership creation is not work.",
+        actions: "Review only. Confirm one whole organization, accepted paid seats and zero pending invites. Protect administrators and the billing owner. Check paused licenses, project owners and recurring tasks separately.",
+        source: "https://asana.com/features/admin-security/admin-console",
+        signals: &["last_login", "last_org_work"],
+    },
     Application {
         category: PROJECTS,
         id: "monday",

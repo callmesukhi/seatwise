@@ -144,7 +144,7 @@ impl Application {
                     ..REVIEW
                 },
             ],
-            ("linear" | "calendly" | "clickup" | "monday", _) => &[KEEP],
+            ("linear" | "calendly" | "clickup" | "monday" | "asana", _) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
                 ManualOption {
                     license: Some("team"),
@@ -396,6 +396,7 @@ impl Application {
             "onepassword" => &["business"],
             "freshdesk" => super::FRESHDESK_PLANS,
             "linear" => super::membership::LINEAR,
+            "asana" => super::membership::ASANA,
             "clickup" => super::membership::CLICKUP,
             "monday" => super::membership::MONDAY,
             "calendly" => super::membership::CALENDLY,
@@ -427,6 +428,8 @@ impl Application {
         use Support::*;
         let plan_keys = self.plan_keys();
         let membership = Membership::for_plan(self.id, plan);
+        let asana_logs =
+            self.id == "asana" && matches!(plan, "enterprise-compliance" | "enterprise-plus");
         let (activity_api, read_access) = match self.collection {
             Collection::People => (
                 match plan {
@@ -550,6 +553,14 @@ impl Application {
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Asana) => (
+                Unsupported,
+                Some(if asana_logs {
+                    "Map paid organization members. Offline redacted Audit Log API login pages require a service account and Enterprise+ or Enterprise with Compliance Management. At most 90 completed UTC days."
+                } else {
+                    "Map Admin Console members and independent UTC login and work dates. Enterprise without Compliance Management does not qualify for the audit log import."
+                }),
+            ),
             Collection::Mapped if membership == Some(Membership::Clickup) => (
                 Unsupported,
                 Some(if plan == "enterprise" {
@@ -647,6 +658,7 @@ impl Application {
             "box" if plan_keys.contains(&plan) => Some(NativeReport::Box),
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "outreach" => Some(NativeReport::Outreach),
+            "asana" if asana_logs => Some(NativeReport::Asana),
             "clickup" if plan == "enterprise" => Some(NativeReport::Clickup),
             "zendesk" if plan_keys.contains(&plan) => Some(NativeReport::Zendesk),
             "docker" if plan == "business" => Some(NativeReport::Docker),
@@ -695,6 +707,7 @@ impl Application {
                     | "smartsheet"
                     | "zendesk"
                     | "clickup"
+                    | "asana"
                     | "docker"
                     | "salesforce"
             ) && plan == "unknown"
@@ -710,6 +723,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "asana" if membership.is_some() => Some(
+                    "seat: review only. Count active paid members, guests, View only and paused users separately. Confirm accepted membership independently of is_active.",
+                ),
                 "monday" if membership.is_some() => Some(
                     "seat: review only. Count paid members and protected admins in active_seats. Reconcile viewers, guests and seats_used independently. Standard counts each full group of four guests as one seat.",
                 ),
@@ -858,7 +874,7 @@ impl Application {
                     .licenses
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
-            "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" => {
+            "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

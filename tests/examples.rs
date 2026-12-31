@@ -488,6 +488,114 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
 }
 
 #[test]
+fn asana_requires_an_accepted_organization_roster_and_independent_work() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Classification, Outcome},
+        find,
+    };
+    let product = find("asana").unwrap();
+    let scope = Scope {
+        application: "asana",
+        workspace: "projects",
+        account: Some("org-01"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,billing_owner,active_seats,active_guests,active_viewers,paused_seats,joined_users,pending_invites,product_scope\n\
+        jo@example.com,seat,2025-01-01,true,org-01,0001,active,admin,false,3,2,0,1,6,0,organization\n\
+        kim@example.com,seat,2025-01-01,true,org-01,0002,active,member,true,3,2,0,1,6,0,organization\n\
+        lee@example.com,seat,2025-01-01,false,org-01,0003,active,member,false,3,2,0,1,6,0,organization\n";
+    for plan in ["personal", "unknown", "legacy"] {
+        assert!(product.recommended_policy_for(plan).is_err());
+    }
+    for plan in [
+        "starter",
+        "advanced",
+        "enterprise",
+        "enterprise-plus",
+        "enterprise-compliance",
+    ] {
+        let mut p = product.recommended_policy_for(plan).unwrap();
+        p.coverage_days = Some(120);
+        let caps = product.capabilities(plan);
+        assert!(caps.pricing_models.is_empty());
+        assert_eq!(caps.changes, Support::Unsupported);
+        assert_eq!(caps.activity_api, Support::Unsupported);
+        let native = matches!(plan, "enterprise-plus" | "enterprise-compliance");
+        assert_eq!(caps.native_format, native.then_some(NativeReport::Asana));
+        assert!(
+            Scope {
+                account: None,
+                ..scope
+            }
+            .validate_policy(&p)
+            .is_err()
+        );
+        let mut long = product.recommended_policy_for(plan).unwrap();
+        long.days = 91;
+        assert!(
+            scope
+                .sources(&long)
+                .unwrap()
+                .iter()
+                .all(|s| !matches!(s.kind, SourceKind::Native(_)))
+        );
+        let with_viewers = roster.replace(",2,0,1,6,", ",2,1,1,7,");
+        assert_eq!(
+            scope
+                .template(&p, with_viewers.as_bytes(), date, 120)
+                .is_ok(),
+            plan.starts_with("enterprise")
+        );
+        let template =
+            String::from_utf8(scope.template(&p, roster.as_bytes(), date, 120).unwrap()).unwrap();
+        let activity = template.replace(",seat,,", ",seat,2026-09-01,2026-09-02");
+        let csv = String::from_utf8(
+            scope
+                .import(&p, roster.as_bytes(), activity.as_bytes(), date, 120)
+                .unwrap(),
+        )
+        .unwrap();
+        let audit = |s: &str| {
+            scope
+                .evaluate(s.as_bytes(), &p, date, None)
+                .unwrap()
+                .remove(2)
+        };
+        assert_eq!(audit(&csv).classification, Classification::Inactive);
+        let login_only = audit(&csv.replace("2026-09-01", "2026-12-01"));
+        assert_eq!(login_only.outcome, Outcome::Review);
+        assert!(login_only.reason.contains("login alone"));
+        assert_eq!(
+            audit(&csv.replace("2026-09-02", "2026-12-01")).outcome,
+            Outcome::Keep
+        );
+        for bad in [
+            csv.replace(",admin,", ",member,"),
+            csv.replace(",true,org-01,0001,", ",false,org-01,0001,"),
+            csv.replace(",true,org-01,0002,", ",false,org-01,0002,"),
+            csv.replace("member,true,", "member,false,"),
+            csv.replace("admin,false,", "admin,true,"),
+            csv.replace("active,member", "invited,member"),
+            csv.replace("active,member", "active,guest"),
+            csv.replace(",0,organization", ",1,organization"),
+            csv.replace("organization", "division"),
+            csv.replace(",3,2,0,1,6,", ",3,2,0,1,7,"),
+            csv.replace(",3,2,0,1,6,", ",4,2,0,1,7,"),
+            csv.replacen(",3,2,0,1,6,", ",3,3,0,0,6,", 1),
+            csv.replace("0003,", "0001,"),
+            csv.replace("org-01", "org-02"),
+        ] {
+            assert!(
+                scope.evaluate(bad.as_bytes(), &p, date, None).is_err(),
+                "{bad}"
+            );
+        }
+    }
+}
+
+#[test]
 fn clickup_separates_member_usage_from_missing_or_out_of_membership_activity() {
     use seatwise::apps::{
         SourceKind,

@@ -289,7 +289,9 @@ impl Scope<'_> {
         if let Ok((format, periods)) = reports::requirements(*self, policy) {
             let date = match format {
                 NativeReport::Graph | NativeReport::Docker => EvidenceDate::Refresh,
-                NativeReport::Notion | NativeReport::Gemini => EvidenceDate::CompletedDay,
+                NativeReport::Notion | NativeReport::Gemini | NativeReport::Asana => {
+                    EvidenceDate::CompletedDay
+                }
                 NativeReport::Chatgpt => EvidenceDate::PeriodEnd,
                 NativeReport::Atlassian
                 | NativeReport::Box

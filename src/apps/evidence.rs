@@ -946,6 +946,15 @@ pub(super) fn inspect(
                         Outcome::Review,
                         "Docker browser sign-in alone does not establish Desktop or other product use",
                     )
+                } else if membership == Some(super::membership::Membership::Asana)
+                    && observations
+                        .iter()
+                        .any(|s| s.column == "last_org_work" && s.recent == Some(false))
+                {
+                    (
+                        Outcome::Review,
+                        "recent Asana login alone does not confirm work in this organization",
+                    )
                 } else if membership == Some(super::membership::Membership::Monday)
                     && observations
                         .iter()

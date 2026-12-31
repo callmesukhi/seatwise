@@ -3535,6 +3535,158 @@ fn freshdesk_counts_only_active_full_time_support_agents_and_never_releases_a_se
 }
 
 #[test]
+fn asana_import_checks_login_scope_pagination_identity_and_retention() {
+    let dir = Workspace::new("asana");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let added = run(&[
+        "app",
+        "add",
+        "asana",
+        "--plan",
+        "enterprise-plus",
+        "--account",
+        "org-01",
+        "--recommended",
+        "--days",
+        "60",
+        "--coverage-days",
+        "80",
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let check = run(&["app", "check", "asana", "--json"]);
+    assert!(check.status.success() && !text(&check.stdout).contains("org-01"));
+    let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let native = info["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["format"] == "asana")
+        .unwrap();
+    assert_eq!(
+        native["roster_activity"],
+        serde_json::json!(["last_org_work"])
+    );
+    assert_eq!(native["history"]["first_stale_period"], 61);
+    assert_eq!(native["history"]["maximum_days"], 90);
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,billing_owner,active_seats,active_guests,active_viewers,paused_seats,joined_users,pending_invites,product_scope,last_org_work\n\
+        jo@example.com,seat,2025-01-01,true,org-01,u1,active,super-admin,true,4,2,1,0,7,0,organization,\n\
+        lee@example.com,seat,2025-01-01,false,org-01,u2,active,member,false,4,2,1,0,7,0,organization,2026-10-04\n\
+        kim@example.com,seat,2025-01-01,false,org-01,u3,active,member,false,4,2,1,0,7,0,organization,2026-12-05\n\
+        kai@example.com,seat,2025-01-01,false,org-01,u4,active,member,false,4,2,1,0,7,0,organization,2026-10-03\n";
+    fs::write(dir.0.join("org.csv"), roster).unwrap();
+    let login = |gid, user, email, time| {
+        serde_json::json!({
+            "gid":gid, "created_at":time, "event_type":"user_login_succeeded",
+            "actor":{"actor_type":"user","gid":user,"email":email},
+            "resource":{"resource_type":"user","gid":user},"context":{"context_type":"web"}
+        })
+    };
+    let log = serde_json::json!({
+        "workspace_gid":"org-01","start_at":"2026-10-02T00:00:00Z","end_at":"2026-12-21T00:00:00Z",
+        "pages":[
+            {"data":[login("e1","u2","lee@example.com","2026-10-02T00:00:00Z"),
+                     login("e2","u3","kim@example.com","2026-10-05T00:00:00Z")],
+             "next_page":{"offset":"page2"}},
+            {"offset":"page2","data":[login("e3","other","guest@example.com","2026-10-06T00:00:00Z"),
+                                      login("e4","u3","KIM@example.com","2026-12-21T01:00:00+02:00")],
+             "next_page":{"offset":"page3"}},
+            {"offset":"page3","data":[],"next_page":{"offset":"poll"}}
+        ]
+    });
+    let import = |s: &str| {
+        fs::write(dir.0.join("log.json"), s).unwrap();
+        run(&[
+            "app",
+            "import",
+            "asana",
+            "--format",
+            "asana",
+            "--roster",
+            "org.csv",
+            "--report",
+            "log.json",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "80",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    let joined = dir.0.join("joined.csv");
+    let mut truncated = log.clone();
+    truncated["pages"].as_array_mut().unwrap().pop();
+    let log = log.to_string();
+    for invalid in [
+        truncated.to_string(),
+        log.replace("page3", "page2"),
+        log.replacen("page2", "skipped", 1),
+        log.replace("org-01", "org-02"),
+        log.replace("2026-12-21T00", "2026-12-20T00"),
+        log.replace("2026-10-02T00:00:00Z", "2026-10-01T00:00:00Z"),
+        log.replace("01:00:00+02:00", "02:00:00+02:00"),
+        log.replace("2026-10-06", "2026-10-04"),
+        log.replace("e4", "e2"),
+        log.replace("guest@example.com", "kim@example.com"),
+        log.replace("KIM@example.com", "other@example.com"),
+        log.replacen("\"u2\"", "\"u3\"", 1),
+        log.replace("user_login_succeeded", "user_login_failed"),
+        log.replace("\"web\"", "\"api\""),
+        log.replace("\"actor\":", "\"details\":{},\"actor\":"),
+    ] {
+        let out = import(&invalid);
+        assert_eq!(out.status.code(), Some(1), "{invalid}");
+        assert!(out.stdout.is_empty() && !text(&out.stderr).contains('@') && !joined.exists());
+    }
+    let ok = import(&log);
+    assert!(ok.status.success(), "{}", text(&ok.stderr));
+    let csv = fs::read_to_string(&joined).unwrap();
+    assert!(csv.lines().nth(3).unwrap().ends_with(",80,2026-12-20"));
+    assert!(csv.lines().nth(4).unwrap().ends_with(",80,"));
+    assert!(!csv.contains("guest@") && !csv.contains("page2"));
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "asana",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    let result = audit();
+    let summary = text(&result.stdout);
+    assert!(
+        result.status.success()
+            && summary.contains("proposals: 0 | reviews: 2 | keeps: 2")
+            && summary.contains("Inactive: 1")
+            && !summary.contains('@'),
+        "{summary}"
+    );
+    for invalid in [
+        csv.replace(",80,2026-10-02", ",80,2026-10-01"),
+        csv.replace(",80,", ",91,"),
+    ] {
+        fs::write(&joined, invalid).unwrap();
+        assert!(!audit().status.success());
+    }
+    fs::write(&joined, csv).unwrap();
+    let profile = dir.0.join("seatwise.d/asana.toml");
+    let config = fs::read_to_string(&profile).unwrap();
+    for bad in [
+        config.replace("enterprise-plus", "enterprise"),
+        config.replace("review", "unassign"),
+        config.replace("last_org_work", "last_seen"),
+        format!(
+            "{config}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.seat={{monthly_cents=1000,purchased=5}}\n"
+        ),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert!(!audit().status.success());
+    }
+}
+
+#[test]
 fn monday_reconciles_paid_work_management_before_reading_credentials() {
     let dir = Workspace::new("monday");
     let run = |args: &[&str]| run_in(&dir.0, args);

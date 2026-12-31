@@ -42,6 +42,8 @@ For [Freshdesk](applications.md#freshdesk-full-time-agents), reconcile active fu
 
 For [Linear](applications.md#linear-workspace-members), verify that paid guests count once, protected roles remain and omitting a guest stops the audit. For [Calendly](applications.md#calendly-organization-seats), confirm owner, admin and team privileges separately. Test recent bookings with stale host work and a pending invitation. The booking alone must not establish inactivity and the invitation must suppress estimates.
 
+For [Asana](applications.md#asana-organization-seats), verify the organization, paid assignments, accepted population and protected billing owner separately from logins. Try a pending invitation, an identity mismatch, an omitted final page and a login with stale organization work. Do not use raw logs or copy SAML details. No pricing or changes.
+
 For [ClickUp](applications.md#clickup-workspace-members), match the request Workspace ID and date to every response. Independently compare filled members and guests with the roster. Test a missing member, a custom role, an unprotected admin, a pre-join timestamp and a recent last-active date without recent work. No empty seat should generate a savings estimate. Max must not offer the Enterprise JSON import.
 
 For [Webex Suite](applications.md#webex-suite), verify the selected site, full `TRUE` population and email-to-ID bindings independently. Include two sites, a pending user, automatic service access and recent paid use despite an old service date. A partial roster must stop the import. No finding can release a license.

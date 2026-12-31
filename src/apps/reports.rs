@@ -11,6 +11,7 @@ use super::evidence::{self, Finding, Policy};
 use super::{find, graph};
 use crate::UserEmail;
 
+mod asana;
 mod atlassian;
 mod box_users;
 mod chatgpt;
@@ -57,6 +58,8 @@ pub enum NativeReport {
     Outreach,
     /// ClickUp Enterprise Workspace seats and Get User snapshot.
     Clickup,
+    /// Redacted Asana organization audit log pages for successful user logins.
+    Asana,
     /// Zendesk Support Show Many Users responses for an independently counted seat roster.
     Zendesk,
     /// Docker Business Desktop Insights CSV for assigned product licenses.
@@ -217,6 +220,17 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
                 maximum: Some(92),
             }
         }
+        NativeReport::Asana => {
+            if minimum > asana::MAX_DAYS {
+                return Err(
+                    "Asana audit logs cover at most 90 days; use mapped evidence for longer windows",
+                );
+            }
+            Periods::Range {
+                minimum,
+                maximum: Some(asana::MAX_DAYS),
+            }
+        }
         NativeReport::Gemini => {
             if !scope.account.is_some_and(gemini::customer_id) || minimum > gemini::MAX_DAYS {
                 return Err("use a Google customer ID and at most 180 days of Gemini activity");
@@ -325,6 +339,9 @@ pub(super) fn check_join(
     if format == NativeReport::Gemini {
         gemini::check_period(date, period)?;
     }
+    if format == NativeReport::Asana {
+        asana::check_period(date, period)?;
+    }
     // A range export cannot report an event before the range. Last-seen
     // snapshots, in contrast, may legitimately predate the requested coverage.
     if format.bounded_events()
@@ -343,7 +360,7 @@ impl NativeReport {
     pub(crate) fn bounded_events(self) -> bool {
         matches!(
             self,
-            Self::Notion | Self::Chatgpt | Self::GithubCopilot | Self::Gemini
+            Self::Notion | Self::Chatgpt | Self::GithubCopilot | Self::Gemini | Self::Asana
         )
     }
 
@@ -358,6 +375,7 @@ impl NativeReport {
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
             Self::Clickup => "clickup",
+            Self::Asana => "asana",
             Self::Zendesk => "zendesk",
             Self::Docker => "docker",
             Self::Gemini => "gemini",
@@ -387,6 +405,7 @@ impl NativeReport {
             | Self::GithubCopilot
             | Self::Outreach
             | Self::Clickup
+            | Self::Asana
             | Self::Zendesk
             | Self::Gemini
             | Self::Webex
@@ -405,7 +424,7 @@ impl NativeReport {
             Self::Atlassian => Some("user"),
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
-            Self::Outreach | Self::Clickup => Some("seat"),
+            Self::Outreach | Self::Clickup | Self::Asana => Some("seat"),
             Self::Zendesk => Some("agent"),
             Self::Docker => Some("desktop"),
             Self::Gemini => Some("expanded"),
@@ -445,6 +464,7 @@ impl NativeReport {
                     self,
                     Self::Outreach
                         | Self::Clickup
+                        | Self::Asana
                         | Self::Zendesk
                         | Self::Docker
                         | Self::Gemini
@@ -511,6 +531,13 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
+            Self::Asana => asana::parse(
+                report,
+                scope.account.ok_or("missing Asana organization GID")?,
+                &people,
+                date,
+                period,
+            )?,
             Self::Clickup => clickup::parse(
                 report,
                 roster,
@@ -566,6 +593,7 @@ impl NativeReport {
                 | Self::Salesforce
                 | Self::Outreach
                 | Self::Clickup
+                | Self::Asana
                 | Self::Zendesk
                 | Self::Docker
                 | Self::Webex
@@ -605,6 +633,7 @@ impl NativeReport {
                     | Self::Salesforce
                     | Self::Outreach
                     | Self::Clickup
+                    | Self::Asana
                     | Self::Zendesk
                     | Self::Docker
                     | Self::Gemini

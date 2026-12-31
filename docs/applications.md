@@ -297,7 +297,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v32 contains 60 named products and `custom`. **26 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v33 contains 60 named products and `custom`. **25 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -349,6 +349,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center and local Users API responses. A recent login can be token traffic. |
 | `freshdesk` | [Full-time support agents](#freshdesk-full-time-agents) with dated replies or notes and other verified work. Excludes occasional day passes. |
 | `linear` | [Workspace members](#linear-workspace-members), including billed guests. Map contributions and other workspace use. |
+| `asana` | [Organization seats](#asana-organization-seats). Distinguish accepted paid members from guests, paused users, View only licenses and invitations. Login is not proof of work. |
 | `calendly` | [Organization seats](#calendly-organization-seats). Check host work separately from invitee bookings and pending invitations. |
 | `docker` | [Team or Business product licenses](#docker-product-licenses), not organization seats. Optional Desktop Insights CSV on Business only. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
@@ -734,6 +735,56 @@ tiers.seat = { monthly_cents = 1200 }
 ```
 
 Run `seatwise audit --app linear members.csv --as-of 2026-12-20`. One guest needs review, but all three seats still cost USD 36 per month together. Use monthly equivalents for annual agreements. This does not model prorated credits, future invoice adjustments or AI credits. Check [Enterprise SCIM](https://linear.app/docs/scim), team ownership and integrations before any manual decision. Suspension cuts access and can revoke OAuth authorizations. It is never a Seatwise proposal here.
+
+### Asana organization seats
+
+Use the [Admin Console](https://asana.com/features/admin-security/admin-console) for **one organization-wide subscription**. Confirm the [workspace](https://developers.asana.com/reference/getworkspace) has `is_organization=true` and use its GID as `--account`. Exclude teams, divisions, mixed plans and ordinary workspaces. The [membership API](https://developers.asana.com/reference/getworkspacemembership) reports `is_active=true` even for unaccepted invitations. Neither this flag nor `created_at` proves paid membership. Confirm zero pending invitations independently before proceeding.
+
+Use `starter`, `advanced`, `enterprise`, `enterprise-compliance` (Enterprise with Compliance Management) or `enterprise-plus`. Personal and unknown plans are keep-only. Use `app roster asana --source mapped` with both `last_login` and `last_org_work`, or supply both via `signals-v1`. Use verified UTC dates only: a successful user login and separately attributable work in this organization, such as a task edit or authored comment. Leave uncertain dates blank. Do not use last activity as a login, a task assignment as work or an empty event stream as evidence of inactivity.
+
+The optional offline login import below is limited to `enterprise-plus` and `enterprise-compliance`. It requires an authorized [service account](https://developers.asana.com/reference/audit-log-api) on the collection side. Seatwise makes no request and needs no credential.
+
+```sh
+seatwise app add asana --plan enterprise-plus --account 7003 --recommended --days 60 --coverage-days 80
+seatwise app roster asana --source asana --out org.csv
+```
+
+Map a `seat` row for each accepted, active paid user with their exact **user** GID (not the membership GID), current paid assignment date and `member`, `admin` or `super-admin` role. Protect all administrators and the [billing owner](https://help.asana.com/s/article/billing), who can also be an administrator. This workflow requires an administrator and exactly one confirmed billing owner on the paid roster. Reconcile four non-overlapping counts with the independently confirmed total of joined users. Only `active_seats` belongs in the roster; do not count purchased but unused capacity. [View only](https://help.asana.com/s/article/view-only) requires an Enterprise edition. Paused licenses can resume on login.
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,billing_owner,active_seats,active_guests,active_viewers,paused_seats,joined_users,pending_invites,product_scope,last_org_work
+jo@example.com,seat,2025-01-01,true,7003,101,active,super-admin,true,3,2,1,1,7,0,organization,
+lee@example.com,seat,2025-01-01,false,7003,102,active,member,false,3,2,1,1,7,0,organization,2026-10-03
+kim@example.com,seat,2025-01-01,false,7003,103,active,member,false,3,2,1,1,7,0,organization,2026-10-04
+```
+
+For `--format asana`, prepare `logins.json` locally from [Get audit log events](https://developers.asana.com/reference/getauditlogevents), filtered to `user_login_succeeded` for the organization. Record the request GID and inclusive start and exclusive end at UTC midnight. Use at most 90 completed days, beginning no earlier than 2021-10-08. Confirm actual coverage: [90-day rolling retention](https://developers.asana.com/docs/audit-log-events) can truncate the oldest day. At a 90-day cutoff this import cannot demonstrate inactivity.
+
+**Do not pass raw logs.** They can include SAML responses. The wrapper, request offsets and exact field selection below are Seatwise inputs, not a raw export. Keep only direct web, mobile or desktop successes with matching user actor and resource. Stop if attribution is ambiguous, delegated or incomplete. Strip details, names, IP addresses, URLs and all other fields. Replace cursors consistently with distinct local labels. Include each page in order through the first empty `data` page, even when it returns another polling cursor.
+
+```json
+{
+  "workspace_gid":"7003", "start_at":"2026-10-02T00:00:00Z", "end_at":"2026-12-21T00:00:00Z",
+  "pages":[
+    {"data":[
+      {"gid":"701","event_type":"user_login_succeeded","created_at":"2026-10-02T15:00:00Z",
+       "actor":{"actor_type":"user","gid":"102","email":"lee@example.com"},
+       "resource":{"resource_type":"user","gid":"102"},"context":{"context_type":"web"}},
+      {"gid":"702","event_type":"user_login_succeeded","created_at":"2026-12-18T10:00:00Z",
+       "actor":{"actor_type":"user","gid":"103","email":"kim@example.com"},
+       "resource":{"resource_type":"user","gid":"103"},"context":{"context_type":"mobile"}}
+    ],"next_page":{"offset":"page2"}},
+    {"offset":"page2","data":[],"next_page":{"offset":"poll"}}
+  ]
+}
+```
+
+```sh
+seatwise app import asana --format asana --roster org.csv --report logins.json --as-of 2026-12-20 --period 80 --out joined.csv
+seatwise audit --app asana joined.csv --as-of 2026-12-20
+```
+
+The latest matching UTC login is retained. Missing logins stay unknown. Users outside the paid roster are ignored only when neither GID nor email matches. Here Jo is protected, Lee meets the inactivity policy and Kim's recent login alone needs investigation. Both unprotected users go to review. No pricing or access changes: check [subscription boundaries and seat blocks](https://help.asana.com/s/article/asana-subscriptions-and-pricing), project responsibilities and upstream ownership separately. [SCIM](https://developers.asana.com/docs/scim) excludes guests from the Users list; deprovisioning removes access.
 
 ### ClickUp Workspace members
 

@@ -229,6 +229,19 @@ def check_evidence(directory, run):
             or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
         raise SystemExit("Unexpected ClickUp member reviews, charges or disclosure")
 
+    example = guide.split("### Asana organization seats\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "asana", "--plan", "enterprise-plus", "--account", "7003",
+        "--recommended", "--days", "60", "--coverage-days", "80")
+    complete_roster("asana", "asana", "org.csv", example.split("```csv\n")[1].split("```")[0])
+    (directory / "logins.json").write_text(example.split("```json\n")[1].split("```")[0], encoding="ascii")
+    run("app", "import", "asana", "--format", "asana", "--roster", "org.csv",
+        "--report", "logins.json", "--as-of", "2026-12-20", "--period", "80", "--out", "asana.csv")
+    audit = run("audit", "--app", "asana", "asana.csv", "--as-of", "2026-12-20", "--export", "asana.json")
+    summary = json.loads((directory / "asana.json").read_bytes())["summary"]
+    if ("@" in audit or summary["changes"] or summary["reviews"] != 2 or summary["keeps"] != 1
+            or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
+        raise SystemExit("Unexpected Asana member reviews, charges or disclosure")
+
     example = guide.split("### monday Work Management\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "monday", "--plan", "standard", "--account", "7002",
         "--recommended", "--coverage-days", "120")
