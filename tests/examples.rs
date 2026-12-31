@@ -1303,6 +1303,46 @@ fn nested_directory_grants_require_consistent_effective_membership_on_every_path
     );
     let parent = read(people, links, "zoom", "west").unwrap();
     Grants::check_consistency([&app, &parent]).unwrap();
+    let mut reordered = std::str::from_utf8(roles)
+        .unwrap()
+        .lines()
+        .collect::<Vec<_>>();
+    reordered[1..].reverse();
+    let reordered = Grants::from_directory_with_links(
+        reordered.join("\n").as_bytes(),
+        people.as_bytes(),
+        links.as_bytes(),
+        "custom",
+        "sample",
+        day,
+    )
+    .unwrap();
+    Grants::check_consistency([&app, &reordered]).unwrap();
+    let (_, relocated) = reordered
+        .compare_records(scope, &changed[..], &policy, day)
+        .unwrap();
+    assert_eq!(
+        relocated.blocked[1].source,
+        Some(GrantRecord::Directory {
+            assignment: 2,
+            membership: 8
+        })
+    );
+    let partial = Grants::read(
+        &b"as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+        2026-12-20,custom,sample,lee@example.com,pro,okta,direct,elsewhere,a1\n"[..],
+        "custom",
+        "sample",
+        day,
+    )
+    .unwrap();
+    for pair in [[&partial, &parent], [&parent, &partial]] {
+        assert!(
+            Grants::check_consistency(pair)
+                .unwrap_err()
+                .contains("incomplete grant coverage")
+        );
+    }
     for changed in [
         read(&people.replace("u2,jo@", "u4,jo@"), links, "zoom", "west").unwrap(),
         read(
@@ -1397,11 +1437,11 @@ fn shared_forecast_reprices_the_complete_inventory_and_only_selected_proposals()
         ..east
     };
     let all = terms.forecast(&[west, east]).unwrap();
-    let snapshot = |workspace: &str, row: &str| {
+    let snapshot = |workspace: &str, rows: &str| {
         seatwise::apps::grants::Grants::read(
             format!(
                 "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
-                     2025-01-01,custom,{workspace},{row},okta,group,dir,shared\n"
+                     {rows}"
             )
             .as_bytes(),
             "custom",
@@ -1410,8 +1450,23 @@ fn shared_forecast_reprices_the_complete_inventory_and_only_selected_proposals()
         )
         .unwrap()
     };
-    let east_grants = snapshot("east", "jo@example.com,pro");
-    let west_grants = snapshot("west", "kim@example.com,standard");
+    let jo = "2025-01-01,custom,east,jo@example.com,pro,okta,group,dir,shared\n";
+    let kim = "2025-01-01,custom,west,kim@example.com,standard,okta,group,dir,shared\n";
+    let east_grants = snapshot("east", jo);
+    let west_grants = snapshot("west", kim);
+    let shared = snapshot("west", &format!("{jo}{kim}"));
+    let with_grants = AgreementMember {
+        grants: Some(&shared),
+        ..west
+    };
+    for members in [[east, with_grants], [with_grants, east]] {
+        assert!(
+            terms
+                .forecast(&members)
+                .unwrap_err()
+                .contains("incomplete grant coverage")
+        );
+    }
     assert!(
         terms
             .forecast(&[

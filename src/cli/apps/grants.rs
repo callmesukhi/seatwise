@@ -57,10 +57,10 @@ impl Exports {
         date: Date,
         digest: Option<&mut Sha256>,
     ) -> Result<Option<Grants>> {
-        let Some(source) = &profile.grants else {
-            return Ok(None);
-        };
-        let grants = self.parse(source, Some((profile, date)), digest)?;
+        let source = profile.grants.as_ref();
+        let grants = source
+            .map(|s| self.parse(s, Some((profile, date)), digest))
+            .transpose()?;
         let index = match &mut self.authorities {
             Some(index) => index,
             None => {
@@ -71,9 +71,11 @@ impl Exports {
                 self.authorities.insert(index)
             }
         };
-        index.check(&grants)?;
-        index.record(&grants);
-        Ok(Some(grants))
+        index.check(profile.scope(), grants.as_ref())?;
+        if let Some(g) = &grants {
+            index.record(g);
+        }
+        Ok(grants)
     }
 
     fn parse(
@@ -133,20 +135,35 @@ impl Exports {
     }
 }
 
-fn other_sources(selected: &Source) -> Result<BTreeSet<Source>> {
+fn other_sources(selected: Option<&Source>) -> Result<BTreeSet<Source>> {
     #[derive(Deserialize)]
     struct Binding {
         grants: Option<Source>,
     }
     let mut sources = BTreeSet::new();
+    let mut malformed = false;
     for key in profile_keys(Path::new(ROOT))? {
         let text = fs::read_to_string(path(&key)?)
             .map_err(|_| format!("cannot read grant settings for profile {key}"))?;
-        let binding: Binding = toml::from_str(&text)
-            .map_err(|_| format!("invalid grant settings for profile {key}"))?;
-        if let Some(source) = binding.grants.filter(|s| s != selected) {
+        let binding = match toml::from_str::<Binding>(&text) {
+            Ok(binding) => binding,
+            // A filtered, declaration-only audit does not require unrelated
+            // profiles to load. A malformed grant in valid TOML is still fatal.
+            Err(_) if selected.is_none() && toml::from_str::<toml::Table>(&text).is_err() => {
+                malformed = true;
+                continue;
+            }
+            Err(_) => return Err(format!("invalid grant settings for profile {key}").into()),
+        };
+        if let Some(source) = binding.grants.filter(|s| Some(s) != selected) {
             sources.insert(source);
         }
+    }
+    if malformed {
+        if !sources.is_empty() {
+            return Err("invalid profile TOML; cannot establish grant coverage".into());
+        }
+        eprintln!("seatwise: invalid unselected profile TOML; ownership is declaration-only");
     }
     Ok(sources)
 }

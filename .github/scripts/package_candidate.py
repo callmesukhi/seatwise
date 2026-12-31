@@ -183,6 +183,14 @@ def check_evidence(directory, run):
     )
     if run("audit", "--all", "--only", "meetings", expected=1):
         raise SystemExit("Conflicting directory exports must stop a filtered audit before output")
+    (directory / "sales-check.csv").write_text(
+        "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n"
+        "2026-12-20,gong,sales-check,lee@example.com,paid,okta,group,second,sales\n"
+        "2026-12-20,zoom,meetings,jo@example.com,licensed,okta,direct,second,a2\n",
+        encoding="ascii"
+    )
+    if run("audit", "--app", "meetings", expected=1):
+        raise SystemExit("A competing directory must not be hidden by a single-profile audit")
     (directory / "seatwise.d/sales-check.toml").unlink()
     (directory / "sales-check.csv").unlink()
 

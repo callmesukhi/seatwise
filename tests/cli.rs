@@ -8328,63 +8328,101 @@ fn split_grant_exports_cannot_hide_a_shared_group_or_revive_an_old_worklist() {
         "work.json",
     ];
     assert!(run(&select).status.success());
-    fs::write(&b, format!("{header}{west}")).unwrap();
-    for args in [
-        &["audit", "--all", "--export", "wrong.json"][..],
-        &["audit", "--all", "--only", "west"],
-        &["audit", "--app", "east"],
-        &["app", "ownership", "east", "--json"],
-        &["report", "--all", "--export", "wrong.csv"],
-        &[
-            "review",
-            "--all",
-            "--from",
-            "review.json",
-            "--select",
-            "east:2",
-            "--preview",
-            "--json",
-        ],
-        &[
-            "review",
-            "--all",
-            "--from",
-            "review.json",
-            "--select",
-            "east:2",
-            "--export",
-            "wrong.json",
-        ],
-        &[
-            "verify",
-            "--app",
-            "east",
-            "--worklist",
-            "work.json",
-            "--template",
-            "--before",
-            "east.csv",
-            "--as-of",
-            &today.to_string(),
-            "--export",
-            "blank.csv",
-        ],
-    ] {
-        let result = run(args);
-        assert_eq!(result.status.code(), Some(1), "{args:?}");
-        assert!(result.stdout.is_empty(), "{args:?}");
-        let error = text(&result.stderr);
-        assert!(
-            error.contains("inconsistent grant snapshots"),
-            "{args:?}: {error}"
-        );
-        for private in ["@", "example-directory", "group1", "-grants.csv"] {
-            assert!(!error.contains(private));
+    let reject_east = |diagnostic: &str| {
+        for args in [
+            &["audit", "--all", "--export", "wrong.json"][..],
+            &["audit", "--all", "--only", "east"],
+            &["audit", "--app", "east"],
+            &["app", "ownership", "east", "--show-records", "--json"],
+            &["report", "--all", "--export", "wrong.csv"],
+            &[
+                "review",
+                "--all",
+                "--from",
+                "review.json",
+                "--select",
+                "east:2",
+                "--preview",
+                "--json",
+            ],
+            &[
+                "review",
+                "--all",
+                "--from",
+                "review.json",
+                "--select",
+                "east:2",
+                "--export",
+                "wrong.json",
+            ],
+            &[
+                "verify",
+                "--app",
+                "east",
+                "--worklist",
+                "work.json",
+                "--template",
+                "--before",
+                "east.csv",
+                "--as-of",
+                &today.to_string(),
+                "--export",
+                "blank.csv",
+            ],
+        ] {
+            let out = run(args);
+            assert_eq!(out.status.code(), Some(1), "{args:?}");
+            assert!(out.stdout.is_empty());
+            let error = text(&out.stderr);
+            assert!(error.contains(diagnostic), "{args:?}: {error}");
+            for private in ["@", "example-directory", "group1", "group2", "-grants.csv"] {
+                assert!(!error.contains(private));
+            }
         }
-    }
-    for path in ["wrong.json", "wrong.csv", "blank.csv"] {
-        assert!(!dir.0.join(path).exists());
-    }
+        for path in ["wrong.json", "wrong.csv", "blank.csv"] {
+            assert!(!dir.0.join(path).exists());
+        }
+    };
+    let separate = grant("gong", "west", "other").replace(",okta,", ",entra,");
+    let competing = grant("custom", "east", "other")
+        .replace(",okta,", ",entra,")
+        .replace("group1", "group2");
+    fs::write(&b, format!("{header}{separate}{competing}")).unwrap();
+    assert!(run(&["audit", "--all", "--only", "west"]).status.success());
+    reject_east("incomplete grant coverage");
+    // A declaration alone cannot override a known assignment in another export.
+    let config = dir.0.join("seatwise.d/east.toml");
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        original
+            .replace("grants='east-grants.csv'\n", "")
+            .replace("hybrid", "direct"),
+    )
+    .unwrap();
+    assert!(text(&run(&["audit", "--app", "east"]).stderr).contains("incomplete grant coverage"));
+    let invalid = dir.0.join("seatwise.d/invalid.toml");
+    fs::write(&invalid, "invalid").unwrap();
+    assert!(
+        text(&run(&["audit", "--app", "east"]).stderr).contains("cannot establish grant coverage")
+    );
+    fs::remove_file(invalid).unwrap();
+    fs::write(&config, original).unwrap();
+    // Combining both complete sources exposes the duplicate route for review.
+    fs::write(&a, format!("{header}{east}{separate}{competing}")).unwrap();
+    let check = run(&["app", "ownership", "east", "--json"]);
+    assert_eq!(check.status.code(), Some(3));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&check.stdout).unwrap()["counts"]["blocked"]["conflicting"],
+        1
+    );
+    let combined = run(&["audit", "--all"]);
+    assert!(combined.status.success(), "{}", text(&combined.stderr));
+    assert!(text(&combined.stdout).contains("USD (2 priced) | monthly 40.00 | estimated next-month savings 20.00 | potential annual renewal savings 240.00"));
+    fs::write(&a, format!("{header}{east}")).unwrap();
+    fs::write(&b, format!("{header}{west}")).unwrap();
+    reject_east("inconsistent grant snapshots");
+    assert!(!run(&["audit", "--all", "--only", "west"]).status.success());
     let partial = ["audit", "--all", "--only", "east"];
     let yesterday = today.yesterday().unwrap().to_string();
     for changed in [
@@ -8961,6 +8999,11 @@ fn portfolio_preserves_native_and_mapped_math_privacy_and_currency_boundaries() 
     fs::write(dir.0.join("seatwise.d/figma.toml"), "invalid").unwrap();
     let selected = run(&["audit", "--all", "--only", "training", "--show", "changes"]);
     assert!(text(&selected.stdout).contains('@') && !text(&selected.stdout).contains("figma"));
+    assert!(text(&selected.stderr).contains("ownership is declaration-only"));
+    fs::write(dir.0.join("seatwise.d/figma.toml"), "grants = 42").unwrap();
+    let selected = run(&["audit", "--all", "--only", "training"]);
+    assert!(text(&selected.stderr).contains("invalid grant settings"));
+    assert!(selected.stdout.is_empty());
 }
 
 #[test]

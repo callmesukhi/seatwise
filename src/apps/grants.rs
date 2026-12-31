@@ -257,6 +257,7 @@ pub struct Grants {
     directory_ids: BTreeMap<Key, (String, String)>,
     checks: BTreeMap<Key, AccessCheck>,
     authorities: BTreeMap<String, [u8; 32]>,
+    claims: BTreeMap<(String, String), BTreeSet<String>>,
 }
 
 impl Grants {
@@ -277,7 +278,16 @@ impl Grants {
             directory_ids: BTreeMap::new(),
             checks: BTreeMap::new(),
             authorities: BTreeMap::new(),
+            claims: BTreeMap::new(),
         }
+    }
+
+    // Keep the scope of every assignment, even in an unselected directory.
+    fn claim(&mut self, application: &str, workspace: &str, authority: &str) {
+        self.claims
+            .entry((application.to_owned(), workspace.to_owned()))
+            .or_default()
+            .insert(authority.to_ascii_lowercase());
     }
 
     /// Read all dependencies before selecting the subscription, so filtering the
@@ -296,6 +306,7 @@ impl Grants {
         let mut grants = BTreeMap::<GrantId, FlatGrant>::new();
         let mut selected = Vec::new();
         let stamp = date.to_string();
+        let mut result = Self::empty(application, workspace, date);
         for (index, row) in input.deserialize::<Row>().enumerate() {
             let mut row = row.map_err(|_| "invalid assignment dependency export")?;
             if row.as_of != stamp
@@ -310,6 +321,7 @@ impl Grants {
             let email = UserEmail::parse(&row.email).map_err(|_| "invalid dependency principal")?;
             email.as_str().clone_into(&mut row.email);
             records.record(&row.authority_id, &row)?;
+            result.claim(&row.application, &row.workspace, &row.authority_id);
             let key = grant_key(&row.authority_id, &row.grant_id);
             let authority = authorities
                 .entry(key.0.clone())
@@ -352,7 +364,6 @@ impl Grants {
         if authorities.is_empty() {
             return Err("empty assignment dependency export");
         }
-        let mut result = Self::empty(application, workspace, date);
         for (assignment, key, route, grant) in selected {
             let route = if authorities[&key.0].is_none() {
                 Err(Blocker::Conflicting)
@@ -418,6 +429,7 @@ impl Grants {
         let mut sources = BTreeMap::<_, Vec<Assignment>>::new();
         let mut owners = BTreeMap::new();
         let mut records = Records::default();
+        let mut result = Self::empty(application, workspace, date);
         for (index, assignment) in csv::Reader::from_reader(assignments)
             .deserialize::<Assignment>()
             .enumerate()
@@ -445,6 +457,7 @@ impl Grants {
             {
                 return Err("check directory assignment date, owner, scope, kind and stable IDs");
             }
+            result.claim(&a.application, &a.workspace, &a.authority_id);
             let routes = sources
                 .entry(grant_key(&a.authority_id, &a.grant_id))
                 .or_default();
@@ -461,7 +474,6 @@ impl Grants {
             Some(input) => links::Groups::read(input, &stamp, &sources, &owners, &mut records)?,
             None => links::Groups::default(),
         };
-        let mut result = Self::empty(application, workspace, date);
         let mut seen = BTreeSet::new();
         let mut users = BTreeMap::new();
         let mut principals = BTreeMap::new();
@@ -540,13 +552,27 @@ impl Grants {
     /// dated export. Include unselected subscriptions before filtering an audit.
     /// Row order may differ, but do not mix flat and directory representations
     /// of one authority. This cannot detect dependencies absent from every export.
+    /// Use [`Self::check_coverage`] if any subscription has no grant source.
     pub fn check_consistency<'a>(
         snapshots: impl IntoIterator<Item = &'a Self>,
     ) -> Result<(), &'static str> {
+        Self::check_coverage(snapshots.into_iter().map(|g| (g.scope(), Some(g))))
+    }
+
+    /// Check all mapped subscriptions before filtering. Each scoped snapshot
+    /// must include every authority known to assign that application/workspace.
+    /// Pass `None` only where no supplied export claims the subscription.
+    pub fn check_coverage<'a>(
+        subscriptions: impl IntoIterator<Item = (Scope<'a>, Option<&'a Self>)>,
+    ) -> Result<(), &'static str> {
+        let subscriptions: Vec<_> = subscriptions.into_iter().collect();
         let mut authorities = Authorities::default();
-        for grants in snapshots {
-            authorities.check(grants)?;
+        for grants in subscriptions.iter().filter_map(|(_, grants)| *grants) {
             authorities.record(grants);
+        }
+        for (scope, grants) in subscriptions {
+            scope.validate()?;
+            authorities.check(scope, grants)?;
         }
         Ok(())
     }

@@ -243,7 +243,7 @@ impl Agreement {
         if members.len() != self.members.len() {
             return Err("a shared forecast requires every agreement member exactly once");
         }
-        Grants::check_consistency(members.iter().filter_map(|m| m.grants))?;
+        Grants::check_coverage(members.iter().map(|m| (m.scope, m.grants)))?;
         let mut index = SubscriptionIndex::default();
         let mut inputs = BTreeMap::new();
         for m in members {
