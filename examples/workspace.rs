@@ -70,11 +70,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let next_day = today.tomorrow()?;
     let mut history = History::new(next_day);
     history.add(&scheduled.summary_json)?;
-    let check = workspace.check_scheduled(next_day, Some(today), Some(&history))?;
+    let check = workspace.check_scheduled_counts(next_day, Some(today), &history)?;
     if !check.ready() {
         return Err("check subscription changes and audit inputs before scheduling".into());
     }
-    let next = workspace.scheduled_for(next_day, today)?;
+    let next = workspace.scheduled_with_counts(next_day, Some(today), &history)?;
     assert_eq!(check.scheduled_attention, Ok(next.needs_attention));
     history.add(&next.summary_json)?;
     let trend = history.trends().next().ok_or("missing comparison")?;

@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Scope, ScopeChange, Totals};
+use super::{ScheduleGuard, Scope, ScopeChange, Totals, document::Entry};
 
 /// Status of a saved profile in a scheduled input check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -31,6 +31,8 @@ pub enum InputStatus {
     Unreadable,
     /// The profile's inventory, policy or dependencies failed reconciliation.
     InvalidEvidence,
+    /// Audited, excluded or quarantined counts differ from the trusted summary.
+    CountMismatch,
 }
 
 /// Why a scheduled check could not predict the outcome of a complete audit.
@@ -40,6 +42,8 @@ pub enum InputStatus {
 pub enum CheckBlocker {
     /// Subscriptions differ from the trusted reference.
     Scope,
+    /// At least one subscription's inventory counts changed.
+    Counts,
     /// An input or a cross-subscription check failed.
     Inputs,
     /// Combined pricing or aggregate validation failed.
@@ -58,6 +62,7 @@ pub struct ScheduledCheck {
     pub scheduled_attention: Result<bool, CheckBlocker>,
     pub(crate) today: Date,
     pub(crate) scope_requested: bool,
+    pub(crate) counts_requested: bool,
 }
 
 impl ScheduledCheck {
@@ -66,7 +71,7 @@ impl ScheduledCheck {
         self.scheduled_attention.is_ok()
     }
 
-    /// The `app check --all --json` format (v2 with a scope check, otherwise v1).
+    /// The `app check --all --json` format (v3 with counts, v2 with scope alone, else v1).
     pub fn json(&self) -> Value {
         let mut report = json!({
             "kind":"portfolio_check", "version":1, "run_date":self.today.to_string(),
@@ -77,12 +82,40 @@ impl ScheduledCheck {
             report["version"] = json!(2);
             report["scope"] = json!(self.scope);
         }
+        if self.counts_requested {
+            report["version"] = json!(3);
+            report["counts_match"] = match self.scheduled_attention {
+                Ok(_) => json!(true),
+                Err(CheckBlocker::Counts) => json!(false),
+                Err(_) => Value::Null,
+            };
+        }
         report
     }
 
-    pub(crate) fn attention(profiles: &BTreeMap<String, InputStatus>, totals: &Totals) -> bool {
-        profiles.values().any(|s| *s == InputStatus::Attention)
-            || totals.agreements.values().any(|a| a.billing.is_none())
+    pub(crate) fn status<L>(
+        entry: &Entry<L>,
+        today: Date,
+        guard: Option<&ScheduleGuard>,
+    ) -> Result<InputStatus, &'static str> {
+        Ok(if guard.is_some_and(|g| g.count_mismatch(&entry.summary)) {
+            InputStatus::CountMismatch
+        } else if entry.needs_attention(today)? {
+            InputStatus::Attention
+        } else {
+            InputStatus::Checked
+        })
+    }
+
+    pub(crate) fn attention(
+        profiles: &BTreeMap<String, InputStatus>,
+        totals: &Totals,
+    ) -> Result<bool, CheckBlocker> {
+        if profiles.values().any(|s| *s == InputStatus::CountMismatch) {
+            return Err(CheckBlocker::Counts);
+        }
+        Ok(profiles.values().any(|s| *s == InputStatus::Attention)
+            || totals.agreements.values().any(|a| a.billing.is_none()))
     }
 }
 

@@ -24,7 +24,7 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     portfolio::{
-        Costs, History, InputStatus, Prepaid, Proposal, ScopeChange, Totals, Trend,
+        Costs, History, InputStatus, Prepaid, Proposal, ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -608,21 +608,25 @@ fn consolidate<'a>(summaries: impl Iterator<Item = &'a Summary> + Clone) -> Resu
     Ok((version, totals(summaries, version)?))
 }
 
-fn compare_scope(path: &Path, date: Date, profiles: &[(String, Profile)]) -> Result<ScopeChange> {
+fn schedule_guard(
+    (path, counts): (&Path, bool),
+    date: Date,
+    profiles: &[(String, Profile)],
+) -> Result<ScheduleGuard> {
     let mut history = History::new(date);
     history.add(&read_artifact(
         path,
         "expected portfolio summary",
         SUMMARY_LIMIT_MIB,
     )?)?;
-    Ok(history.compare_scope(profiles.iter().map(|(_, p)| p.scope()))?)
+    Ok(history.guard(date, profiles.iter().map(|(_, p)| p.scope()), counts)?)
 }
 
 pub(in crate::cli) fn run(
     ui: &mut Terminal<'_>,
     only: &[String],
     window: InventoryWindow,
-    expect_scope: Option<&Path>,
+    reference: Option<(&Path, bool)>,
     show: Option<Show>,
     export: Option<&Path>,
     level: ReportDetails,
@@ -644,14 +648,14 @@ pub(in crate::cli) fn run(
     if entries.is_empty() {
         return Err("no application profiles; run `seatwise app` first".into());
     }
-    if let Some(path) = expect_scope {
-        let change = compare_scope(path, date, &entries)?;
-        if !change.matches() {
-            return Err(format!(
-                "portfolio scope changed: {} missing, {} unexpected subscriptions; check profiles before scheduling",
-                change.missing, change.unexpected
-            ).into());
-        }
+    let guard = reference
+        .map(|r| schedule_guard(r, date, &entries))
+        .transpose()?;
+    if let Some(change) = guard.as_ref().map(|g| &g.scope).filter(|s| !s.matches()) {
+        return Err(format!(
+            "portfolio scope changed: {} missing, {} unexpected subscriptions; check profiles before scheduling",
+            change.missing, change.unexpected
+        ).into());
     }
     let mut coverage = Coverage::default();
     let mut reports = BTreeMap::new();
@@ -674,6 +678,9 @@ pub(in crate::cli) fn run(
         )
         .map_err(|e| format!("profile {key}: {e}"))?;
         let s = &entry.summary;
+        if guard.as_ref().is_some_and(|g| g.count_mismatch(s)) {
+            return Err(format!("profile {key}: inventory counts changed; verify the complete roster before scheduling").into());
+        }
         writeln!(
             screen.out,
             "{} | {} audited | {}",

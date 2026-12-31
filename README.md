@@ -73,7 +73,7 @@ Compare [plan capabilities](docs/applications.md#compare-plans-before-setup) off
 
 If your organization already collects usage separately, use [`app template` and `app import --format signals-v1`](docs/applications.md#external-activity-collectors) to match those dates to a trusted assignment roster. For a collector or native report, use `app import --check-only` instead of `--out` to check the join without saving another copy.
 
-For recurring audits, type `:inbox` at the inventory prompt. [Deliver a completed CSV](docs/applications.md#deliver-an-inventory) with **29** or `seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD`, then check all inputs with **28**. Each profile needs its own private folder.
+For recurring audits, type `:inbox` at the inventory prompt. [Deliver a completed CSV](docs/applications.md#deliver-an-inventory) with **29** or `seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD`, then check all inputs with **28**. Each profile needs its own private folder. For stable rosters, [compare subscription counts](docs/applications.md#check-all-scheduled-audit-inputs) with a trusted summary before saving a forecast.
 
 To [review proposals](docs/applications.md#review-proposals-without-activity-dates) without emails or individual activity dates, choose **14** or use `--show proposals`. Save the same level of detail with `--report-details proposals`. To [investigate manual reviews](docs/applications.md#investigate-manual-reviews), choose **23** or use `--show follow-ups`. These findings are not selectable.
 

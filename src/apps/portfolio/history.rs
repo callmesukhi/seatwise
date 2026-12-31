@@ -98,6 +98,20 @@ impl ScopeChange {
     }
 }
 
+pub(crate) struct ScheduleGuard {
+    pub(crate) scope: ScopeChange,
+    counts: Option<BTreeMap<(String, String), [usize; 3]>>,
+}
+
+impl ScheduleGuard {
+    pub(crate) fn count_mismatch(&self, s: &Summary) -> bool {
+        self.counts.as_ref().is_some_and(|counts| {
+            counts.get(&(s.application.clone(), s.workspace.clone()))
+                != Some(&[s.audited, s.excluded, s.quarantined])
+        })
+    }
+}
+
 impl History {
     /// Start an empty comparison using the actual UTC day as the latest allowed date.
     pub fn new(today: Date) -> Self {
@@ -204,6 +218,33 @@ impl History {
             missing: self.scope.difference(&current).count(),
             unexpected: current.difference(&self.scope).count(),
         })
+    }
+
+    pub(crate) fn guard<'a>(
+        &self,
+        today: Date,
+        profiles: impl IntoIterator<Item = Scope<'a>>,
+        expect_counts: bool,
+    ) -> Result<ScheduleGuard, &'static str> {
+        let scope = self.compare_scope(profiles)?;
+        let (date, latest) = self.series.last_key_value().ok_or(INVALID)?;
+        if *date > today {
+            return Err("expected a portfolio reference no later than the run date");
+        }
+        let counts = expect_counts.then(|| {
+            latest
+                .reports
+                .values()
+                .map(|entry| {
+                    let s = &entry.summary;
+                    (
+                        (s.application.clone(), s.workspace.clone()),
+                        [s.audited, s.excluded, s.quarantined],
+                    )
+                })
+                .collect()
+        });
+        Ok(ScheduleGuard { scope, counts })
     }
 
     /// Reconciled totals in ascending UTC run-date order.

@@ -2115,11 +2115,22 @@ Seatwise matches the exact set of application and workspace pairs, not the numbe
 
 Use a [history-compatible summary](#compare-portfolio-runs), not a detailed report, preview or decision sheet. Never refresh the reference automatically. Replace it only after reviewing intentional changes. Seatwise cannot authenticate the file or tell whether the original run omitted subscriptions. This comparison doesn't check vendor account IDs, plans, prices or assigned users. Without a reference, the job audits the profiles it finds.
 
+For a **stable population**, add `--expect-counts` to both commands. This catches an export cut short at a complete row, even if another subscription grows by the same amount. In the [sample](#first-mapped-audit), dropping the last Basic assignment raises the apparent annual opportunity from USD 378 to USD 432 without any real savings.
+
+```sh
+seatwise app check --all --expect-scope approved.json --expect-counts --json &&
+seatwise audit --all --scheduled --expect-scope approved.json --expect-counts --export reports/new.json
+```
+
+Seatwise compares audited assignments, excluded records and quarantined records **separately for each application/workspace**. Assignment counts include protected records and are not unique people or purchased capacity. Additions and removals both block the run. Check changes against the source before approving a new reference. Matching counts cannot detect a replacement user, a different license mix or the same omission in both exports. For changing rosters, leave off `--expect-counts` and reconcile against the current billing inventory independently.
+
 **Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
 
 The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null`), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice.
 
 With `--expect-scope` the check returns v2. `scope` contains `missing` and `unexpected` counts, or is `null` when invalid profiles prevent comparison. A mismatch sets `blocked_at` to `scope` and exits 3 without evaluating assignments. An unreadable or invalid reference prevents comparison (exit 1). The scheduled audit repeats the comparison and exits 1 without saving a report on failure.
+
+With `--expect-counts` the check returns v3. `counts_match` is `true` for a match, `false` when blocked at `counts`, or `null` if scope, input or totals problems prevent a complete comparison. The check names affected local profiles, not their roster sizes. The scheduled job independently rechecks counts before reporting or saving any estimates.
 
 | Profile status | Meaning |
 |---|---|
@@ -2127,6 +2138,7 @@ With `--expect-scope` the check returns v2. `scope` contains `missing` and `unex
 | `invalid_profile`, `missing_source` | Repair settings or save a dated CSV or inbox. |
 | `invalid_date`, `inbox_unavailable`, `unreadable` | Check UTC export dates, inbox contents and local permissions. |
 | `invalid_evidence` | The inventory, policy, dependencies or subscription scope failed reconciliation. Check other profiles for conflicts. |
+| `count_mismatch` | At least one of the three inventory counts differs from the trusted summary. |
 | `input_only` | The file was fresh and readable, but invalid settings, changed scope or a prior reconciliation failure prevented checking its contents. |
 
 ## Contracts and deadlines

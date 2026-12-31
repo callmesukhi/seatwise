@@ -28,6 +28,7 @@ impl Status {
             Self::InvalidEvidence => {
                 "Check the inventory, policy, dependencies and overlapping subscriptions with `seatwise audit --all`."
             }
+            Self::CountMismatch => "Inventory counts changed. Verify the complete roster against the trusted summary.",
         }
         .to_owned()
     }
@@ -37,7 +38,7 @@ pub(in crate::cli::apps) fn check_all(
     ui: &mut Terminal<'_>,
     json: bool,
     expected: Option<Date>,
-    expect_scope: Option<&Path>,
+    reference: Option<(&Path, bool)>,
 ) -> Result<ExitCode> {
     let date = today();
     let keys = profile_keys(Path::new(ROOT))?;
@@ -55,11 +56,11 @@ pub(in crate::cli::apps) fn check_all(
             }
         }
     }
-    let scope = expect_scope
+    let guard = reference
         .filter(|_| checks.is_empty())
-        .map(|path| super::compare_scope(path, date, &profiles))
+        .map(|r| super::schedule_guard(r, date, &profiles))
         .transpose()?;
-    let changed = scope.as_ref().is_some_and(|s| !s.matches());
+    let changed = guard.as_ref().is_some_and(|g| !g.scope.matches());
     // Ownership checks read all configured grant sources. Never evaluate
     // against a partial set of profile declarations or a failed join's indexes.
     let mut can_evaluate = checks.is_empty() && !changed;
@@ -87,11 +88,7 @@ pub(in crate::cli::apps) fn check_all(
             checks.insert(key, Status::InvalidEvidence);
             continue;
         };
-        let status = if entry.needs_attention(date)? {
-            Status::Attention
-        } else {
-            Status::Checked
-        };
+        let status = ScheduledCheck::status(&entry, date, guard.as_ref())?;
         checks.insert(key, status);
         summaries.push(entry.summary);
     }
@@ -102,14 +99,15 @@ pub(in crate::cli::apps) fn check_all(
         Err(CheckBlocker::Inputs)
     } else {
         consolidate(summaries.iter())
-            .map(|(_, total)| ScheduledCheck::attention(&checks, &total))
             .map_err(|_| CheckBlocker::Totals)
+            .and_then(|(_, total)| ScheduledCheck::attention(&checks, &total))
     };
     let report = ScheduledCheck {
         today: date,
         profiles: checks,
-        scope,
-        scope_requested: expect_scope.is_some(),
+        scope: guard.map(|g| g.scope),
+        scope_requested: reference.is_some(),
+        counts_requested: reference.is_some_and(|(_, counts)| counts),
         scheduled_attention,
     };
     if json {
@@ -131,6 +129,9 @@ pub(in crate::cli::apps) fn check_all(
             Ok(false) => "Ready to audit.",
             Err(CheckBlocker::Scope) => {
                 "Blocked. Compare configured applications and workspaces with the trusted summary."
+            }
+            Err(CheckBlocker::Counts) => {
+                "Blocked. Check for incomplete exports or changes in assigned licenses."
             }
             Err(CheckBlocker::Totals) => "Blocked. Check combined totals and shared agreements.",
             Err(CheckBlocker::Inputs) => {

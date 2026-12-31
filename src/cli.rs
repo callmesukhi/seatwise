@@ -126,7 +126,7 @@ pub enum Command {
     /// Audit a named application, or a standalone Figma People CSV, without changing seats.
     #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app","all"]).multiple(true)),
               group(clap::ArgGroup::new("dated").args(["as_of","inbox","app","all"]).multiple(true)),
-              group(clap::ArgGroup::new("batch").args(["scheduled","expect_date","expect_scope"]).multiple(true)
+              group(clap::ArgGroup::new("batch").args(["scheduled","expect_date","expect_scope","expect_counts"]).multiple(true)
                   .conflicts_with_all(["show","report_details","departments"])))]
     Audit {
         /// Audit saved profiles together, offline. Detailed or scheduled portfolios use JSON.
@@ -170,6 +170,10 @@ pub enum Command {
         #[arg(long, requires_all = ["scheduled", "all"], value_name = "JSON",
             conflicts_with_all = ["only", "app", "csv", "inbox", "as_of", "directory", "activity"])]
         expect_scope: Option<PathBuf>,
+        /// With --expect-scope, also match audited, excluded and quarantined counts per subscription.
+        #[arg(long, requires_all = ["expect_scope", "scheduled", "all"],
+            conflicts_with_all = ["only", "app", "csv", "inbox", "as_of", "directory", "activity"])]
+        expect_counts: bool,
     },
     /// Review a fresh export in a terminal. Offline unless you specify --live.
     Monthly(Monthly),
@@ -608,6 +612,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             scheduled,
             expect_date,
             expect_scope,
+            expect_counts,
         } => {
             let window = if *scheduled {
                 ui.input = None;
@@ -632,7 +637,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                     ui,
                     only,
                     window,
-                    expect_scope.as_deref(),
+                    expect_scope.as_deref().map(|path| (path, *expect_counts)),
                     *show,
                     export.as_deref(),
                     report_details.unwrap_or_default(),

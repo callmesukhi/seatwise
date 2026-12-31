@@ -10,6 +10,7 @@ mod readiness;
 mod totals;
 mod workspace;
 
+pub(crate) use history::ScheduleGuard;
 pub use history::{CostChange, History, ScopeChange, Trend};
 pub use notices::{Notice, Notices};
 pub use proposals::{Proposal, Review};

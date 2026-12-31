@@ -80,7 +80,7 @@ pub enum AppCommand {
     /// Check one profile's settings or rehearse all scheduled audit inputs offline.
     Check {
         /// Local profile key. Checks settings without opening inventories.
-        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date", "expect_scope"])]
+        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date", "expect_scope", "expect_counts"])]
         profile: Option<String>,
         /// Check all saved inventories and dependencies. Exit 3 if blocked. No report written.
         #[arg(long)]
@@ -91,6 +91,9 @@ pub enum AppCommand {
         /// Compare all application/workspace pairs with a trusted full portfolio summary.
         #[arg(long, requires = "all", value_name = "JSON")]
         expect_scope: Option<PathBuf>,
+        /// With --expect-scope, also match audited, excluded and quarantined counts per subscription.
+        #[arg(long, requires_all = ["all", "expect_scope"])]
+        expect_counts: bool,
         /// Print source requirements for one profile, or input status by key with --all.
         #[arg(long)]
         json: bool,
@@ -1327,13 +1330,21 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             json,
             expect_date,
             expect_scope,
+            expect_counts,
             ..
         }) => match profile {
             Some(key) => check(ui, key, *json),
             None if config != Path::new(crate::config::DEFAULT_FILE_NAME) => {
                 return Err("portfolio checks use each profile's own configuration".into());
             }
-            None => return portfolio::check_all(ui, *json, *expect_date, expect_scope.as_deref()),
+            None => {
+                return portfolio::check_all(
+                    ui,
+                    *json,
+                    *expect_date,
+                    expect_scope.as_deref().map(|path| (path, *expect_counts)),
+                );
+            }
         },
         Some(AppCommand::Deliver {
             profile,
@@ -2106,6 +2117,7 @@ pub(super) fn audit_profile(
             command: Command::Audit {
                 expect_date: None,
                 expect_scope: None,
+                expect_counts: false,
                 all: key.is_none(),
                 only: vec![],
                 app: key,

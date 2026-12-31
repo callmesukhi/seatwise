@@ -1190,6 +1190,17 @@ def smoke_test(directory, binary, version):
     guard = ("--expect-scope", "reference.json", "--expect-date", stamp)
     if not json.loads(run(*check, *guard))["ready"]:
         raise SystemExit("Matching subscriptions and delivery should be ready")
+    counts = (*guard, "--expect-counts")
+    if json.loads(run(*check, *counts)).get("counts_match") is not True:
+        raise SystemExit("Expected matching People counts")
+    original = delivery.read_bytes()
+    delivery.write_bytes(b"".join(original.splitlines(keepends=True)[:-1]))
+    short = json.loads(run(*check, *counts, expected=3))
+    run("audit", "--all", "--scheduled", *counts, "--export", "short.json", expected=1)
+    if (short.get("counts_match") is not False or short["profiles"] != {"trial": "count_mismatch"}
+            or (directory / "short.json").exists()):
+        raise SystemExit("A truncated People inventory passed count checks")
+    delivery.write_bytes(original)
     run("app", "add", "custom", "--name", "unexpected")
     changed = json.loads(run(*check, *guard, expected=3))
     run("audit", "--all", "--scheduled", *guard, "--export", "drift.json", expected=1)

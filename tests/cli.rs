@@ -12735,6 +12735,127 @@ fn scheduled_scope_tracks_application_and_workspace_before_saving_any_report() {
 }
 
 #[test]
+fn scheduled_counts_block_truncated_rosters_before_saving_a_forecast() {
+    use seatwise::apps::portfolio::History;
+    use serde_json::{Value, json};
+    let (dir, day) = mixed_workspace("expected-counts");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let check = || {
+        run(&[
+            "app",
+            "check",
+            "--all",
+            "--expect-scope",
+            "approved.json",
+            "--expect-counts",
+            "--json",
+        ])
+    };
+    let job = || {
+        run(&[
+            "audit",
+            "--all",
+            "--scheduled",
+            "--expect-counts",
+            "--expect-scope",
+            "approved.json",
+            "--expect-date",
+            &day,
+            "--export",
+            "guarded.json",
+        ])
+    };
+    assert!(
+        run(&["audit", "--all", "--export", "approved.json"])
+            .status
+            .success()
+    );
+    let original = fs::read(dir.0.join("approved.json")).unwrap();
+    let daily = dir.0.join("guarded.json");
+    fs::rename(
+        dir.0.join("seatwise.d/training.toml"),
+        dir.0.join("seatwise.d/new.toml"),
+    )
+    .unwrap();
+    let ready = check();
+    assert!(ready.status.success(), "{}", text(&ready.stderr));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ready.stdout).unwrap()["counts_match"],
+        true
+    );
+    assert_eq!(job().status.code(), Some(3));
+    fs::remove_file(&daily).unwrap();
+
+    let inventory = dir.0.join("examples/licenses.sample.csv");
+    let rows = fs::read_to_string(&inventory).unwrap();
+    fs::write(
+        &inventory,
+        rows.lines().take(5).collect::<Vec<_>>().join("\n"),
+    )
+    .unwrap();
+    assert!(
+        run(&["app", "check", "--all", "--expect-scope", "approved.json"])
+            .status
+            .success()
+    );
+    let blocked = check();
+    assert_eq!(blocked.status.code(), Some(3));
+    assert!(blocked.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "kind":"portfolio_check","version":3,"run_date":day,
+            "scope":{"missing":0,"unexpected":0},"counts_match":false,
+            "ready":false,"blocked_at":"counts","scheduled_attention":null,
+            "profiles":{"new":"count_mismatch","figma":"attention"}
+        })
+    );
+    let result = job();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty() && !daily.exists());
+    assert!(
+        text(&result.stderr).contains("inventory counts changed")
+            && !text(&result.stderr).contains('@')
+    );
+
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/figma.toml",
+            "seatwise.toml",
+            "people.csv",
+            "seatwise.d/new.toml",
+            "examples/licenses.sample.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let today = day.parse().unwrap();
+    let mut history = History::new(today);
+    history.add(&original).unwrap();
+    assert_eq!(
+        saved
+            .check_scheduled_counts(today, None, &history)
+            .unwrap()
+            .json(),
+        report
+    );
+    assert!(
+        saved
+            .scheduled_with_counts(today, Some(today), &history)
+            .is_err()
+    );
+    fs::remove_file(inventory).unwrap();
+    let unavailable: Value = serde_json::from_slice(&check().stdout).unwrap();
+    assert_eq!(unavailable["blocked_at"], "inputs");
+    assert!(unavailable["counts_match"].is_null());
+    assert_eq!(fs::read(dir.0.join("approved.json")).unwrap(), original);
+}
+
+#[test]
 fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
     let dir = Workspace::new("scope-flags");
     for args in [
@@ -12783,11 +12904,27 @@ fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
             "out.json",
         ],
     ] {
-        let result = run_in(
-            &dir.0,
-            &[args, &["--expect-scope", "approved.json"]].concat(),
-        );
-        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        for flags in [
+            &["--expect-scope", "approved.json"][..],
+            &["--expect-counts"],
+            &["--expect-scope", "approved.json", "--expect-counts"],
+        ] {
+            let result = run_in(&dir.0, &[args, flags].concat());
+            assert_eq!(result.status.code(), Some(2), "{args:?} {flags:?}");
+        }
+    }
+    for args in [
+        &["app", "check", "--all", "--expect-counts"][..],
+        &[
+            "audit",
+            "--all",
+            "--scheduled",
+            "--expect-counts",
+            "--export",
+            "out.json",
+        ],
+    ] {
+        assert_eq!(run_in(&dir.0, args).status.code(), Some(2));
     }
     assert!(!dir.0.join("out.json").exists());
 }

@@ -189,6 +189,94 @@ fn scheduled_check_reports_all_delivery_issues_without_evaluating_a_subset() {
 }
 
 #[test]
+fn scheduled_counts_compare_each_subscription_to_the_latest_trusted_run() {
+    use seatwise::apps::portfolio::{CheckBlocker, History, InputStatus};
+    let day = jiff::civil::date(2026, 12, 20);
+    let next = day.tomorrow().unwrap();
+    let east = "version=1\napplication='custom'\nworkspace='east'\ncsv='east.csv'\nas_of='2026-12-20'\n[policy]";
+    let west = east.replace("east", "west");
+    let one =
+        "email,license,assigned_on,protected,last_active\njo@example.com,pro,2025-01-01,false,\n";
+    let two = format!("{one}lee@example.com,pro,2025-01-01,true,\n");
+    let mut files = [
+        ("seatwise.d/e.toml", east),
+        ("seatwise.d/w.toml", &west),
+        ("east.csv", one),
+        ("west.csv", &two),
+    ];
+    let before = workspace(&files).unwrap();
+    let mut history = History::new(next);
+    assert!(before.scheduled_with_counts(day, None, &history).is_err());
+    history
+        .add(&before.scheduled(day).unwrap().summary_json)
+        .unwrap();
+    files[2].1 = &two;
+    files[3].1 = one;
+    let moved = workspace(&files).unwrap();
+    let check = moved
+        .check_scheduled_counts(next, Some(day), &history)
+        .unwrap();
+    assert_eq!(check.scheduled_attention, Err(CheckBlocker::Counts));
+    assert_eq!(check.profiles["e"], InputStatus::CountMismatch);
+    assert_eq!(check.profiles["w"], InputStatus::CountMismatch);
+    assert!(moved.scheduled_with_counts(next, None, &history).is_err());
+    let approved = moved.scheduled(next).unwrap();
+    history.add(&approved.summary_json).unwrap();
+    assert_eq!(
+        moved
+            .scheduled_with_counts(next, Some(day), &history)
+            .unwrap()
+            .summary_json,
+        approved.summary_json
+    );
+    assert!(moved.scheduled_with_counts(day, None, &history).is_err());
+    assert!(
+        moved
+            .scheduled_with_counts(next, Some(next), &history)
+            .is_err()
+    );
+    assert!(before.scheduled_with_counts(next, None, &history).is_err());
+    let partial = workspace(&[files[0], files[2]]).unwrap();
+    let blocked = partial
+        .check_scheduled_counts(next, None, &history)
+        .unwrap();
+    assert_eq!(blocked.scheduled_attention, Err(CheckBlocker::Scope));
+    assert!(blocked.json()["counts_match"].is_null());
+    assert!(partial.scheduled_with_counts(next, None, &history).is_err());
+}
+
+#[test]
+fn counts_include_excluded_guests_and_quarantines_even_with_unchanged_audited_seats() {
+    use seatwise::apps::portfolio::{History, InputStatus};
+    let day = jiff::civil::date(2026, 12, 20);
+    let config = ("seatwise.toml", "[policies]\nguest_handling='exclude'");
+    let profile = (
+        "seatwise.d/design.toml",
+        "version=1\napplication='figma'\nworkspace='design'\nconfig='seatwise.toml'\ncsv='roster.csv'\nas_of='2026-12-20'",
+    );
+    let saved = workspace(&[profile, config, ("roster.csv", SAMPLE_PEOPLE)]).unwrap();
+    let mut reference = History::new(day);
+    reference
+        .add(&saved.scheduled(day).unwrap().summary_json)
+        .unwrap();
+    let audited = saved.audit(day).unwrap().totals.audited;
+    for roster in [
+        SAMPLE_PEOPLE
+            .lines()
+            .filter(|row| !row.contains(",guest,"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        format!("{}\nshort,row\n", SAMPLE_PEOPLE.trim_end()),
+    ] {
+        let now = workspace(&[profile, config, ("roster.csv", &roster)]).unwrap();
+        assert_eq!(now.audit(day).unwrap().totals.audited, audited);
+        let status = now.check_scheduled_counts(day, None, &reference).unwrap();
+        assert_eq!(status.profiles["design"], InputStatus::CountMismatch);
+        assert!(now.scheduled_with_counts(day, None, &reference).is_err());
+    }
+}
+
+#[test]
 fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
     let profile = (
         "seatwise.d/training.toml",

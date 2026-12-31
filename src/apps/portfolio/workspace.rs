@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Agreement, CheckBlocker, EvaluationError, Figma, History, InputStatus, Mapped, Portfolio,
-    Review, ScheduledCheck, SubscriptionIndex,
+    Review, ScheduleGuard, ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
     proposals::BySubscription,
@@ -290,14 +290,30 @@ impl<'a> Workspace<'a> {
     /// All inventories must be from today or yesterday UTC. Invalid inputs fail
     /// the whole run; no partial report or manual worklist is returned.
     pub fn scheduled(&self, today: Date) -> Result<ScheduledAudit, String> {
-        self.scheduled_run(today, None)
+        self.scheduled_run(today, None, None)
     }
 
     /// Like [`Self::scheduled`], but every selected export must also match
     /// `expected` (today or yesterday UTC). An inbox still selects its newest
     /// fresh delivery; a mismatch never causes fallback to an older file.
     pub fn scheduled_for(&self, today: Date, expected: Date) -> Result<ScheduledAudit, String> {
-        self.scheduled_run(today, Some(expected))
+        self.scheduled_run(today, Some(expected), None)
+    }
+
+    /// Require the latest trusted summary's subscription set and exact audited,
+    /// excluded and quarantined counts per subscription. Does not compare identities.
+    /// The optional date further restricts the allowed fresh inventories.
+    pub fn scheduled_with_counts(
+        &self,
+        today: Date,
+        expected: Option<Date>,
+        reference: &History,
+    ) -> Result<ScheduledAudit, String> {
+        let guard = reference.guard(today, self.profiles().map(|(_, scope)| scope), true)?;
+        if !guard.scope.matches() {
+            return Err("portfolio scope changed".into());
+        }
+        self.scheduled_run(today, expected, Some(&guard))
     }
 
     /// Check saved inputs without returning an audit. Supply the actual UTC day,
@@ -311,16 +327,34 @@ impl<'a> Workspace<'a> {
         expected: Option<Date>,
         reference: Option<&History>,
     ) -> Result<ScheduledCheck, &'static str> {
-        let scope = reference
+        self.check_inputs(today, expected, reference, false)
+    }
+
+    /// Rehearse [`Self::scheduled_with_counts`] without returning a portfolio.
+    /// A mismatch identifies the local profile but never discloses its counts.
+    pub fn check_scheduled_counts(
+        &self,
+        today: Date,
+        expected: Option<Date>,
+        reference: &History,
+    ) -> Result<ScheduledCheck, &'static str> {
+        self.check_inputs(today, expected, Some(reference), true)
+    }
+
+    fn check_inputs(
+        &self,
+        today: Date,
+        expected: Option<Date>,
+        reference: Option<&History>,
+        expect_counts: bool,
+    ) -> Result<ScheduledCheck, &'static str> {
+        let guard = reference
             .map(|history| {
-                if history
-                    .runs()
-                    .next_back()
-                    .is_some_and(|(date, _)| date > today)
-                {
-                    return Err("expected a portfolio reference no later than the run date");
-                }
-                history.compare_scope(self.profiles().map(|(_, scope)| scope))
+                history.guard(
+                    today,
+                    self.profiles().map(|(_, scope)| scope),
+                    expect_counts,
+                )
             })
             .transpose()?;
         let mut profiles = BTreeMap::new();
@@ -336,7 +370,7 @@ impl<'a> Workspace<'a> {
             };
             profiles.insert(key.clone(), status);
         }
-        let scheduled_attention = if scope.as_ref().is_some_and(|s| !s.matches()) {
+        let scheduled_attention = if guard.as_ref().is_some_and(|g| !g.scope.matches()) {
             Err(CheckBlocker::Scope)
         } else if inventories.len() != profiles.len() {
             Err(CheckBlocker::Inputs)
@@ -345,14 +379,10 @@ impl<'a> Workspace<'a> {
                 Ok(portfolio) => {
                     let report = self.summary_document(portfolio, today)?;
                     for (key, entry) in report.reports {
-                        let status = if entry.needs_attention(today)? {
-                            InputStatus::Attention
-                        } else {
-                            InputStatus::Checked
-                        };
+                        let status = ScheduledCheck::status(&entry, today, guard.as_ref())?;
                         profiles.insert(key, status);
                     }
-                    Ok(ScheduledCheck::attention(&profiles, &report.totals))
+                    ScheduledCheck::attention(&profiles, &report.totals)
                 }
                 Err(error) => {
                     if let Some(key) = self.failed_profile(&error) {
@@ -365,14 +395,25 @@ impl<'a> Workspace<'a> {
         Ok(ScheduledCheck {
             today,
             profiles,
-            scope,
+            scope: guard.map(|g| g.scope),
             scope_requested: reference.is_some(),
+            counts_requested: expect_counts,
             scheduled_attention,
         })
     }
 
-    fn scheduled_run(&self, today: Date, expected: Option<Date>) -> Result<ScheduledAudit, String> {
+    fn scheduled_run(
+        &self,
+        today: Date,
+        expected: Option<Date>,
+        guard: Option<&ScheduleGuard>,
+    ) -> Result<ScheduledAudit, String> {
         let portfolio = self.evaluate(today, Run::Scheduled(expected))?;
+        if guard.is_some_and(|g| portfolio.subscriptions.iter().any(|s| g.count_mismatch(s))) {
+            return Err(
+                "subscription inventory counts changed; verify the complete rosters".into(),
+            );
+        }
         let report = self.summary_document(portfolio, today)?;
         let summary_json =
             serde_json::to_vec_pretty(&report).map_err(|_| "cannot encode portfolio summary")?;
