@@ -45,11 +45,12 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | Offline [Control Hub user management CSV](docs/applications.md#webex-suite) plus independent paid-feature activity | Webex Suite (one site, review only) |
 | Offline [Seat type report](docs/applications.md#smartsheet-paid-members) with general and paid use | Smartsheet paid Members (current seat model, review only) |
 | Mapped [current seats](docs/applications.md#hubspot-seats), activity and View-Only eligibility | HubSpot Starter, Professional and Enterprise (manual proposals only) |
+| Mapped [direct users and account work](docs/applications.md#mailchimp-marketing-seats) | Mailchimp Marketing Free, Essentials, Standard and Premium (review only, no per-seat savings) |
 | [Team and Adoption Reports](docs/applications.md#1password-business) mapped to members and guests | 1Password Business (review only) |
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | Claude |
-| Operator-supplied evidence; native capabilities unverified | 21 named CSV templates and custom applications |
+| Operator-supplied evidence; native capabilities unverified | 20 named CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

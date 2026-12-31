@@ -504,6 +504,16 @@ def check_evidence(directory, run):
             or "Inactive: 1 |" not in audit or "@" in audit or "studio" in audit):
         raise SystemExit("Unexpected Webex site assignment, activity classification or disclosure")
 
+    example = guide.split("### Mailchimp Marketing seats\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "mailchimp", "--plan", "standard", "--account", "sample123",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("mailchimp", "mapped", "marketing.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    audit = run("audit", "--app", "mailchimp", "marketing.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 5 | proposals: 0 | reviews: 2 | keeps: 3" not in audit
+            or "Inactive: 1 |" not in audit or "unpriced" not in audit
+            or "@" in audit or "sample123" in audit or "2026-09-01" in audit):
+        raise SystemExit("Unexpected Mailchimp seat count, work evidence or disclosure")
+
     example = guide.split("### Intercom Full seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "intercom", "--plan", "advanced", "--account", "sample123",
         "--recommended", "--coverage-days", "120")

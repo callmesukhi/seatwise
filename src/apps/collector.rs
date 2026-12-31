@@ -219,7 +219,7 @@ impl Scope<'_> {
                 return Err("bind the numeric Cursor team ID with --account");
             }
             if self.account.is_none() {
-                return Err("bind the paid workspace or organization with --account");
+                return Err("bind the workspace or organization with --account");
             }
             if invalid_fixed_mapping(product.fields()) {
                 return Err(

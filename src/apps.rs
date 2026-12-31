@@ -54,7 +54,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 40;
+pub const CATALOG_VERSION: u32 = 41;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -194,7 +194,7 @@ impl Application {
         match self.id {
             "github" if self.plan_keys().contains(&plan) => &[],
             "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor"
-            | "intercom" => &[],
+            | "intercom" | "mailchimp" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -231,6 +231,9 @@ impl Application {
             "intercom" => {
                 Err("reconcile Intercom commitments, daily proration and usage charges separately")
             }
+            "mailchimp" => Err(
+                "Mailchimp Marketing seats are included; reconcile plan, contacts and sends separately",
+            ),
             "cursor" => {
                 Err("reconcile Cursor seat tiers, usage charges and commitments separately")
             }
@@ -367,6 +370,11 @@ impl Application {
                 Conditional,
                 "SCIM requires SAML SSO and a separate IdP app per workspace. Unassignment can permanently delete the teammate. Check role provisioning and exclusions.",
                 "https://www.intercom.com/help/en/articles/5798401-system-for-cross-domain-identity-management-scim-provisioning",
+            ),
+            "mailchimp" if membership::MAILCHIMP.contains(&plan) => (
+                Unknown,
+                "Owners and admins manage direct users. SCIM not verified. Revoking a user removes their API keys; check integrations and agency access separately.",
+                "https://mailchimp.com/help/manage-user-levels-in-your-account/",
             ),
             "confluence" | "jira" => (
                 Conditional,
@@ -1024,13 +1032,16 @@ pub const CATALOG: &[Application] = &[
         "https://business.adobe.com/products/marketo/adobe-marketo.html",
         "Check live campaigns and scheduled programs.",
     ),
-    template(
-        MARKETING,
-        "mailchimp",
-        "Mailchimp",
-        "https://mailchimp.com/",
-        "Separate audience-based charges from user access.",
-    ),
+    Application {
+        id: "mailchimp",
+        category: MARKETING,
+        name: "Mailchimp",
+        collection: Collection::Mapped,
+        activity: "Marketing: map direct account users and independent work, including report views. The API root last_login is account-wide, not a per-user activity report.",
+        actions: "Review only. Free: Owner only. Essentials: 3 seats, Owner and Admin. Standard: 5, adds Author and Viewer. Premium: unlimited, adds Manager. Exclude connected agencies. Removing access does not establish savings.",
+        source: "https://mailchimp.com/help/about-mailchimp-pricing-plans/",
+        signals: &["last_account_work"],
+    },
     template(
         MARKETING,
         "semrush",

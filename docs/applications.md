@@ -623,7 +623,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v40 contains 60 named products and `custom`. **21 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v41 contains 60 named products and `custom`. **20 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -1496,6 +1496,32 @@ tiers.full-time = { purchased = 5, monthly_cents = 2000 }
 ```
 
 Run `seatwise audit --app freshdesk agents.csv --as-of 2026-12-20`. Expect two keeps and two reviews (one inactive, one missing evidence). All four assignments remain. Only the already unused fifth seat contributes to the USD 240 annual renewal opportunity. No current invoice reduction or worklist results. [Deactivation](https://support.freshdesk.com/support/solutions/articles/50000008338-deactivate-or-delete-support-agents) can unassign tickets and delete schedules without reducing the subscription. Check automations, add-ons, billing and upstream ownership separately.
+
+### Mailchimp Marketing seats
+
+Review one [current Marketing plan](https://mailchimp.com/help/about-mailchimp-pricing-plans/), not a legacy, Pay As You Go or Transactional subscription. Free has one Owner. Essentials allows up to three seats (Owner and Admins). Standard allows up to five and adds Authors and Viewers. Premium allows unlimited seats and adds Managers. Seats are included: changing a role or removing a user does not establish a lower bill. Reconcile contacts, sends and the plan separately. Other plan keys allow `keep` only.
+
+```sh
+seatwise app add mailchimp --plan standard --account sample123 --recommended --coverage-days 120
+seatwise app roster mailchimp --out team.csv
+```
+
+An Owner or Admin should check **Account & billing > Settings > Users**. Resolve pending invitations first. Map each accepted direct seat once, including the single Owner. Repeat the independently verified total in `active_seats` and the exact plan in `product_scope`. [Connected agencies](https://mailchimp.com/help/grant-account-access/) do not use a seat. Never import an audience. Supply stable user IDs and current emails independently, not a username or a contact identifier.
+
+Protect the Owner, Admins, Managers and anyone responsible for integrations. Confirm `integration_owner` for each user without supplying credentials. [Revoking access](https://mailchimp.com/help/manage-user-levels-in-your-account/) also removes the user's [API keys](https://mailchimp.com/help/about-api-keys/). Seatwise never proposes a change here.
+
+Use the last independently verified UTC date of work **by this user in this account**, including authoring or viewing reports. The [API root](https://mailchimp.com/developer/marketing/api/root/list) `last_login` describes the account. Neither it nor a campaign send proves individual use. Leave unknown dates blank. For `signals-v1`, omit `last_account_work` from the roster and supply it via the collector.
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,access_type,integration_owner,active_seats,pending_invites,product_scope,last_account_work
+lee@example.com,seat,2025-01-01,true,sample123,u1,active,owner,direct,false,5,0,standard,
+ari@example.com,seat,2025-01-01,true,sample123,u2,active,admin,direct,true,5,0,standard,
+jo@example.com,seat,2025-01-01,false,sample123,u3,active,author,direct,false,5,0,standard,2026-09-01
+pat@example.com,seat,2025-01-01,false,sample123,u4,active,viewer,direct,false,5,0,standard,2026-12-17
+kim@example.com,seat,2025-01-01,false,sample123,u5,active,viewer,direct,false,5,0,standard,
+```
+
+`seatwise audit --app mailchimp team.csv --as-of 2026-12-20 --show follow-ups` returns three keeps and two reviews. Only the Author has evidence of inactivity. The last Viewer's use is unknown.
 
 ### Intercom Full seats
 

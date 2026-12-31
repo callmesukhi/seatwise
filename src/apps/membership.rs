@@ -1,4 +1,4 @@
-//! Paid organization rosters with independent counts, not activity-report populations.
+//! Organization rosters with independent counts, not activity-report populations.
 
 use jiff::civil::Date;
 
@@ -10,6 +10,7 @@ pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
 pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
 pub(super) const GITHUB: &[&str] = &["cloud-personal", "cloud-managed"];
 pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
+pub(super) const MAILCHIMP: &[&str] = &["free", "essentials", "standard", "premium"];
 pub(super) const ASANA: &[&str] = &[
     "personal",
     "starter",
@@ -39,6 +40,7 @@ pub(super) enum Membership {
     Cursor,
     Github,
     Intercom,
+    Mailchimp,
     Monday,
     Asana,
     Postman,
@@ -65,6 +67,7 @@ impl Membership {
 
     pub(super) fn for_plan(application: &str, plan: &str) -> Option<Self> {
         match (application, plan) {
+            ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             (_, "free") => None,
             ("airtable", "team" | "business-self-serve") => Some(Self::AirtableWorkspace),
             ("airtable", "business-sales-led" | "enterprise-scale") => {
@@ -86,6 +89,15 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Mailchimp => &[
+                "member_status",
+                "member_role",
+                "access_type",
+                "integration_owner",
+                "active_seats",
+                "pending_invites",
+                "product_scope",
+            ],
             Self::Intercom => &[
                 "member_status",
                 "member_role",
@@ -217,7 +229,7 @@ impl Membership {
                 "last_scheduling_work",
                 "a recent invitee booking alone does not confirm host activity",
             ),
-            Self::Linear | Self::Github => return None,
+            Self::Linear | Self::Github | Self::Mailchimp => return None,
         };
         signals
             .iter()
@@ -296,7 +308,7 @@ impl Population {
         get: impl Fn(&str) -> &'a str,
     ) -> Result<(), &'static str> {
         if license != "seat" || get("member_status") != "active" {
-            return Err("include only active paid workspace users with license seat");
+            return Err("include only active workspace seat holders with license seat");
         }
         let total: usize = get("active_seats")
             .parse()
@@ -309,6 +321,36 @@ impl Population {
             );
         }
         let other = match product {
+            Membership::Mailchimp => {
+                if get("product_scope") != plan
+                    || get("access_type") != "direct"
+                    || get("pending_invites") != "0"
+                {
+                    return Err(
+                        "confirm direct Mailchimp users on one Marketing plan with no pending invitations",
+                    );
+                }
+                let limit = match plan {
+                    "free" => 1,
+                    "essentials" => 3,
+                    "standard" => 5,
+                    "premium" => usize::MAX,
+                    _ => return Err("unknown Mailchimp Marketing plan"),
+                };
+                if total > limit {
+                    return Err("direct users exceed the Mailchimp Marketing plan's seat limit");
+                }
+                match get("integration_owner") {
+                    "false" => (),
+                    "true" if protected == "true" => (),
+                    _ => {
+                        return Err(
+                            "confirm integration_owner and protect Mailchimp integration owners",
+                        );
+                    }
+                }
+                0
+            }
             Membership::Intercom => {
                 if !super::usage::numeric_id(get("user_id"))
                     || get("seat_type") != "full"
@@ -524,6 +566,12 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
+            (Membership::Mailchimp, "author" | "viewer")
+                if matches!(plan, "standard" | "premium") =>
+            {
+                false
+            }
+            (Membership::Mailchimp, "manager") if plan == "premium" => true,
             (Membership::Github, "member") => false,
             (Membership::Github, "owner") => true,
             (Membership::Github, "collaborator") => {
@@ -599,10 +647,16 @@ impl Population {
         let (total, other) = self.expected.ok_or("missing workspace population")?;
         if total != users {
             return Err(
-                "reconcile every active paid user, including protected roles, against active_seats",
+                "reconcile every active seat holder, including protected roles, against active_seats",
             );
         }
         match product {
+            Membership::Mailchimp => {
+                if self.owners != 1 {
+                    return Err("include exactly one protected Mailchimp account owner");
+                }
+                Ok(None)
+            }
             Membership::Github => {
                 if self.guests != other {
                     return Err("reconcile all GitHub collaborators against collaborator_seats");

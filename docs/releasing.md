@@ -30,6 +30,7 @@ The extracted CLI generates header-only assignment rosters for mapped, external 
 
 The Zendesk example must flag stale work despite recent API activity, count suspended agents and propose no changes.
 The Intercom example must exclude the Lite teammate, retain four Full assignments and identify two reviews, only one inactive, without prices or changes.
+The Mailchimp Standard example must count five direct users, flag one inactive Author and send the Viewer with missing evidence to review without exposing individual dates or estimating savings.
 The GitHub Enterprise Cloud example must reconcile four assignments across two organizations, including a protected owner and a paid collaborator, without copying logins or repository names. Only one of the two reviews should count as inactive.
 
 `app check --all --json` must distinguish an empty inbox from a fresh delivery with findings, without printing the inbox path or personal details.

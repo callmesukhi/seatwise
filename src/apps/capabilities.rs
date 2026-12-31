@@ -150,7 +150,7 @@ impl Application {
             ],
             (
                 "linear" | "calendly" | "clickup" | "monday" | "asana" | "postman" | "airtable"
-                | "cursor" | "intercom",
+                | "cursor" | "intercom" | "mailchimp",
                 _,
             ) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
@@ -388,6 +388,7 @@ impl Application {
             "slack" => &["free", "pro", "business-plus", "enterprise"],
             "github" => super::membership::GITHUB,
             "intercom" => super::membership::INTERCOM,
+            "mailchimp" => super::membership::MAILCHIMP,
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
             "miro" => &[
@@ -580,6 +581,12 @@ impl Application {
                 Unsupported,
                 Some(
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
+                ),
+            ),
+            Collection::Mapped if membership == Some(Membership::Mailchimp) => (
+                Unsupported,
+                Some(
+                    "Owner or Admin: map Account & billing > Settings > Users. Verify direct user work separately. No contact lists, agency connections or API keys.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::Intercom) => (
@@ -823,6 +830,18 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "mailchimp" if membership.is_some() => Some(match plan {
+                    "free" => "seat: one protected Owner. No additional direct users.",
+                    "essentials" => {
+                        "seat: up to three direct users. Protect the Owner and all Admins."
+                    }
+                    "standard" => {
+                        "seat: up to five direct users. Review Authors and Viewers only. Protect the Owner, Admins and integration owners."
+                    }
+                    _ => {
+                        "seat: unlimited direct users. Review Authors and Viewers only. Protect the Owner, Admins, Managers and integration owners."
+                    }
+                }),
                 "intercom" if membership.is_some() => Some(
                     "seat: review accepted Full seats only. Protect owners, admins and services. Check accepted Lite seats against the workspace allocation (Essential 0; standard Advanced 20, Expert 50).",
                 ),
@@ -1001,7 +1020,7 @@ impl Application {
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
             "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
-            | "postman" | "airtable" | "cursor" | "github" | "intercom" => {
+            | "postman" | "airtable" | "cursor" | "github" | "intercom" | "mailchimp" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

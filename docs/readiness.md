@@ -64,6 +64,8 @@ For [Zendesk](applications.md#zendesk-agent-seats), reconcile used seats across 
 
 For [Intercom](applications.md#intercom-full-seats), compare the confirmed Full roster with Inbox flags, accepted Lite population and order form. Try a pending invitation, unprotected owner, missing actor, incomplete page and failed login. Confirm mobile login alone does not justify Full access. No changes or pricing; never test a downgrade on real Personal Macros.
 
+For [Mailchimp Marketing](applications.md#mailchimp-marketing-seats), reconcile direct seats with the Users page, not audience contacts. Try an agency connection, an unprotected integration owner and a Manager on Standard. Each must block the audit. A Viewer with no verified work date needs review, not revocation or an estimate.
+
 For [Freshdesk](applications.md#freshdesk-full-time-agents), reconcile active full-time support agents separately from occasional agents, purchased stock and service accounts. Try an unprotected administrator, a paid integration, a recent email reply and a missing date. Verify that unused purchased capacity is the only source of renewal savings.
 
 For [Linear](applications.md#linear-workspace-members), verify that paid guests count once, protected roles remain and omitting a guest stops the audit. For [Calendly](applications.md#calendly-organization-seats), confirm owner, admin and team privileges separately. Test recent bookings with stale host work and a pending invitation. The booking alone must not establish inactivity and the invitation must suppress estimates.

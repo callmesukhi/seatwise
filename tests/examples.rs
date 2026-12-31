@@ -1560,6 +1560,104 @@ fn airtable_checks_every_permission_surface_and_separates_organization_seats() {
 }
 
 #[test]
+fn mailchimp_checks_direct_seats_against_the_marketing_plan_and_protects_integrations() {
+    use seatwise::apps::{
+        Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("mailchimp").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "marketing",
+        account: Some("sample123"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let audit = |plan: &str, csv: &str| {
+        let mut policy = app.recommended_policy_for(plan)?;
+        policy.coverage_days = Some(120);
+        scope.evaluate(csv.as_bytes(), &policy, date, None)
+    };
+    let seats = |plan: &str, roles: &[&str]| {
+        let mut csv = String::from(
+            "email,license,assigned_on,protected,account,user_id,member_status,member_role,access_type,integration_owner,active_seats,pending_invites,product_scope,last_account_work\n",
+        );
+        for (i, role) in roles.iter().enumerate() {
+            let protected = matches!(*role, "owner" | "admin" | "manager");
+            csv.push_str(&format!(
+                "u{i}@example.com,seat,2025-01-01,{protected},sample123,user{i},active,{role},direct,false,{},0,{plan},2026-09-01\n",
+                roles.len()
+            ));
+        }
+        csv
+    };
+    for (plan, limit) in [
+        ("free", 1),
+        ("essentials", 3),
+        ("standard", 5),
+        ("premium", 6),
+    ] {
+        let mut roles = vec!["admin"; limit];
+        roles[0] = "owner";
+        let rows = audit(plan, &seats(plan, &roles)).unwrap();
+        assert!(rows.iter().all(|r| r.outcome == Outcome::Keep));
+        roles.push("admin");
+        assert_eq!(audit(plan, &seats(plan, &roles)).is_ok(), plan == "premium");
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::RemoveAccess;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+    for plan in ["unknown", "legacy", "pay-as-you-go"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+        assert_eq!(app.capabilities(plan).changes, Support::Unsupported);
+        assert!(app.capabilities(plan).pricing_models.is_empty());
+    }
+    let standard = seats("standard", &["owner", "author", "viewer"]);
+    let rows = audit("standard", &standard).unwrap();
+    assert_eq!(rows[1].classification, Classification::Inactive);
+    assert_eq!(rows[1].outcome, Outcome::Review);
+    let recent = standard.replace("2026-09-01", "2026-12-19");
+    assert_eq!(
+        audit("standard", &recent).unwrap()[2].outcome,
+        Outcome::Keep
+    );
+    let blank = standard.replace("2026-09-01", "");
+    assert_eq!(
+        audit("standard", &blank).unwrap()[2].classification,
+        Classification::InsufficientEvidence
+    );
+    for bad in [
+        standard.replace(",direct,", ",agency,"),
+        standard.replace(",direct,false,", ",direct,true,"),
+        standard.replace(",direct,false,", ",direct,,"),
+        standard.replace("3,0,", "3,1,"),
+        standard.replace("3,0,", "4,0,"),
+        standard.replace("user2", "user1"),
+        standard.replace(",owner,", ",admin,"),
+        seats("standard", &["owner", "owner"]),
+        seats("standard", &["owner", "manager"]),
+        standard.replace("last_account_work", "last_login"),
+        standard.replace(",standard,", ",premium,"),
+    ] {
+        assert!(audit("standard", &bad).is_err(), "{bad}");
+    }
+    assert!(audit("essentials", &seats("essentials", &["owner", "author"])).is_err());
+    let premium = seats("premium", &["owner", "manager"]);
+    assert_eq!(
+        audit("premium", &premium).unwrap()[1].outcome,
+        Outcome::Keep
+    );
+    assert!(
+        audit(
+            "premium",
+            &premium.replace("true,sample123,user1", "false,sample123,user1")
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn intercom_reviews_only_accepted_full_assignments_with_independent_work() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

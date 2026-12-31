@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v41 adds [Mailchimp Marketing seat reviews](docs/applications.md#mailchimp-marketing-seats). Replace generic Mailchimp mappings with direct users, plan-specific roles and independently verified work. Remove seat pricing and change rules. Regenerate detailed audits and worklists.
 - [Compare assignment counts and forecasts](docs/applications.md#compare-portfolio-runs) with `app history`, `--json`, the HTML dashboard or `History::trends`. A changed set of priced subscriptions no longer needs to be spotted by hand.
 - [Offline Rust clients](CONTRIBUTING.md#use-the-audit-library) can generate CLI-compatible scheduled summaries and compare historical runs with `Workspace::scheduled` and `History`. Aggregate JSON exports now respect history's 16 MiB limit. History rejects repeated keys, positional records and unexpected fields in prices or inventory.
 - Catalog v40 adds [Intercom Full-seat reviews](docs/applications.md#intercom-full-seats). Reconcile accepted Full and Lite counts and optional redacted login pages against independent work evidence. Existing Intercom templates need new roster fields and review-only rules for recognized plans. Remove any Intercom pricing. Regenerate detailed audits and worklists.
