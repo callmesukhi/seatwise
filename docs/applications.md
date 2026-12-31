@@ -611,6 +611,8 @@ Use the combined sheet if teams replied separately. Add `--hold-figma` if the or
 
 Keep the printed snapshot digest separately. The `manual_assignment_snapshot` v2 contains only the selected profiles' baselines and adds `decisions.audit_sha256` and `decisions.sheet_sha256`, not reviewer references. Use `verify --all` as above with `queue.json`, `reviewed.assignments.json` and that snapshot digest. The v5 portfolio and profile receipts carry both review digests, even without the original workspace. Check them against your trusted records. They link the comparison to a selection, not to a reviewer's identity, permission to act or proof of execution.
 
+An [offline Rust application](../CONTRIBUTING.md#use-the-audit-library) can generate both files together with `Workspace::archive_decisions`. Use the exact returned bytes and the separately retained snapshot digest with `verify --all`. Never substitute a different export, even if the totals match.
+
 ### Compare the outcome of manual work
 
 If you didn't [save original assignments](#save-original-assignments), use `--before` with a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the original profile, commercial terms and all grant, linked roster and usage evidence unchanged. With either method, after separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log.

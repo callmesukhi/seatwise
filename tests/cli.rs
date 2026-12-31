@@ -8381,6 +8381,22 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     let capture = saved
         .capture_decisions(day, &audit_bytes, &reply, &pin, true)
         .unwrap();
+    assert!(
+        saved
+            .archive_decisions(day, &audit_bytes, &reply, &pin, false)
+            .is_err()
+    );
+    let handoff = saved
+        .archive_decisions(day, &audit_bytes, &reply, &pin, true)
+        .unwrap();
+    assert_eq!(
+        handoff.worklist_json,
+        fs::read(dir.0.join("loss.json")).unwrap()
+    );
+    assert_eq!(
+        handoff.snapshot_json,
+        fs::read(dir.0.join("loss-before.json")).unwrap()
+    );
     let archive: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.0.join("loss-before.json")).unwrap()).unwrap();
     assert_eq!(
@@ -10602,6 +10618,46 @@ fn decision_snapshot_rejects_a_different_valid_bundle_and_drift_outside_the_sele
     assert_eq!(
         json!(result.baselines["east"]),
         snapshot["profiles"]["east"]["baseline"]
+    );
+    let handoff = workspace
+        .archive_decisions(
+            day.parse().unwrap(),
+            &read("audit.json"),
+            &read("reply.json"),
+            &pin.to_ascii_uppercase(),
+            false,
+        )
+        .unwrap();
+    assert_eq!(handoff.worklist_json, read("accepted.json"));
+    assert_eq!(handoff.worklist_sha256, sha256(&read("accepted.json")));
+    assert_eq!(handoff.snapshot_json, original);
+    assert_eq!(handoff.snapshot_sha256, sha256(&original));
+    assert_eq!(handoff.portfolio.totals, result.portfolio.totals);
+    let both = read("both.json");
+    let combined = workspace
+        .archive_decisions(
+            day.parse().unwrap(),
+            &read("audit.json"),
+            &both,
+            &sha256(&both),
+            false,
+        )
+        .unwrap();
+    assert_eq!(combined.portfolio.totals.changes, 2);
+    let combined_work: Value = serde_json::from_slice(&combined.worklist_json).unwrap();
+    assert_eq!(
+        combined_work["worklists"]["east"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        combined_work["worklists"]["west"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
     let preview = review(&[&decisions[..], &["--preview", "--json"]].concat());
     assert!(preview.status.success(), "{}", text(&preview.stderr));

@@ -866,6 +866,11 @@ fn offline_capture_matches_the_pinned_selection_and_keeps_protected_assignments(
             .capture_decisions(day, audit, &pending, &digest(&pending), false)
             .is_err()
     );
+    assert!(
+        saved
+            .archive_decisions(day, audit, &pending, &digest(&pending), false)
+            .is_err()
+    );
     request
         .sheet
         .record("sales", 3, Decision::Accepted, Some("case-1"))
@@ -873,6 +878,11 @@ fn offline_capture_matches_the_pinned_selection_and_keeps_protected_assignments(
     let mut reply = request.sheet.to_json().unwrap();
     let pin = digest(&reply);
     reply.push(b'\n');
+    assert!(
+        saved
+            .archive_decisions(day, audit, &reply, &pin, false)
+            .is_err()
+    );
     assert!(
         saved
             .capture_decisions(day, audit, &reply, &pin, false)
@@ -904,8 +914,41 @@ fn offline_capture_matches_the_pinned_selection_and_keeps_protected_assignments(
     assert_eq!(statuses[&2], Status::Matches);
     assert_eq!(statuses[&3], Status::Matches);
     assert_eq!(statuses[&4], Status::Differs);
+    let archive = saved
+        .archive_decisions(day, audit, &reply, &pin, false)
+        .unwrap();
+    assert_eq!(archive.portfolio.totals, result.portfolio.totals);
+    let work = std::str::from_utf8(&archive.worklist_json).unwrap();
+    for private in ["case-1", "@", "u2", "2021-01-01", "last_active", "design"] {
+        assert!(!work.contains(private), "{private}");
+    }
+    let replay = seatwise::apps::verification::Snapshot::parse_pinned(
+        &archive.snapshot_json,
+        &archive.snapshot_sha256,
+        &archive.worklist_json,
+        None,
+        day,
+        day,
+    )
+    .unwrap();
+    assert!(replay.profiles().eq(["sales"]));
+    let receipt = replay
+        .compare(
+            &std::collections::BTreeMap::from([("sales", &observed[..])]),
+            Coverage::WholeInventory,
+        )
+        .unwrap();
+    assert_eq!((receipt.matched, receipt.needs_review), (2, 1));
+    assert_eq!(receipt.receipt["version"], 5);
+    assert_eq!(receipt.receipt["decisions"]["sheet_sha256"], pin);
     let changed = format!("{EXAMPLE_CONFIG}\n");
     files[3].1 = &changed;
+    assert!(
+        workspace(&files)
+            .unwrap()
+            .archive_decisions(day, audit, &reply, &pin, false)
+            .is_err()
+    );
     assert!(
         workspace(&files)
             .unwrap()

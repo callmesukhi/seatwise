@@ -17,13 +17,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Evaluation, Profile, ReportDetails, Result, Summary, Terminal, detail, evaluate_bytes,
-    export_json, load, parse_date,
+    Evaluation, Profile, ReportDetails, Result, Summary, Terminal, evaluate_bytes, export_json,
+    load, parse_date,
     portfolio::{self, Coverage},
     source, summarize, write_private_file,
 };
 use crate::apps::evidence::{Finding, Outcome, Owner, retain_proposals};
 use crate::apps::middleware;
+use crate::apps::portfolio::handoff::{Disclosure, bundle, instructions, manual_worklist};
 use crate::apps::portfolio::{PORTFOLIO_LIMIT, Proposal};
 use crate::apps::verification::snapshot::{Receipts, verification_entries};
 use crate::apps::verification::{self, Status};
@@ -145,54 +146,9 @@ pub struct Verify {
     export: PathBuf,
 }
 
-fn instructions(owner: Owner) -> Result<&'static str> {
-    Ok(match owner {
-        Owner::Direct => {
-            "Confirm no upstream authority. Review the assignment in the application admin console."
-        }
-        Owner::DirectScim => {
-            "Confirm the SCIM client is authoritative and supports this entitlement. Review the provisioning mapping and verify the effective license after sync. Never disable the identity or remove the user to change a seat."
-        }
-        Owner::Okta
-        | Owner::Entra
-        | Owner::PingOne
-        | Owner::Google
-        | Owner::OneLogin
-        | Owner::JumpCloud
-        | Owner::Keycloak
-        | Owner::Idp => {
-            "Confirm the direct app grant or dedicated group by immutable ID in the named IdP. Stop on inherited, dynamic, shared or conflicting grants. Check app assignment, role priority and SCIM sync. Never disable the directory identity."
-        }
-        Owner::Middleware => {
-            "Have the provisioning workflow owner review the source mapping and a dry run. Do not override the downstream application."
-        }
-        Owner::Manual => {
-            "Identify one authoritative administrator and provisioning system before taking any action."
-        }
-        Owner::Hybrid => return Err("unresolved hybrid owner".into()),
-    })
-}
-
 fn read_review(path: &Path) -> Result<Value> {
     serde_json::from_slice(&read_artifact(path, "reviewed report", 64)?)
         .map_err(|_| "cannot read the reviewed application report".into())
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Disclosure {
-    Proposals,
-    Records,
-    Emails,
-}
-
-impl Disclosure {
-    fn version(self) -> u8 {
-        if self == Self::Proposals { 2 } else { 1 }
-    }
-}
-
-fn bundle(worklists: BTreeMap<&str, Value>, disclosure: Disclosure) -> Value {
-    json!({"version":disclosure.version(), "kind":"manual_portfolio_review_only", "worklists":worklists})
 }
 
 pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()> {
@@ -482,68 +438,17 @@ fn worklist(
             summarize(profile, date, evaluation)?,
         ));
     }
-    let minimized = options.disclosure == Disclosure::Proposals;
-    let mut items = Vec::new();
-    for row in &evaluation.rows {
-        let Outcome::Propose(action) = row.outcome else {
-            continue;
-        };
-        if action.access_risk() && !options.include_access_loss {
-            return Err(
-                "application access loss requires --include-access-loss for separate review".into(),
-            );
-        }
-        let mut item = if minimized {
-            let mut item = json!(Proposal::mapped(row).ok_or("unresolved proposal owner")?);
-            item["grant"] = json!(row.grant);
-            item
-        } else {
-            detail(row, options.disclosure == Disclosure::Emails)
-        };
-        let rule = policy
-            .licenses
-            .get(&row.license)
-            .ok_or("missing license rule")?;
-        if let Some(base) = &rule.requires {
-            item["retain_base_license"] = json!(base);
-        }
-        if !rule.bundled_activity.is_empty() {
-            if minimized {
-                item["bundled_signals_to_check"] = json!(rule.bundled_activity.len());
-            } else {
-                item["bundled_activity"] = json!(rule.bundled_activity);
-            }
-        }
-        item["route"] = if row.grant == Some(crate::apps::grants::GrantKind::Attribute) {
-            json!(
-                "Review the upstream assignment attribute and all its consumers. Stop if shared or inherited. Never modify the directory identity to reclaim a license."
-            )
-        } else {
-            json!(instructions(row.owner.ok_or("unresolved owner")?)?)
-        };
-        item["access_loss_review"] = json!(action.access_risk());
-        items.push(item);
-    }
-    let application = profile.validate()?;
+    profile.validate()?;
     let scenario = summarize(profile, date, evaluation)?;
-    let mut work = json!({
-        "version":options.disclosure.version(), "kind":"manual_review_only", "review_id":evaluation.id, "profile":key,
-        "plan":policy.plan,
-        "selected_scenario":scenario, "items":items, "application_guidance":application.actions,
-        "checks":[
-            "Obtain approval. Recheck stable identity, current license, ownership, protections, billing and dependencies. Stop on drift.",
-            "Snapshot grants and prepare recovery. Review data retention, ownership transfer and continuity before any access loss.",
-            "For a downgrade establish and verify the destination first. Never delete accounts or disable an organization identity.",
-            "Verify effective access and billing after synchronization. Record the outcome; reconcile before retrying."
-        ]
-    });
-    if !minimized {
-        work["inactivity_days"] = json!(policy.days);
-        work["signals"] = json!(policy.signals);
-        if !policy.signal_days.is_empty() {
-            work["signal_days"] = json!(policy.signal_days);
-        }
-    }
+    let work = manual_worklist(
+        key,
+        &evaluation.id,
+        policy,
+        &scenario,
+        &evaluation.rows,
+        options.disclosure,
+        options.include_access_loss,
+    )?;
     Ok((work, scenario))
 }
 

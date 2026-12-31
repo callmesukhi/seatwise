@@ -229,7 +229,6 @@ impl Archive {
     }
 }
 
-#[cfg(feature = "cli")]
 pub(crate) fn encode(
     entries: &Entries<'_>,
     profiles: BTreeMap<String, Entry>,

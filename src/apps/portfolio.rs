@@ -5,6 +5,7 @@
 pub mod decisions;
 pub(crate) mod document;
 mod follow_ups;
+pub(crate) mod handoff;
 mod history;
 mod notices;
 mod ownership;
@@ -161,6 +162,7 @@ enum Details<'a> {
     Proposals(&'a mut BySubscription<Proposal>),
     FollowUps(&'a mut BySubscription<FollowUp>),
     Baselines(&'a mut Baselines),
+    Archive(&'a mut decisions::ArchiveBuilder),
 }
 
 fn evaluate(
@@ -186,6 +188,15 @@ fn evaluate(
         if let Some(check) = &mut checks {
             check.observe(m.scope, &m.policy.plan, rows);
         }
+        let summary = summarize(
+            m.scope,
+            m.as_of,
+            m.policy,
+            rows,
+            m.contract,
+            m.usage,
+            m.agreement,
+        );
         if let Some(details) = &mut details {
             let scope = (m.scope.application.to_owned(), m.scope.workspace.to_owned());
             match details {
@@ -200,17 +211,14 @@ fn evaluate(
                         book.insert(scope, Baseline::capture(rows, m.scope)?);
                     }
                 }
+                Details::Archive(archive) => {
+                    if m.selected.is_some_and(|records| !records.is_empty()) {
+                        archive.capture(scope, m, rows, &summary)?;
+                    }
+                }
             }
         }
-        Ok(summarize(
-            m.scope,
-            m.as_of,
-            m.policy,
-            rows,
-            m.contract,
-            m.usage,
-            m.agreement,
-        ))
+        Ok(summary)
     })?;
     let mut index = SubscriptionIndex::default();
     for f in people {
@@ -251,7 +259,7 @@ fn evaluate(
                                 rows.filter_map(|(n, r)| FollowUp::figma(*n, r)).collect(),
                             );
                         }
-                        Details::Baselines(_) => {
+                        Details::Baselines(_) | Details::Archive(_) => {
                             return Err(at("Figma requires separate approvals"));
                         }
                     }

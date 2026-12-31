@@ -17,7 +17,7 @@ use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
 use crate::apps::portfolio::{
     Agreements, Bindings, FollowUp, Notices, Proposal, ROOT, Summary, document::NOTICE_WINDOW,
-    figma_tenant,
+    figma_tenant, handoff::detail,
 };
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
@@ -2758,15 +2758,6 @@ fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Result<S
         evaluation.usage.as_deref(),
         evaluation.agreement.as_ref(),
     ))
-}
-
-fn detail(r: &Finding, email: bool) -> serde_json::Value {
-    let mut result = json!({"record":r.record,"owner":r.owner,"grant":r.grant,"classification":r.classification,"license":r.license,"target":r.target,"outcome":r.outcome,
-                        "reason":r.reason,"last_active":r.last_active.map(|v|v.to_string()),"premium":r.premium.map(|v|v.to_string())});
-    if email {
-        result["email"] = json!(r.email.as_str());
-    }
-    result
 }
 
 fn audit_record(row: &Finding, emails: bool) -> serde_json::Value {

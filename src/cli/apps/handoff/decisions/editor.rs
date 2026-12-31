@@ -4,23 +4,19 @@ use std::io::Write;
 use std::path::Path;
 
 use super::{Decision, DecisionSheet, Result, Terminal, digest, read_artifact};
-use crate::apps::portfolio::decisions::MAX_SIZE;
 use crate::cli::write_private_file;
 
 pub(super) fn save_sheet(ui: &mut Terminal<'_>, path: &Path, sheet: &DecisionSheet) -> Result<()> {
     if !path.extension().is_some_and(|e| e == "json") {
         return Err("choose a new .json file for the decision sheet".into());
     }
-    let bytes = serde_json::to_vec_pretty(sheet)?;
-    if bytes.len() > MAX_SIZE {
-        return Err("decision sheet exceeds 64 MiB".into());
-    }
+    let (bytes, pin) = sheet.export()?;
     write_private_file(path, "decision sheet", |mut file| {
         file.write_all(&bytes)?;
         file.sync_all()?;
         Ok(())
     })?;
-    writeln!(ui.out, "Saved sheet SHA-256: {}", digest(&bytes))?;
+    writeln!(ui.out, "Saved sheet SHA-256: {pin}")?;
     Ok(())
 }
 

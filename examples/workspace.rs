@@ -13,6 +13,7 @@ use seatwise::{
             FollowUp, History, Proposal, Schedule, Workspace,
             decisions::{Decision, DecisionSheet},
         },
+        verification::{Coverage, Snapshot},
     },
 };
 
@@ -91,6 +92,40 @@ fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
         }]
     ));
 
+    // Simulate separate operators exchanging the files and independently
+    // communicating their pins. Neither operator is authorizing a write.
+    let request = snapshot.decision_template(day)?;
+    let (pending, request_pin) = request.sheet.export()?;
+    let mut sheet = DecisionSheet::parse_pinned(&pending, &request_pin)?;
+    sheet.record("workshop", 2, Decision::Accepted, Some("review-42"))?;
+    let (reply, response_pin) = sheet.export()?;
+    let archive =
+        snapshot.archive_decisions(day, &request.audit_json, &reply, &response_pin, false)?;
+    let replay = Snapshot::parse_pinned(
+        &archive.snapshot_json,
+        &archive.snapshot_sha256,
+        &archive.worklist_json,
+        None,
+        day,
+        day,
+    )?;
+    // Independent observations: the downgrade matched, but a protected
+    // assignment was lost. The selection alone cannot show that discrepancy.
+    let observed =
+        b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,workshop,demo-team,2026-01-31,app-7,kit@example.com,pro,false,true,false\n\
+        custom,workshop,demo-team,2026-01-31,app-7,kit@example.com,basic,true,true,false\n\
+        custom,workshop,demo-team,2026-01-31,app-2,ren@example.com,pro,true,true,false\n\
+        custom,workshop,demo-team,2026-01-31,app-9,tay@example.com,pro,false,true,false\n\
+        custom,workshop,demo-team,2026-01-31,app-3,sol@example.com,pro,true,true,false\n";
+    let evidence = std::collections::BTreeMap::from([("workshop", observed.as_slice())]);
+    let receipt = replay.compare(&evidence, Coverage::WholeInventory)?;
+    assert_eq!((receipt.matched, receipt.needs_review), (3, 1));
+    assert_eq!(
+        receipt.receipt["profiles"]["workshop"]["records"]["4"],
+        "differs"
+    );
+
     // The same group also supplies an entitlement outside this portfolio.
     let shared = format!(
         "{}\n2026-01-31,custom,archive,demo-archive,x-7,kit@example.com,plus,okta,group,demo-idp,group-pro\n",
@@ -100,6 +135,11 @@ fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
     let comparison = changed.ownership(day)?;
     assert!(!comparison.mapped_reconciled());
     assert!(changed.run_schedule(day, strict).is_err());
+    assert!(
+        changed
+            .archive_decisions(day, &request.audit_json, &reply, &response_pin, false)
+            .is_err()
+    );
     assert_eq!(
         comparison.checked["workshop"].counts.blocked[&Blocker::Shared],
         1

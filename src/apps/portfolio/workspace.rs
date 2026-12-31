@@ -7,8 +7,8 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Agreement, Baselines, BySubscription, CheckBlocker, Details, EvaluationError, Figma, FollowUps,
-    History, InputStatus, Mapped, MappedChecks, Portfolio, PortfolioOwnership, Review, Schedule,
+    Agreement, BySubscription, CheckBlocker, Details, EvaluationError, Figma, FollowUps, History,
+    InputStatus, Mapped, MappedChecks, Portfolio, PortfolioOwnership, Review, Schedule,
     ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
@@ -161,7 +161,7 @@ pub struct ScheduledAudit {
 enum Run<'a> {
     Audit,
     Scheduled(Option<Date>, &'a mut MappedChecks),
-    Preview(BTreeMap<&'a str, &'a [usize]>, Option<&'a mut Baselines>),
+    Preview(BTreeMap<&'a str, &'a [usize]>, Option<Details<'a>>),
     Review(Details<'a>, Option<&'a mut BTreeMap<String, String>>),
 }
 
@@ -607,14 +607,14 @@ impl<'a> Workspace<'a> {
         today: Date,
         selections: &[(&str, &[usize])],
     ) -> Result<Portfolio, String> {
-        self.preview_with_baselines(today, selections, None)
+        self.preview_with_details(today, selections, None)
     }
 
-    pub(super) fn preview_with_baselines(
+    pub(super) fn preview_with_details(
         &self,
         today: Date,
         selections: &[(&str, &[usize])],
-        baselines: Option<&mut Baselines>,
+        details: Option<Details<'_>>,
     ) -> Result<Portfolio, String> {
         let mut selected = BTreeMap::new();
         for &(key, records) in selections {
@@ -622,7 +622,7 @@ impl<'a> Workspace<'a> {
                 return Err("select each known profile at most once".into());
             }
         }
-        self.evaluate(today, Run::Preview(selected, baselines))
+        self.evaluate(today, Run::Preview(selected, details))
     }
 
     fn file(&self, path: &Path) -> Result<&'a [u8], &'static str> {
@@ -755,9 +755,7 @@ impl<'a> Workspace<'a> {
         let (selected, details, mut ids, checks) = match run {
             Run::Audit => (None, None, None, None),
             Run::Scheduled(_, checks) => (None, None, None, Some(checks)),
-            Run::Preview(records, baselines) => {
-                (Some(records), baselines.map(Details::Baselines), None, None)
-            }
+            Run::Preview(records, details) => (Some(records), details, None, None),
             Run::Review(rows, ids) => (None, Some(rows), ids, None),
         };
         let mut mapped = Vec::new();
@@ -888,6 +886,7 @@ impl<'a> Workspace<'a> {
         &self,
         today: Date,
         run_date: Date,
+        mut archive: Option<&mut super::decisions::ArchiveBuilder>,
     ) -> Result<super::decisions::DecisionReview, String> {
         use super::decisions::{Decision, DecisionReview, DecisionSheet, Item, MAX_SIZE, Movement};
         let mut ids = BTreeMap::new();
@@ -917,7 +916,11 @@ impl<'a> Workspace<'a> {
                 });
             }
             entry.detail_level = audit.detail_level;
-            entry.review_id = Some(ids.remove(key).ok_or("missing review binding")?);
+            let review_id = ids.remove(key).ok_or("missing review binding")?;
+            if let Some(archive) = &mut archive {
+                archive.bind(key, &entry.summary, &review_id);
+            }
+            entry.review_id = Some(review_id);
             entry.records = Some(records);
         }
         if pending.is_empty() || pending.len() + held != audit.totals.changes {

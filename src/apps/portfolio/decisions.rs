@@ -8,10 +8,14 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Baseline, Baselines, Portfolio, Workspace};
+use super::{
+    Baseline, Baselines, Details, Finding, Mapped, Portfolio, Summary, Workspace,
+    handoff::{Disclosure, bundle, manual_worklist},
+};
 use crate::apps::{
     evidence::{Action, Owner},
     valid_key,
+    verification::snapshot::{self, DecisionBinding, Entry},
 };
 use crate::people::{fresh_export, parse_export_date};
 
@@ -175,6 +179,105 @@ pub struct DecisionCapture {
     pub sheet_sha256: String,
 }
 
+/// Private CLI-compatible files for an accepted-only manual portfolio review.
+/// Neither file authorizes a change. Keep the original evidence and obtain
+/// independent approval before acting.
+pub struct DecisionArchive {
+    /// Forecast including held subscriptions and shared agreements.
+    pub portfolio: Portfolio,
+    /// Minimized `manual_portfolio_review_only` v2 JSON.
+    pub worklist_json: Vec<u8>,
+    /// Lowercase SHA-256 of the exact worklist bytes, also bound into the snapshot.
+    pub worklist_sha256: String,
+    /// `manual_assignment_snapshot` v2 JSON, including stable IDs and linkable
+    /// email digests for all assignments of the selected subscriptions.
+    pub snapshot_json: Vec<u8>,
+    /// Retain separately for [`crate::apps::verification::Snapshot::parse_pinned`].
+    pub snapshot_sha256: String,
+}
+
+pub(super) struct ArchiveBuilder {
+    include_access_loss: bool,
+    bindings: BTreeMap<(String, String), (String, String)>,
+    profiles: BTreeMap<String, Entry>,
+    worklists: BTreeMap<String, serde_json::Value>,
+}
+
+impl ArchiveBuilder {
+    pub(super) fn bind(&mut self, key: &str, summary: &Summary, review_id: &str) {
+        self.bindings.insert(
+            (summary.application.clone(), summary.workspace.clone()),
+            (key.into(), review_id.into()),
+        );
+    }
+
+    pub(super) fn capture(
+        &mut self,
+        scope: (String, String),
+        input: &Mapped<'_>,
+        rows: &[Finding],
+        scenario: &Summary,
+    ) -> Result<(), &'static str> {
+        let (key, review_id) = self
+            .bindings
+            .remove(&scope)
+            .ok_or("missing review binding")?;
+        let work = manual_worklist(
+            &key,
+            &review_id,
+            input.policy,
+            scenario,
+            rows,
+            Disclosure::Proposals,
+            self.include_access_loss,
+        )?;
+        self.profiles.insert(
+            key.clone(),
+            Entry {
+                review_id,
+                inventory_date: input.as_of.to_string(),
+                baseline: Baseline::capture(rows, input.scope)?,
+            },
+        );
+        self.worklists.insert(key, work);
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        portfolio: Portfolio,
+        today: Date,
+        binding: DecisionBinding,
+    ) -> Result<DecisionArchive, &'static str> {
+        if self.worklists.is_empty() {
+            return Err("no accepted proposals to capture");
+        }
+        let work = bundle(self.worklists, Disclosure::Proposals);
+        let worklist_json =
+            serde_json::to_vec_pretty(&work).map_err(|_| "cannot encode manual bundle")?;
+        if worklist_json.len() > MAX_SIZE {
+            return Err("manual worklist exceeds 64 MiB");
+        }
+        let worklist_sha256 = crate::hex_digest(Sha256::digest(&worklist_json));
+        let snapshot_json = snapshot::encode(
+            &snapshot::verification_entries(None, &work)?,
+            self.profiles,
+            today,
+            true,
+            worklist_sha256.clone(),
+            None,
+            Some(binding),
+        )?;
+        Ok(DecisionArchive {
+            portfolio,
+            worklist_json,
+            worklist_sha256,
+            snapshot_sha256: crate::hex_digest(Sha256::digest(&snapshot_json)),
+            snapshot_json,
+        })
+    }
+}
+
 impl Workspace<'_> {
     /// Create a CLI-compatible audit and pending decisions for every mapped
     /// profile. Requires fresh inventories and at least one proposal. Figma
@@ -183,7 +286,7 @@ impl Workspace<'_> {
         if self.profiles().any(|(_, s)| s.application == "figma") {
             return Err("Figma uses separate approvals; use decision_template_holding_figma for a mixed workspace".into());
         }
-        self.decision_review(today, today)
+        self.decision_review(today, today, None)
     }
 
     /// Prepare mapped decisions while retaining Figma subscriptions in the
@@ -193,7 +296,7 @@ impl Workspace<'_> {
         if !self.profiles().any(|(_, s)| s.application == "figma") {
             return Err("expected a Figma profile to hold unchanged".into());
         }
-        self.decision_review(today, today)
+        self.decision_review(today, today, None)
     }
 
     /// Rebuild the exact original proposal audit against the complete current
@@ -232,7 +335,7 @@ impl Workspace<'_> {
             audit_json,
             &sheet,
             include_access_loss,
-            Some(&mut by_scope),
+            Some(Details::Baselines(&mut by_scope)),
         )?;
         if by_scope.is_empty() {
             return Err("no accepted proposals to capture".into());
@@ -256,13 +359,50 @@ impl Workspace<'_> {
         })
     }
 
+    /// Recheck a full, pinned response as in [`Self::capture_decisions`] and
+    /// generate both files for `verify --all` from the same forecast. Pass
+    /// `true` only after separate access-loss review. Figma is always held.
+    /// Store the exact bytes privately without overwriting earlier evidence.
+    /// This does not read or verify a pre-existing handoff, or execute it.
+    pub fn archive_decisions(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        response: &[u8],
+        expected_sha256: &str,
+        include_access_loss: bool,
+    ) -> Result<DecisionArchive, String> {
+        let sheet = DecisionSheet::parse_pinned(response, expected_sha256)?;
+        let mut archive = ArchiveBuilder {
+            include_access_loss,
+            bindings: BTreeMap::new(),
+            profiles: BTreeMap::new(),
+            worklists: BTreeMap::new(),
+        };
+        let portfolio = self.decision_scenario(
+            today,
+            audit_json,
+            &sheet,
+            include_access_loss,
+            Some(Details::Archive(&mut archive)),
+        )?;
+        Ok(archive.finish(
+            portfolio,
+            today,
+            DecisionBinding {
+                audit_sha256: sheet.audit_sha256().into(),
+                sheet_sha256: expected_sha256.to_ascii_lowercase(),
+            },
+        )?)
+    }
+
     fn decision_scenario(
         &self,
         today: Date,
         audit_json: &[u8],
         sheet: &DecisionSheet,
         include_access_loss: bool,
-        baselines: Option<&mut Baselines>,
+        mut details: Option<Details<'_>>,
     ) -> Result<Portfolio, String> {
         #[derive(Deserialize)]
         struct Stamp {
@@ -277,7 +417,11 @@ impl Workspace<'_> {
         if !fresh_export(run_date, today) {
             return Err("expected a proposal audit from today or yesterday UTC".into());
         }
-        let original = self.decision_review(today, run_date)?;
+        let archive = match &mut details {
+            Some(Details::Archive(archive)) => Some(&mut **archive),
+            _ => None,
+        };
+        let original = self.decision_review(today, run_date, archive)?;
         if original.audit_json != audit_json
             || original.sheet.audit_sha256() != sheet.audit_sha256()
             || !original
@@ -308,7 +452,7 @@ impl Workspace<'_> {
             .iter()
             .map(|(&key, records)| (key, records.as_slice()))
             .collect();
-        self.preview_with_baselines(today, &selections, baselines)
+        self.preview_with_details(today, &selections, details)
     }
 }
 
@@ -445,6 +589,18 @@ impl DecisionSheet {
             return Err("decision sheet exceeds 64 MiB");
         }
         Ok(bytes)
+    }
+
+    /// Export the same pretty JSON as the CLI and its lowercase SHA-256.
+    /// Send the digest separately over a trusted channel. For received bytes
+    /// use [`Self::parse_pinned`] instead; re-encoding can change their digest.
+    pub fn export(&self) -> Result<(Vec<u8>, String), &'static str> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(|_| INVALID)?;
+        if bytes.len() > MAX_SIZE {
+            return Err("decision sheet exceeds 64 MiB");
+        }
+        let digest = crate::hex_digest(Sha256::digest(&bytes));
+        Ok((bytes, digest))
     }
 
     pub(crate) fn pending(audit_sha256: String, items: Vec<Item>) -> Self {

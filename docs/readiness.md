@@ -24,6 +24,8 @@ For [external decisions](applications.md#record-external-review-decisions), leav
 
 Before changing anything, [bind a snapshot](applications.md#bind-a-snapshot-to-external-decisions) to the independently checked decision sheet. Substitute a valid manual selection containing a declined item, then omit an accepted profile. Neither bundle should produce a snapshot. Capture the accepted bundle, move it and the snapshot to a fresh directory, and compare independent observations. Match both review digests in each receipt to the separately retained audit and sheet.
 
+When integrating a [Rust host](../CONTRIBUTING.md#use-the-audit-library), compare `Workspace::archive_decisions` with the CLI on the same day, build, workspace and pinned response. Both the bundle and snapshot must match byte for byte. Replay the host's files with `verify --all --whole-inventory` and the CLI's files with `Snapshot::parse_pinned`. A lost protected license must still require review.
+
 Repeat with [Figma held unchanged](applications.md#keep-figma-in-an-external-forecast). Compare its projected and assigned counts, existing unused capacity and excluded proposals. Change one protected person's name in the People CSV or a comment in the policy. Either edit must block the mapped export until you repeat the audit and review.
 
 Run `decide` outside the workspace. Check the sender's digest, stop after one case and resume on the new file. Confirm a blank reference leaves a case pending and `a` cannot accept access loss. Replace the response after preview. Export with the original `--sheet-sha256` must refuse the replacement.
