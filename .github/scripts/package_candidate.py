@@ -645,6 +645,29 @@ def check_evidence(directory, run):
     (directory / "incomplete.csv").write_text(creative.replace(",1,7,9,", ",0,7,9,"), encoding="ascii")
     run("audit", "--app", "studio", "incomplete.csv", "--as-of", "2026-12-20", expected=1)
 
+    tenant = "10000000-0000-0000-0000-000000000001"
+    run("app", "add", "microsoft-365", "--name", "productivity", "--plan", "spe-e3",
+        "--account", tenant, "--recommended", "--coverage-days", "120")
+    complete_roster("productivity", "microsoft-licenses", "suite-users.csv",
+                    (directory / "examples/microsoft-365.roster.csv").read_text(encoding="ascii"))
+    report = "examples/microsoft-365.licenses.json"
+    check = ("app", "import", "productivity", "--format", "microsoft-licenses", "--roster",
+             "suite-users.csv", "--as-of", "2026-12-20", "--period", "120", "--out", "reconciled.csv")
+    conflict = json.loads((directory / report).read_bytes())
+    conflict["users"][0]["licenseAssignmentStates"].pop()
+    (directory / "partial.json").write_text(json.dumps(conflict), encoding="ascii")
+    run(*check, "--report", "partial.json", expected=1)
+    if (directory / "reconciled.csv").exists():
+        raise SystemExit("Incomplete Microsoft 365 assignment paths produced an inventory")
+    run(*check, "--report", report)
+    audit = run("audit", "--app", "productivity", "reconciled.csv", "--as-of", "2026-12-20",
+                "--show", "follow-ups")
+    if ("5 assigned of 8 enabled units | direct only: 2 | one group only: 2 | multiple paths: 1" not in audit
+            or "proposals: 0 | reviews: 3 | keeps: 2" not in audit or "Inactive: 1 |" not in audit
+            or "disabled Entra account" not in audit or "unpriced" not in audit
+            or any(v in audit for v in ("@", tenant, "20000000-", "30000000-", "2026-09-01"))):
+        raise SystemExit("Unexpected Microsoft 365 assignment counts, reviews or disclosure")
+
     example = guide.split("### Slack Fair Billing\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "slack", "--name", "chat", "--plan", "pro-fair", "--account", "T77",
         "--recommended", "--coverage-days", "120")

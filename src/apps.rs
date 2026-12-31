@@ -58,7 +58,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 51;
+pub const CATALOG_VERSION: u32 = 52;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -204,6 +204,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
+            "microsoft-365" if self.plan_keys().contains(&plan) => &[],
             "slack" if membership::SLACK_FAIR.contains(&plan) => &[],
             "gong" if plan == "foundation" => &[],
             "zoom" if zoom_workplace(self.id, plan) => &[Prepaid],
@@ -245,6 +246,9 @@ impl Application {
     ) -> Result<(), &'static str> {
         contract.validate()?;
         match self.id {
+            "microsoft-365" if !self.can_price(plan) => Err(
+                "Microsoft 365 enabled units do not establish subscription prices or renewal terms",
+            ),
             "slack" if !self.can_price(plan) => Err(
                 "Slack Fair Billing eligibility does not establish charges, credits or cash savings",
             ),
@@ -371,6 +375,11 @@ impl Application {
                 Conditional,
                 "Check automatic licensing and inherited organizational unit settings. Directory access alone does not establish a Workspace assignment.",
                 "https://knowledge.workspace.google.com/admin/billing/about-automatic-licensing-for-organizational-units",
+            ),
+            "microsoft-365" if self.plan_keys().contains(&plan) => (
+                Conditional,
+                "Entra licenses can be direct, inherited or both. Reconcile every assignment path. Group membership can grant other products.",
+                "https://learn.microsoft.com/graph/api/resources/licenseassignmentstate?view=graph-rest-1.0",
             ),
             "mural" if matches!(plan, "enterprise" | mural::TIERED) => (
                 Conditional,
@@ -700,8 +709,8 @@ pub const CATALOG: &[Application] = &[
         category: PRODUCTIVITY,
         name: "Microsoft 365",
         collection: Collection::Mapped,
-        activity: "Mapped CSV. Graph active user detail (Reports.Read.All): use last activity for each licensed service. Check refresh date and anonymization.",
-        actions: "Manual only. Review bundled services, group licensing and retention before unassigning.",
+        activity: "Graph active user detail CSV (Reports.Read.All) is not a license roster. For SPE_E3 or SPE_E5, reconcile the exact SKU and supply independent service and other suite activity.",
+        actions: "SPE_E3 and SPE_E5: review only. Check group licensing, add-ons, device and security needs, mailbox retention and ownership. Other plans use custom rules.",
         source: "https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0",
         signals: &[
             "last_exchange",

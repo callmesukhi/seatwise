@@ -2425,6 +2425,110 @@ fn directory_connector_uses_only_explicit_complete_export_folders() {
 }
 
 #[test]
+fn microsoft_suite_import_validates_every_assignment_before_writing() {
+    let dir = &Workspace::new("microsoft-suite").0;
+    let run = |args: &[&str]| run_in(dir, args);
+    let tenant = "10000000-0000-0000-0000-000000000001";
+    let mut setup = vec![
+        "app",
+        "add",
+        "microsoft-365",
+        "--plan",
+        "spe-e3",
+        "--account",
+        tenant,
+        "--coverage-days",
+        "120",
+    ];
+    assert!(run(&setup).status.success());
+    let header = run(&[
+        "app",
+        "roster",
+        "microsoft-365",
+        "--source",
+        "microsoft-licenses",
+        "--out",
+        "blank.csv",
+    ]);
+    assert!(header.status.success(), "{}", text(&header.stderr));
+    let roster = include_str!("../examples/microsoft-365.roster.csv");
+    assert_eq!(
+        fs::read_to_string(dir.join("blank.csv")).unwrap().trim(),
+        roster.lines().next().unwrap()
+    );
+    setup.extend(["--name", "productivity", "--recommended"]);
+    assert!(run(&setup).status.success());
+    fs::write(dir.join("roster.csv"), roster).unwrap();
+    let report = include_str!("../examples/microsoft-365.licenses.json");
+    fs::write(dir.join("reference.json"), report).unwrap();
+    let source = [
+        "productivity",
+        "--format",
+        "microsoft-licenses",
+        "--roster",
+        "roster.csv",
+        "--as-of",
+        "2026-12-20",
+        "--period",
+        "120",
+    ];
+    let import = [
+        &["app", "import"][..],
+        &source,
+        &["--report", "candidate.json", "--out", "joined.csv"],
+    ]
+    .concat();
+    let compare = [
+        &["app", "compare-connector"][..],
+        &source,
+        &[
+            "--reference",
+            "reference.json",
+            "--candidate",
+            "candidate.json",
+            "--json",
+        ],
+    ]
+    .concat();
+    fs::write(
+        dir.join("candidate.json"),
+        report.replace("30000000-", "30000001-"),
+    )
+    .unwrap();
+    for args in [&compare, &import] {
+        let failed = run(args);
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty() && !text(&failed.stderr).contains('@'));
+    }
+    assert!(!dir.join("joined.csv").exists());
+    fs::write(dir.join("candidate.json"), report).unwrap();
+    let checked = run(&compare);
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&checked.stdout).unwrap()["matches"],
+        true
+    );
+    assert!(run(&import).status.success());
+    let audit = run(&[
+        "audit",
+        "--app",
+        "productivity",
+        "joined.csv",
+        "--as-of",
+        "2026-12-20",
+    ]);
+    let totals = text(&audit.stdout);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    assert!(
+        totals.contains("5 assigned of 8 enabled units")
+            && totals.contains("proposals: 0 | reviews: 3 | keeps: 2")
+    );
+    for private in [tenant, "20000000-", "30000000-", "@", "2026-09-01"] {
+        assert!(!totals.contains(private));
+    }
+}
+
+#[test]
 fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() {
     let dir = Workspace::new("graph");
     let run = |args: &[&str]| run_in(&dir.0, args);

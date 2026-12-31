@@ -183,6 +183,11 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Microsoft365
+                && !self.account.is_some_and(crate::user::lowercase_uuid)
+            {
+                return Err("bind the lowercase Microsoft 365 tenant GUID with --account");
+            }
             if product == super::membership::Membership::Slack
                 && !self
                     .account

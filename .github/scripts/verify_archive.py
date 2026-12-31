@@ -40,6 +40,8 @@ FILES = (
     "examples/custom.toml",
     "examples/jetbrains.sample.csv",
     "examples/licenses.sample.csv",
+    "examples/microsoft-365.roster.csv",
+    "examples/microsoft-365.licenses.json",
     "examples/provider.rs",
     "examples/people.sample.csv",
     "examples/seatwise.toml",

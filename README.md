@@ -26,7 +26,8 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | [Counted Workplace licenses](docs/applications.md#zoom-workplace-licenses), Meetings Basic eligibility and optional [host report intervals](docs/applications.md#zoom-host-reports) | Zoom Pro, Business and Enterprise (manual proposals only). Existing custom profiles remain available. |
 | Offline [license inventory CSV](docs/applications.md#github-enterprise-cloud-licenses) plus independent dated work | GitHub Enterprise Cloud on GitHub.com (personal or managed accounts, review only) |
 | Offline [organization activity report](docs/applications.md#github-copilot-organization-activity) or optional seats API | GitHub Copilot Business and Enterprise (90-day retention) |
-| Mapped roster with offline Graph CSV import | Microsoft 365, Microsoft Teams |
+| [Counted suite assignments](docs/applications.md#microsoft-365-suite-licenses), offline Graph licensing JSON and five independent usage dates | Microsoft 365 SPE_E3 and SPE_E5 (review only) |
+| Mapped roster with offline [Graph usage CSV](docs/applications.md#offline-microsoft-graph-reports) | Other Microsoft 365 profiles, Microsoft Teams |
 | Offline Graph CSV import or optional read-only Graph enrichment | Microsoft 365 Copilot (licensed add-on only) |
 | Offline [workspace user report](docs/applications.md#chatgpt-workspace-analytics) plus independent activity | ChatGPT Enterprise and Edu (standard ChatGPT seats) |
 | Offline [user activity CSV](docs/applications.md#notion-member-activity) plus independent activity | Notion Enterprise (Admin API analytics beta) |

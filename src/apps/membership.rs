@@ -5,7 +5,8 @@ use jiff::civil::Date;
 use super::{
     Application,
     contracts::Contract,
-    evidence::{CreativeCloud, Observation},
+    evidence::{CreativeCloud, Microsoft365, Observation},
+    reports::microsoft_licenses,
 };
 use crate::audit::recent;
 
@@ -56,6 +57,7 @@ pub(super) enum Membership {
     Intercom,
     Jetbrains,
     Mailchimp,
+    Microsoft365,
     Salesloft,
     Slack,
     Navigator,
@@ -85,6 +87,9 @@ impl Membership {
 
     pub(super) fn for_plan(application: &str, plan: &str) -> Option<Self> {
         match (application, plan) {
+            ("microsoft-365", _) if microsoft_licenses::sku(plan).is_some() => {
+                Some(Self::Microsoft365)
+            }
             ("adobe-creative-cloud", _) if ADOBE.contains(&plan) => Some(Self::Adobe),
             ("slack", _) if SLACK_FAIR.contains(&plan) => Some(Self::Slack),
             ("gong", "foundation") => Some(Self::Gong),
@@ -114,6 +119,20 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Microsoft365 => &[
+                "snapshot_date",
+                "sku_part_number",
+                "sku_id",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "active_seats",
+                "enabled_units",
+                "account_enabled",
+                "assignment_paths",
+                "services_disabled",
+                "activity_through",
+            ],
             Self::Adobe => &[
                 "snapshot_date",
                 "product_scope",
@@ -353,6 +372,7 @@ impl Membership {
             | Self::Github
             | Self::Gong
             | Self::Mailchimp
+            | Self::Microsoft365
             | Self::Navigator => {
                 return None;
             }
@@ -416,6 +436,7 @@ fn postman_privileged(roles: &str, plan: &str) -> Result<bool, &'static str> {
 pub(super) struct Population {
     expected: Option<(usize, usize)>,
     pub(super) creative_cloud: Option<CreativeCloud>,
+    pub(super) microsoft_365: Option<Microsoft365>,
     owners: usize,
     admins: usize,
     guests: usize,
@@ -517,6 +538,7 @@ impl Population {
         if matches!(
             product,
             Membership::Adobe
+                | Membership::Microsoft365
                 | Membership::Mailchimp
                 | Membership::Docusign
                 | Membership::Gong
@@ -531,6 +553,11 @@ impl Population {
         }
         let mut review = None;
         let other = match product {
+            Membership::Microsoft365 => {
+                let counts = self.microsoft_365.get_or_insert_default();
+                review = counts.record(plan, total, as_of, &get)?;
+                counts.enabled_units
+            }
             Membership::Adobe => {
                 let (used, reason) = self.adobe(plan, as_of, &get)?;
                 review = reason;
@@ -933,13 +960,20 @@ impl Population {
             }
             (
                 Membership::Adobe
+                | Membership::Microsoft365
                 | Membership::Salesloft
                 | Membership::Jetbrains
                 | Membership::Navigator
                 | Membership::Gong,
                 "user",
             ) => false,
-            (Membership::Adobe | Membership::Gong, "admin" | "service") => true,
+            (
+                Membership::Adobe | Membership::Gong | Membership::Microsoft365,
+                "admin" | "service",
+            ) => true,
+            (Membership::Microsoft365, _) => {
+                return Err("map Microsoft 365 roles to user, admin or service");
+            }
             (Membership::Adobe, _) => {
                 return Err("map Creative Cloud roles to user, admin or service");
             }
@@ -1092,6 +1126,7 @@ impl Population {
             Membership::AirtableWorkspace
             | Membership::AirtableOrganization
             | Membership::Gong
+            | Membership::Microsoft365
             | Membership::Intercom
             | Membership::Navigator
             | Membership::Salesloft

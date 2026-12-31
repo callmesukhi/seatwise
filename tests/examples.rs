@@ -3384,6 +3384,361 @@ fn navigator_checks_activated_contract_seats_without_treating_permissions_as_usa
     }
 }
 
+const SUITE_ROSTER: &str = include_str!("../examples/microsoft-365.roster.csv");
+const SUITE_REPORT: &str = include_str!("../examples/microsoft-365.licenses.json");
+const SUITE_SCOPE: seatwise::apps::collector::Scope<'static> = seatwise::apps::collector::Scope {
+    application: "microsoft-365",
+    workspace: "productivity",
+    account: Some("10000000-0000-0000-0000-000000000001"),
+};
+
+fn suite_edition(input: &str, plan: &str) -> String {
+    match plan {
+        "spe-e3" => input.to_owned(),
+        "spe-e5" => input.replace("SPE_E3", "SPE_E5").replace(
+            "05e9a617-0261-4cee-bb44-138d3ef5d965",
+            "06ebc4ee-1bb5-47dd-8120-11324bc54e06",
+        ),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn microsoft_suite_counts_people_not_paths_and_keeps_work_outside_graph() {
+    use seatwise::apps::{
+        NativeReport, SourceKind,
+        evidence::{Action, Classification, Microsoft365, Outcome},
+        find,
+        portfolio::{Mapped, audit},
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let scope = SUITE_SCOPE;
+    let app = find(scope.application).unwrap();
+    let format = NativeReport::MicrosoftLicenses;
+    for plan in ["spe-e3", "spe-e5"] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        let sources = scope.sources(&policy).unwrap();
+        let native = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Native(format))
+            .unwrap();
+        let collector = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Collector)
+            .unwrap();
+        assert!(native.supplied.is_empty() && collector.roster_activity.is_empty());
+        assert_eq!(native.roster_activity, collector.supplied);
+        assert_eq!(native.roster_activity, policy.signals);
+        let roster = suite_edition(SUITE_ROSTER, plan);
+        let report = suite_edition(SUITE_REPORT, plan);
+        let join = |kind: NativeReport, period| {
+            kind.import(
+                scope,
+                &policy,
+                roster.as_bytes(),
+                report.as_bytes(),
+                day,
+                period,
+            )
+        };
+        assert!(join(NativeReport::Graph, 180).is_err());
+        assert!(join(format, 89).is_err());
+        let joined = join(format, 120).unwrap();
+        for bytes in [roster.as_bytes(), joined.as_slice()] {
+            let result = scope.evaluate_inventory(bytes, &policy, day, None).unwrap();
+            assert_eq!(
+                result.microsoft_365,
+                Some(Microsoft365 {
+                    enabled_units: 8,
+                    direct_only: 2,
+                    group_only: 2,
+                    multiple_paths: 1,
+                })
+            );
+            let rows = result.rows;
+            assert_eq!(rows.len(), 5);
+            assert_eq!(rows[0].outcome, Outcome::Keep);
+            assert_eq!(rows[0].last_active, Some(day.yesterday().unwrap()));
+            assert_eq!(rows[1].classification, Classification::Inactive);
+            assert!(rows[1].reason.contains("retention"));
+            assert!(rows[2].reason.contains("multiple"));
+            assert!(rows[3].reason.contains("disabled Entra"));
+            assert!(rows[1..4].iter().all(|r| r.outcome == Outcome::Review));
+            assert_eq!(rows[4].outcome, Outcome::Keep);
+        }
+        let other = app
+            .recommended_policy_for(if plan == "spe-e3" { "spe-e5" } else { "spe-e3" })
+            .unwrap();
+        assert!(
+            scope
+                .evaluate(joined.as_slice(), &other, day, None)
+                .is_err()
+        );
+        let mut input = Mapped::new(scope, day, &joined, &policy);
+        assert_eq!(audit(&[input], &[]).unwrap().totals.without_estimate, 1);
+        let contract = toml::from_str(
+            "currency='USD'\nmodel='prepaid'\ntiers.seat={purchased=8,monthly_cents=2000}",
+        )
+        .unwrap();
+        input.contract = Some(&contract);
+        assert!(audit(&[input], &[]).unwrap_err().contains("enabled units"));
+        for action in [Action::Unassign, Action::Deactivate] {
+            policy.licenses.get_mut("seat").unwrap().inactive = action;
+            assert!(scope.validate_policy(&policy).is_err());
+        }
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Review;
+        policy.signals.pop();
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+}
+
+#[test]
+fn microsoft_suite_requires_complete_counts_and_distinct_assignment_evidence() {
+    use seatwise::apps::{
+        collector::Scope,
+        evidence::{Classification, Outcome, Policy},
+        find,
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let scope = SUITE_SCOPE;
+    let app = find(scope.application).unwrap();
+    let mut policy = app.recommended_policy_for("spe-e3").unwrap();
+    policy.coverage_days = Some(120);
+    for account in [
+        None,
+        Some("tenant-1"),
+        Some("00000000-0000-0000-0000-000000000000"),
+    ] {
+        assert!(Scope { account, ..scope }.validate_policy(&policy).is_err());
+    }
+    let generic = Policy {
+        signals: app.signals.iter().map(|s| s.to_string()).collect(),
+        ..Policy::default()
+    };
+    assert!(
+        scope
+            .evaluate(SUITE_ROSTER.as_bytes(), &generic, day, None)
+            .is_err()
+    );
+    let roster = SUITE_ROSTER;
+    let audit = |csv: &str| scope.evaluate(csv.as_bytes(), &policy, day, None);
+    let group = "30000000-0000-0000-0000-000000000001";
+    let two = roster.replace("direct+", "30000000-0000-0000-0000-000000000002+");
+    assert!(audit(&two).unwrap()[2].reason.contains("multiple"));
+    for bad in [
+        roster.replace("SPE_E3", "ENTERPRISEPACK"),
+        roster.replace("2026-12-20,SPE", "2026-12-19,SPE"),
+        roster.replace("20000000-", "2000000A-"),
+        roster.replace("000000000005,", "000000000001,"),
+        roster.replace("lou@example.com", "KIT@example.com"),
+        roster.replace(",5,8,", ",6,8,"),
+        roster.replace(",5,8,", ",5,4,"),
+        roster.replacen(",5,8,", ",5,9,", 1),
+        roster.replace("direct+", "direct+direct+"),
+        roster.replace("direct+", &format!("{group}+")),
+        roster.replace("direct+", "direct+ "),
+        roster.replace(group, " direct"),
+        roster.replace(",user,false,", ",service,false,"),
+        roster.replace(",user,false,", ",user,true,"),
+        roster.replace(",true,10000000-", ",false,10000000-"),
+        roster.replace(",8,true,", ",8,,"),
+        roster.replace(",direct,false,", ",direct,unknown,"),
+    ] {
+        assert!(audit(&bad).is_err(), "{bad}");
+    }
+    for uncertain in [
+        roster.replace("2026-09-05", ""),
+        roster.replace("2026-09-05", "2026-12-21"),
+        roster.replace("2026-09-05", "2024-12-31"),
+        roster.replace("2026-12-20,2026-09-01", "2026-12-19,2026-09-01"),
+        roster.replace(&format!("{group},false,"), &format!("{group},true,")),
+    ] {
+        let rows = audit(&uncertain).unwrap();
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert_eq!(rows[1].classification, Classification::InsufficientEvidence);
+    }
+    let metadata = roster
+        .lines()
+        .map(|line| line.split(',').take(18).collect::<Vec<_>>().join(","))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let blank = scope
+        .template(&policy, metadata.as_bytes(), day, 120)
+        .unwrap();
+    let joined = scope
+        .import(&policy, metadata.as_bytes(), &blank, day, 120)
+        .unwrap();
+    assert!(
+        scope
+            .evaluate(joined.as_slice(), &policy, day, None)
+            .unwrap()
+            .iter()
+            .all(|r| r.classification != Classification::Inactive)
+    );
+}
+
+#[test]
+fn microsoft_suite_ownership_matches_independent_entra_paths_even_for_protected_users() {
+    use seatwise::apps::{
+        evidence::Owner,
+        find,
+        grants::{Blocker, Grants},
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let scope = SUITE_SCOPE;
+    let tenant = scope.account.unwrap();
+    let mut policy = find(scope.application)
+        .unwrap()
+        .recommended_policy_for("spe-e3")
+        .unwrap();
+    policy.owner = Owner::Entra;
+    let mut grants = String::from(
+        "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n",
+    );
+    for (n, name, kind, grant) in [
+        (1, "kit", "direct", "a1"),
+        (2, "jo", "group", "30000000-0000-0000-0000-000000000001"),
+        (3, "ari", "direct", "a3"),
+        (4, "ren", "direct", "a4"),
+        (5, "lou", "group", "30000000-0000-0000-0000-000000000002"),
+    ] {
+        grants.push_str(&format!("2026-12-20,microsoft-365,productivity,{tenant},20000000-0000-0000-0000-00000000000{n},{name}@example.com,seat,entra,{kind},{tenant},{grant}\n"));
+    }
+    let compare = |csv: &str, roster: &str| {
+        Grants::read_bound(csv.as_bytes(), scope.application, scope.workspace, day)
+            .unwrap()
+            .compare(scope, roster.as_bytes(), &policy, day)
+            .unwrap()
+    };
+    let counts = compare(&grants, SUITE_ROSTER);
+    assert_eq!(counts.blocked[&Blocker::Mismatch], 1);
+    let single = SUITE_ROSTER.replace("direct+30000000-0000-0000-0000-000000000001", "direct");
+    assert!(compare(&grants, &single).reconciled());
+    for bad in [
+        grants.replace(
+            "30000000-0000-0000-0000-000000000002",
+            "30000000-0000-0000-0000-000000000099",
+        ),
+        grants.replace("entra,direct", "entra,group"),
+        grants.replace("group,10000000-", "group,10000001-"),
+    ] {
+        assert!(!compare(&bad, &single).reconciled());
+    }
+    let user = "20000000-0000-0000-0000-000000000002";
+    let group = "30000000-0000-0000-0000-000000000001";
+    let assignments = format!(
+        "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n2026-12-20,{tenant},{group},entra,group,microsoft-365,productivity,seat\n"
+    );
+    let memberships = format!(
+        "as_of,authority_id,grant_id,user_id,email,inherited\n2026-12-20,{tenant},{group},{user},jo@example.com,false\n"
+    );
+    let directory = Grants::from_directory(
+        assignments.as_bytes(),
+        memberships.as_bytes(),
+        scope.application,
+        scope.workspace,
+        day,
+    )
+    .unwrap();
+    let roster = format!(
+        "{},authority_id,directory_user_id\n{},{tenant},{user}\n",
+        SUITE_ROSTER.lines().next().unwrap(),
+        SUITE_ROSTER
+            .lines()
+            .nth(2)
+            .unwrap()
+            .replace(",5,8,", ",1,8,")
+    );
+    assert!(
+        directory
+            .compare(scope, roster.as_bytes(), &policy, day)
+            .unwrap()
+            .reconciled()
+    );
+    let other = roster.replace(group, "30000000-0000-0000-0000-000000000009");
+    assert!(
+        !directory
+            .compare(scope, other.as_bytes(), &policy, day)
+            .unwrap()
+            .reconciled()
+    );
+}
+
+#[test]
+fn microsoft_suite_rejects_ambiguous_or_partial_graph_assignments() {
+    use seatwise::apps::{NativeReport, find};
+    let day = jiff::civil::date(2026, 12, 20);
+    let scope = SUITE_SCOPE;
+    let policy = find(scope.application)
+        .unwrap()
+        .recommended_policy_for("spe-e3")
+        .unwrap();
+    let join = |json: &str| {
+        NativeReport::MicrosoftLicenses.import(
+            scope,
+            &policy,
+            SUITE_ROSTER.as_bytes(),
+            json.as_bytes(),
+            day,
+            120,
+        )
+    };
+    let report = SUITE_REPORT;
+    let original = join(report).unwrap();
+    let mut reordered: serde_json::Value = serde_json::from_str(report).unwrap();
+    reordered["users"][0]["licenseAssignmentStates"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    reordered["users"].as_array_mut().unwrap().reverse();
+    assert_eq!(join(&reordered.to_string()).unwrap(), original);
+    for (from, to) in [
+        ("10000000-", "10000001-"),
+        ("2026-12-20", "2026-12-19"),
+        ("\"complete\": true", "\"complete\": false"),
+        (
+            "\"complete\": true",
+            "\"complete\": false, \"complete\": true",
+        ),
+        ("\"SPE_E3\"", "\"SPE_E5\""),
+        ("\"User\"", "\"Company\""),
+        ("\"Enabled\"", "\"Suspended\""),
+        ("\"warning\": 0", "\"warning\": 1"),
+        ("\"lockedOut\": 0", "\"lockedOut\": 1"),
+        ("\"suspended\": 0", "\"suspended\": 1"),
+        ("\"consumedUnits\": 5", "\"consumedUnits\": 4"),
+        ("\"enabled\": 8", "\"enabled\": 9"),
+        ("000000000005\"", "000000000001\""),
+        ("lou@example.com", "unrecognized@example.com"),
+        ("kit@example.com", "concealed"),
+        ("\"accountEnabled\": false", "\"accountEnabled\": true"),
+        ("\"assignedByGroup\": null, ", ""),
+        (
+            "\"assignedByGroup\": null",
+            "\"assignedByGroup\": \"direct\"",
+        ),
+        ("\"error\": null, ", ""),
+        ("\"error\": null", "\"error\": \"CountViolation\""),
+        ("\"Active\"", "\"ActiveWithError\""),
+        ("\"Active\"", "\"Disabled\""),
+        ("\"Active\"", "\"Error\""),
+        ("\"Active\"", "\"Active\", \"extra\": 1"),
+        ("\"30000000-0000-0000-0000-000000000001\"", "null"),
+        ("\"disabledPlans\": []", "\"disabledPlans\": [\"invalid\"]"),
+        ("[\"40000000-0000-0000-0000-000000000001\"]", "[]"),
+        (
+            "{\"enabled\": 8, \"lockedOut\": 0, \"suspended\": 0, \"warning\": 0}",
+            "[8,0,0,0]",
+        ),
+    ] {
+        let bad = report.replacen(from, to, 1);
+        assert!(join(&bad).is_err(), "{from} -> {to}");
+    }
+    reordered["users"].as_array_mut().unwrap().pop();
+    assert!(join(&reordered.to_string()).is_err());
+}
+
 #[test]
 fn creative_cloud_counts_profile_allocations_separately_from_people_and_activity() {
     use seatwise::apps::{

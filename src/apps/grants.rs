@@ -246,9 +246,7 @@ struct Binding {
 
 pub(crate) struct Subject {
     pub(crate) user_id: String,
-    #[cfg(feature = "cli")]
     pub(crate) authority_id: String,
-    #[cfg(feature = "cli")]
     pub(crate) grant_id: String,
 }
 
@@ -367,7 +365,7 @@ pub struct Grants {
     bound_account: Option<String>,
     subjects: BTreeMap<Key, Subject>,
     assignments: BTreeMap<Key, Binding>,
-    directory_ids: BTreeMap<Key, (String, String)>,
+    directory_ids: BTreeMap<Key, Subject>,
     checks: BTreeMap<Key, AccessCheck>,
     authorities: BTreeMap<String, [u8; 32]>,
     claims: BTreeMap<(String, String), BTreeSet<String>>,
@@ -506,9 +504,7 @@ impl Grants {
                         assignment.clone(),
                         Subject {
                             user_id,
-                            #[cfg(feature = "cli")]
                             authority_id: row.authority_id.clone(),
-                            #[cfg(feature = "cli")]
                             grant_id: row.grant_id.clone(),
                         },
                     );
@@ -701,9 +697,14 @@ impl Grants {
                 } else {
                     Ok((a.owner, a.kind))
                 };
-                result
-                    .directory_ids
-                    .insert(entitlement.clone(), identity.clone());
+                result.directory_ids.insert(
+                    entitlement.clone(),
+                    Subject {
+                        authority_id: m.authority_id.clone(),
+                        user_id: m.user_id.clone(),
+                        grant_id: m.grant_id.clone(),
+                    },
+                );
                 result.bind(
                     entitlement,
                     route,
@@ -958,7 +959,7 @@ impl Grants {
         user: &str,
     ) -> bool {
         match self.directory_ids.get(&(email.clone(), license.to_owned())) {
-            Some((expected, id)) => expected == authority && id == user,
+            Some(subject) => subject.authority_id == authority && subject.user_id == user,
             None => {
                 !matches!(self.layout, Layout::Mixed { .. })
                     || (authority.is_empty() && user.is_empty())
@@ -997,11 +998,35 @@ impl Grants {
         .then_some(subject)
     }
 
-    pub(super) fn route(&self, email: &UserEmail, license: &str) -> Option<(Owner, GrantKind)> {
-        self.assignments
-            .get(&(email.clone(), license.to_owned()))?
-            .route
-            .ok()
+    pub(super) fn route(
+        &self,
+        email: &UserEmail,
+        license: &str,
+        suite: Option<(&str, &str, &str)>,
+    ) -> Option<(Owner, GrantKind)> {
+        let key = (email.clone(), license.to_owned());
+        let route = self.assignments.get(&key)?.route.ok()?;
+        if let Some((tenant, user, paths)) = suite {
+            // A single grant cannot corroborate overlapping Graph assignments.
+            let subject = self
+                .directory_ids
+                .get(&key)
+                .or_else(|| self.subjects.get(&key))?;
+            if subject.authority_id != tenant || subject.user_id != user {
+                return None;
+            }
+            let matches_path = match route {
+                (Owner::Direct | Owner::Entra, GrantKind::Direct) => paths == "direct",
+                (Owner::Entra, GrantKind::Group) => {
+                    crate::user::lowercase_uuid(paths) && paths == subject.grant_id
+                }
+                _ => false,
+            };
+            if !matches_path {
+                return None;
+            }
+        }
+        Some(route)
     }
 
     /// Look up an unshared, non-dynamic route. An email alone cannot resolve a

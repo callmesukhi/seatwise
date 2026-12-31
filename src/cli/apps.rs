@@ -217,7 +217,7 @@ pub enum AppCommand {
         /// Native license or activity report, or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Report for this roster and date (Airtable, Asana, ClickUp, Cursor, Intercom, Outreach, Postman, Zendesk, Google Workspace and Gemini: JSON, otherwise CSV).
+        /// Report for this roster and date. Use the CSV or JSON layout for the selected format.
         #[arg(long)]
         report: PathBuf,
         /// Check the join and mapped columns in memory without saving a CSV.
@@ -270,6 +270,8 @@ pub enum ImportFormat {
     GithubCopilot,
     /// GitHub.com Enterprise licenses CSV. Activity comes from the roster.
     GithubLicenses,
+    /// Microsoft 365 E3/E5 SKU and user assignment JSON. Activity comes from the roster.
+    MicrosoftLicenses,
     /// LinkedIn Admin Center Sales Navigator licenses CSV. Activity comes from the roster.
     NavigatorLicenses,
     /// Slack team.billableInfo pages for self-service plans. Activity comes from the roster.
@@ -320,6 +322,7 @@ impl ImportFormat {
             Self::Box => Some(NativeReport::Box),
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::GithubLicenses => Some(NativeReport::GithubLicenses),
+            Self::MicrosoftLicenses => Some(NativeReport::MicrosoftLicenses),
             Self::NavigatorLicenses => Some(NativeReport::NavigatorLicenses),
             Self::SlackBilling => Some(NativeReport::SlackBilling),
             Self::JetbrainsLicenses => Some(NativeReport::JetbrainsLicenses),
@@ -351,10 +354,10 @@ pub struct ImportSource {
     /// Trusted roster without the activity columns supplied by the report.
     #[arg(long)]
     roster: PathBuf,
-    /// UTC roster date matching the report refresh date or period end.
+    /// UTC roster date matching the export, report refresh date or period end.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
-    /// Actual coverage in days (Graph: 30, 90 or 180; Copilot: 90 or 180).
+    /// Actual activity coverage in days. See `app check PROFILE` for accepted periods.
     #[arg(long)]
     period: u32,
 }
@@ -873,6 +876,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks license inventory only. Supply activity separately, not a dormant flag."
         )?;
+    } else if app.id == "microsoft-365" {
+        writeln!(
+            ui.out,
+            "microsoft-licenses checks SKU assignments, not usage. The graph CSV checks activity, not licenses."
+        )?;
     } else if app.id == "linkedin-sales-navigator" {
         writeln!(
             ui.out,
@@ -1004,6 +1012,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Box => ImportFormat::Box,
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
+        NativeReport::MicrosoftLicenses => ImportFormat::MicrosoftLicenses,
         NativeReport::NavigatorLicenses => ImportFormat::NavigatorLicenses,
         NativeReport::SlackBilling => ImportFormat::SlackBilling,
         NativeReport::JetbrainsLicenses => ImportFormat::JetbrainsLicenses,
@@ -1086,6 +1095,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         SourceKind::Mapped => "Mapped CSV",
         SourceKind::Collector => "External collector (--format signals-v1)",
         SourceKind::Native(NativeReport::Graph) => "Offline Graph CSV import (--format graph)",
+        SourceKind::Native(NativeReport::MicrosoftLicenses) => {
+            "Microsoft 365 SKU and assignment JSON (--format microsoft-licenses, not usage)"
+        }
         SourceKind::Native(NativeReport::Chatgpt) => "ChatGPT user report (--format chatgpt)",
         SourceKind::Native(NativeReport::Notion) => "Notion member report (--format notion)",
         SourceKind::Native(NativeReport::Atlassian) => "Cloud directory (--format atlassian)",
@@ -1765,7 +1777,12 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 app.recommended_policy_for(plan.as_deref().unwrap_or("unknown"))?
             } else {
                 Policy {
-                    signals: app.signals.iter().map(|s| s.to_string()).collect(),
+                    signals: app
+                        .fixed_signals(plan.as_deref().unwrap_or("unknown"))
+                        .unwrap_or(app.signals)
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
                     ..Policy::default()
                 }
             };
@@ -2272,6 +2289,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             if matches!(
                 format,
                 NativeReport::Clickup
+                    | NativeReport::MicrosoftLicenses
                     | NativeReport::SlackBilling
                     | NativeReport::Cursor
                     | NativeReport::Airtable
@@ -2332,6 +2350,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     let roster = ui
         .prompt(if format == Some(ImportFormat::SlackBilling) {
             "Trusted paid-role roster CSV with billing flags, access dates and independent human activity:"
+        } else if format == Some(ImportFormat::MicrosoftLicenses) {
+            "Trusted roster CSV with Entra IDs, assignment paths and all five activity dates:"
         } else if format == Some(ImportFormat::NavigatorLicenses) {
             "Trusted roster CSV with activated Seat IDs, permissions and independent Sales Navigator work:"
         } else if format == Some(ImportFormat::GithubLicenses) {
@@ -2342,6 +2362,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         .into();
     let report = if let Some(format) = format {
         let prompt = match format {
+            ImportFormat::MicrosoftLicenses => {
+                "Minimized Graph subscribed SKU and user assignment states JSON for this tenant:"
+            }
             ImportFormat::GithubLicenses => {
                 "GitHub.com Enterprise license CSV (verify enterprise and date separately):"
             }
@@ -2743,6 +2766,7 @@ pub(super) fn renewals(
 struct Evaluation {
     rows: Vec<Finding>,
     creative_cloud: Option<evidence::CreativeCloud>,
+    microsoft_365: Option<evidence::Microsoft365>,
     grants: Option<apps::grants::Grants>,
     id: String,
     usage: Option<Vec<u8>>,
@@ -2920,6 +2944,7 @@ fn evaluate_bytes(
     let evidence::Evaluated {
         mut rows,
         creative_cloud,
+        microsoft_365,
         ..
     } = coverage
         .subscriptions
@@ -2956,6 +2981,7 @@ fn evaluate_bytes(
     Ok(Evaluation {
         rows,
         creative_cloud,
+        microsoft_365,
         grants,
         id: digest.finish(usage.as_deref(), bytes),
         usage,
@@ -2978,6 +3004,7 @@ pub(super) fn audit(
     let Evaluation {
         rows,
         creative_cloud,
+        microsoft_365,
         id: review_id,
         ..
     } = evaluation;
@@ -2998,6 +3025,17 @@ pub(super) fn audit(
             counts.api_allocations,
             counts.used_licenses,
             counts.purchased_seats,
+        )?;
+    }
+    if let Some(counts) = microsoft_365 {
+        writeln!(
+            ui.out,
+            "Microsoft 365: {} assigned of {} enabled units | direct only: {} | one group only: {} | multiple paths: {}",
+            rows.len(),
+            counts.enabled_units,
+            counts.direct_only,
+            counts.group_only,
+            counts.multiple_paths,
         )?;
     }
     if rows.first().is_some_and(|r| r.billing_eligible.is_some()) {

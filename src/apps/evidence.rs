@@ -524,12 +524,27 @@ pub struct CreativeCloud {
     pub purchased_seats: usize,
 }
 
+/// Microsoft 365 assignments by effective user, not the number of assignment paths.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Microsoft365 {
+    /// Enabled units of the selected SKU across this tenant, not an invoice.
+    pub enabled_units: usize,
+    /// Users with only a direct assignment.
+    pub direct_only: usize,
+    /// Users inheriting the SKU from exactly one group and not assigned directly.
+    pub group_only: usize,
+    /// Users with multiple groups or both direct and inherited assignments.
+    pub multiple_paths: usize,
+}
+
 /// A validated mapped roster and any separate license counts for that product.
 pub struct Evaluated {
     /// Private assignment findings in original CSV order.
     pub rows: Vec<Finding>,
     /// Present only for a reconciled Creative Cloud named-user bundle.
     pub creative_cloud: Option<CreativeCloud>,
+    /// Present only for a reconciled Microsoft 365 suite SKU.
+    pub microsoft_365: Option<Microsoft365>,
     pub(super) native: Option<super::NativeReport>,
 }
 
@@ -657,6 +672,13 @@ pub(super) fn inspect(
     }
     let membership =
         profile.and_then(|p| super::membership::Membership::for_plan(p.application, &policy.plan));
+    if membership.is_none()
+        && profile.is_some_and(|p| p.application == "microsoft-365")
+        && (headers.contains_key("assignment_paths")
+            || (headers.contains_key("enabled_units") && headers.contains_key("services_disabled")))
+    {
+        return Err("use a spe-e3 or spe-e5 profile for Microsoft 365 assignment evidence");
+    }
     let mut population = super::membership::Population::default();
     let mut mural = profile
         .filter(|p| p.mural_tiered(policy))
@@ -730,12 +752,25 @@ pub(super) fn inspect(
     }
     // Imports evaluate the original roster before independent grants are loaded.
     // A normalized ID here could falsely match a different assignment later.
-    let ids = ["account", "user_id", "authority_id", "directory_user_id"]
-        .map(|name| headers.get(name).copied());
+    let suite = membership == Some(super::membership::Membership::Microsoft365);
+    let ids: Vec<_> = headers
+        .iter()
+        .filter(|(h, _)| {
+            matches!(
+                h.as_str(),
+                "account" | "user_id" | "authority_id" | "directory_user_id"
+            ) || (suite
+                && matches!(
+                    h.as_str(),
+                    "assignment_paths" | "sku_id" | "sku_part_number"
+                ))
+        })
+        .map(|(_, &index)| index)
+        .collect();
     let mut licenses_used = None;
     for (i, row) in csv.records().enumerate() {
         let mut row = row.map_err(|_| "malformed application CSV record")?;
-        if ids.iter().flatten().any(|&i| row[i].trim() != &row[i]) {
+        if ids.iter().any(|&i| row[i].trim() != &row[i]) {
             return Err("roster IDs must not contain surrounding whitespace");
         }
         row.trim();
@@ -916,7 +951,11 @@ pub(super) fn inspect(
                     get("directory_user_id"),
                 )
             })
-            .and_then(|map| map.route(&email, license));
+            .and_then(|map| {
+                let assignment =
+                    suite.then(|| (get("account"), get("user_id"), get("assignment_paths")));
+                map.route(&email, license, assignment)
+            });
         let declared = match policy.owner {
             Owner::Hybrid if !headers.contains_key("owner") => route.map(|(owner, _)| owner),
             Owner::Hybrid => get("owner")
@@ -931,6 +970,13 @@ pub(super) fn inspect(
         let owner = declared.filter(|owner| {
             dependencies.is_none() || route.is_some_and(|(actual, _)| actual == *owner)
         });
+        let status_review = if suite && dependencies.is_some() && owner.is_none() {
+            status_review.or(Some(
+                "check the Entra tenant, user and assignment path against the independent grants",
+            ))
+        } else {
+            status_review
+        };
         let assigned = date(get(&policy.assigned), as_of);
         let rule = policy.licenses.get(license);
         if let Some(base) = rule.and_then(|r| r.requires.as_ref()) {
@@ -1308,6 +1354,8 @@ pub(super) fn inspect(
                     item.reason = "active without recent premium activity; review license need";
                 } else if item.billing_eligible == Some(true) {
                     item.reason = "inactive by local policy but last reported billing eligible; verify Slack credits and billing lag";
+                } else if suite {
+                    item.reason = "inactive by policy; check Microsoft 365 security, device, add-on and retention needs";
                 } else {
                     item.reason = "inactive by policy; investigate without changing the license";
                 }
@@ -1372,6 +1420,7 @@ pub(super) fn inspect(
         Evaluated {
             rows: result,
             creative_cloud: population.creative_cloud,
+            microsoft_365: population.microsoft_365,
             native,
         },
         grants,

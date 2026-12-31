@@ -471,6 +471,7 @@ impl Application {
             "box" => super::BOX_PLANS,
             "dropbox" => super::DROPBOX_TEAMS,
             "google-workspace" => super::WORKSPACE_PLANS,
+            "microsoft-365" => &["spe-e3", "spe-e5"],
             "gemini" => super::GEMINI_EXPANDED,
             "webex" => &["suite"],
             "smartsheet" => super::SMARTSHEET_PLANS,
@@ -519,6 +520,15 @@ impl Application {
     pub(crate) fn fixed_signals(&self, plan: &str) -> Option<&'static [&'static str]> {
         if self.id == "gong" && plan == "foundation" {
             return Some(&["last_gong_activity", "last_active"]);
+        }
+        if self.id == "microsoft-365" && self.plan_keys().contains(&plan) {
+            return Some(&[
+                "last_exchange",
+                "last_teams",
+                "last_sharepoint",
+                "last_onedrive",
+                "last_other_use",
+            ]);
         }
         (Membership::for_plan(self.id, plan).is_some()
             || (matches!(self.id, "freshdesk" | "zendesk" | "docker" | "onepassword")
@@ -665,6 +675,12 @@ impl Application {
                 Unsupported,
                 Some(
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
+                ),
+            ),
+            Collection::Mapped if membership == Some(Membership::Microsoft365) => (
+                Unsupported,
+                Some(
+                    "Offline Graph v1.0: subscribedSkus (LicenseAssignment.Read.All) and complete user licenseAssignmentStates. Verify directory read access and activity coverage separately.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::Jetbrains) => (
@@ -857,6 +873,7 @@ impl Application {
         };
         let native_format = match self.id {
             "slack" if membership.is_some() => Some(NativeReport::SlackBilling),
+            "microsoft-365" if membership.is_some() => Some(NativeReport::MicrosoftLicenses),
             "microsoft-365" | "microsoft-teams" | "microsoft-365-copilot" => {
                 Some(NativeReport::Graph)
             }
@@ -906,6 +923,9 @@ impl Application {
             native_format,
             pool_report: (self.id == "jetbrains").then_some("jetbrains-usage"),
             native_sku: match native_format {
+                Some(NativeReport::MicrosoftLicenses) => {
+                    super::reports::microsoft_licenses::sku(plan).map(|(_, id)| id)
+                }
                 Some(NativeReport::JetbrainsLicenses) => Some(super::membership::IDEA_PRODUCT),
                 Some(NativeReport::GoogleWorkspace) => super::workspace_sku(plan),
                 _ => None,
@@ -918,6 +938,7 @@ impl Application {
                     native_format,
                     Some(
                         NativeReport::GithubLicenses
+                            | NativeReport::MicrosoftLicenses
                             | NativeReport::NavigatorLicenses
                             | NativeReport::SlackBilling
                             | NativeReport::Intercom
@@ -932,6 +953,7 @@ impl Application {
                 native_format,
                 Some(
                     NativeReport::GithubLicenses
+                        | NativeReport::MicrosoftLicenses
                         | NativeReport::NavigatorLicenses
                         | NativeReport::SlackBilling
                 )
@@ -975,6 +997,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "microsoft-365" if membership.is_some() => Some(
+                    "seat: one assigned member per SKU, including disabled accounts. Protect admins, services and integration owners. Review only; no pricing or changes.",
+                ),
                 "slack" if membership.is_some() => Some(
                     "seat: review enabled paid roles, including multi-channel guests. Check billing_active separately from work. Protect owners, admins and integrations. No pricing or changes.",
                 ),
