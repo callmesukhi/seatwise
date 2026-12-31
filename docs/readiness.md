@@ -18,6 +18,8 @@ These are manual-only, including direct, middleware and IdP routes. Start with `
 
 Before setup, compare the [assignment templates](applications.md#assignment-connector-files) with `app grant-formats --json` and your connector's output. Reorder headers with their values, then try a missing column, a duplicate header and an empty template. Only the complete reordered export should work. Never supply proposed states as observations.
 
+In an ordinary mapped inventory, reuse a protected person's application ID on another email. Confirm that ownership is unresolved for both, the affected proposal is withheld and the subscription cannot be priced. Restore distinct identities and check the result again.
+
 For [nested groups](applications.md#nested-directory-groups), follow one user through an intermediate group into a different application. Audit only the child application. The child grant must stay in review. Omit the parent membership, introduce a cycle and change the links after selection; none should produce a new worklist.
 
 Split one shared group between two configured exports of the same directory. Even `app ownership` and a single-profile audit must reject the disagreement without exposing identities. Restore the complete snapshot in both profiles: both assignments should require review, not show projected savings.

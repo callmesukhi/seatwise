@@ -443,26 +443,42 @@ impl Scope<'_> {
     }
 }
 
-pub(super) fn identities(rows: &[Finding]) -> Result<BTreeMap<&str, &UserEmail>> {
-    let mut identities = BTreeMap::new();
+pub(super) struct IdentityIndex<'a> {
+    users: BTreeMap<&'a str, &'a UserEmail>,
+    pub(super) unresolved: BTreeSet<UserEmail>,
+}
+
+// An application user can hold several licenses, but the ID and normalized
+// email must identify each other across the entire inventory, including keeps.
+pub(super) fn index_identities(rows: &[Finding]) -> Result<IdentityIndex<'_>> {
+    let mut users = BTreeMap::new();
     let mut ids = BTreeMap::new();
+    let mut unresolved = BTreeSet::new();
     for row in rows {
         let id = row
             .user_id
             .as_deref()
             .ok_or("original inventory needs stable user_id values")?;
-        if !valid_user_id(id)
-            || identities
-                .insert(id, &row.email)
-                .is_some_and(|e| e != &row.email)
-            || ids
-                .insert(&row.email, id)
-                .is_some_and(|previous| previous != id)
-        {
-            return Err("missing or ambiguous original user_id");
+        let previous = ids.insert(&row.email, id);
+        if !valid_user_id(id) || previous.is_some_and(|prior| prior != id) {
+            unresolved.insert(row.email.clone());
+        }
+        if let Some(other) = users.insert(id, &row.email) {
+            if other != &row.email {
+                unresolved.insert(other.clone());
+                unresolved.insert(row.email.clone());
+            }
         }
     }
-    Ok(identities)
+    Ok(IdentityIndex { users, unresolved })
+}
+
+pub(super) fn identities(rows: &[Finding]) -> Result<BTreeMap<&str, &UserEmail>> {
+    let index = index_identities(rows)?;
+    if !index.unresolved.is_empty() {
+        return Err("missing or ambiguous original user_id");
+    }
+    Ok(index.users)
 }
 
 #[cfg(test)]

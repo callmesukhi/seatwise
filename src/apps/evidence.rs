@@ -380,7 +380,7 @@ pub struct Finding {
     pub premium: Option<Date>,
     /// Only the activity columns relevant to this assignment.
     pub observations: Vec<Observation>,
-    /// Unresolved vendor billing state that prevents pricing the entire subscription.
+    /// Unresolved identity or billing state that prevents pricing the entire subscription.
     pub billing_limitation: Option<&'static str>,
     /// Evidence-based result.
     pub outcome: Outcome,
@@ -580,7 +580,6 @@ pub(super) fn inspect(
     let mut grants = BTreeSet::new();
     let mut required_bases = BTreeSet::new();
     let mut grant_counts = BTreeMap::new();
-    let mut id_counts = BTreeMap::new();
     let mut destinations = BTreeMap::new();
     let mut result = Vec::new();
     let mut report_period = None;
@@ -791,9 +790,6 @@ pub(super) fn inspect(
             return Err("duplicate email and license assignment");
         }
         *grant_counts.entry(email.clone()).or_insert(0usize) += 1;
-        if headers.contains_key("user_id") {
-            *id_counts.entry(get("user_id").to_owned()).or_insert(0usize) += 1;
-        }
         let route = dependencies
             .filter(|map| {
                 map.matches_identity(
@@ -1120,6 +1116,19 @@ pub(super) fn inspect(
                 }
             }
         }
+    } else if headers.contains_key("user_id") {
+        let unresolved = super::collector::index_identities(&result)?.unresolved;
+        for item in result.iter_mut().filter(|r| unresolved.contains(&r.email)) {
+            let reason = "missing or ambiguous application user_id; reconcile the inventory";
+            item.billing_limitation = Some(reason);
+            item.owner = None;
+            item.grant = None;
+            if item.outcome != Outcome::Keep {
+                item.outcome = Outcome::Review;
+                item.classification = Classification::InsufficientEvidence;
+                item.reason = reason;
+            }
+        }
     }
     for item in &mut result {
         if let Outcome::Propose(action) = item.outcome {
@@ -1163,7 +1172,6 @@ pub(super) fn inspect(
                 Some("other assignments may depend on application access")
             } else if action.access_risk()
                 && (policy.coverage_days.is_none()
-                    || item.user_id.as_ref().and_then(|id| id_counts.get(id)) != Some(&1)
                     || !dependencies.is_some_and(|map| map.permits_review(item, action, account)))
             {
                 Some(
@@ -1213,6 +1221,35 @@ pub(crate) fn access_review_fixture() -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_application_ids_must_agree_across_every_license() {
+        let policy: Policy = toml::from_str(
+            "licenses.pro={inactive='downgrade',target='free'}\nlicenses.free.inactive='keep'",
+        )
+        .unwrap();
+        let run = |id: &str| {
+            let data = format!(
+                "user_id,email,license,assigned_on,protected,last_active\n\
+                 first,lee@example.com,pro,2024-01-01,false,2024-02-01\n\
+                 {id},LEE@example.com,extra,2024-01-01,true,2024-02-01\n\
+                 other,jo@example.com,pro,2024-01-01,false,2024-02-01\n"
+            );
+            evaluate(data.as_bytes(), &policy, jiff::civil::date(2026, 1, 1)).unwrap()
+        };
+        for id in ["", "second", "lee@example.com", "not valid"] {
+            let rows = run(id);
+            assert_eq!(rows[0].outcome, Outcome::Review);
+            assert_eq!(rows[0].classification, Classification::InsufficientEvidence);
+            assert_eq!(rows[0].target, None);
+            assert!(rows[0].reason.contains("user_id"));
+            assert_eq!(rows[1].outcome, Outcome::Keep);
+            assert_eq!(rows[2].outcome, Outcome::Propose(Action::Downgrade));
+        }
+        let rows = run("first");
+        assert_eq!(rows[0].outcome, Outcome::Propose(Action::Downgrade));
+        assert!(rows.iter().all(|r| r.billing_limitation.is_none()));
+    }
 
     #[test]
     fn earlier_assignments_cannot_establish_inactivity_or_missing_premium_use() {

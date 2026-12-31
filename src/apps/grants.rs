@@ -68,7 +68,7 @@ pub enum Blocker {
     Indirect,
     /// Multiple grants, a reused direct assignment or incompatible routing evidence.
     Conflicting,
-    /// The roster's directory identity or owner disagrees with the resolved grant.
+    /// The roster's identity is ambiguous or its directory identity or owner disagrees.
     Mismatch,
 }
 
@@ -81,7 +81,9 @@ impl Blocker {
             Self::Nested => "nested group also feeds a parent group; review all dependent grants",
             Self::Indirect => "dynamic or inherited membership; check the upstream assignment",
             Self::Conflicting => "conflicting or duplicate grants; verify the assignment authority",
-            Self::Mismatch => "check the declared owner and directory identity against the grant",
+            Self::Mismatch => {
+                "check the application user_id, declared owner and directory identity"
+            }
         }
     }
 }

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- A [mapped roster](docs/applications.md#compare-assignment-owners) with a supplied but missing or ambiguous application ID no longer produces manual proposals for the affected identities or a price estimate for the subscription. Checks include protected people and retained licenses.
 - Discover [assignment connector files](docs/applications.md#assignment-connector-files) offline with `seatwise app grant-formats --json` or generate private blank CSVs with `--template KEY --out FILE.csv` (home option 21). The `grants-v1` contract describes existing inputs without adding columns.
 - [Mix assignment sources](docs/applications.md#mixed-assignment-sources) in one mapped profile. Add `--grants` alongside `--assignments` and `--memberships` for independent authorities. Directory identities and nested groups still apply. A competing route blocks the assignment instead of overriding its owner.
 - [Mapped audits](docs/applications.md#manual-handoff-and-ownership) check directory evidence across profiles, even for filtered runs, profiles without their own grants and saved worklists. Include all authorities known to assign the application and workspace, with one complete dated snapshot per authority. Rust clients can use `Grants::check_coverage` to check subscriptions with and without grants together.

@@ -8218,6 +8218,88 @@ fn ownership_compares_both_directions_without_reporting_people_or_projecting_cos
 }
 
 #[test]
+fn reused_user_id_blocks_ownership_pricing_and_manual_selection() {
+    let dir = Workspace::new("reused-user");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    fs::write(dir.0.join("seatwise.d/east.toml"), format!(
+        "version=1\napplication='custom'\nworkspace='east'\ncsv='inventory.csv'\nas_of='{day}'\n\
+         grants='grants.csv'\n[policy]\nowner='hybrid'\ncoverage_days=90\n\
+         licenses.pro.inactive='unassign'\n[contract]\nmodel='per_assignment'\n\
+         currency='USD'\ntiers.pro.monthly_cents=2000\n"
+    )).unwrap();
+    fs::write(
+        dir.0.join("grants.csv"),
+        format!(
+            "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+         {day},custom,east,lee@example.com,pro,direct,direct,app,one\n\
+         {day},custom,east,jo@example.com,pro,direct,direct,app,two\n"
+        ),
+    )
+    .unwrap();
+    let inventory = dir.0.join("inventory.csv");
+    let rows = "user_id,email,license,assigned_on,protected,last_active\n\
+                subject1,lee@example.com,pro,2024-01-01,false,2024-02-01\n\
+                subject1,jo@example.com,pro,2024-01-01,true,2024-02-01\n";
+    fs::write(&inventory, rows).unwrap();
+    let ownership = ["app", "ownership", "east", "--show-records", "--json"];
+    let out = run(&ownership);
+    assert_eq!(out.status.code(), Some(3));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["counts"]["blocked"]["mismatch"], 2);
+    assert_eq!(report["records"]["blocked"][1]["source"]["grant"], 3);
+    let audit = run(&[
+        "audit",
+        "--app",
+        "east",
+        "--report-details",
+        "records",
+        "--export",
+        "review.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let portfolio = run(&["audit", "--all", "--only", "east"]);
+    for result in [&audit, &portfolio] {
+        let summary = text(&result.stdout);
+        assert!(
+            summary.contains("proposals: 0 | reviews: 1 | keeps: 1"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("ambiguous application user_id"),
+            "{summary}"
+        );
+        assert!(!summary.contains("240.00"));
+    }
+    let review = run(&[
+        "review",
+        "--app",
+        "east",
+        "--from",
+        "review.json",
+        "--record",
+        "2",
+        "--export",
+        "work.json",
+    ]);
+    assert!(!review.status.success() && !dir.0.join("work.json").exists());
+    for result in [&out, &audit, &portfolio, &review] {
+        for data in [&result.stdout, &result.stderr] {
+            assert!(!text(data).contains('@') && !text(data).contains("subject1"));
+        }
+    }
+    fs::write(inventory, rows.replace("subject1,jo", "subject2,jo")).unwrap();
+    assert!(run(&ownership).status.success());
+    assert!(
+        text(&run(&["audit", "--app", "east"]).stdout)
+            .contains("potential annual renewal savings 240.00")
+    );
+}
+
+#[test]
 fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
     let dir = Workspace::new("nested-grants");
     let run = |args: &[&str]| run_in(&dir.0, args);
