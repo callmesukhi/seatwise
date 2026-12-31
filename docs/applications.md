@@ -444,6 +444,22 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 `matches` requires explicit release of the old entitlement, any destination present, other known licenses intact, and active non-admin access. `incomplete` means a state is missing; `differs` means conflicting evidence. Access loss always requires human review (`access_review`). Exit 3 means unresolved records, 1 means invalid inputs or another failure. The private receipt identifies records by original row number and binds the compared files by digest. It is not proof of approval, operator identity, causation, complete data, recovery or invoice reductions. A mismatch is a reason to investigate, never to retry a change automatically.
 
+### Check users outside the selection
+
+By default, only selected users need observations. If your export also shows another original user losing a license, holding an unexpected license, lacking access or having admin privileges, Seatwise stops without a selection-only receipt. It cannot tell whether the access state was intentional or pre-existing. Investigate with `--whole-inventory`:
+
+```sh
+seatwise verify --app training --worklist queue.json --before original.csv \
+  --whole-inventory --template --as-of YYYY-MM-DD --export all-users.csv
+# Fill from the application's independent export, including any unexpected licenses.
+seatwise verify --app training --worklist queue.json --before original.csv \
+  --whole-inventory --observed all-users.csv --as-of YYYY-MM-DD --export full-check.json
+```
+
+In options **15** and **11**, opt in to including all original users. The larger template contains private IDs for everyone, including protected users. It does not add anyone to the worklist. `--all` chooses all profiles in a bundle; `--whole-inventory` chooses all original assignments **within** each profile. Combine them to check both. Neither extends a middleware dry run.
+
+The v2 comparison receipt has `coverage: "whole_inventory"` and lists the original `selected_records` separately for each profile. Totals count original assignment records, not people, destination rows or changes. All records for one person share their outcome. For example, if one selected downgrade matches but evidence for a protected person's two licenses is absent, the receipt has one match and two `incomplete` records (exit 3). An entirely empty export, an unknown user or contradictory identity is invalid (exit 1). Complete coverage still depends on a complete original inventory and independent observations.
+
 ## Where to get evidence
 
 Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v35 contains 60 named products and `custom`. **23 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.

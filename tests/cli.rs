@@ -6712,6 +6712,138 @@ fn manual_verification_requires_explicit_source_destination_identity_and_retaine
 }
 
 #[test]
+fn whole_inventory_verification_includes_protected_users_without_expanding_the_worklist() {
+    let dir = Workspace::new("whole-inventory");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let date = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    fs::write(
+        dir.0.join("seatwise.d/ops.toml"),
+        format!(
+            "version=1\napplication='custom'\nworkspace='ops'\naccount='orgA'\n\
+         csv='before.csv'\nas_of='{date}'\n[policy]\nowner='direct'\ncoverage_days=180\n\
+         licenses.pro.inactive='unassign'"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("before.csv"),
+        "account,user_id,email,license,assigned_on,protected,last_active\n\
+         orgA,selected-id,lee@example.com,pro,2020-01-01,false,2020-03-01\n\
+         orgA,protected-id,jo@example.com,pro,2020-01-01,true,2020-03-01\n\
+         orgA,protected-id,jo@example.com,other,2020-01-01,true,2020-03-01\n",
+    )
+    .unwrap();
+    for args in [
+        &[
+            "audit",
+            "--app",
+            "ops",
+            "--report-details",
+            "records",
+            "--export",
+            "audit.json",
+        ][..],
+        &[
+            "review",
+            "--app",
+            "ops",
+            "--from",
+            "audit.json",
+            "--record",
+            "2",
+            "--export",
+            "queue.json",
+        ],
+    ] {
+        let result = run(args);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let verify = |flags: &[&str], dest: &str| {
+        let mut args = vec![
+            "verify",
+            "--app",
+            "ops",
+            "--worklist",
+            "queue.json",
+            "--before",
+            "before.csv",
+            "--as-of",
+            &date,
+            "--export",
+            dest,
+        ];
+        args.extend_from_slice(flags);
+        run(&args)
+    };
+    assert_eq!(
+        verify(
+            &["--whole-inventory", "--dry-run", "invalid.json"],
+            "bad.json"
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    assert!(
+        verify(&["--template", "--whole-inventory"], "blank.csv")
+            .status
+            .success()
+    );
+    let blank = fs::read_to_string(dir.0.join("blank.csv")).unwrap();
+    assert_eq!(blank.matches("protected-id,,").count(), 2);
+    assert!(!blank.contains('@') && !blank.contains("true") && !blank.contains("false"));
+    let selected = format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+         custom,ops,orgA,{date},selected-id,lee@example.com,pro,false,true,false\n"
+    );
+    let retained = format!(
+        "custom,ops,orgA,{date},protected-id,jo@example.com,pro,true,true,false\n\
+         custom,ops,orgA,{date},protected-id,jo@example.com,other,true,true,false\n"
+    );
+    for (other, status, code) in [
+        (String::new(), "incomplete", 3),
+        (
+            retained.replace("pro,true,true", "pro,false,false"),
+            "differs",
+            3,
+        ),
+        (retained, "matches", 0),
+    ] {
+        fs::write(dir.0.join("after.csv"), format!("{selected}{other}")).unwrap();
+        let file = format!("{status}.json");
+        let result = verify(&["--whole-inventory", "--observed", "after.csv"], &file);
+        assert_eq!(result.status.code(), Some(code), "{}", text(&result.stderr));
+        let raw = fs::read_to_string(dir.0.join(&file)).unwrap();
+        for data in [&text(&result.stdout), &raw] {
+            assert!(
+                !data.contains('@')
+                    && !data.contains("protected-id")
+                    && !data.contains("selected-id")
+            );
+        }
+        let receipt: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(receipt["version"], 2);
+        assert_eq!(receipt["coverage"], "whole_inventory");
+        assert_eq!(receipt["selected_records"], serde_json::json!([2]));
+        assert_eq!(
+            receipt["records"],
+            serde_json::json!({"2":"matches","3":status,"4":status})
+        );
+        assert_eq!(receipt["needs_review"], if code == 0 { 0 } else { 2 });
+        if status == "differs" {
+            let result = verify(&["--observed", "after.csv"], "bad.json");
+            assert_eq!(result.status.code(), Some(1));
+            assert!(text(&result.stderr).contains("--whole-inventory"));
+            assert!(!dir.0.join("bad.json").exists());
+        }
+    }
+}
+
+#[test]
 fn portfolio_verification_requires_complete_inputs_and_reports_unresolved_selections() {
     let dir = mapped_workspace("verify-bundle");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -6932,6 +7064,19 @@ fn portfolio_verification_requires_complete_inputs_and_reports_unresolved_select
     assert_eq!(
         read("single.json"),
         read("matches.json")["profiles"]["training"]
+    );
+    assert!(read("matches.json").get("coverage").is_none());
+    assert!(
+        compare(&["--all", "--whole-inventory"], "whole.json")
+            .status
+            .success()
+    );
+    let whole = read("whole.json");
+    assert_eq!(whole["version"], 2);
+    assert_eq!(whole["coverage"], "whole_inventory");
+    assert_eq!(
+        whole["profiles"]["training"]["selected_records"],
+        serde_json::json!([2])
     );
 }
 

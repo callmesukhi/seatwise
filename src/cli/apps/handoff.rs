@@ -100,6 +100,9 @@ pub struct Verify {
     /// Prepare blank observations for selected users instead of comparing evidence.
     #[arg(long)]
     template: bool,
+    /// Include every original user's assignments, not just users selected for review.
+    #[arg(long, conflicts_with = "dry_run")]
+    whole_inventory: bool,
     /// UTC date of the observations or middleware dry run.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
@@ -765,6 +768,11 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     let options = Verify {
         app: (!all).then_some(app),
         all,
+        whole_inventory: !dry_run && ui.confirm(if template {
+            "Include private IDs and licenses of all original users in the template?"
+        } else {
+            "Require effective evidence for all original users, including unselected people?"
+        }, false)?,
         worklist: ui.prompt(if dry_run { "Private middleware review JSON:" } else { "Manual worklist JSON:" })?.into(),
         before: ui.prompt(if all {
             "Original roster directory (one PROFILE.csv per selected profile with stable user_id values):"
@@ -933,12 +941,22 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     let mut receipts = BTreeMap::new();
     let mut matched = 0;
     let mut pending = 0;
+    let (extent, version) = if options.whole_inventory {
+        (verification::Coverage::WholeInventory, 2)
+    } else {
+        (verification::Coverage::Selection, 1)
+    };
     for (key, work) in entries {
         let (profile, evaluation, date) = rebuild_entry(options, key, work, &mut coverage)
             .map_err(|e| format!("profile {key}: {e}"))?;
         if options.template {
-            let csv = verification::template(&evaluation.rows, profile.scope(), options.as_of)
-                .map_err(|e| format!("profile {key}: {e}"))?;
+            let csv = verification::template_for(
+                &evaluation.rows,
+                profile.scope(),
+                options.as_of,
+                extent,
+            )
+            .map_err(|e| format!("profile {key}: {e}"))?;
             templates.insert(key, csv);
             continue;
         }
@@ -948,26 +966,37 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
             .ok_or("missing observation path")?;
         let observed = fs::read(options.input(path, key))
             .map_err(|_| format!("profile {key}: cannot open effective-access CSV"))?;
-        let results = verification::compare(
+        let results = verification::compare_for(
             &evaluation.rows,
             observed.as_slice(),
-            &profile.application,
-            &profile.workspace,
-            profile.account.as_deref(),
+            profile.scope(),
             options.as_of,
+            extent,
         )
         .map_err(|e| format!("profile {key}: {e}"))?;
         let pass = results.values().filter(|s| **s == Status::Matches).count();
         let review = results.len() - pass;
         matched += pass;
         pending += review;
-        receipts.insert(key, json!({
-            "version":1, "kind":"manual_evidence_comparison", "profile":key, "review_id":evaluation.id,
+        let mut receipt = json!({
+            "version":version, "kind":"manual_evidence_comparison", "profile":key, "review_id":evaluation.id,
             "worklist_sha256":digest,
             "observations_sha256":hex_digest(Sha256::digest(observed)),
             "inventory_date":date.to_string(), "observed_date":options.as_of.to_string(),
             "matched":pass, "needs_review":review, "records":results
-        }));
+        });
+        if options.whole_inventory {
+            receipt["coverage"] = json!("whole_inventory");
+            receipt["selected_records"] = json!(
+                evaluation
+                    .rows
+                    .iter()
+                    .filter(|row| matches!(row.outcome, Outcome::Propose(_)))
+                    .map(|row| row.record)
+                    .collect::<Vec<_>>()
+            );
+        }
+        receipts.insert(key, receipt);
     }
     if options.template {
         save_templates(options, &templates)?;
@@ -979,15 +1008,25 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
         return Ok(ExitCode::SUCCESS);
     }
     let receipt = if options.all {
-        json!({
-            "version":1, "kind":"manual_portfolio_comparison", "worklist_sha256":digest,
+        let mut bundle = json!({
+            "version":version, "kind":"manual_portfolio_comparison", "worklist_sha256":digest,
             "observed_date":options.as_of.to_string(), "matched":matched, "needs_review":pending,
             "profiles":receipts,
-        })
+        });
+        if options.whole_inventory {
+            bundle["coverage"] = json!("whole_inventory");
+        }
+        bundle
     } else {
         receipts.into_values().next().ok_or("missing comparison")?
     };
     export_json(&options.export, &receipt)?;
+    if options.whole_inventory {
+        writeln!(
+            ui.out,
+            "All original assignment records, including unselected users:"
+        )?;
+    }
     writeln!(
         ui.out,
         "{matched} matched | {pending} need review. Evidence comparison only, not proof of execution or savings."

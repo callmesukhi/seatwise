@@ -1246,6 +1246,32 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
         verification::compare(&rows, observed.as_bytes(), "custom", "sample", None, date).unwrap();
     assert_eq!(result.len(), 1);
     assert_eq!(result[&2], Status::Matches);
+    use verification::Coverage::WholeInventory;
+    let complete = verification::template_for(&rows, scope, date, WholeInventory).unwrap();
+    assert!(
+        std::str::from_utf8(&complete)
+            .unwrap()
+            .contains("u2,,pro,,,")
+    );
+    let check = |text: &str| {
+        verification::compare_for(&rows, text.as_bytes(), scope, date, WholeInventory).unwrap()
+    };
+    assert_eq!(check(&observed)[&3], Status::Incomplete);
+    for (state, expected) in [
+        ("pro,true,true,false", Status::Matches),
+        ("pro,false,true,false", Status::Differs),
+        ("pro,true,false,false", Status::Differs),
+        ("pro,true,true,true", Status::Differs),
+        ("unexpected,true,true,false", Status::Differs),
+    ] {
+        let data = format!("{observed}custom,sample,,2026-12-20,u2,jo@example.com,{state}\n");
+        let full = check(&data);
+        assert_eq!(full[&2], Status::Matches);
+        assert_eq!(full[&3], expected);
+        let selected =
+            verification::compare(&rows, data.as_bytes(), "custom", "sample", None, date);
+        assert_eq!(selected.is_ok(), expected == Status::Matches);
+    }
 }
 
 #[test]

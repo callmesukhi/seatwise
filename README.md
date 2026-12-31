@@ -75,7 +75,7 @@ Model [seat minimums and caps](docs/applications.md#shared-seat-commitments) acr
 
 The [sample renewal forecast](docs/applications.md#contracts-and-deadlines) shows why the breakdown matters. Of the USD 378 annual opportunity, USD 270 comes from dropping unused capacity without changing anyone's license. The two proposed downgrades account for the other USD 108. Choose **Review proposals across profiles** or use [`review --preview`](docs/applications.md#manual-handoff-and-ownership) to compare selected changes across subscriptions before saving instructions.
 
-After separately approved manual work, use [`verify --template`](docs/applications.md#compare-the-outcome-of-manual-work) to list the entitlements to check. Fill the blank states from independent application exports, then use `verify --all` to compare every selected subscription. One private receipt shows which records matched and which still need review.
+After separately approved manual work, use [`verify --template`](docs/applications.md#compare-the-outcome-of-manual-work) to list the entitlements to check. Fill the blank states from independent application exports, then use `verify --all` to compare every selected subscription. Add [`--whole-inventory`](docs/applications.md#check-users-outside-the-selection) to both commands to check every original assignment, including protected users outside the selection.
 
 ## Quick start
 

@@ -12,6 +12,15 @@ use super::grants::schema::OBSERVATIONS;
 use super::valid_key;
 use crate::UserEmail;
 
+/// Which original records to include in a template or outcome comparison.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// Check all entitlements of selected users and report only selected records.
+    Selection,
+    /// Require observations for every original user and report every original record.
+    WholeInventory,
+}
+
 /// Observations apply to a user's complete selected scenario, not just the source tier.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,13 +55,14 @@ struct Scenario<'a> {
     expected: BTreeMap<&'a str, bool>,
     observed: BTreeMap<String, bool>,
     conflicting_access: bool,
-    selected: Vec<usize>,
+    checked: Vec<usize>,
     access_loss: bool,
 }
 
 fn scenarios<'a>(
     rows: &'a [Finding],
     scope: Scope<'_>,
+    coverage: Coverage,
 ) -> Result<BTreeMap<&'a str, Scenario<'a>>, &'static str> {
     if scope.validate()?.id == "figma" {
         return Err("expected a mapped application and workspace");
@@ -66,12 +76,13 @@ fn scenarios<'a>(
                 expected: BTreeMap::new(),
                 observed: BTreeMap::new(),
                 conflicting_access: false,
-                selected: Vec::new(),
+                checked: Vec::new(),
                 access_loss: false,
             },
         );
     }
     let mut records = BTreeSet::new();
+    let mut has_selection = false;
     for row in rows {
         let id = row
             .user_id
@@ -82,16 +93,19 @@ fn scenarios<'a>(
         if !valid_key(&row.license) || scenario.expected.insert(&row.license, !selected).is_some() {
             return Err("conflicting original assignments");
         }
+        if selected || coverage == Coverage::WholeInventory {
+            if !records.insert(row.record) {
+                return Err("duplicate verification record");
+            }
+            scenario.checked.push(row.record);
+        }
         if let Outcome::Propose(action) = row.outcome {
+            has_selection = true;
             if matches!(action, Action::Keep | Action::Review)
                 || (action == Action::Downgrade) != row.target.is_some()
             {
                 return Err("invalid proposed transition");
             }
-            if !records.insert(row.record) {
-                return Err("duplicate verification record");
-            }
-            scenario.selected.push(row.record);
             scenario.access_loss |= action.access_risk();
             if let Some(target) = &row.target {
                 if !valid_key(target) || scenario.expected.insert(target, true).is_some() {
@@ -100,7 +114,7 @@ fn scenarios<'a>(
             }
         }
     }
-    if records.is_empty() {
+    if !has_selection {
         return Err("no selected proposals to compare");
     }
     Ok(scenarios)
@@ -112,14 +126,25 @@ fn scenarios<'a>(
 /// Formula-like identifiers cannot be exported. Use [`compare`] with an
 /// independently constructed observation file rather than changing an ID.
 pub fn template(rows: &[Finding], scope: Scope<'_>, as_of: Date) -> Result<Vec<u8>, &'static str> {
-    let scenarios = scenarios(rows, scope)?;
+    template_for(rows, scope, as_of, Coverage::Selection)
+}
+
+/// Like [`template`], optionally including stable IDs and tiers of unselected users.
+/// The whole-inventory file is more sensitive and must be explicitly requested.
+pub fn template_for(
+    rows: &[Finding],
+    scope: Scope<'_>,
+    as_of: Date,
+    coverage: Coverage,
+) -> Result<Vec<u8>, &'static str> {
+    let scenarios = scenarios(rows, scope, coverage)?;
     let account = scope.account.unwrap_or_default();
     let stamp = as_of.to_string();
     let mut csv = csv::Writer::from_writer(Vec::new());
     let failed = "cannot write observation template";
     csv.write_record(OBSERVATIONS.columns).map_err(|_| failed)?;
     for (id, scenario) in scenarios {
-        if scenario.selected.is_empty() {
+        if scenario.checked.is_empty() {
             continue;
         }
         if crate::formula_like(id) || crate::formula_like(account) {
@@ -147,7 +172,8 @@ pub fn template(rows: &[Finding], scope: Scope<'_>, as_of: Date) -> Result<Vec<u
 }
 
 /// Compare an evaluated roster with explicit post-change states for one mapped subscription.
-/// Only proposals are checked; retain *all* other rows to detect collateral changes.
+/// Returns proposal results only. Contradictory observations for other users are
+/// an error, not a successful comparison. Use [`compare_for`] for full coverage.
 /// The caller must validate freshness and independently establish the provenance of both sources.
 pub fn compare(
     rows: &[Finding],
@@ -157,14 +183,31 @@ pub fn compare(
     account: Option<&str>,
     as_of: Date,
 ) -> Result<BTreeMap<usize, Status>, &'static str> {
-    let mut scenarios = scenarios(
+    compare_for(
         rows,
+        observations,
         Scope {
             application,
             workspace,
             account,
         },
-    )?;
+        as_of,
+        Coverage::Selection,
+    )
+}
+
+/// Compare independent states against a complete evaluated roster, with unselected
+/// proposals marked as kept. Validate freshness and provenance before calling.
+/// Each checked record inherits its user's entire outcome. Absence never confirms
+/// release. A conflicting access state is a review signal, not proof of a change.
+pub fn compare_for(
+    rows: &[Finding],
+    observations: impl Read,
+    scope: Scope<'_>,
+    as_of: Date,
+    coverage: Coverage,
+) -> Result<BTreeMap<usize, Status>, &'static str> {
+    let mut scenarios = scenarios(rows, scope, coverage)?;
     let stamp = as_of.to_string();
     let mut input = OBSERVATIONS.reader(observations)?;
     for observation in input.deserialize::<Observation>() {
@@ -173,9 +216,9 @@ pub fn compare(
         let scenario = scenarios
             .get_mut(observed.user_id.as_str())
             .ok_or("unknown observed identity")?;
-        if observed.application != application
-            || observed.workspace != workspace
-            || observed.account != account.unwrap_or_default()
+        if observed.application != scope.application
+            || observed.workspace != scope.workspace
+            || observed.account != scope.account.unwrap_or_default()
             || observed.as_of != stamp
             || !valid_key(&observed.license)
             || scenario.email != &email
@@ -200,8 +243,13 @@ pub fn compare(
             || s.observed.iter().any(|(key, &assigned)| {
                 s.expected.get(key.as_str()).copied().unwrap_or(false) != assigned
             });
+        if s.checked.is_empty() && differs {
+            return Err(
+                "conflicting access or license evidence outside the selection; investigate with --whole-inventory",
+            );
+        }
         let incomplete = s.expected.keys().any(|key| !s.observed.contains_key(*key));
-        for &record in &s.selected {
+        for &record in &s.checked {
             let status = if s.access_loss {
                 Status::AccessReview
             } else if differs {
@@ -233,6 +281,7 @@ mod tests {
         let mut rows = access_review_fixture();
         rows[1].user_id = Some("+unused".into());
         assert!(template(&rows, scope, date).is_ok());
+        assert!(template_for(&rows, scope, date, Coverage::WholeInventory).is_err());
         assert!(
             template(
                 &rows,

@@ -633,7 +633,8 @@ def check_manual_bundle(directory, run):
         )
         (before / f"{key}.csv").write_text(
             "user_id,email,license,protected,assigned_on,last_login,last_use,last_premium\n"
-            f"user-{key},lee@example.com,pro,false,2020-01-01,2020-02-02,2020-02-04,2020-02-01\n",
+            f"user-{key},lee@example.com,pro,false,2020-01-01,2020-02-02,2020-02-04,2020-02-01\n"
+            f"kept-{key},jo@example.com,pro,true,2020-01-01,,,\n",
             encoding="ascii"
         )
     run("audit", "--all", "--only", "east,west", "--report-details", "records", "--export", "records.json")
@@ -672,7 +673,23 @@ def check_manual_bundle(directory, run):
     if (receipt["matched"] != 2 or receipt["needs_review"] != 0
             or set(receipt["profiles"]) != {"east", "west"} or "@" in result):
         raise SystemExit("Unexpected portfolio comparison")
-    for name in ("records.json", "worklist.json", "comparison.json"):
+    check = ("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
+             "--observed", observed.name, "--as-of", today)
+    for key, assigned in (("east", "false"), ("west", "true")):
+        with (observed / f"{key}.csv").open("a", encoding="ascii", newline="") as stream:
+            stream.write(f"custom,{key},,{today},kept-{key},jo@example.com,pro,{assigned},true,false\n")
+    run(*check, "--export", "conflict.json", expected=1)
+    if (directory / "conflict.json").exists():
+        raise SystemExit("Contradictory evidence outside the selection must block the default receipt")
+    output = run(*check, "--whole-inventory", "--export", "whole.json", expected=3)
+    full = json.loads((directory / "whole.json").read_bytes())
+    if (full["version"] != 2 or full["coverage"] != "whole_inventory"
+            or full["matched"] != 3 or full["needs_review"] != 1
+            or full["profiles"]["east"]["selected_records"] != [2]
+            or full["profiles"]["east"]["records"] != {"2": "matches", "3": "differs"}
+            or "kept-" in output + str(full) or "@" in output):
+        raise SystemExit("Whole-inventory comparison must flag a lost protected license privately")
+    for name in ("records.json", "worklist.json", "comparison.json", "whole.json"):
         path = directory / name
         if b"@" in path.read_bytes() or (os.name != "nt" and path.stat().st_mode & 0o077):
             raise SystemExit(f"Unexpected disclosure in {name}")
@@ -732,7 +749,8 @@ def check_agreement(directory, run):
             'tiers.basic = { monthly_cents = 500, purchased = 0 }\n', encoding="utf-8"
         )
         with (directory / "original rosters" / f"{key}.csv").open("a", encoding="ascii") as roster:
-            for n in range(3):
+            # The manual comparison already supplied two of the four assigned Pro seats.
+            for n in range(2):
                 roster.write(f"{key}-{n},user{n}@example.com,pro,true,2020-01-01,,,\n")
     run("audit", "--all", "--only", "east,west", "--report-details", "records", "--export", "joint.json")
     review = ("review", "--all", "--from", "joint.json", "--select", "east:2", "--preview", "--json")
