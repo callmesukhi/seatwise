@@ -957,6 +957,67 @@ fn shared_forecast_reprices_the_complete_inventory_and_only_selected_proposals()
         .unwrap();
     assert_eq!(retained.next_month_savings_cents, 0);
     assert_eq!(retained.renewal_annual_savings_cents, 24000);
+    let mut pooled = terms.clone();
+    pooled.minimum_monthly_cents = 0;
+    pooled.commitment = Some(toml::from_str(
+        "tiers=['custom/east/pro','custom/west/standard']\nminimum=4\nmaximum=4\nshortfall_monthly_cents=1001",
+    ).unwrap());
+    let with_minimum: Contract = toml::from_str(
+        "currency='USD'\nmodel='prepaid'\ntiers.pro={monthly_cents=2000,purchased=3,minimum=2}\n\
+         tiers.basic={monthly_cents=500,purchased=0}",
+    )
+    .unwrap();
+    let discounted: Contract = toml::from_str(
+        "currency='USD'\nmodel='per_assignment'\ndiscount_bps=1000\n\
+         tiers.standard={monthly_cents=3000,bands=[{after=1,monthly_cents=1112}]}",
+    )
+    .unwrap();
+    let members = [
+        AgreementMember {
+            contract: &with_minimum,
+            ..east
+        },
+        AgreementMember {
+            contract: &discounted,
+            ..west
+        },
+    ];
+    assert!(
+        pooled
+            .forecast(&members)
+            .unwrap_err()
+            .contains("discounted marginal rate")
+    );
+    pooled.commitment.as_mut().unwrap().shortfall_monthly_cents = 1000;
+    let bill = pooled.forecast(&members).unwrap();
+    assert_eq!(bill.current_monthly_cents, 9200);
+    assert_eq!(bill.next_month_savings_cents, 1200);
+    assert_eq!(
+        bill.renewal_split,
+        RenewalSplit {
+            without_changes_cents: 12000,
+            from_changes_cents: 14400
+        }
+    );
+    let pool = bill.pool.unwrap();
+    assert_eq!(
+        (pool.current, pool.next, pool.retained, pool.renewal),
+        (4, 3, 3, 2)
+    );
+    pooled
+        .commitment
+        .as_mut()
+        .unwrap()
+        .tiers
+        .push("custom/east/basic".into());
+    pooled.commitment.as_mut().unwrap().shortfall_monthly_cents = 500;
+    assert!(
+        pooled
+            .forecast(&[east, hold])
+            .unwrap_err()
+            .contains("allocation cap")
+    );
+    assert!(pooled.forecast(&[east, west]).is_ok());
     assert!(terms.forecast(&[east]).is_err());
     assert!(terms.forecast(&[east, east]).is_err());
     for records in [&[2, 2][..], &[3], &[1], &[9]] {

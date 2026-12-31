@@ -17,7 +17,7 @@ use super::{
     evaluate_bytes, export_json, load, load_config, parse_date, profiles, source, summarize,
 };
 use crate::apps::{
-    contracts::agreement::{self, Estimate},
+    contracts::agreement::{self, Estimate, Forecast},
     contracts::{Projection, RenewalSplit, Stock},
     evidence::{Action, Finding, Outcome},
     find, valid_key,
@@ -122,6 +122,8 @@ struct Combined {
     currency: String,
     subscriptions: usize,
     billing: Option<Estimate>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    above_cap: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -136,7 +138,19 @@ struct Portfolio {
 }
 
 const INVALID: &str = "expected consistent aggregate-only portfolio reports";
-pub(super) const VERSION: u8 = 4;
+pub(super) const VERSION: u8 = 5;
+
+// Portfolio and selection preview schemas evolve independently.
+fn report_versions<'a>(summaries: impl Iterator<Item = &'a Summary>) -> (u8, u8) {
+    let mut versions = (3, 1);
+    for share in summaries.filter_map(|s| s.agreement.as_ref()) {
+        if share.terms.commitment.is_some() {
+            return (5, 3);
+        }
+        versions = (4, 2);
+    }
+    versions
+}
 
 fn check_inventory(s: &Summary, bill: &Projection) -> Result<()> {
     let mut assigned = 0usize;
@@ -220,7 +234,12 @@ fn totals<'a>(summaries: impl Iterator<Item = &'a Summary>, version: u8) -> Resu
             *dest = dest.checked_add(value).ok_or(INVALID)?;
         }
         if let Some(share) = &s.agreement {
+            let scope = format!("{}/{}", s.application, s.workspace);
+            let tiers = share.terms.participating(&scope);
             if version < 4
+                || (version < 5 && share.terms.commitment.is_some())
+                || tiers.collect::<BTreeSet<_>>()
+                    != share.minimums.keys().map(String::as_str).collect()
                 || s.billing.is_some()
                 || s.quarantined != 0
                 || (share.before_agreement.is_none() != s.limitation.is_some())
@@ -289,11 +308,18 @@ fn totals<'a>(summaries: impl Iterator<Item = &'a Summary>, version: u8) -> Resu
             .iter()
             .filter_map(|s| {
                 let share = s.agreement.as_ref()?;
-                (share.terms.id == id)
-                    .then_some((s.as_of.as_str(), share.before_agreement.as_ref()))
+                (share.terms.id == id).then_some((
+                    s.as_of.as_str(),
+                    share.before_agreement.as_ref(),
+                    &share.minimums,
+                ))
             })
             .collect();
-        let billing = terms.project(members.iter().copied())?;
+        let (billing, above_cap) = match terms.project(members.iter().copied())? {
+            Forecast::Priced(estimate) => (Some(estimate), false),
+            Forecast::Incomplete => (None, false),
+            Forecast::AboveCap => (None, true),
+        };
         if let Some(b) = &billing {
             let c = total.currencies.entry(terms.currency.clone()).or_default();
             c.subscriptions += members.len();
@@ -303,7 +329,7 @@ fn totals<'a>(summaries: impl Iterator<Item = &'a Summary>, version: u8) -> Resu
             let sum = c.renewal_split.get_or_insert_default();
             sum.without_changes_cents += b.renewal_split.without_changes_cents;
             sum.from_changes_cents += b.renewal_split.from_changes_cents;
-            for (_, component) in &members {
+            for (_, component, _) in &members {
                 let bill = component.ok_or(INVALID)?;
                 if bill.inventory.values().any(|s| s.purchased.is_some()) {
                     c.prepaid.get_or_insert_default().include(bill);
@@ -318,6 +344,7 @@ fn totals<'a>(summaries: impl Iterator<Item = &'a Summary>, version: u8) -> Resu
                 currency: terms.currency.clone(),
                 subscriptions: members.len(),
                 billing,
+                above_cap,
             },
         );
     }
@@ -382,7 +409,8 @@ pub(super) fn preview(
     scenarios: &BTreeMap<&str, Scenario>,
     json: bool,
 ) -> Result<()> {
-    let totals = totals(scenarios.values().map(|s| &s.summary), VERSION)?;
+    let (version, preview_version) = report_versions(scenarios.values().map(|s| &s.summary));
+    let totals = totals(scenarios.values().map(|s| &s.summary), version)?;
     if json {
         #[derive(Serialize)]
         struct Preview<'a> {
@@ -393,7 +421,7 @@ pub(super) fn preview(
         }
         let preview = Preview {
             kind: "manual_selection_preview",
-            version: if totals.agreements.is_empty() { 1 } else { 2 },
+            version: preview_version,
             scenarios,
             totals,
         };
@@ -468,6 +496,18 @@ fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
                 decimal(b.current_monthly_cents),
                 decimal(b.next_month_savings_cents),
                 decimal(b.renewal_annual_savings_cents)
+            )?;
+            if let Some(pool) = &b.pool {
+                writeln!(
+                    ui.out,
+                    "  Pooled billable seats: {} now | {} next month | {} at renewal unchanged | {} at renewal after proposals",
+                    pool.current, pool.next, pool.retained, pool.renewal
+                )?;
+            }
+        } else if group.above_cap {
+            writeln!(
+                ui.out,
+                "No combined estimate: billable quantities exceed the agreement allocation cap."
             )?;
         } else {
             writeln!(
@@ -817,14 +857,11 @@ pub(in crate::cli) fn run(
         }
         reports.insert(key, entry);
     }
-    let totals = totals(reports.values().map(|entry| &entry.summary), VERSION)?;
+    let (version, _) = report_versions(reports.values().map(|entry| &entry.summary));
+    let totals = totals(reports.values().map(|entry| &entry.summary), version)?;
     attention |= totals.agreements.values().any(|a| a.billing.is_none());
     let portfolio = Portfolio {
-        version: if totals.agreements.is_empty() {
-            3
-        } else {
-            VERSION
-        },
+        version,
         kind: "portfolio".into(),
         run_date: date.to_string(),
         detail_level: level,

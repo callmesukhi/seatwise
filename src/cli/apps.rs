@@ -401,13 +401,12 @@ impl Agreements {
             return Ok(None);
         };
         let terms = &self.terms[id];
-        if !profile
+        let contract = profile
             .contract
             .as_ref()
-            .is_some_and(|c| c.currency == terms.currency)
-        {
-            return Err("agreement currency does not match the profile".into());
-        }
+            .filter(|c| c.currency == terms.currency)
+            .ok_or("agreement currency does not match the profile")?;
+        terms.check_member(&scope, contract)?;
         Ok(Some(terms.clone()))
     }
 }
@@ -1797,6 +1796,7 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                     terms.minimum_monthly_cents,
                     terms.fixed_monthly_cents
                 )?;
+                agreements::show_commitment(ui, &terms)?;
             }
             writeln!(
                 ui.out,
@@ -2084,9 +2084,16 @@ fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary 
             .filter(|r| r.outcome == Outcome::Propose(evidence::Action::Downgrade))
             .count()
     });
-    let agreement = evaluation.agreement.as_ref().map(|terms| Contribution {
-        terms: terms.clone(),
-        before_agreement: billing.take(),
+    let agreement = evaluation.agreement.as_ref().map(|terms| {
+        let scope = format!("{}/{}", profile.application, profile.workspace);
+        Contribution {
+            terms: terms.clone(),
+            before_agreement: billing.take(),
+            minimums: profile
+                .contract
+                .as_ref()
+                .map_or_else(BTreeMap::new, |c| terms.minimums(&scope, c)),
+        }
     });
     Summary {
         application: profile.application.clone(),

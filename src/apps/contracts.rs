@@ -11,7 +11,7 @@ use super::valid_key;
 use crate::config::BillingModel;
 
 pub(crate) mod agreement;
-pub use agreement::{Agreement, AgreementMember, Estimate as AgreementEstimate};
+pub use agreement::{Agreement, AgreementMember, Estimate as AgreementEstimate, PoolQuantities};
 pub mod invoices;
 mod true_up;
 pub use true_up::{Frequency, PeakRate, Settlement, TrueUp};
@@ -73,15 +73,15 @@ pub struct Contract {
 }
 
 /// Shared billing terms. A shortfall fee does not purchase or reassign seats.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Commitment {
-    /// Distinct license keys contributing billable units to this commitment.
+    /// License keys for a subscription, or `application/workspace/license` on an agreement.
     pub tiers: Vec<String>,
     /// Minimum combined billable quantity.
     #[serde(default)]
     pub minimum: u32,
-    /// Price per unit below the minimum, before the seat discount.
+    /// Fee per missing unit, before a subscription discount or net on a shared invoice.
     #[serde(default)]
     pub shortfall_monthly_cents: u32,
     /// Maximum combined billable quantity, including prepaid stock and top-ups.
@@ -89,7 +89,7 @@ pub struct Commitment {
 }
 
 impl Commitment {
-    fn validate(&self, contract: &Contract) -> Result<(), &'static str> {
+    fn validate_terms(&self) -> Result<(), &'static str> {
         if self.tiers.len() < 2
             || self.tiers.iter().collect::<BTreeSet<_>>().len() != self.tiers.len()
         {
@@ -100,6 +100,14 @@ impl Commitment {
         {
             return Err("set a shared cap or a positive minimum with a shortfall rate");
         }
+        if self.maximum.is_some_and(|cap| cap < self.minimum) {
+            return Err("shared allocation cap is below committed or purchased quantities");
+        }
+        Ok(())
+    }
+
+    fn validate(&self, contract: &Contract) -> Result<(), &'static str> {
+        self.validate_terms()?;
         let mut reserved = 0u128;
         for name in &self.tiers {
             let tier = contract
@@ -118,13 +126,17 @@ impl Commitment {
             }
             reserved += u128::from(tier.purchased.unwrap_or(tier.minimum));
         }
-        if self
-            .maximum
-            .is_some_and(|cap| cap < self.minimum || reserved > u128::from(cap))
-        {
+        if self.maximum.is_some_and(|cap| reserved > u128::from(cap)) {
             return Err("shared allocation cap is below committed or purchased quantities");
         }
         Ok(())
+    }
+
+    fn shortfall(&self, units: i128) -> Option<i128> {
+        if self.maximum.is_some_and(|cap| units > i128::from(cap)) {
+            return None;
+        }
+        Some((i128::from(self.minimum) - units).max(0) * i128::from(self.shortfall_monthly_cents))
     }
 }
 
@@ -146,14 +158,10 @@ impl SeatCost {
         let Some(terms) = commitment else {
             return Ok(self.cents);
         };
-        if terms
-            .maximum
-            .is_some_and(|cap| self.qualifying > i128::from(cap))
-        {
-            return Err("billing quantity, top-ups or forecast exceed the shared allocation cap");
-        }
-        let shortfall = (i128::from(terms.minimum) - self.qualifying).max(0);
-        Ok(self.cents + shortfall * i128::from(terms.shortfall_monthly_cents))
+        terms
+            .shortfall(self.qualifying)
+            .map(|fee| self.cents + fee)
+            .ok_or("billing quantity, top-ups or forecast exceed the shared allocation cap")
     }
 }
 

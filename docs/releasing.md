@@ -31,6 +31,7 @@ The Zendesk example must flag stale work despite recent API activity, count susp
 The Freshdesk example must retain four full-time assignments and attribute renewal opportunity only to the unused fifth seat.
 Linear must bill all three users, including the guest. Calendly must retain three assignments, flag the booking-only case for review and withhold estimates when invitations are pending.
 The filtered Zoom directory example must keep the nested grant in review even though the parent application isn't selected.
+The shared quantity example must show USD 240 annual renewal opportunity with both downgrades and USD 180 when West is held unchanged. Replay the pooled report in history.
 The Docker Business example must match the assigned product roster and distinguish inactivity from browser-only use and missing analytics without pricing the assignments.
 For explicit invoice periods, check a month with no records and a partial currency total. The shared invoice must count once per month and pending amounts must not enter the confirmed total. Replay the saved January scope with three independent invoices followed by three months with two invoices each. The four-month report should count nine invoices, not eight or twelve. Confirm that `app plans miro --json` agrees with the saved flexible licensing profile.
 

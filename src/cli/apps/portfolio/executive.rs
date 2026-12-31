@@ -98,6 +98,18 @@ pub(super) fn dashboard<'a>(
                         decimal(b.renewal_annual_savings_cents),
                         group.subscriptions
                     )?;
+                    if let Some(pool) = &b.pool {
+                        write!(
+                            out,
+                            "<p>Pooled billable seats: {} now, {} next month, {} at renewal unchanged and {} at renewal after proposals.</p>",
+                            pool.current, pool.next, pool.retained, pool.renewal
+                        )?;
+                    }
+                } else if group.above_cap {
+                    write!(
+                        out,
+                        "<p>No combined estimate. Billable quantities exceed the agreement allocation cap.</p>"
+                    )?;
                 } else {
                     write!(
                         out,
@@ -289,6 +301,16 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
         if shared {
             headers.push("agreement");
         }
+        let pooled = p.version >= 5;
+        if pooled {
+            headers.extend([
+                "pool_current",
+                "pool_next",
+                "pool_retained",
+                "pool_renewal",
+                "pool_above_cap",
+            ]);
+        }
         out.write_record(&headers)?;
         for (key, e) in &p.reports {
             let s = &e.summary;
@@ -341,15 +363,25 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
             if shared {
                 row.push_field(s.agreement.as_ref().map_or("", |a| a.terms.id.as_str()));
             }
+            while row.len() < headers.len() {
+                row.push_field("");
+            }
             out.write_record(&row)?;
         }
         for (id, group) in &p.totals.agreements {
             let b = group.billing.as_ref();
+            let pool = b.and_then(|b| b.pool.as_ref());
             out.write_record(headers.iter().map(|&name| {
                 match name {
                     "application" => "agreement".to_owned(),
                     "workspace" | "agreement" => id.clone(),
                     "currency" => group.currency.clone(),
+                    "pool_current" => pool.map(|p| p.current.to_string()).unwrap_or_default(),
+                    "pool_next" => pool.map(|p| p.next.to_string()).unwrap_or_default(),
+                    "pool_retained" => pool.map(|p| p.retained.to_string()).unwrap_or_default(),
+                    "pool_renewal" => pool.map(|p| p.renewal.to_string()).unwrap_or_default(),
+                    "pool_above_cap" if group.above_cap => "true".into(),
+                    "pool_above_cap" if pool.is_some() => "false".into(),
                     "current_monthly" => b
                         .map(|b| decimal(b.current_monthly_cents))
                         .unwrap_or_default(),

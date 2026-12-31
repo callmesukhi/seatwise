@@ -1256,6 +1256,26 @@ Portfolio JSON v4 and selection preview v2 put the combined estimate in `totals.
 
 Renewal JSON v2 still counts all `profiles` but lists one notice or missing key (`agreement/suite`) per shared contract. Calendar exports likewise issue just one set of reminders. [Paid invoices](#reconcile-paid-invoices) use the same commercial scope.
 
+#### Quantity commitments across subscriptions
+
+If an invoice requires a combined minimum or cap, use `seatwise contracts agreement suite` and choose to set a billable seat commitment after entering renewal terms. Select exact `application/workspace/tier` keys from at least two subscriptions. Enter the **net** monthly fee per missing seat, not a percentage. To remove the commitment, enter `-` at the tier prompt and confirm the edit. Clear or revise it before removing any participating workspace. For manual setup append this to the shared agreement above:
+
+```toml
+[commitment]
+tiers = ["custom/east/pro", "custom/west/pro"]
+minimum = 9
+shortfall_monthly_cents = 1000
+maximum = 12
+```
+
+Only the named tiers count. Include purchased stock and any top-ups during the term. At renewal count assignments subject to each tier's own minimum. Per-assignment tiers use the greater of assignments and their minimum throughout. The fee is `max(0, minimum - combined units) × shortfall_monthly_cents`. Seatwise adds it **once**, after member discounts but before the invoice spending floor and fixed fee. A shortfall buys no seats and does not let one workspace consume another's inventory.
+
+For example, East buys five Pro seats, West four, and each assigns four. Pro costs USD 20 and Basic USD 5. Each workspace proposes one downgrade. The current nine paid Pro units meet the minimum. Next month, both Basic top-ups cost USD 10 together, with all nine Pro units still billed. Renewing without changes leaves eight Pro units and a USD 10 shortfall fee. Renewing after both proposals leaves six and a USD 30 fee. With the shared terms above, monthly expense is **USD 190 now, 200 next month, 180 at renewal unchanged and 170 after proposals**. Annual opportunity falls from USD 360 to USD 240, split evenly between existing unused stock and proposals. Holding West unchanged in the preview yields USD 180 annually.
+
+For a cap alone omit the minimum and fee. The fee cannot exceed the lowest discounted marginal rate of any participating tier. Do not count free or included tiers or reuse a tier in a subscription-level commitment. If any scenario exceeds the cap, the portfolio retains the findings but excludes the whole agreement from currency estimates. A different selection can fit the cap.
+
+With a pooled commitment, portfolio JSON v5 and preview v3 include the counts in `totals.agreements.suite.billing.pool` (`current`, `next`, `retained`, `renewal`). An over-cap agreement has `above_cap: true` and no billing estimate. CSV adds `pool_` columns on the combined row. Saved member `minimums` let history recalculate the quantities without current profiles. Without pooled terms the earlier output versions are unchanged.
+
 ### Metered charges
 
 For active-user or consumption charges, configure the meters during guided pricing or add `usage = "usage.csv"` **above all tables** in a mapped profile and append, for example:

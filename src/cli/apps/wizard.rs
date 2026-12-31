@@ -1279,13 +1279,21 @@ fn commitment(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
             .collect::<Vec<_>>()
             .join(", ")
     )?;
+    prompt_commitment(ui, &mut contract.commitment, "before discount")
+}
+
+pub(super) fn prompt_commitment(
+    ui: &mut Terminal<'_>,
+    terms: &mut Option<Commitment>,
+    rate_basis: &str,
+) -> Result<()> {
     ui.step("Count billable seats including prepaid stock and top-ups. A shortfall fee adds no inventory.")?;
     let keys =
         ui.prompt("Participating tier keys, comma separated (Enter to cancel, - to clear):")?;
     match keys.as_str() {
         "" => return Ok(()),
         "-" => {
-            contract.commitment = None;
+            *terms = None;
             return Ok(());
         }
         _ => {}
@@ -1294,7 +1302,7 @@ fn commitment(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
     let shortfall_monthly_cents = if minimum > 0 {
         number(
             ui,
-            "Monthly fee per missing seat in hundredths, before discount",
+            &format!("Monthly fee per missing seat in hundredths, {rate_basis}"),
             None,
             1..=u32::MAX,
         )?
@@ -1311,7 +1319,7 @@ fn commitment(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
     } else {
         None
     };
-    contract.commitment = Some(Commitment {
+    *terms = Some(Commitment {
         tiers: keys.split(',').map(|key| key.trim().to_owned()).collect(),
         minimum,
         shortfall_monthly_cents,

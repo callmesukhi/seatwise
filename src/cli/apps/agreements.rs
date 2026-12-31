@@ -49,6 +49,7 @@ fn select_members<'a>(
         terms.fixed_monthly_cents,
         terms.renewal.as_ref(),
     )?;
+    show_commitment(ui, terms)?;
     let keys = ui.prompt(
         "All profile keys to share the invoice, comma-separated (- to split all, Enter to cancel):",
     )?;
@@ -168,6 +169,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
         };
         if !selected.is_empty() {
             terms.members = selected.keys().cloned().collect();
+            terms.validate().map_err(|_| "edit or clear the agreement quantity commitment before removing a participating subscription")?;
         }
         for (scope, key) in members {
             if selected.contains_key(&scope) {
@@ -196,7 +198,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
     let split = members.is_empty();
     if split {
         ui.step(&format!(
-            "Retire agreement {id}. Its shared fee, floor and renewal will end."
+            "Retire agreement {id}. Its shared fee, floor, quantity commitment and renewal will end."
         ))?;
     } else {
         terms.validate()?;
@@ -206,8 +208,8 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
         ))?;
     }
     let mut updates = BTreeMap::new();
-    for (scope, key) in members {
-        let mut p = profiles.remove(key).ok_or("missing member profile")?;
+    for (scope, &key) in &members {
+        let p = profiles.get_mut(key).ok_or("missing member profile")?;
         writeln!(ui.out, "  {key}: {scope}")?;
         if p.agreement.is_none() {
             let c = p.contract.as_ref().ok_or("set up mapped pricing first")?;
@@ -223,7 +225,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
             }
             p.agreement = Some(id.to_owned());
             p.validate()?;
-            updates.insert(key, toml::to_string_pretty(&p)?);
+            updates.insert(key, toml::to_string_pretty(p)?);
         }
     }
     if !change_members && existing.is_some() && !updates.is_empty() {
@@ -233,6 +235,36 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
         )?;
     } else if !change_members {
         prompt_terms(ui, &mut terms)?;
+        show_commitment(ui, &terms)?;
+        if ui.confirm(
+            "Set or clear a billable seat commitment across subscriptions?",
+            false,
+        )? {
+            for (scope, &key) in &members {
+                let contract = profiles[key]
+                    .contract
+                    .as_ref()
+                    .ok_or("missing member pricing")?;
+                for (tier, rates) in &contract.tiers {
+                    if rates.monthly_cents > 0 && rates.included.is_none() {
+                        writeln!(ui.out, "  {scope}/{tier}")?;
+                    }
+                }
+            }
+            super::wizard::prompt_commitment(
+                ui,
+                &mut terms.commitment,
+                "net after member discounts",
+            )?;
+            terms.validate()?;
+        }
+    }
+    for (scope, &key) in &members {
+        let contract = profiles[key]
+            .contract
+            .as_ref()
+            .ok_or("missing member pricing")?;
+        terms.check_member(scope, contract)?;
     }
     if !split && existing == Some(&terms) && updates.is_empty() {
         writeln!(ui.out, "No settings changed.")?;
@@ -245,6 +277,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
             terms.fixed_monthly_cents,
             terms.renewal.as_ref(),
         )?;
+        show_commitment(ui, &terms)?;
     }
     for key in departures.keys() {
         writeln!(
@@ -324,6 +357,20 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
         )?;
     } else {
         writeln!(ui.out, "Saved shared agreement {id}.")?;
+    }
+    Ok(())
+}
+
+pub(super) fn show_commitment(ui: &mut Terminal<'_>, terms: &Agreement) -> Result<()> {
+    if let Some(pool) = &terms.commitment {
+        writeln!(
+            ui.out,
+            "  Pooled billable seats ({}): minimum {} | maximum {} | net shortfall {} cents per missing seat/month",
+            pool.tiers.join(", "),
+            pool.minimum,
+            pool.maximum.map_or("uncapped".into(), |n| n.to_string()),
+            pool.shortfall_monthly_cents
+        )?;
     }
     Ok(())
 }
@@ -434,6 +481,7 @@ fn new_terms<'a>(
         members: members.keys().cloned().collect(),
         minimum_monthly_cents: 0,
         fixed_monthly_cents: 0,
+        commitment: None,
         renewal: renewal.cloned(),
     })
 }
@@ -529,11 +577,11 @@ mod tests {
     fn one_invoice_requires_consent_then_only_updates_shared_terms() {
         let d = Workspace::new("edit");
         let before = originals(&d.0).unwrap();
-        let log = d.run("first, second\n15000\n500\n\n\n\n").unwrap();
+        let log = d.run("first, second\n15000\n500\n\n\n\n\n").unwrap();
         assert!(log.contains("first: custom/east") && log.contains("second: custom/west"));
         assert_eq!(before, originals(&d.0).unwrap());
         assert_eq!(fs::read_dir(&d.0).unwrap().count(), 2);
-        d.run("second,first\n15000\n500\n\n\ny\n").unwrap();
+        d.run("second,first\n15000\n500\n\n\n\ny\n").unwrap();
         let bound = originals(&d.0).unwrap();
         let book = Agreements::read_in(&d.0).unwrap();
         let terms = &book.terms["suite"];
@@ -561,9 +609,9 @@ mod tests {
                 );
             }
         }
-        d.run("20000\n\n2028-02-01\n30\nn\n").unwrap();
+        d.run("20000\n\n2028-02-01\n30\n\nn\n").unwrap();
         assert_eq!(book.terms, Agreements::read_in(&d.0).unwrap().terms);
-        d.run("20000\n\n-\ny\n").unwrap();
+        d.run("20000\n\n-\n\ny\n").unwrap();
         let updated = Agreements::read_in(&d.0).unwrap();
         assert_eq!(updated.terms["suite"].minimum_monthly_cents, 20000);
         assert_eq!(updated.terms["suite"].fixed_monthly_cents, 500);
@@ -573,12 +621,52 @@ mod tests {
     }
 
     #[test]
+    fn quantity_terms_require_net_rates_and_cannot_lose_a_member_silently() {
+        let d = Workspace::new("quantities");
+        let original = originals(&d.0).unwrap();
+        let create = |fee: u32, save: &str| {
+            d.run(&format!("first,second\n0\n0\n\n\ny\ncustom/east/pro,custom/west/pro\n12\n{fee}\ny\n15\n{save}\n"))
+        };
+        assert!(
+            create(1801, "y")
+                .unwrap_err()
+                .to_string()
+                .contains("discounted marginal rate")
+        );
+        create(1800, "").unwrap();
+        assert_eq!(originals(&d.0).unwrap(), original);
+        let output = create(1800, "y").unwrap();
+        assert!(output.contains("net shortfall 1800"));
+        let saved = Agreements::read_in(&d.0).unwrap();
+        assert_eq!(
+            saved.terms["suite"].commitment.as_ref().unwrap().minimum,
+            12
+        );
+        fs::write(
+            d.0.join("third.toml"),
+            original["second"].replace("\"west\"", "\"north\""),
+        )
+        .unwrap();
+        let before = originals(&d.0).unwrap();
+        let error = d.members("first,third\n").unwrap_err();
+        assert!(error.to_string().contains("edit or clear"));
+        assert_eq!(before, originals(&d.0).unwrap());
+        d.run("\n\n\n\ny\n-\ny\n").unwrap();
+        assert!(
+            Agreements::read_in(&d.0).unwrap().terms["suite"]
+                .commitment
+                .is_none()
+        );
+        assert_eq!(before, originals(&d.0).unwrap());
+    }
+
+    #[test]
     fn incomplete_binding_cannot_be_priced_and_can_be_finished_without_rewriting_members() {
         let d = Workspace::new("recovery");
         let locked = d.0.join("second.toml.tmp");
         fs::write(&locked, "other editor").unwrap();
         let error = d
-            .run("first,second\n0\n500\n2029-01-01\n45\ny\n")
+            .run("first,second\n0\n500\n2029-01-01\n45\n\ny\n")
             .unwrap_err();
         assert!(error.to_string().contains("binding second failed"));
         let intermediate = originals(&d.0).unwrap();
@@ -629,7 +717,7 @@ mod tests {
         let third = originals(&d.0).unwrap()["first"].replace("\"east\"", "\"north\"");
         let path = d.0.join("third.toml");
         fs::write(&path, &third).unwrap();
-        d.run("first,second\n15000\n500\n\n\ny\n").unwrap();
+        d.run("first,second\n15000\n500\n\n\n\ny\n").unwrap();
         let before = originals(&d.0).unwrap();
         let book = Agreements::read_in(&d.0).unwrap();
         for keys in ["first", "first,first", "first,missing"] {
@@ -678,7 +766,7 @@ mod tests {
     #[test]
     fn interrupted_split_blocks_pricing_and_resumes_without_rewriting_detached_profiles() {
         let d = Workspace::new("split");
-        d.run("first,second\n15000\n500\n\n\ny\n").unwrap();
+        d.run("first,second\n15000\n500\n\n\n\ny\n").unwrap();
         let shared = d.0.join("agreements/suite.toml");
         let original = fs::read_to_string(&shared).unwrap();
         let locked = d.0.join("second.toml.tmp");
@@ -731,7 +819,7 @@ mod tests {
         let d = Workspace::new("add");
         let third = originals(&d.0).unwrap()["first"].replace("\"east\"", "\"north\"");
         fs::write(d.0.join("third.toml"), third).unwrap();
-        d.run("first,second\n0\n500\n\n\ny\n").unwrap();
+        d.run("first,second\n0\n500\n\n\n\ny\n").unwrap();
         let locked = d.0.join("third.toml.tmp");
         fs::write(&locked, "other editor").unwrap();
         let error = d.members("first,second,third\ny\n").unwrap_err();

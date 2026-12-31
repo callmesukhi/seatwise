@@ -6745,6 +6745,117 @@ fn shared_agreement_prices_each_scenario_once_and_binds_review_and_history() {
 }
 
 #[test]
+fn pooled_invoice_prices_selected_quantities_and_withholds_totals_above_the_cap() {
+    let dir = shared_agreement("pooled-billing");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    let terms = dir.0.join("seatwise.d/agreements/suite.toml");
+    let original = fs::read_to_string(&terms).unwrap();
+    let configure = |tiers: &str, min: u32, fee: u32| {
+        fs::write(&terms, format!(
+            "{original}\n[commitment]\ntiers=[{tiers}]\nminimum={min}\nshortfall_monthly_cents={fee}\nmaximum=4\n"
+        )).unwrap();
+    };
+    let tiers = "'custom/east/pro','gong/west/standard'";
+    for invalid in [
+        "'custom/east/pro','custom/east/basic'",
+        "'custom/east/pro','gong/other/standard'",
+        "'custom/east/pro','gong/west/unknown'",
+        "'custom/east/pro','gong/west/standard','custom/east/pro'",
+        "'pro','standard'",
+    ] {
+        configure(invalid, 4, 500);
+        assert!(!run(&["contracts", "list"]).status.success(), "{invalid}");
+    }
+    configure(tiers, 4, 1200);
+    let listed = run(&["contracts", "list"]);
+    assert!(text(&listed.stdout).contains("net shortfall 1200"));
+    for file in ["pool.json", "pool.csv", "pool.html"] {
+        let result = run(&["report", "--all", "--export", file]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let saved = read("pool.json");
+    assert_eq!(saved["version"], 5);
+    let bill = &saved["totals"]["agreements"]["suite"]["billing"];
+    assert_eq!(
+        bill["pool"],
+        serde_json::json!({"current":4,"next":3,"retained":3,"renewal":1})
+    );
+    assert_eq!(bill["current_monthly_cents"], 9500);
+    assert_eq!(bill["next_month_savings_cents"], 1300);
+    assert_eq!(
+        bill["renewal_split"],
+        serde_json::json!({"without_changes_cents":9600,"from_changes_cents":16800})
+    );
+    let csv = fs::read_to_string(dir.0.join("pool.csv")).unwrap();
+    assert_eq!(csv.matches(",suite,4,3,3,1,false").count(), 1);
+    assert!(
+        fs::read_to_string(dir.0.join("pool.html"))
+            .unwrap()
+            .contains("Pooled billable seats: 4 now")
+    );
+    let mut changed = saved.clone();
+    changed["reports"]["east"]["summary"]["agreement"]["minimums"] = serde_json::json!({});
+    fs::write(dir.0.join("changed.json"), changed.to_string()).unwrap();
+    assert!(!run(&["app", "history", "changed.json"]).status.success());
+
+    let audit = [
+        "audit",
+        "--all",
+        "--report-details",
+        "records",
+        "--export",
+        "records.json",
+    ];
+    assert!(run(&audit).status.success());
+    let preview = [
+        "review",
+        "--all",
+        "--from",
+        "records.json",
+        "--select",
+        "east:2",
+        "--unchanged",
+        "west",
+        "--preview",
+        "--json",
+    ];
+    let result = run(&preview);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let held: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(held["version"], 3);
+    let selected = &held["totals"]["agreements"]["suite"]["billing"];
+    assert_eq!(selected["pool"]["renewal"], 2);
+    assert_eq!(selected["renewal_annual_savings_cents"], 13200);
+
+    configure(&format!("{tiers},'custom/east/basic'"), 0, 0);
+    assert!(!run(&preview).status.success());
+    assert!(run(&["app", "history", "pool.json"]).status.success());
+    let result = run(&["report", "--all", "--export", "at-cap.json"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(
+        read("at-cap.json")["totals"]["agreements"]["suite"]["billing"]["pool"]["next"],
+        4
+    );
+    let mut capped_audit = audit;
+    capped_audit[5] = "capped.json";
+    assert!(run(&capped_audit).status.success());
+    let mut capped_preview = preview;
+    capped_preview[3] = "capped.json";
+    let result = run(&capped_preview);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let totals = &data["totals"];
+    assert_eq!(totals["changes"], 1);
+    assert_eq!(totals["without_estimate"], 2);
+    assert_eq!(totals["currencies"], serde_json::json!({}));
+    assert_eq!(totals["agreements"]["suite"]["above_cap"], true);
+    assert!(totals["agreements"]["suite"]["billing"].is_null());
+}
+
+#[test]
 fn agreement_preview_rechecks_explicitly_unchanged_members_without_selecting_their_proposals() {
     let dir = shared_agreement("shared-preview");
     let run = |args: &[&str]| run_in(&dir.0, args);

@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Contract, Projection, Renewal, RenewalSplit, valid_key};
+use super::{Commitment, Contract, Projection, Renewal, RenewalSplit, valid_key};
 use crate::apps::{
     Dependent,
     collector::Scope,
@@ -85,6 +85,9 @@ pub struct Agreement {
     /// Minimum combined monthly spend before fixed fees, in hundredths.
     #[serde(default)]
     pub minimum_monthly_cents: u32,
+    /// One billable quantity across explicitly named tiers of different members.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commitment: Option<Commitment>,
     /// A single renewal for all members, when known.
     pub renewal: Option<Renewal>,
 }
@@ -94,6 +97,29 @@ pub struct Agreement {
 pub(crate) struct Contribution {
     pub terms: Agreement,
     pub before_agreement: Option<Projection>,
+    // Retain the floor even when zero so history can check every participating tier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub minimums: BTreeMap<String, u32>,
+}
+
+/// Billable units across the selected tiers, not interchangeable inventory.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolQuantities {
+    /// Current invoice, including prepaid stock.
+    pub current: i128,
+    /// Following month after selection, including any prepaid top-ups.
+    pub next: i128,
+    /// Renewal with current assignments retained.
+    pub retained: i128,
+    /// Renewal after the selection.
+    pub renewal: i128,
+}
+
+pub(crate) enum Forecast {
+    Priced(Estimate),
+    Incomplete,
+    AboveCap,
 }
 
 /// Shared forecast in hundredths of the agreement currency. Not a paid invoice.
@@ -108,6 +134,9 @@ pub struct Estimate {
     pub renewal_annual_savings_cents: i128,
     /// Contributions from existing capacity and proposed changes respectively.
     pub renewal_split: RenewalSplit<i128>,
+    /// Quantities used to calculate the shared shortfall and cap, if configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool: Option<PoolQuantities>,
 }
 
 impl Agreement {
@@ -128,10 +157,80 @@ impl Agreement {
                 "expected an agreement key, currency and at least two distinct mapped application/workspace members",
             );
         }
+        if let Some(pool) = &self.commitment {
+            pool.validate_terms()?;
+            let mut participating = BTreeSet::new();
+            for key in &pool.tiers {
+                let (member, tier) = key
+                    .rsplit_once('/')
+                    .ok_or("use application/workspace/tier for agreement quantities")?;
+                if !valid_key(tier) || !self.members.iter().any(|m| m == member) {
+                    return Err("agreement quantity tier must refer to an existing member");
+                }
+                participating.insert(member);
+            }
+            if participating.len() < 2 {
+                return Err("agreement quantities must span at least two subscriptions");
+            }
+        }
         if let Some(renewal) = &self.renewal {
             renewal.deadline()?;
         }
         Ok(())
+    }
+
+    pub(crate) fn participating<'a>(&'a self, member: &'a str) -> impl Iterator<Item = &'a str> {
+        self.commitment
+            .iter()
+            .flat_map(|pool| &pool.tiers)
+            .filter_map(move |name| {
+                let (scope, tier) = name.rsplit_once('/')?;
+                (scope == member).then_some(tier)
+            })
+    }
+
+    pub(crate) fn check_member(
+        &self,
+        member: &str,
+        contract: &Contract,
+    ) -> Result<(), &'static str> {
+        let Some(pool) = &self.commitment else {
+            return Ok(());
+        };
+        for key in self.participating(member) {
+            let tier = contract
+                .tiers
+                .get(key)
+                .ok_or("unknown agreement quantity tier")?;
+            let net = u64::from(tier.lowest_rate()) * u64::from(10_000 - contract.discount_bps);
+            if tier.unlimited
+                || tier.included.is_some()
+                || net == 0
+                || contract
+                    .commitment
+                    .as_ref()
+                    .is_some_and(|local| local.tiers.iter().any(|t| t == key))
+            {
+                return Err(
+                    "use paid tiers without included seats or overlapping quantity commitments",
+                );
+            }
+            if u64::from(pool.shortfall_monthly_cents) * 10_000 > net {
+                return Err("agreement shortfall exceeds the lowest discounted marginal rate");
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn minimums(&self, member: &str, contract: &Contract) -> BTreeMap<String, u32> {
+        self.participating(member)
+            .filter_map(|key| {
+                contract
+                    .tiers
+                    .get(key)
+                    .map(|tier| (key.to_owned(), tier.minimum))
+            })
+            .collect()
     }
 
     /// Evaluate and price a complete invoice at one UTC inventory date.
@@ -150,10 +249,8 @@ impl Agreement {
             let app = m.scope.validate()?;
             index.include(m.scope)?;
             index.inventory(app.id, Sha256::digest(m.inventory).into())?;
-            if !self
-                .members
-                .contains(&format!("{}/{}", app.id, m.scope.workspace))
-            {
+            let member = format!("{}/{}", app.id, m.scope.workspace);
+            if !self.members.contains(&member) {
                 return Err("subscription is not part of the shared agreement");
             }
             if m.contract.currency != self.currency {
@@ -161,6 +258,7 @@ impl Agreement {
             }
             app.validate_pricing(&m.policy.plan, m.contract)?;
             Self::check_pricing(m.contract)?;
+            self.check_member(&member, m.contract)?;
             inputs.insert((app.id, m.scope.workspace), m);
         }
         let mut components = Vec::with_capacity(members.len());
@@ -186,26 +284,53 @@ impl Agreement {
             if let Some(records) = m.selected {
                 evidence::retain_proposals(&mut rows, records, m.policy.max_changes)?;
             }
-            components.push((m.as_of, m.contract.project(&rows)?));
+            let scope = format!("{}/{}", m.scope.application, m.scope.workspace);
+            components.push((
+                m.as_of,
+                m.contract.project(&rows)?,
+                self.minimums(&scope, m.contract),
+            ));
         }
-        self.project(components.iter().map(|(date, bill)| (*date, Some(bill))))?
-            .ok_or("a shared forecast requires matching UTC inventory dates")
+        match self.project(
+            components
+                .iter()
+                .map(|(date, bill, minimums)| (*date, Some(bill), minimums)),
+        )? {
+            Forecast::Priced(estimate) => Ok(estimate),
+            Forecast::Incomplete => Err("a shared forecast requires matching UTC inventory dates"),
+            Forecast::AboveCap => Err("billable quantities exceed the agreement allocation cap"),
+        }
     }
 
     // Callers validate membership and uniqueness before combining components.
     pub(crate) fn project<'a, D: Copy + PartialEq>(
         &self,
-        components: impl Iterator<Item = (D, Option<&'a Projection>)>,
-    ) -> Result<Option<Estimate>, &'static str> {
+        components: impl Iterator<Item = (D, Option<&'a Projection>, &'a BTreeMap<String, u32>)>,
+    ) -> Result<Forecast, &'static str> {
         let mut date = None;
         let mut count = 0;
         let (mut current, mut next, mut retained, mut renewal) = (0, 0, 0, 0);
-        for (as_of, bill) in components {
+        let mut quantities = PoolQuantities::default();
+        for (as_of, bill, minimums) in components {
             let Some(bill) = bill else {
-                return Ok(None);
+                return Ok(Forecast::Incomplete);
             };
             if date.replace(as_of).is_some_and(|d| d != as_of) {
-                return Ok(None);
+                return Ok(Forecast::Incomplete);
+            }
+            for (key, &minimum) in minimums {
+                let stock = bill
+                    .inventory
+                    .get(key)
+                    .ok_or("missing agreement quantity tier")?;
+                let floor = stock.purchased.unwrap_or(minimum);
+                if minimum > floor {
+                    return Err("agreement tier minimum exceeds purchased quantity");
+                }
+                quantities.current += stock.assigned.max(floor as usize) as i128;
+                quantities.next += stock.projected.max(floor as usize) as i128;
+                quantities.retained += stock.assigned.max(minimum as usize) as i128;
+                quantities.renewal += stock.projected.max(minimum as usize) as i128;
             }
             let split = bill.renewal_split.ok_or("missing renewal scenarios")?;
             let cost = i128::from(bill.current_monthly_cents);
@@ -216,7 +341,20 @@ impl Agreement {
             count += 1;
         }
         if count != self.members.len() {
-            return Ok(None);
+            return Ok(Forecast::Incomplete);
+        }
+        if let Some(pool) = &self.commitment {
+            for (cost, units) in [
+                (&mut current, quantities.current),
+                (&mut next, quantities.next),
+                (&mut retained, quantities.retained),
+                (&mut renewal, quantities.renewal),
+            ] {
+                let Some(fee) = pool.shortfall(units) else {
+                    return Ok(Forecast::AboveCap);
+                };
+                *cost += fee;
+            }
         }
         let charge = |cost: i128| {
             cost.max(i128::from(self.minimum_monthly_cents)) + i128::from(self.fixed_monthly_cents)
@@ -224,7 +362,7 @@ impl Agreement {
         let current = charge(current);
         let retained = charge(retained);
         let renewal = charge(renewal);
-        Ok(Some(Estimate {
+        Ok(Forecast::Priced(Estimate {
             current_monthly_cents: current,
             next_month_savings_cents: current - charge(next),
             renewal_annual_savings_cents: (current - renewal) * 12,
@@ -232,6 +370,7 @@ impl Agreement {
                 without_changes_cents: (current - retained) * 12,
                 from_changes_cents: (retained - renewal) * 12,
             },
+            pool: self.commitment.as_ref().map(|_| quantities),
         }))
     }
 

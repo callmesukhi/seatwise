@@ -634,6 +634,25 @@ def check_agreement(directory, run):
             or usd["realized_savings_cents"] != 4800 or b"suite" in history or b"east" in history):
         raise SystemExit("Incorrect invoice scope before or after consolidation")
 
+    pool = guide.split("#### Quantity commitments across subscriptions\n", 1)[1].split("```toml\n", 1)[1]
+    with (profiles / "agreements/suite.toml").open("a", encoding="ascii") as terms:
+        terms.write("\n" + pool.split("```", 1)[0])
+    run("report", "--all", "--only", "east,west", "--export", "pooled.json")
+    pooled = json.loads((directory / "pooled.json").read_bytes())
+    bill = pooled["totals"]["agreements"]["suite"]["billing"]
+    if (pooled["version"] != 5 or bill["current_monthly_cents"] != 19000
+            or bill["pool"] != {"current": 9, "next": 9, "retained": 8, "renewal": 6}
+            or bill["renewal_split"] != {"without_changes_cents": 12000, "from_changes_cents": 12000}):
+        raise SystemExit("Incorrect cross-subscription shortfall or renewal savings")
+    run("audit", "--all", "--only", "east,west", "--report-details", "records", "--export", "pool-review.json")
+    held = json.loads(run("review", "--all", "--from", "pool-review.json", "--select", "east:2",
+                          "--unchanged", "west", "--preview", "--json"))
+    if held["version"] != 3 or held["totals"]["currencies"]["USD"]["renewal_annual_savings_cents"] != 18000:
+        raise SystemExit("Pooled invoice did not retain unselected assignments")
+    run("app", "history", "pooled.json", "--dashboard", "pooled.html")
+    if b"Pooled billable seats: 9 now" not in (directory / "pooled.html").read_bytes():
+        raise SystemExit("Historical report lost the pooled commitment")
+
 
 def check_peaks(directory, run):
     with (directory / "seatwise.d/demo.toml").open("a", encoding="utf-8") as profile:
