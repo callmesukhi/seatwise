@@ -64,6 +64,8 @@ For [ZoomInfo](applications.md#zoominfo-usage-insights), compare the Usage Data 
 
 For [Docker](applications.md#docker-product-licenses), compare the assigned product count with unique licensed members, not pending invitations or billed seats. Check actual Business CSV encodings, sync lag, protected roles, missing analytics, opt-outs, browser-only activity and independent registry use. Team must not offer the Business import. Neither plan may project savings.
 
+For [JetBrains License Vault Cloud](applications.md#jetbrains-license-vault-cloud), independently verify the vault and UTC period. Try overlapping IDEs on the same allocation, a second allocation for the same user, one open session and a simultaneous handoff. Compare observed concurrency with session intervals, not the dashboard's held licenses. A conflicting user or license for one allocation must stop the report. Check that no machine or user details appear.
+
 For [Zendesk](applications.md#zendesk-agent-seats), reconcile used seats across product roles, including suspended users. Test an unprotected administrator, swapped notification emails, wrong subdomain, duplicate batch and missing user. Check that token-only access cannot establish recent agent work and that no review reduces assigned stock.
 
 For [Intercom](applications.md#intercom-full-seats), compare the confirmed Full roster with Inbox flags, accepted Lite population and order form. Try a pending invitation, unprotected owner, missing actor, incomplete page and failed login. Confirm mobile login alone does not justify Full access. No changes or pricing; never test a downgrade on real Personal Macros.

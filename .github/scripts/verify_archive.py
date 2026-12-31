@@ -34,6 +34,7 @@ FILES = (
     "docs/releasing.md",
     "examples/audit.rs",
     "examples/custom.toml",
+    "examples/jetbrains.sample.csv",
     "examples/licenses.sample.csv",
     "examples/provider.rs",
     "examples/people.sample.csv",

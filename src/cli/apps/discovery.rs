@@ -24,6 +24,7 @@ const EVIDENCE: &[(&str, &str)] = &[
     ("28", "Check all scheduled audit inputs"),
     ("20", "Compare inventory and assignment owners"),
     ("21", "Prepare assignment evidence templates"),
+    ("30", "Analyze JetBrains License Vault usage"),
 ];
 const REVIEW: &[(&str, &str)] = &[
     ("14", "Review proposals across profiles"),
@@ -97,6 +98,7 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
 fn source_label(app: &Application) -> &'static str {
     match app.collection {
         Collection::People => "Figma People CSV",
+        Collection::Template if app.id == "jetbrains" => "Vault usage / seat template",
         Collection::Template => "Unverified template",
         Collection::Mapped if app.id == "custom" => "Your CSV and rules",
         Collection::Mapped if app.plans().any(|p| p.capabilities.native_format.is_some()) => {

@@ -77,6 +77,23 @@ pub enum AppCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Measure observed concurrent use in one standalone JetBrains License Vault Cloud CSV.
+    JetbrainsUsage {
+        /// Active users usage statistics, not the named license inventory or denials report.
+        csv: PathBuf,
+        /// Exact allocated_license value, not the IDE product name.
+        #[arg(long)]
+        license: String,
+        /// First UTC day of the export.
+        #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
+        from: Date,
+        /// Last completed UTC day of the export, inclusive.
+        #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
+        through: Date,
+        /// Print aggregate JSON without names or individual timestamps.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check one profile's settings or rehearse all scheduled audit inputs offline.
     Check {
         /// Local profile key. Checks settings without opening inventories.
@@ -1325,6 +1342,13 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             dashboard,
             json,
         }) => portfolio::history(ui, files, dashboard.as_deref(), *json),
+        Some(AppCommand::JetbrainsUsage {
+            csv,
+            license,
+            from,
+            through,
+            json,
+        }) => jetbrains_usage(ui, csv, license, *from, *through, *json),
         Some(AppCommand::Check {
             profile,
             json,
@@ -1585,6 +1609,80 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
     Ok(ExitCode::SUCCESS)
 }
 
+fn jetbrains_usage(
+    ui: &mut Terminal<'_>,
+    csv: &Path,
+    license: &str,
+    from: Date,
+    through: Date,
+    json: bool,
+) -> Result<()> {
+    let bytes = super::managed::read_artifact(csv, "License Vault usage CSV", 64)?;
+    let usage = apps::jetbrains::analyze(&bytes, license, from..=through, jiff::Timestamp::now())?;
+    if json {
+        writeln!(
+            ui.out,
+            "{}",
+            json!({
+                "kind": "jetbrains_usage", "version": 1,
+                "from": from.to_string(), "through": through.to_string(), "usage": usage,
+            })
+        )?;
+    } else {
+        writeln!(
+            ui.out,
+            "JetBrains License Vault | {from} through {through} UTC"
+        )?;
+        writeln!(
+            ui.out,
+            "Product sessions: {} ({} open at export) | Distinct allocations: {}",
+            usage.sessions, usage.open_sessions, usage.allocations
+        )?;
+        writeln!(
+            ui.out,
+            "Peak concurrent allocations in use: {} | {} seconds at peak | {} total allocation-seconds",
+            usage.peak_concurrent, usage.peak_seconds, usage.allocation_seconds
+        )?;
+        writeln!(
+            ui.out,
+            "Observed use only, not billed seats or savings. Check allocation holds and denials separately."
+        )?;
+    }
+    Ok(())
+}
+
+fn guided_jetbrains(ui: &mut Terminal<'_>) -> Result<()> {
+    ui.step("JetBrains / Standalone License Vault Cloud")?;
+    writeln!(
+        ui.out,
+        "Use one vault's Active users usage statistics for complete UTC days. This does not create a profile."
+    )?;
+    let csv = ui.prompt("Usage CSV path (Enter to cancel):")?;
+    if csv.is_empty() {
+        return Ok(());
+    }
+    let license = ui.prompt("Exact allocated_license name (Enter to cancel):")?;
+    if license.is_empty() {
+        return Ok(());
+    }
+    let from = ui.prompt("First UTC day (YYYY-MM-DD, Enter to cancel):")?;
+    if from.is_empty() {
+        return Ok(());
+    }
+    let through = ui.prompt("Last completed UTC day, inclusive (YYYY-MM-DD, Enter to cancel):")?;
+    if !through.is_empty() {
+        jetbrains_usage(
+            ui,
+            Path::new(&csv),
+            &license,
+            parse_date(&from)?,
+            parse_date(&through)?,
+            false,
+        )?;
+    }
+    Ok(())
+}
+
 fn import(
     ui: &mut Terminal<'_>,
     source: &ImportSource,
@@ -1762,6 +1860,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 let _ = portfolio::check_all(ui, false, None, None)?;
             }
             "29" => portfolio::delivery::guided(ui)?,
+            "30" => guided_jetbrains(ui)?,
             "10" => {
                 let key = ui.prompt("Profile key (Enter to cancel):")?;
                 if !key.is_empty() {
@@ -2037,6 +2136,15 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
 }
 
 fn connect(ui: &mut Terminal<'_>, config: &Path, app: &apps::Application) -> Result<bool> {
+    if app.id == "jetbrains"
+        && ui.confirm(
+            "Analyze a License Vault Cloud usage CSV instead of mapping named seats?",
+            true,
+        )?
+    {
+        guided_jetbrains(ui)?;
+        return Ok(false);
+    }
     let key = loop {
         let key = ui.prompt(&format!(
             "{} / Profile key [{}] (- to cancel):",

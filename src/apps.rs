@@ -12,6 +12,7 @@ pub mod evidence;
 pub mod grants;
 pub(crate) mod graph;
 mod hubspot;
+pub mod jetbrains;
 mod membership;
 pub mod middleware;
 pub(crate) mod onepassword;
@@ -54,7 +55,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 42;
+pub const CATALOG_VERSION: u32 = 43;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -813,13 +814,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://docs.gitlab.com/api/group_members/#list-all-billable-group-members",
         signals: &["last_gitlab_activity", "last_active"],
     },
-    template(
-        ENGINEERING,
-        "jetbrains",
-        "JetBrains",
-        "https://www.jetbrains.com/",
-        "Confirm offline IDE usage and license pool terms.",
-    ),
+    Application {
+        id: "jetbrains",
+        category: ENGINEERING,
+        name: "JetBrains",
+        collection: Collection::Template,
+        activity: "Standalone License Vault Cloud: use `app jetbrains-usage` for concurrent IDE use from the Active users CSV. Profile capabilities below apply only to separately mapped named seats.",
+        actions: "Vault sessions cannot establish billed quantities, idle users or reclaimable licenses. Check allocations, release rules and denied requests separately.",
+        source: "https://www.jetbrains.com/help/license-vault-cloud/Reports.html",
+        signals: &["last_active"],
+    },
     Application {
         category: ENGINEERING,
         id: "docker",

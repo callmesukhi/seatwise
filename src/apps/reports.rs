@@ -107,7 +107,7 @@ pub(super) fn column(headers: &StringRecord, key: &str) -> Result<usize> {
         .ok_or("missing required report or roster column")
 }
 
-fn report_headers<'a>(csv: &'a mut csv::Reader<&[u8]>) -> Result<&'a StringRecord> {
+pub(super) fn report_headers<'a>(csv: &'a mut csv::Reader<&[u8]>) -> Result<&'a StringRecord> {
     let headers = csv.headers().map_err(|_| "cannot read user report")?;
     if headers.iter().any(|h| h.is_empty() || h.trim() != h)
         || headers.iter().collect::<BTreeSet<_>>().len() != headers.len()

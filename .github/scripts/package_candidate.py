@@ -1134,6 +1134,12 @@ def smoke_test(directory, binary, version):
             raise SystemExit(f"Empty {filename} in candidate archive")
     if run("--version").strip() != f"seatwise {version}":
         raise SystemExit("Unexpected version in candidate archive")
+    pool = json.loads(run("app", "jetbrains-usage", "examples/jetbrains.sample.csv",
+                          "--license", "All Products Pack", "--from", "2026-01-10",
+                          "--through", "2026-01-10", "--json"))
+    if pool["usage"] != {"sessions": 4, "open_sessions": 0, "allocations": 3,
+                         "peak_concurrent": 2, "allocation_seconds": 16200, "peak_seconds": 1800}:
+        raise SystemExit("Overlapping products must share their License Vault allocation")
     sample = ["examples/people.sample.csv", "--config", "examples/seatwise.toml"]
     doctor = run("doctor", *sample)
     if "People CSV: 12 imported, 0 quarantined" not in doctor or "@" in doctor:

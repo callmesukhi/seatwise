@@ -75,6 +75,9 @@ pub struct Capabilities {
     /// Native report format accepted by `app import --format`. Inventory-only
     /// reports do not supply activity dates.
     pub native_format: Option<NativeReport>,
+    /// Standalone `app` subcommand for pooled usage, not named assignments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_report: Option<&'static str>,
     /// Vendor SKU required on every assignment in the native import, if applicable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_sku: Option<&'static str>,
@@ -784,6 +787,7 @@ impl Application {
         };
         Capabilities {
             native_format,
+            pool_report: (self.id == "jetbrains").then_some("jetbrains-usage"),
             native_sku: match native_format {
                 Some(NativeReport::GoogleWorkspace) => super::workspace_sku(plan),
                 _ => None,

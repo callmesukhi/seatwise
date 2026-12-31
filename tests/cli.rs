@@ -1766,6 +1766,57 @@ fn compare_editions_offline_without_profiles_or_implied_vendor_support() {
 }
 
 #[test]
+fn jetbrains_usage_separates_pool_statistics_from_named_seat_management() {
+    use serde_json::{Value, json};
+    let dir = Workspace::new("vault-usage");
+    let catalog = run_in(&dir.0, &["app", "catalog", "jetbrains", "--json"]);
+    let data: Value = serde_json::from_slice(&catalog.stdout).unwrap();
+    let c = &data["applications"][0]["capabilities"];
+    assert_eq!(c["pool_report"], "jetbrains-usage");
+    assert!(c["native_format"].is_null());
+    let file = dir.0.join("vault.csv");
+    let csv = "allocation_id,allocated_license,user_product,username,user_email,user_ip,user_hostname,external_id,machine_id,user_product_host,used_from,used_to\n\
+               private-id,Pack,IDE,Example,private@example.com,192.0.2.1,private-host,private-user,private-machine,Local,2026-01-10T08:00:00Z,2026-01-10T09:00:00Z\n";
+    fs::write(&file, csv).unwrap();
+    let run = |args: &[&str]| {
+        run_in(
+            &dir.0,
+            &[
+                &[
+                    "app",
+                    "jetbrains-usage",
+                    "vault.csv",
+                    "--from",
+                    "2026-01-10",
+                    "--through",
+                    "2026-01-10",
+                    "--license",
+                    "Pack",
+                ][..],
+                args,
+            ]
+            .concat(),
+        )
+    };
+    let output = run(&["--json"]);
+    assert!(output.status.success() && output.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({
+            "kind":"jetbrains_usage","version":1,"from":"2026-01-10","through":"2026-01-10",
+            "usage":{"sessions":1,"open_sessions":0,"allocations":1,"peak_concurrent":1,"peak_seconds":3600,"allocation_seconds":3600}
+        })
+    );
+    let human = text(&run(&[]).stdout);
+    assert!(human.contains("not billed seats") && !human.contains("private"));
+    fs::write(&file, csv.replace("08:00:00Z", "private-value")).unwrap();
+    let refused = run(&["--json"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty() && !text(&refused.stderr).contains("private"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
 fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
     let dir = Workspace::new("templates");
     let result = run_in(

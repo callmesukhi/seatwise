@@ -625,7 +625,9 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v42 contains 60 named products and `custom`. **19 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v43 contains 60 named products and `custom`. **19 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+
+In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -1091,6 +1093,25 @@ seatwise audit --app gemini usage.csv --as-of 2026-12-20
 Seatwise keeps Lee's assignment, flags Jo for inactivity review and leaves Kim's missing date unknown. It doesn't propose any changes. Only the latest matching individual [feature event](https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gemini-in-workspace-apps) supplies `last_gemini_activity`. Both ID and email must agree. Unrelated Workspace users add no assignments. Unfinished pagination, duplicate events, ambiguous actors, agent actions and impersonation block import. A completely empty report cannot establish customer identity; use mapped evidence with unknown dates instead.
 
 Use up to 180 completed UTC days starting no earlier than 2025-06-20. Check that data has arrived before declaring coverage. The [Admin console usage summary](https://knowledge.workspace.google.com/admin/generative-ai/review-gemini-usage-in-your-organization) can lag by several days. Neither its 28-day totals nor the legacy Directory last-use column establishes a reliable last event. Even recent Gemini use doesn't establish that someone needs the paid add-on.
+
+### JetBrains License Vault Cloud
+
+For one **standalone License Vault Cloud** instance, use **Dashboard > Active users > Export usage statistics** with the **Manage licensing and billing** permission. Select complete days, confirm the UTC boundaries and export after the last day ends. Check that the file covers the whole intended vault and period. It carries no vault ID or proof of completeness. Do not combine vaults or use the JetBrains Account license spreadsheet, IDE Services reports or the denials report.
+
+Choose JetBrains during setup and select usage analysis, use **30** at home, or run:
+
+```sh
+seatwise app jetbrains-usage examples/jetbrains.sample.csv \
+  --license "All Products Pack" --from 2026-01-10 --through 2026-01-10 --json
+```
+
+Use the exact **allocated_license** value, not `user_product`. An All Products Pack license can cover several IDEs. The [fictional sample](../examples/jetbrains.sample.csv) has four matching sessions across three allocation IDs. The two overlapping IDEs on `pool-a` count once. Peak concurrent use was two allocations for 1,800 seconds; total use was 16,200 allocation-seconds (4.5 hours). The separate IntelliJ IDEA license doesn't count toward that pool.
+
+Keep the [usage CSV](https://www.jetbrains.com/help/license-vault-cloud/Reports.html) private. The CLI accepts up to 64 MiB. You can remove every column except `allocation_id`, `allocated_license`, `external_id`, `used_from` and `used_to`. Use stable, nonblank IDs without whitespace or email addresses. An allocation ID must identify the same external user and license throughout, even across machines. Use ISO 8601 timestamps with explicit UTC offsets. Every row must overlap the selected days and have positive duration. A blank `used_to` means still running at export. Seatwise clips sessions to the requested UTC days and counts an end before a simultaneous start. No matching sessions is an error, not proof of zero demand.
+
+`jetbrains_usage` v1 reports only the inclusive range and aggregate `usage` for the requested license. Durations round down after summing. No profile, personal records, worklist or financial estimate is created. **This measures concurrent product use, not the peak number of licenses held or needed.** Background IDEs can remain active. Check the allocation dashboard, denials, prepaid versus postpaid stock and [release rules](https://www.jetbrains.com/help/license-vault-cloud/Floating-licensing.html). A license can remain assigned for three days after use without floating licensing. [Floating and postpaid features](https://www.jetbrains.com/help/license-vault-cloud/Plans.html) are separate. Never feed these session peaks into `contracts true-up` as a billing statement.
+
+`app add jetbrains` remains an operator-defined template for **separate named assignments**. Never turn these sessions into a roster or assume a missing user is inactive.
 
 ### Docker product licenses
 
