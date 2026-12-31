@@ -866,7 +866,9 @@ mod tests {
 
     #[test]
     fn command_definition_is_valid() {
-        Cli::command().debug_assert();
+        let mut command = Cli::command();
+        command.build();
+        command.debug_assert();
     }
 
     #[test]

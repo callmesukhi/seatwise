@@ -42,6 +42,8 @@ pub struct AppMenu {
 
 /// Application catalog and profile operations.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+// Building all application arguments eagerly exhausts the Windows debug main stack.
+#[command(defer = true)]
 pub enum AppCommand {
     /// Compare aggregate-only portfolio JSON files by run date.
     History {
@@ -267,7 +269,7 @@ impl ImportFormat {
     }
 }
 
-/// Source and period shared by offline collectors and their templates.
+// Keep help on the variants: import and template share these arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct ImportSource {
     /// Mapped application profile key.
@@ -286,7 +288,6 @@ pub struct ImportSource {
     out: PathBuf,
 }
 
-/// Inputs for a new local subscription.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct AddProfile {
     /// Application catalog key.
