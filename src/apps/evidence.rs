@@ -948,42 +948,8 @@ pub(super) fn inspect(
                         Outcome::Review,
                         "Docker browser sign-in alone does not establish Desktop or other product use",
                     )
-                } else if membership == Some(super::membership::Membership::Asana)
-                    && observations
-                        .iter()
-                        .any(|s| s.column == "last_org_work" && s.recent == Some(false))
-                {
-                    (
-                        Outcome::Review,
-                        "recent Asana login alone does not confirm work in this organization",
-                    )
-                } else if membership == Some(super::membership::Membership::Monday)
-                    && observations
-                        .iter()
-                        .any(|s| s.column == "last_board_work" && s.recent == Some(false))
-                {
-                    (
-                        Outcome::Review,
-                        "recent monday.com account activity alone does not confirm board work",
-                    )
-                } else if membership == Some(super::membership::Membership::Clickup)
-                    && observations
-                        .iter()
-                        .any(|s| s.column == "last_workspace_work" && s.recent == Some(false))
-                {
-                    (
-                        Outcome::Review,
-                        "recent ClickUp activity alone does not confirm work in this Workspace",
-                    )
-                } else if membership == Some(super::membership::Membership::Calendly)
-                    && observations
-                        .iter()
-                        .any(|s| s.column == "last_scheduling_work" && s.recent == Some(false))
-                {
-                    (
-                        Outcome::Review,
-                        "a recent invitee booking alone does not confirm host activity",
-                    )
+                } else if let Some(reason) = membership.and_then(|m| m.work_review(&observations)) {
+                    (Outcome::Review, reason)
                 } else if zendesk
                     && observations
                         .iter()

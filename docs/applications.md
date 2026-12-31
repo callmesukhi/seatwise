@@ -304,7 +304,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v33 contains 60 named products and `custom`. **25 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v34 contains 60 named products and `custom`. **24 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -359,6 +359,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `asana` | [Organization seats](#asana-organization-seats). Distinguish accepted paid members from guests, paused users, View only licenses and invitations. Login is not proof of work. |
 | `calendly` | [Organization seats](#calendly-organization-seats). Check host work separately from invitee bookings and pending invitations. |
 | `docker` | [Team or Business product licenses](#docker-product-licenses), not organization seats. Optional Desktop Insights CSV on Business only. |
+| `postman` | [Paid team roles](#postman-team-seats), not the sum of role counts. The Team members sign-in date is not workspace activity. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
@@ -742,6 +743,61 @@ tiers.seat = { monthly_cents = 1200 }
 ```
 
 Run `seatwise audit --app linear members.csv --as-of 2026-12-20`. One guest needs review, but all three seats still cost USD 36 per month together. Use monthly equivalents for annual agreements. This does not model prorated credits, future invoice adjustments or AI credits. Check [Enterprise SCIM](https://linear.app/docs/scim), team ownership and integrations before any manual decision. Suspension cuts access and can revoke OAuth authorizations. It is never a Seatwise proposal here.
+
+### Postman team seats
+
+Use `team` or `enterprise` for **one team**. Free, Solo and unknown plans are keep-only. Bind the numeric [team ID](https://learning.postman.com/api-docs/api-reference/users/get-authenticated-user), not the organization, workspace or team name. Check [user IDs](https://learning.postman.com/api-docs/api-reference/users/get-team-users) against email addresses independently. Use the current paid assignment date, not the joining date.
+
+Count each active person with an effective [Developer or Super Admin team role](https://learning.postman.com/docs/administration/managing-your-team/team-members/manage-roles/) once, including group grants. Map `member_role` using `+` between distinct roles: `developer`, `admin`, `billing`, `security-manager` and, on Enterprise only, `super-admin`, `community-manager`, `partner-manager`. Protect anyone with a role beyond Developer. Don't translate a workspace role, organization role or undocumented API token into a paid team role.
+
+Repeat the independent counts on each paid `seat` row. `team_members` must equal `active_seats` plus up to two Admin/Billing-only `support_users`. Do not include support users as paid rows. Use `team-members-only` only after ruling out guest, external partner, pending, unclassified and ambiguous assignments. The roster is not a count of billable subscriptions across teams. Check [Auto-Flex and billed seats](https://learning.postman.com/docs/billing/billing/), add-ons, collection owners, integrations, monitors and [SCIM](https://learning.postman.com/docs/administration/scim-provisioning/scim-provisioning-overview/) separately. No pricing, role changes or removals.
+
+Both plans accept mapped dates or `signals-v1`. Supply `last_workspace_activity` and independent `last_team_work` (for example, an attributable collection edit for this team). Use verified UTC days, not monthly totals, automated request counts or the [Team members report](https://learning.postman.com/docs/reports/team-and-organization-reports) "Last active on", which records sign-in. Leave unknown dates blank.
+
+For the optional **offline Enterprise import**, first confirm Organizations is enabled and the collector can see every workspace for this team. [Active users](https://learning.postman.com/docs/reports/reports-overview/) refreshes daily. Verify completed UTC coverage, permissions and any [BYOK gaps](https://learning.postman.com/docs/reports/workspaces-reports/) before using it. If you cannot establish coverage or the day basis, use mapped evidence instead.
+
+```sh
+seatwise app add postman --plan enterprise --account 7009 --recommended --coverage-days 180
+seatwise app roster postman --source postman --out team.csv
+```
+
+Fill the generated `team.csv` without the activity column supplied by Analytics:
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,support_users,team_members,pending_invites,product_scope,last_team_work
+jo@example.com,seat,2025-01-01,true,7009,101,active,super-admin,4,1,5,0,team-members-only,
+lee@example.com,seat,2025-01-01,false,7009,102,active,developer,4,1,5,0,team-members-only,2026-09-01
+kim@example.com,seat,2025-01-01,false,7009,103,active,developer,4,1,5,0,team-members-only,2026-08-30
+pat@example.com,seat,2025-01-01,false,7009,104,active,developer,4,1,5,0,team-members-only,2026-08-31
+```
+
+Prepare `activity.json` locally. The outer fields are your record of the actual [Analytics request](https://learning.postman.com/api-docs/api-reference/analytics/get-analytics-data), last complete day and time basis, not fields returned by Postman. Use a single `teamId` and all workspaces. Include **every** response page from offset zero, not just the dashboard's top five. Choose `last_30_days` or `last_180_days` to match `--period` and the workspace activity window. A 30-day report cannot demonstrate a 30-day-old event. Never include API keys, request contents or environment data.
+
+```json
+{
+  "query": {"teamId":"7009","resource":"user","metrics":"active_users","view":"detailed","workspaceType":"all","duration":"last_180_days"},
+  "as_of": "2026-12-20",
+  "day_basis": "UTC",
+  "pages": [
+    {"data":{"summary":{
+      "pagination":{"offset":0,"limit":100,"total":2,"has_more":false},
+      "schema":{"columns":[
+        {"name":"user_id","type":"STRING"},
+        {"name":"team_joining_date","type":"DATE"},
+        {"name":"last_active_ts","type":"TIMESTAMP"}
+      ]},
+      "rows":[["103","2024-06-01","2026-12-07T10:00:00Z"],["102","2024-06-01","2026-08-18"]]
+    }}}
+  ]
+}
+```
+
+```sh
+seatwise app import postman --format postman --roster team.csv --report activity.json --as-of 2026-12-20 --period 180 --out joined.csv
+seatwise audit --app postman joined.csv --as-of 2026-12-20
+```
+
+The importer matches by numeric user ID, not row order. Reconcile unexpected IDs, including any support users in Analytics, before proceeding; don't drop rows to make a page fit. Use mapped evidence if the populations differ. Reported activity must fall within the period. Both dates must respect team membership. The query wrapper cannot prove upstream completeness. The example keeps Jo protected, flags Lee as inactive, and asks for review of Kim's recent activity without recent team work and Pat's missing observation. No license is reclaimed.
 
 ### Asana organization seats
 

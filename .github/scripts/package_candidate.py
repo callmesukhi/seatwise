@@ -248,6 +248,19 @@ def check_evidence(directory, run):
             or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
         raise SystemExit("Unexpected Asana member reviews, charges or disclosure")
 
+    example = guide.split("### Postman team seats\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "postman", "--plan", "enterprise", "--account", "7009",
+        "--recommended", "--coverage-days", "180")
+    complete_roster("postman", "postman", "pm-team.csv", example.split("```csv\n")[1].split("```")[0])
+    (directory / "pm-activity.json").write_text(example.split("```json\n")[1].split("```")[0], encoding="ascii")
+    run("app", "import", "postman", "--format", "postman", "--roster", "pm-team.csv",
+        "--report", "pm-activity.json", "--as-of", "2026-12-20", "--period", "180", "--out", "pm.csv")
+    audit = run("audit", "--app", "postman", "pm.csv", "--as-of", "2026-12-20", "--export", "pm.json")
+    summary = json.loads((directory / "pm.json").read_bytes())["summary"]
+    if ("@" in audit or summary["changes"] or summary["reviews"] != 3 or summary["keeps"] != 1
+            or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
+        raise SystemExit("Unexpected Postman team reviews, charges or disclosure")
+
     example = guide.split("### monday Work Management\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "monday", "--plan", "standard", "--account", "7002",
         "--recommended", "--coverage-days", "120")

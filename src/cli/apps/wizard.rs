@@ -177,6 +177,8 @@ pub(super) fn configure(
             "Verified Linear workspace ID (required, not a team ID):"
         } else if app.id == "asana" && capabilities.preset.is_some() {
             "Verified Asana organization GID (required, not a team or division):"
+        } else if app.id == "postman" && capabilities.preset.is_some() {
+            "Numeric Postman team ID (required, not an organization or workspace ID):"
         } else if app.id == "clickup" && capabilities.preset.is_some() {
             "Numeric ClickUp Workspace ID (team_id, required):"
         } else if app.id == "calendly" && capabilities.preset.is_some() {

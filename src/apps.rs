@@ -53,7 +53,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 33;
+pub const CATALOG_VERSION: u32 = 34;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -168,7 +168,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
-            "docker" | "clickup" | "monday" | "asana" => &[],
+            "docker" | "clickup" | "monday" | "asana" | "postman" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -198,6 +198,7 @@ impl Application {
             ),
             "monday" => Err("monday.com seat blocks and guest groups require separate pricing"),
             "asana" => Err("reconcile Asana seat blocks and paused licenses separately"),
+            "postman" => Err("reconcile Postman Auto-Flex, add-ons and billed capacity separately"),
             "hubspot" => hubspot::validate_pricing(self, plan, contract),
             "linear" | "calendly" => membership::validate_pricing(self, plan, contract),
             "onepassword" => onepassword::validate_pricing(self, plan, contract),
@@ -369,6 +370,15 @@ impl Application {
                 Conditional,
                 "Confirm SAML just-in-time provisioning and any IdP-specific Box API sync separately. Sign-in can create an account.",
                 "https://docs.box.com/en/box-admin-tools/box-security/setting-up-single-sign-on-sso-for-your-organization",
+            ),
+            "postman" => (
+                match plan {
+                    "enterprise" => Conditional,
+                    "free" | "solo" | "team" => Unsupported,
+                    _ => Unknown,
+                },
+                "Enterprise SCIM requires SSO and an administrator. Include group-assigned roles. Deprovisioning can remove team access.",
+                "https://learning.postman.com/docs/administration/scim-provisioning/scim-provisioning-overview/",
             ),
             "asana" => (
                 match plan {
@@ -736,13 +746,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://docs.docker.com/accounts/organization/insights/",
         signals: &["last_desktop", "last_browser_login", "last_other_use"],
     },
-    template(
-        ENGINEERING,
-        "postman",
-        "Postman",
-        "https://www.postman.com/",
-        "Review collection ownership and scheduled monitors.",
-    ),
+    Application {
+        category: ENGINEERING,
+        id: "postman",
+        name: "Postman",
+        collection: Collection::Mapped,
+        activity: "Compare workspace activity with independently confirmed team work. Last active on in the Team members report is a sign-in, not a workspace action.",
+        actions: "Review only. Reconcile paid Developer and Super Admin seats separately from support accounts. Check group roles, monitors, integrations, collection owners and Auto-Flex. No pricing or changes.",
+        source: "https://learning.postman.com/docs/administration/managing-your-team/team-members/manage-roles/",
+        signals: &["last_workspace_activity", "last_team_work"],
+    },
     template(
         ENGINEERING,
         "datadog",

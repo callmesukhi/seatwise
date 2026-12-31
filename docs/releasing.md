@@ -32,6 +32,7 @@ The Freshdesk example must retain four full-time assignments and attribute renew
 Linear must bill all three users, including the guest. Calendly must retain three assignments, flag the booking-only case for review and withhold estimates when invitations are pending.
 ClickUp must reconcile three standard assignments and two guest seats, with two reviews, one inactive member and no pricing or changes.
 The Asana example must reconcile three paid assignments against seven joined users and distinguish a recent login from actual organization work. Expect two reviews, one inactive member and no pricing or changes.
+Postman must count four paid users and exclude one support user. Expect one keep, three reviews, only one inactive user and no estimates or proposals.
 The Zoom ownership comparison must exit 3 with one nested blocker and one direct Google assignment. `--show-records` must locate record 2 in each input without exposing identities. The filtered audit must keep the nested grant in review even though the parent application isn't selected.
 Adding a contradictory Gong export for that directory must stop the filtered Zoom audit with exit 1 and no results.
 The shared quantity example must show USD 240 annual renewal opportunity with both downgrades and USD 180 when West is held unchanged. Replay the pooled report in history.

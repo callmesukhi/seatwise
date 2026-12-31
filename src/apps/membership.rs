@@ -2,7 +2,7 @@
 
 use jiff::civil::Date;
 
-use super::{Application, contracts::Contract};
+use super::{Application, contracts::Contract, evidence::Observation};
 use crate::audit::recent;
 
 pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
@@ -33,6 +33,7 @@ pub(super) enum Membership {
     Clickup,
     Monday,
     Asana,
+    Postman,
 }
 
 // The monday.com calendar day has no offset. Its earliest and latest possible
@@ -51,6 +52,7 @@ impl Membership {
             (_, "free") => None,
             ("asana", "personal") => None,
             ("asana", _) if ASANA.contains(&plan) => Some(Self::Asana),
+            ("postman", "team" | "enterprise") => Some(Self::Postman),
             ("linear", _) if LINEAR.contains(&plan) => Some(Self::Linear),
             ("calendly", _) if CALENDLY.contains(&plan) => Some(Self::Calendly),
             ("clickup", _) if CLICKUP.contains(&plan) => Some(Self::Clickup),
@@ -61,6 +63,15 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Postman => &[
+                "member_status",
+                "member_role",
+                "active_seats",
+                "support_users",
+                "team_members",
+                "pending_invites",
+                "product_scope",
+            ],
             Self::Asana => &[
                 "member_status",
                 "member_role",
@@ -97,6 +108,58 @@ impl Membership {
             ],
         }
     }
+
+    /// A recent secondary signal alone need not justify the license.
+    pub(super) fn work_review(self, signals: &[Observation]) -> Option<&'static str> {
+        let (work, reason) = match self {
+            Self::Postman => (
+                "last_team_work",
+                "recent Postman activity alone does not confirm team work",
+            ),
+            Self::Asana => (
+                "last_org_work",
+                "recent Asana login alone does not confirm work in this organization",
+            ),
+            Self::Monday => (
+                "last_board_work",
+                "recent monday.com account activity alone does not confirm board work",
+            ),
+            Self::Clickup => (
+                "last_workspace_work",
+                "recent ClickUp activity alone does not confirm work in this Workspace",
+            ),
+            Self::Calendly => (
+                "last_scheduling_work",
+                "a recent invitee booking alone does not confirm host activity",
+            ),
+            Self::Linear => return None,
+        };
+        signals
+            .iter()
+            .any(|s| s.column == work && s.recent == Some(false))
+            .then_some(reason)
+    }
+}
+
+fn postman_privileged(roles: &str, plan: &str) -> Result<bool, &'static str> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut paid = false;
+    for role in roles.split('+') {
+        if !seen.insert(role) {
+            return Err("list each effective Postman team role once");
+        }
+        match role {
+            "developer" => paid = true,
+            "super-admin" if plan == "enterprise" => paid = true,
+            "admin" | "billing" | "security-manager" => (),
+            "community-manager" | "partner-manager" if plan == "enterprise" => (),
+            _ => return Err("unsupported Postman team role for this plan"),
+        }
+    }
+    if !paid {
+        return Err("include only Postman Developers and Super Admins in the paid roster");
+    }
+    Ok(roles != "developer")
 }
 
 #[derive(Default)]
@@ -125,6 +188,28 @@ impl Population {
             .parse()
             .map_err(|_| "include the independently confirmed active_seats on each row")?;
         let other = match product {
+            Membership::Postman => {
+                if !super::usage::numeric_id(get("user_id")) {
+                    return Err("expected a numeric Postman user ID");
+                }
+                if get("pending_invites") != "0" || get("product_scope") != "team-members-only" {
+                    return Err(
+                        "confirm one Postman member roster without guests, partners or pending invites",
+                    );
+                }
+                let support = get("support_users")
+                    .parse()
+                    .map_err(|_| "include the separate Postman support_users count")?;
+                let members = get("team_members")
+                    .parse()
+                    .map_err(|_| "include the total confirmed Postman team_members")?;
+                if support > 2 || total.checked_add(support) != Some(members) {
+                    return Err(
+                        "reconcile Postman active_seats and up to two support users against team_members",
+                    );
+                }
+                support
+            }
             Membership::Monday | Membership::Asana => {
                 if get("pending_invites") != "0" {
                     return Err("confirm zero pending invitations before reviewing paid seats");
@@ -204,6 +289,7 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
+            (Membership::Postman, roles) => postman_privileged(roles, plan)?,
             (
                 Membership::Linear | Membership::Clickup | Membership::Monday | Membership::Asana,
                 "member",
@@ -252,6 +338,7 @@ impl Population {
             );
         }
         match product {
+            Membership::Postman => Ok(None),
             Membership::Asana => {
                 if self.owners != 1 || self.admins == 0 {
                     return Err("include the protected Asana administrators and one billing owner");

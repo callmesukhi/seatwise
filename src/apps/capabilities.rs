@@ -144,7 +144,7 @@ impl Application {
                     ..REVIEW
                 },
             ],
-            ("linear" | "calendly" | "clickup" | "monday" | "asana", _) => &[KEEP],
+            ("linear" | "calendly" | "clickup" | "monday" | "asana" | "postman", _) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
                 ManualOption {
                     license: Some("team"),
@@ -397,6 +397,7 @@ impl Application {
             "freshdesk" => super::FRESHDESK_PLANS,
             "linear" => super::membership::LINEAR,
             "asana" => super::membership::ASANA,
+            "postman" => &["free", "solo", "team", "enterprise"],
             "clickup" => super::membership::CLICKUP,
             "monday" => super::membership::MONDAY,
             "calendly" => super::membership::CALENDLY,
@@ -553,6 +554,14 @@ impl Application {
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Postman) => (
+                Unsupported,
+                Some(if plan == "enterprise" {
+                    "Offline Active users Analytics JSON requires Organizations, a single verified teamId and complete daily coverage. Check permissions, BYOK gaps and actual UTC refresh dates. No API key needed by Seatwise."
+                } else {
+                    "Map confirmed workspace activity and separate team work. Enterprise Analytics import is not available for Team."
+                }),
+            ),
             Collection::Mapped if membership == Some(Membership::Asana) => (
                 Unsupported,
                 Some(if asana_logs {
@@ -659,6 +668,7 @@ impl Application {
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "outreach" => Some(NativeReport::Outreach),
             "asana" if asana_logs => Some(NativeReport::Asana),
+            "postman" if plan == "enterprise" => Some(NativeReport::Postman),
             "clickup" if plan == "enterprise" => Some(NativeReport::Clickup),
             "zendesk" if plan_keys.contains(&plan) => Some(NativeReport::Zendesk),
             "docker" if plan == "business" => Some(NativeReport::Docker),
@@ -708,6 +718,7 @@ impl Application {
                     | "zendesk"
                     | "clickup"
                     | "asana"
+                    | "postman"
                     | "docker"
                     | "salesforce"
             ) && plan == "unknown"
@@ -723,6 +734,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "postman" if membership.is_some() => Some(
+                    "seat: review only. One row per active paid member, including protected privileged roles. Confirm support users separately and zero pending invites.",
+                ),
                 "asana" if membership.is_some() => Some(
                     "seat: review only. Count active paid members, guests, View only and paused users separately. Confirm accepted membership independently of is_active.",
                 ),
@@ -874,7 +888,8 @@ impl Application {
                     .licenses
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
-            "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana" => {
+            "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
+            | "postman" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

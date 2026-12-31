@@ -488,6 +488,89 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
 }
 
 #[test]
+fn postman_counts_people_not_roles_or_support_accounts() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Classification, Outcome},
+        find,
+    };
+
+    let app = find("postman").unwrap();
+    let scope = Scope {
+        application: "postman",
+        workspace: "api",
+        account: Some("7009"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let csv = "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,support_users,team_members,pending_invites,product_scope,last_workspace_activity,last_team_work\n\
+        jo@example.com,seat,2025-01-01,true,7009,101,active,admin+developer+billing,2,2,4,0,team-members-only,,\n\
+        lee@example.com,seat,2025-01-01,false,7009,102,active,developer,2,2,4,0,team-members-only,2026-09-01,2026-08-30\n";
+    for plan in ["unknown", "free", "solo", "legacy"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+    }
+    for plan in ["team", "enterprise"] {
+        let mut p = app.recommended_policy_for(plan).unwrap();
+        p.coverage_days = Some(180);
+        let caps = app.capabilities(plan);
+        assert_eq!(caps.changes, Support::Unsupported);
+        assert_eq!(caps.activity_api, Support::Unsupported);
+        assert!(caps.pricing_models.is_empty());
+        assert_eq!(
+            caps.native_format,
+            (plan == "enterprise").then_some(NativeReport::Postman)
+        );
+        for account in [None, Some("0"), Some("name")] {
+            assert!(Scope { account, ..scope }.validate_policy(&p).is_err());
+        }
+        let run = |input: &str| scope.evaluate(input.as_bytes(), &p, date, None);
+        let rows = run(csv).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].classification, Classification::Inactive);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert!(
+            run(&csv.replace("2026-09-01", "2026-12-09")).unwrap()[1]
+                .reason
+                .contains("alone")
+        );
+        assert_eq!(
+            run(&csv.replace("2026-08-30", "2026-12-09")).unwrap()[1].outcome,
+            Outcome::Keep
+        );
+        assert_eq!(
+            run(&csv.replace("admin+developer+billing", "super-admin")).is_ok(),
+            plan == "enterprise"
+        );
+        for invalid in [
+            csv.replace("admin+developer+billing", "admin+billing"),
+            csv.replace("admin+developer+billing", "developer+developer"),
+            csv.replace("active,developer,", "active,security-manager+developer,"),
+            csv.replace("active,developer,", "active,partner,"),
+            csv.replace("active,developer,", "invited,developer,"),
+            csv.replace("true,7009", "false,7009"),
+            csv.replace(",102,", ",101,"),
+            csv.replace(",102,", ",u2,"),
+            csv.replace(",2,2,4,0,", ",2,3,5,0,"),
+            csv.replace(",2,2,4,0,", ",3,1,4,0,"),
+            csv.replace(",2,2,4,0,", ",2,2,5,0,"),
+            csv.replacen(",2,2,4,0,", ",2,1,3,0,", 1),
+            csv.replace(",0,team-members-only", ",1,team-members-only"),
+            csv.replace("team-members-only", "organization"),
+        ] {
+            assert!(run(&invalid).is_err(), "{invalid}");
+        }
+        p.days = 181;
+        assert!(
+            scope
+                .sources(&p)
+                .unwrap()
+                .iter()
+                .all(|s| !matches!(s.kind, SourceKind::Native(_)))
+        );
+    }
+}
+
+#[test]
 fn asana_requires_an_accepted_organization_roster_and_independent_work() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

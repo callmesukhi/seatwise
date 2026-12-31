@@ -3535,6 +3535,177 @@ fn freshdesk_counts_only_active_full_time_support_agents_and_never_releases_a_se
 }
 
 #[test]
+fn postman_import_requires_complete_scoped_pages_and_joins_by_user_id() {
+    use serde_json::{Value, json};
+    let dir = Workspace::new("postman");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let added = run(&[
+        "app",
+        "add",
+        "postman",
+        "--plan",
+        "enterprise",
+        "--account",
+        "7009",
+        "--recommended",
+        "--coverage-days",
+        "180",
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let check = run(&["app", "check", "postman", "--json"]);
+    let info: Value = serde_json::from_slice(&check.stdout).unwrap();
+    let native = info["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["format"] == "postman")
+        .unwrap();
+    assert_eq!(native["periods"]["one_of"], json!([180]));
+    assert_eq!(native["history"]["first_stale_period"], 180);
+    assert_eq!(native["roster_activity"], json!(["last_team_work"]));
+    assert!(!text(&check.stdout).contains("7009"));
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,support_users,team_members,pending_invites,product_scope,last_team_work\n\
+        jo@example.com,seat,2025-01-01,true,7009,101,active,super-admin,4,1,5,0,team-members-only,\n\
+        lee@example.com,seat,2025-01-01,false,7009,102,active,developer,4,1,5,0,team-members-only,2026-09-01\n\
+        kim@example.com,seat,2025-01-01,false,7009,103,active,developer,4,1,5,0,team-members-only,2026-08-30\n\
+        pat@example.com,seat,2025-01-01,false,7009,104,active,developer,4,1,5,0,team-members-only,2026-08-31\n";
+    fs::write(dir.0.join("team.csv"), roster).unwrap();
+    let page = |offset, rows: Value| {
+        json!({"data":{"summary":{
+            "pagination":{"total":2,"offset":offset,"limit":1,"has_more":offset == 0},
+            "schema":{"columns":[
+                {"name":"primary_tasks","type":"STRING"},
+                {"name":"last_active_ts","type":"TIMESTAMP"},
+                {"name":"team_joining_date","type":"DATE"},
+                {"name":"user_id","type":"STRING"}
+            ]},
+            "rows":rows
+        }}})
+    };
+    let report = json!({
+        "query":{"teamId":"7009","resource":"user","metrics":"active_users","view":"detailed","workspaceType":"all","duration":"last_180_days"},
+        "as_of":"2026-12-20","day_basis":"UTC",
+        "pages":[
+            page(0, json!([["private detail","2026-12-21T01:00:00+02:00","2024-06-01","103"]])),
+            page(1, json!([["private detail","2026-06-24","2024-06-01","102"]]))
+        ]
+    });
+    let import = |value: &Value| {
+        fs::write(dir.0.join("activity.json"), value.to_string()).unwrap();
+        run(&[
+            "app",
+            "import",
+            "postman",
+            "--format",
+            "postman",
+            "--roster",
+            "team.csv",
+            "--report",
+            "activity.json",
+            "--period",
+            "180",
+            "--as-of",
+            "2026-12-20",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    let joined = dir.0.join("joined.csv");
+    for (pointer, bad) in [
+        ("/query/teamId", json!("7008")),
+        ("/query/workspaceType", json!("internal")),
+        ("/query/metrics", json!("members")),
+        ("/query/duration", json!("last_30_days")),
+        ("/day_basis", json!("local")),
+        ("/as_of", json!("2026-12-19")),
+        ("/pages", json!([report["pages"][0]])),
+        ("/pages/0/data/summary/pagination/has_more", json!(false)),
+        ("/pages/1/data/summary/pagination/offset", json!(0)),
+        ("/pages/1/data/summary/pagination/total", json!(1)),
+        ("/pages/1/data/summary/rows/0/3", json!("103")),
+        ("/pages/1/data/summary/rows/0/3", json!("999")),
+        ("/pages/1/data/summary/rows/0/1", json!("2026-06-23")),
+        ("/pages/1/data/summary/rows/0/2", json!("2026-06-25")),
+        ("/pages/0/data/summary/rows/0/2", json!("2026-09-01")),
+        ("/pages/1/data/summary/rows/0/1", json!("2026-12-21")),
+        ("/pages/0/data/summary/rows/0", json!(["102"])),
+        (
+            "/pages/0/data/summary/schema/columns/0/name",
+            json!("user_id"),
+        ),
+        (
+            "/pages/1/data/summary/schema/columns/1/type",
+            json!("INTEGER"),
+        ),
+    ] {
+        let mut invalid = report.clone();
+        *invalid.pointer_mut(pointer).unwrap() = bad;
+        let failed = import(&invalid);
+        assert_eq!(failed.status.code(), Some(1), "{pointer}");
+        assert!(
+            failed.stdout.is_empty()
+                && !text(&failed.stderr).contains("private detail")
+                && !joined.exists()
+        );
+    }
+    let result = import(&report);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let csv = fs::read_to_string(&joined).unwrap();
+    assert!(!csv.contains("private detail"));
+    assert!(csv.lines().nth(2).unwrap().ends_with(",180,2026-06-24"));
+    assert!(csv.lines().nth(3).unwrap().ends_with(",180,2026-12-20"));
+    assert!(csv.lines().nth(4).unwrap().ends_with(",180,"));
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "postman",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    let result = audit();
+    let summary = text(&result.stdout);
+    assert!(
+        result.status.success()
+            && summary.contains("proposals: 0 | reviews: 3 | keeps: 1")
+            && summary.contains("Inactive: 1")
+            && !summary.contains('@'),
+        "{summary}"
+    );
+    for bad in [
+        csv.replace("2026-06-24", "2026-06-23"),
+        csv.replace(",180,", ",120,"),
+    ] {
+        fs::write(&joined, bad).unwrap();
+        assert_eq!(audit().status.code(), Some(1));
+    }
+    fs::remove_file(&joined).unwrap();
+    let mut empty = report.clone();
+    empty["pages"] = json!([page(0, json!([]))]);
+    empty["pages"][0]["data"]["summary"]["pagination"] =
+        json!({"offset":0, "limit":100, "total":0, "has_more":false});
+    assert!(import(&empty).status.success());
+    let result = audit();
+    assert!(result.status.success() && text(&result.stdout).contains("Inactive: 0"));
+    fs::write(&joined, csv).unwrap();
+    let profile = dir.0.join("seatwise.d/postman.toml");
+    let settings = fs::read_to_string(&profile).unwrap();
+    for bad in [
+        settings.replace("enterprise", "team"),
+        settings.replace("review", "unassign"),
+        settings.replace("last_team_work", "last_sign_in"),
+        format!(
+            "{settings}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.seat={{monthly_cents=1000,purchased=5}}\n"
+        ),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert_eq!(audit().status.code(), Some(1));
+    }
+}
+
+#[test]
 fn asana_import_checks_login_scope_pagination_identity_and_retention() {
     let dir = Workspace::new("asana");
     let run = |args: &[&str]| run_in(&dir.0, args);

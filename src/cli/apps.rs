@@ -130,7 +130,7 @@ pub enum AppCommand {
         /// Native usage report or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Activity report for this roster and date (Asana, ClickUp, Outreach, Zendesk and Gemini: JSON, otherwise CSV).
+        /// Activity report for this roster and date (Asana, ClickUp, Outreach, Postman, Zendesk and Gemini: JSON, otherwise CSV).
         #[arg(long)]
         report: PathBuf,
     },
@@ -180,6 +180,8 @@ pub enum ImportFormat {
     Clickup,
     /// Redacted Asana Audit Log API login pages for eligible organizations.
     Asana,
+    /// Postman Enterprise team-scoped Active users Analytics JSON pages.
+    Postman,
     /// Zendesk Show Many Users JSON for paid agent seat review.
     Zendesk,
     /// Docker Business Desktop Insights CSV for assigned product licenses.
@@ -207,6 +209,7 @@ impl ImportFormat {
             Self::Outreach => Some(NativeReport::Outreach),
             Self::Clickup => Some(NativeReport::Clickup),
             Self::Asana => Some(NativeReport::Asana),
+            Self::Postman => Some(NativeReport::Postman),
             Self::Zendesk => Some(NativeReport::Zendesk),
             Self::Docker => Some(NativeReport::Docker),
             Self::Gemini => Some(NativeReport::Gemini),
@@ -746,6 +749,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Outreach => ImportFormat::Outreach,
         NativeReport::Clickup => ImportFormat::Clickup,
         NativeReport::Asana => ImportFormat::Asana,
+        NativeReport::Postman => ImportFormat::Postman,
         NativeReport::Zendesk => ImportFormat::Zendesk,
         NativeReport::Docker => ImportFormat::Docker,
         NativeReport::Gemini => ImportFormat::Gemini,
@@ -816,6 +820,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Asana) => {
             "Redacted Asana login pages (--format asana, independent organization work required)"
+        }
+        SourceKind::Native(NativeReport::Postman) => {
+            "Postman Enterprise Active users JSON (--format postman, one team, independent work required)"
         }
         SourceKind::Native(NativeReport::Clickup) => {
             "ClickUp Enterprise Workspace seats and Get User JSON (--format clickup, review only)"
@@ -1093,6 +1100,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "asana" => {
                     "Asana login imports require Enterprise+ or Enterprise with Compliance Management and a login window of at most 90 days."
+                }
+                "postman" => {
+                    "Postman imports require Enterprise with Organizations, one verified team and an activity window of at most 180 days."
                 }
                 "clickup" => {
                     "ClickUp JSON requires Enterprise, a numeric Workspace ID and standard member roles. Use mapped evidence for Max."
@@ -1642,6 +1652,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                 format,
                 NativeReport::Clickup
                     | NativeReport::Asana
+                    | NativeReport::Postman
                     | NativeReport::Outreach
                     | NativeReport::Zendesk
                     | NativeReport::Gemini
@@ -1699,6 +1710,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         let prompt = match format {
             ImportFormat::Outreach => "Counted Outreach users JSON:",
             ImportFormat::Asana => "Redacted Asana login pages JSON (never raw audit logs):",
+            ImportFormat::Postman => {
+                "Postman Active users JSON with team query and complete pages:"
+            }
             ImportFormat::Clickup => {
                 "ClickUp seats and Get User snapshot JSON with team_id and as_of:"
             }

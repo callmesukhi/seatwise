@@ -189,6 +189,11 @@ impl Scope<'_> {
             {
                 return Err("bind the numeric monday.com account ID with --account");
             }
+            if product == super::membership::Membership::Postman
+                && !self.account.is_some_and(super::usage::numeric_id)
+            {
+                return Err("bind the numeric Postman team ID with --account");
+            }
             if self.account.is_none() {
                 return Err("bind the paid workspace or organization with --account");
             }
