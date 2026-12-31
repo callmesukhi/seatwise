@@ -1,5 +1,6 @@
 //! Profile-specific collection guidance. No files, credentials or remote calls.
 
+use jiff::civil::Date;
 use serde::Serialize;
 
 use super::{
@@ -114,6 +115,9 @@ pub struct Source<'a> {
     pub roster_activity: Vec<&'a str>,
     /// Activity supplied by the report or reader. Omit these from the input roster.
     pub supplied: Vec<&'a str>,
+    /// Exact ordered input header for external collectors, including scope and identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collector_columns: Option<Vec<&'a str>>,
     /// Exact license required for a single-entitlement source, when applicable.
     pub license: Option<&'static str>,
     /// Applicable `--period` choices for file imports only.
@@ -136,6 +140,64 @@ impl Adapter<'_> {
 }
 
 impl Profile {
+    pub(crate) fn import_report(
+        &self,
+        kind: SourceKind,
+        roster: &[u8],
+        report: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<Vec<u8>, &'static str> {
+        let policy = self
+            .policy
+            .as_ref()
+            .ok_or("use the native Figma People workflow")?;
+        let scope = self.scope();
+        match kind {
+            SourceKind::Native(format) => {
+                format.import(scope, policy, roster, report, date, period)
+            }
+            SourceKind::Collector => scope.import(policy, roster, report, date, period),
+            SourceKind::Mapped | SourceKind::Api => {
+                Err("choose a file report or signals-v1 collector")
+            }
+        }
+    }
+
+    pub(crate) fn check_mapped_headers(&self, inventory: &[u8]) -> Result<(), &'static str> {
+        let mapped = self
+            .sources()?
+            .into_iter()
+            .find(|s| s.kind == SourceKind::Mapped)
+            .ok_or("expected a mapped inventory")?;
+        let mut reader = csv::ReaderBuilder::new()
+            .trim(csv::Trim::Headers)
+            .from_reader(inventory);
+        let headers = reader
+            .headers()
+            .map_err(|_| "cannot read inventory headers")?;
+        if mapped
+            .roster
+            .iter()
+            .chain(&mapped.roster_activity)
+            .any(|column| !headers.iter().any(|h| h == *column))
+        {
+            return Err(
+                "include every mapped roster and activity column; leave unknown dates blank",
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_import(&self, inventory: &[u8], date: Date) -> Result<usize, &'static str> {
+        self.check_mapped_headers(inventory)?;
+        let policy = self
+            .policy
+            .as_ref()
+            .ok_or("use the native Figma People workflow")?;
+        Ok(self.scope().evaluate(inventory, policy, date, None)?.len())
+    }
+
     pub(crate) fn ownership_columns(&self) -> &'static [&'static str] {
         match self.grants {
             Some(grants::Source::Directory { .. }) => &["authority_id", "directory_user_id"],
@@ -249,6 +311,8 @@ impl Scope<'_> {
                 kind,
                 roster,
                 roster_activity,
+                collector_columns: (kind == SourceKind::Collector)
+                    .then(|| collector::columns(&supplied)),
                 supplied,
                 license: if membership.is_some() {
                     Some("seat")

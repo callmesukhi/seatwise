@@ -741,6 +741,14 @@ fn saved_workspace_requires_grant_dependencies_and_meter_statements() {
     let saved = workspace(&files).unwrap();
     let sources = saved.sources("ops").unwrap();
     assert!(sources[0].roster.contains(&"directory_user_id"));
+    let expected = saved.grant_inputs("ops").unwrap();
+    assert_eq!(
+        expected.iter().map(|input| input.key).collect::<Vec<_>>(),
+        ["assignments", "memberships", "group-links"]
+    );
+    for (input, (_, bytes)) in expected.iter().zip(&files[2..]) {
+        assert_eq!(input.columns.join(","), bytes.lines().next().unwrap());
+    }
     assert!(saved.review(day).unwrap().proposals["ops"].is_empty());
     let report = saved.audit(day).unwrap();
     assert_eq!((report.totals.reviews, report.totals.changes), (1, 0));
@@ -3103,6 +3111,10 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
         ["last_login", "last_use", "last_premium"]
     );
     assert!(collector.roster_activity.is_empty());
+    assert_eq!(
+        collector.collector_columns.as_ref().unwrap().join(","),
+        header
+    );
     let periods = collector.periods.as_ref().unwrap();
     for days in [29, 89, 90, 120] {
         assert_eq!(
@@ -3125,6 +3137,27 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
     let joined = scope
         .import(&sample.policy, roster, report.as_bytes(), date, 120)
         .unwrap();
+    let settings = include_str!("../examples/custom.toml").replace(
+        "[policy]",
+        "grants={assignments='groups.csv',memberships='members.csv'}\n[policy]",
+    );
+    let saved = workspace(&[("seatwise.d/ops.toml", &settings)]).unwrap();
+    let join = |kind, roster: &[u8]| {
+        saved.import_report("ops", kind, roster, report.as_bytes(), date, 120)
+    };
+    assert_eq!(join(SourceKind::Collector, roster).unwrap(), joined);
+    let missing_ids = std::str::from_utf8(roster)
+        .unwrap()
+        .replace("directory_user_id", "unmapped");
+    assert!(join(SourceKind::Collector, missing_ids.as_bytes()).is_err());
+    for kind in [
+        SourceKind::Mapped,
+        SourceKind::Api,
+        SourceKind::Native(seatwise::apps::NativeReport::Graph),
+    ] {
+        assert!(join(kind, roster).is_err());
+    }
+    assert!(saved.audit(date).is_err());
     let roles = b"as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
         2026-12-20,dir,g1,keycloak,group,custom,sample,pro\n\
         2026-12-20,dir,g2,keycloak,group,custom,sample,pro\n\

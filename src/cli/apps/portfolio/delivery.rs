@@ -7,7 +7,6 @@ use std::path::Path;
 use jiff::civil::Date;
 
 use super::{Coverage, Inventory, ReportDetails, Result, Terminal, collect, parse_date, profiles};
-use crate::apps::SourceKind;
 use crate::cli::{
     activity::{latest_delivery, trusted_inbox},
     write_private_file_as,
@@ -97,27 +96,7 @@ pub(in crate::cli::apps) fn deliver(
         bytes: fs::read(csv).map_err(|_| "cannot read completed inventory")?,
     };
     if profile.policy.is_some() {
-        let mapped = profile
-            .sources()?
-            .into_iter()
-            .find(|s| s.kind == SourceKind::Mapped)
-            .ok_or("expected a mapped inventory")?;
-        let mut reader = csv::ReaderBuilder::new()
-            .trim(csv::Trim::Headers)
-            .from_reader(inventory.bytes.as_slice());
-        let headers = reader
-            .headers()
-            .map_err(|_| "cannot read inventory headers")?;
-        if mapped
-            .roster
-            .iter()
-            .chain(&mapped.roster_activity)
-            .any(|column| !headers.iter().any(|h| h == *column))
-        {
-            return Err(
-                "include every mapped roster and activity column; leave unknown dates blank".into(),
-            );
-        }
+        profile.check_mapped_headers(&inventory.bytes)?;
     }
     let entry = collect(
         (key, profile),

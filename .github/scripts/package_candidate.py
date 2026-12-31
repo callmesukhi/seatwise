@@ -513,10 +513,15 @@ def check_evidence(directory, run):
     esign = ("app", "import", "docusign", "--format", "docusign", "--roster", "esign-seats.csv",
              "--report", "sends.csv", "--as-of", "2026-12-20", "--period", "120", "--out", "esign.csv")
     (directory / "sends.csv").write_text(activity.replace("Active", "Closed", 1), encoding="ascii")
+    run(*esign[:-2], "--check-only", expected=1)
     run(*esign, expected=1)
     if (directory / "esign.csv").exists():
         raise SystemExit("Unexpected output for a closed Docusign account user")
     (directory / "sends.csv").write_text(activity, encoding="ascii")
+    checked = run(*esign[:-2], "--check-only")
+    if ("Import checked: 5 assignments" not in checked or "@" in checked
+            or account in checked or (directory / "esign.csv").exists()):
+        raise SystemExit("Unexpected output from Docusign import check")
     run(*esign)
     audit = run("audit", "--app", "docusign", "esign.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
     if ("assignments: 5 | proposals: 0 | reviews: 3 | keeps: 2" not in audit
@@ -665,12 +670,19 @@ def check_evidence(directory, run):
     run("app", "template", "demo", *source, "--out", "template.csv")
     with (directory / "template.csv").open(newline="", encoding="utf-8") as f:
         header, first, second = csv.reader(f)
+    sources = json.loads(run("app", "check", "demo", "--json"))["sources"]
+    if [s["collector_columns"] for s in sources if s["kind"] == "signals-v1"] != [header]:
+        raise SystemExit("Collector discovery disagrees with the template")
     if header[-3:] != ["last_login", "last_use", "last_premium"] or any(first[-3:] + second[-3:]):
         raise SystemExit("Unexpected collector template")
     first[-3:] = ["2026-12-19", "2026-12-15", "2026-09-01"]
     second[-3:] = ["2026-09-01", "", "2026-09-01"]
     with (directory / "activity.csv").open("x", newline="", encoding="utf-8") as f:
         csv.writer(f).writerows([header, second, first])
+    checked = run("app", "import", "demo", *source, "--format", "signals-v1",
+                  "--report", "activity.csv", "--check-only")
+    if "Import checked: 2 assignments" not in checked or "@" in checked:
+        raise SystemExit("Unexpected collector import check")
     run("app", "import", "demo", *source, "--format", "signals-v1",
         "--report", "activity.csv", "--out", "joined.csv")
     audit = run("audit", "--app", "demo", "joined.csv", "--as-of", "2026-12-20")

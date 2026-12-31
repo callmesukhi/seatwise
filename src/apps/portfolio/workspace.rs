@@ -16,7 +16,11 @@ use super::{
 use crate::Config;
 use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
-use crate::apps::{Profile, Source, grants::Grants, valid_key};
+use crate::apps::{
+    Profile, Source, SourceKind,
+    grants::{Grants, schema},
+    valid_key,
+};
 use crate::people::{InventoryWindow, delivery_date, fresh_export, parse_export_date};
 
 pub(crate) const ROOT: &str = "seatwise.d";
@@ -225,6 +229,38 @@ impl<'a> Workspace<'a> {
     pub fn sources(&self, key: &str) -> Result<Vec<Source<'_>>, &'static str> {
         let (p, _) = self.profiles.get(key).ok_or("unknown profile")?;
         p.sources()
+    }
+
+    /// Configured [`grants-v1`](schema::FORMAT) layouts for a mapped profile,
+    /// including separate access checks but never post-change observations.
+    /// An empty list means no independent grants are configured, not that
+    /// the application is free of upstream dependencies.
+    pub fn grant_inputs(&self, key: &str) -> Result<Vec<schema::Input>, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        if profile.policy.is_none() {
+            return Err("use the native Figma People workflow");
+        }
+        Ok(profile.grant_inputs())
+    }
+
+    /// Join a collector or native file from [`Self::sources`] to a trusted roster
+    /// and recheck the resulting inventory against the saved mapping. The host
+    /// must confirm the actual nonfuture UTC date, period, source and account.
+    /// Returns private CSV bytes for a new snapshot; never updates this one.
+    /// Does not check independent grants, other profiles or scheduling freshness.
+    pub fn import_report(
+        &self,
+        key: &str,
+        kind: SourceKind,
+        roster: &[u8],
+        report: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<Vec<u8>, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        let csv = profile.import_report(kind, roster, report, date, period)?;
+        profile.check_import(&csv, date)?;
+        Ok(csv)
     }
 
     /// Private inputs for [`crate::apps::contracts::invoices::reconcile`] or

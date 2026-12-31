@@ -719,7 +719,7 @@ u2,jo@example.com,pro,2025-01-01,false
 seatwise app template training --roster roster.csv --period 120 --as-of 2026-12-20 --out blank.csv
 ```
 
-Seatwise refuses the entire editable template if a signal header, account, user ID or email starts like a spreadsheet formula, even on a protected assignment. Generate `signals-v1` directly with a CSV library instead. Never prefix, rewrite or drop identifiers to get past the check.
+Seatwise refuses the entire editable template if a signal header, account, user ID or email starts like a spreadsheet formula, even on a protected assignment. Generate `signals-v1` directly with a CSV library instead. Use `seatwise app check training --json` and read `collector_columns` from the `sources` entry with `kind: "signals-v1"`. This is the exact ordered report header, not the roster header. Never prefix, rewrite or drop identifiers to get past the check.
 
 Have the trusted collector fill **only the date fields** in a copy called `activity.csv`. For example:
 
@@ -730,9 +730,12 @@ signals-v1,custom,sample,,2026-12-20,120,u2,jo@example.com,pro,2026-09-01,,2026-
 ```
 
 ```sh
+seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --check-only
 seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --out joined.csv
 seatwise audit --app training joined.csv --as-of 2026-12-20
 ```
+
+For **any file import**, use `--check-only` instead of `--out` (or enter `:check` at the guided destination prompt). This performs the join in memory, checks the resulting inventory against the profile, and prints the assignment count without saving a CSV. It requires all mapped columns needed for inbox delivery, even if a regular import could produce a partial roster. Leave unknown activity cells blank. A passing check doesn't verify the source, independent grants, linked subscriptions, scheduling freshness or costs. Import again to save the file, then audit the complete workspace.
 
 Expect one downgrade proposal and one review. `period` is the shortest continuous coverage in days through `as_of`, not the age of the oldest event. A missing date means unknown, never a zero-usage claim. Don't invent a date for an empty log. Keep the template, report and joined file private. They contain identities and may contain spreadsheet formulas from your inputs. Use a CSV parser, not a spreadsheet.
 

@@ -5,6 +5,7 @@
 use seatwise::{
     Seat,
     apps::{
+        SourceKind,
         contracts::invoices,
         evidence::Classification,
         portfolio::{
@@ -34,6 +35,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let workspace = Workspace::from_files(design_files.into_iter().chain(training_files))?;
     let today = "2026-12-20".parse()?;
+    let collector = workspace
+        .sources("training")?
+        .into_iter()
+        .find(|s| s.kind == SourceKind::Collector)
+        .ok_or("missing collector")?;
+    assert!(workspace.grant_inputs("training")?.is_empty());
+    let columns = collector
+        .collector_columns
+        .ok_or("missing collector columns")?;
+    let roster =
+        b"user_id,email,license,assigned_on,protected\nu1,lee@example.com,pro,2025-01-01,false\n";
+    let evidence = format!(
+        "{}\nsignals-v1,custom,sample,,2026-12-20,120,u1,lee@example.com,pro,2026-12-19,2026-12-15,2026-09-01\n",
+        columns.join(",")
+    );
+    let joined = workspace.import_report(
+        "training",
+        collector.kind,
+        roster,
+        evidence.as_bytes(),
+        today,
+        120,
+    )?;
+    let refreshed = Workspace::from_files(
+        design_files
+            .into_iter()
+            .chain([training_files[0], (training_files[1].0, joined.as_slice())]),
+    )?;
+    assert_eq!(refreshed.audit(today)?.totals.audited, 13);
+
     let scheduled = workspace.scheduled(today)?;
     assert!(scheduled.needs_attention);
     let next_day = today.tomorrow()?;

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Check collector and native report joins without writing a CSV using `app import --check-only` or `:check` in guided setup. `app check PROFILE --json` exposes the exact `signals-v1` header. Rust hosts can use `Workspace::import_report` and `Workspace::grant_inputs` without a CLI or filesystem.
 - `Workspace::check_scheduled` reports inventory problems together, then checks the whole portfolio offline. Rust hosts and `app check --all` share the same minimized readiness JSON format.
 - `app template` refuses formula-like fields in editable collector CSVs. Direct `signals-v1` imports preserve original identifiers.
 - Detect missing and unexpected subscriptions with [`--expect-scope`](docs/applications.md#check-all-scheduled-audit-inputs) on `app check --all` and `audit --all --scheduled`, or `History::compare_scope` in Rust. The optional check compares application/workspace pairs against a trusted aggregate.

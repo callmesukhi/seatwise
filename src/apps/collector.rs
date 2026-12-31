@@ -36,6 +36,10 @@ pub(super) const MARKERS: [&str; 5] = [
 
 type Result<T> = std::result::Result<T, &'static str>;
 
+pub(super) fn columns<'a>(signals: &[&'a str]) -> Vec<&'a str> {
+    FIELDS.into_iter().chain(signals.iter().copied()).collect()
+}
+
 pub(crate) fn activity_columns(policy: &Policy) -> Vec<&str> {
     let mut names: Vec<_> = policy.signals.iter().map(String::as_str).collect();
     let extra: BTreeSet<_> = policy
@@ -405,7 +409,7 @@ impl Scope<'_> {
             &date_text,
             &days,
         ];
-        let fields = StringRecord::from_iter(FIELDS.into_iter().chain(signals.iter().copied()));
+        let fields = StringRecord::from(columns(&signals));
         let mut output = csv::Writer::from_writer(Vec::new());
         let failed = "cannot write collector CSV";
         let mut activity = BTreeMap::new();

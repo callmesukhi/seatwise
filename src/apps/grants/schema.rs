@@ -5,7 +5,8 @@ use std::io::Read;
 
 use serde::Serialize;
 
-use super::{GrantKind, Owner};
+use super::{FlatSource, GrantKind, Owner, Source};
+use crate::apps::Profile;
 
 /// Independent of the application catalog. The CSVs have no version column.
 pub const FORMAT: &str = "grants-v1";
@@ -168,6 +169,40 @@ pub const FILES: &[Input] = &[
     OBSERVATIONS,
     BOUND_FLAT,
 ];
+
+impl FlatSource {
+    fn input(&self) -> Input {
+        match self {
+            Self::Legacy(_) => FLAT,
+            Self::Bound { .. } => BOUND_FLAT,
+        }
+    }
+}
+
+impl Profile {
+    pub(crate) fn grant_inputs(&self) -> Vec<Input> {
+        let mut files = Vec::new();
+        match &self.grants {
+            None => {}
+            Some(Source::Flat(flat)) => files.push(flat.input()),
+            Some(Source::Directory {
+                group_links, flat, ..
+            }) => {
+                files.extend([ASSIGNMENTS, MEMBERSHIPS]);
+                if group_links.is_some() {
+                    files.push(GROUP_LINKS);
+                }
+                if let Some(flat) = flat {
+                    files.push(flat.input());
+                }
+            }
+        }
+        if self.access_checks.is_some() {
+            files.push(ACCESS_CHECKS);
+        }
+        files
+    }
+}
 
 /// Authorities accepted in separate directory exports.
 pub const DIRECTORY_OWNERS: &[Owner] = &[

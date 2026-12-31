@@ -12,40 +12,15 @@ use sha2::{Digest, Sha256};
 
 use super::{Profile, ROOT, Result, Terminal, parse_date, path, profile_keys};
 use crate::apps::evidence::Owner;
-use crate::apps::grants::{
-    Authorities, FlatSource, GrantRecord, Grants, OwnershipRecords, Source, schema,
-};
+use crate::apps::grants::{Authorities, GrantRecord, Grants, OwnershipRecords, Source, schema};
 use crate::apps::portfolio::document::ReviewId;
 
-impl FlatSource {
-    fn key(&self) -> &'static str {
-        match self {
-            Self::Legacy(_) => schema::FLAT.key,
-            Self::Bound { .. } => schema::BOUND_FLAT.key,
-        }
-    }
-}
-
 pub(super) fn inputs(profile: &Profile) -> serde_json::Value {
-    let mut files = Vec::new();
-    match &profile.grants {
-        None => {}
-        Some(Source::Flat(flat)) => files.push(flat.key()),
-        Some(Source::Directory {
-            group_links, flat, ..
-        }) => {
-            files.extend([schema::ASSIGNMENTS.key, schema::MEMBERSHIPS.key]);
-            if group_links.is_some() {
-                files.push(schema::GROUP_LINKS.key);
-            }
-            if let Some(flat) = flat {
-                files.push(flat.key());
-            }
-        }
-    }
-    if profile.access_checks.is_some() {
-        files.push(schema::ACCESS_CHECKS.key);
-    }
+    let files: Vec<_> = profile
+        .grant_inputs()
+        .iter()
+        .map(|input| input.key)
+        .collect();
     json!({"format":schema::FORMAT, "files":files})
 }
 

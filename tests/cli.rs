@@ -2195,8 +2195,43 @@ fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() 
             assert!(!import(&bad, "180").status.success());
         }
         assert!(!import(&report, "30").status.success());
+        let checked = run(&[
+            "app",
+            "import",
+            key,
+            "--roster",
+            "roster.csv",
+            "--report",
+            "usage.csv",
+            "--period",
+            "180",
+            "--as-of",
+            "2026-12-20",
+            "--check-only",
+        ]);
+        assert!(checked.status.success(), "{}", text(&checked.stderr));
+        assert!(text(&checked.stdout).contains("Import checked: 2 assignments"));
+        assert!(!text(&checked.stdout).contains('@') && !dir.0.join(&dest).exists());
         let result = import(&report, "180");
         assert!(result.status.success(), "{}", text(&result.stderr));
+        let settings = fs::read(&path).unwrap();
+        let name = format!("seatwise.d/{key}.toml");
+        let saved = seatwise::apps::portfolio::Workspace::from_files([(
+            name.as_str(),
+            settings.as_slice(),
+        )])
+        .unwrap();
+        let joined = saved
+            .import_report(
+                key,
+                seatwise::apps::SourceKind::Native(seatwise::apps::NativeReport::Graph),
+                roster.as_bytes(),
+                report.as_bytes(),
+                jiff::civil::date(2026, 12, 20),
+                180,
+            )
+            .unwrap();
+        assert_eq!(fs::read(dir.0.join(&dest)).unwrap(), joined);
         assert!(!import(&report, "180").status.success());
         let audit = |date| run(&["audit", "--app", key, &dest, "--as-of", date]);
         assert!(!audit("2026-12-21").status.success());
@@ -6718,9 +6753,9 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
         {scope},u1,LEE@example.com,pro,2026-12-19,{last},{last}\n\
         {scope},u2,jo@example.com,pro,{last},,{last}\n"
     );
-    let import = |data: &str| {
+    let join = |data: &str, options: &[&str]| {
         fs::write(dir.0.join("activity.csv"), data).unwrap();
-        run(&[
+        let mut args = vec![
             "app",
             "import",
             "training",
@@ -6734,10 +6769,48 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
             "2026-12-20",
             "--period",
             "120",
-            "--out",
-            "joined.csv",
-        ])
+        ];
+        args.extend_from_slice(options);
+        run(&args)
     };
+    let import = |data: &str| join(data, &["--out", "joined.csv"]);
+    let check = |data: &str| join(data, &["--check-only"]);
+    assert_eq!(join(&report, &[]).status.code(), Some(2));
+    assert_eq!(
+        join(&report, &["--check-only", "--out", "joined.csv"])
+            .status
+            .code(),
+        Some(2)
+    );
+    let discovery = run(&["app", "check", "training", "--json"]);
+    let settings: serde_json::Value = serde_json::from_slice(&discovery.stdout).unwrap();
+    for source in settings["sources"].as_array().unwrap() {
+        if source["kind"] == "signals-v1" {
+            assert_eq!(
+                source["collector_columns"],
+                serde_json::json!(header.split(',').collect::<Vec<_>>())
+            );
+        } else {
+            assert!(source.get("collector_columns").is_none());
+        }
+    }
+    let result = check(&report);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(
+        text(&result.stdout).trim(),
+        "Import checked: 3 assignments. No file written. Check ownership and other subscriptions separately."
+    );
+    assert!(result.stderr.is_empty() && !dir.0.join("joined.csv").exists());
+    fs::write(
+        dir.0.join("roster.csv"),
+        roster.replace("protected", "unknown"),
+    )
+    .unwrap();
+    let incomplete = check(&report);
+    assert_eq!(incomplete.status.code(), Some(1));
+    assert!(incomplete.stdout.is_empty());
+    assert!(text(&incomplete.stderr).contains("every mapped roster"));
+    fs::write(dir.0.join("roster.csv"), roster).unwrap();
     for invalid in [
         report.replace("signals-v1", "signals-v2"),
         report.replace("custom", "gong"),
@@ -6754,6 +6827,9 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
         report.lines().take(3).collect::<Vec<_>>().join("\n"),
         format!("{report}{scope},u4,kim@example.com,pro,,,\n"),
     ] {
+        let refused = check(&invalid);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty() && !text(&refused.stderr).contains('@'));
         let output = import(&invalid);
         assert!(!output.status.success() && !text(&output.stderr).contains('@'));
         assert!(!dir.0.join("joined.csv").exists());

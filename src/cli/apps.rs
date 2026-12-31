@@ -162,10 +162,17 @@ pub enum AppCommand {
         out: PathBuf,
     },
     /// Create a private, blank signals-v1 CSV from a trusted assignment roster.
-    Template(ImportSource),
+    Template {
+        /// Profile, roster, date and reporting period.
+        #[command(flatten)]
+        source: ImportSource,
+        /// New private output CSV.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Reconcile an offline license or activity report with a trusted inventory.
     Import {
-        /// Profile, roster, date, reporting period and destination.
+        /// Profile, roster, date and reporting period.
         #[command(flatten)]
         source: ImportSource,
         /// Native license or activity report, or a completed external collector template.
@@ -174,6 +181,12 @@ pub enum AppCommand {
         /// Report for this roster and date (Airtable, Asana, ClickUp, Cursor, Intercom, Outreach, Postman, Zendesk, Google Workspace and Gemini: JSON, otherwise CSV).
         #[arg(long)]
         report: PathBuf,
+        /// Check the join and mapped columns in memory without saving a CSV.
+        #[arg(long, conflicts_with = "out")]
+        check_only: bool,
+        /// New private output CSV.
+        #[arg(long, required_unless_present = "check_only")]
+        out: Option<PathBuf>,
     },
     /// Read live activity and add a dated signal to a trusted assignment CSV.
     Fetch {
@@ -293,9 +306,6 @@ pub struct ImportSource {
     /// Actual coverage in days (Graph: 30, 90 or 180; Copilot: 90 or 180).
     #[arg(long)]
     period: u32,
-    /// New private output CSV.
-    #[arg(long)]
-    out: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -1367,12 +1377,21 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 .ok_or("source not available for this profile; see `seatwise app check PROFILE`")?;
             write_roster(ui, path, out)
         }
-        Some(AppCommand::Template(source)) => import(ui, source, None),
+        Some(AppCommand::Template { source, out }) => import(ui, source, None, Some(out)),
         Some(AppCommand::Import {
             source,
             format,
             report,
-        }) => import(ui, source, Some((*format, report))),
+            check_only,
+            out,
+        }) => {
+            let out = if *check_only {
+                None
+            } else {
+                Some(out.as_deref().ok_or("choose --out or --check-only")?)
+            };
+            import(ui, source, Some((*format, report)), out)
+        }
         Some(AppCommand::Login { profile }) => {
             reader::Reader::new(profile, &reader_profile(profile)?)?.login(ui)
         }
@@ -1559,19 +1578,23 @@ fn import(
     ui: &mut Terminal<'_>,
     source: &ImportSource,
     input: Option<(ImportFormat, &Path)>,
+    out: Option<&Path>,
 ) -> Result<()> {
     let ImportSource {
         profile,
         roster,
         as_of,
         period,
-        out,
     } = source;
-    if *as_of > crate::people::today()
-        || !out.extension().is_some_and(|e| e == "csv")
-        || out.try_exists()?
-    {
-        return Err("use a non-future refresh date and a new .csv output".into());
+    if *as_of > crate::people::today() {
+        return Err("use a non-future refresh date".into());
+    }
+    if let Some(path) = out {
+        if !path.extension().is_some_and(|e| e == "csv") || path.try_exists()? {
+            return Err("use a new .csv output".into());
+        }
+    } else if input.is_none() {
+        return Err("choose an output for the collector template".into());
     }
     let p = load(profile)?;
     let policy = p
@@ -1583,34 +1606,40 @@ fn import(
         None => p.scope().template(policy, &roster, *as_of, *period)?,
         Some((format, file)) => {
             let report = fs::read(file).map_err(|_| "cannot read input report")?;
-            if let Some(native) = format.native() {
-                let csv = native.import(p.scope(), policy, &roster, &report, *as_of, *period)?;
-                if native.bounded_events() {
-                    warn_event_limit(ui, *period, policy.window_for(&policy.signals[0]))?;
-                }
-                csv
-            } else {
-                p.scope()
-                    .import(policy, &roster, &report, *as_of, *period)?
-            }
+            let kind = format
+                .native()
+                .map_or(SourceKind::Collector, SourceKind::Native);
+            p.import_report(kind, &roster, &report, *as_of, *period)?
         }
     };
-    write_private_file(out, "activity CSV", |mut f| {
-        f.write_all(&csv)?;
-        f.sync_all()?;
-        Ok(())
-    })?;
-    if input.is_none() {
-        writeln!(
-            ui.out,
-            "Private template saved. Fill only the activity dates, then use `seatwise app import {profile} --format signals-v1`."
-        )?;
+    let message = if let Some(path) = out {
+        write_private_file(path, "activity CSV", |mut f| {
+            f.write_all(&csv)?;
+            f.sync_all()?;
+            Ok(())
+        })?;
+        if input.is_none() {
+            format!(
+                "Private template saved. Fill only the activity dates, then use `seatwise app import {profile} --format signals-v1`."
+            )
+        } else {
+            format!(
+                "Private CSV saved. Run `seatwise audit --app {profile} <CSV> --as-of {as_of}`. No licenses changed."
+            )
+        }
     } else {
-        writeln!(
-            ui.out,
-            "Private CSV saved. Run `seatwise audit --app {profile} <CSV> --as-of {as_of}`. No licenses changed."
-        )?;
+        let count = p.check_import(&csv, *as_of)?;
+        format!(
+            "Import checked: {count} assignments. No file written. Check ownership and other subscriptions separately."
+        )
+    };
+    if input
+        .and_then(|(format, _)| format.native())
+        .is_some_and(NativeReport::bounded_events)
+    {
+        warn_event_limit(ui, *period, policy.window_for(&policy.signals[0]))?;
     }
+    writeln!(ui.out, "{message}")?;
     Ok(())
 }
 
@@ -1972,7 +2001,15 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     if !source.periods.as_ref().is_some_and(|p| p.accepts(period)) {
         return Err("choose a report period matching the displayed coverage requirements".into());
     }
-    let out = ui.prompt("New private CSV path:")?.into();
+    let out = ui.prompt(if report.is_some() {
+        "New private CSV path or :check to validate without saving (Enter to cancel):"
+    } else {
+        "New private CSV path (Enter to cancel):"
+    })?;
+    if out.is_empty() {
+        return Ok(());
+    }
+    let check_only = report.is_some() && out == ":check";
     import(
         ui,
         &ImportSource {
@@ -1980,11 +2017,11 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             roster,
             as_of,
             period,
-            out,
         },
         report
             .as_ref()
             .map(|(format, path)| (*format, path.as_path())),
+        (!check_only).then(|| Path::new(&out)),
     )
 }
 
