@@ -715,7 +715,7 @@ Use this only for matching twelve-month agreements with constant net overage rat
 
 ### Reconcile paid invoices
 
-`seatwise contracts reconcile --invoices paid.csv --export confirmed.json` is independent of projections. Supply one complete calendar month per configured subscription in its pricing currency. The application and workspace must match; the invoice file is trusted, not fetched or authenticated. For example:
+Choose **Reconcile paid invoices** or run `seatwise contracts reconcile --invoices paid.csv --export confirmed.json`. Supply one row per subscription and completed UTC calendar month in its pricing currency. The application and workspace must match; the invoice file is trusted, not fetched or authenticated. For example:
 
 ```csv
 application,workspace,month,currency,baseline_cents,paid_cents,confirmed
@@ -724,3 +724,5 @@ custom,sample,2025-03,USD,12300,10000,false
 ```
 
 Use a like-for-like baseline for the same period adjusted for unrelated changes. Set `confirmed` only after independently matching the paid invoice, scope and reduction to the change. Realized savings are confirmed baseline minus paid amount, including increases. Pending amounts are excluded. Totals stay separate by month and currency. Do not combine overlapping contracts or use an audit estimate as an invoice.
+
+For each month present in the CSV, `invoice_reconciliation` JSON v2 counts `configured`, `confirmed`, `pending` and `missing` subscriptions in **every currently configured currency**, even one without a row that month. `unpriced` counts profiles outside those groups. A partial total covers only the confirmed subset. If none are confirmed the amount fields are absent, not zero. In the example, February has USD 18.00 in confirmed savings and March has no confirmed amount. Seatwise doesn't infer skipped months or which contracts existed historically.

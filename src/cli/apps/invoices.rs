@@ -1,14 +1,13 @@
 //! Compare like-for-like paid invoices, never audit projections.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::portfolio::{Coverage, figma_tenant};
-use super::{Result, Terminal, export_json, load_config, parse_date, profiles};
+use super::{Result, Terminal, export_json, load_config, profiles};
 use crate::cli::export::decimal;
 use crate::people::today;
 
@@ -29,7 +28,7 @@ pub enum ContractCommand {
         #[arg(long)]
         export: Option<PathBuf>,
     },
-    /// Summarize confirmed reductions from a trusted, like-for-like monthly invoice CSV.
+    /// Compare confirmed invoices and show pending or missing coverage by month and currency.
     Reconcile {
         /// One full billing month per application and workspace.
         #[arg(long)]
@@ -91,27 +90,6 @@ pub(in crate::cli) fn true_up(
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Invoice {
-    application: String,
-    workspace: String,
-    month: String,
-    currency: String,
-    baseline_cents: u64,
-    paid_cents: u64,
-    confirmed: bool,
-}
-
-#[derive(Default, Serialize)]
-struct Amounts {
-    confirmed: usize,
-    pending: usize,
-    baseline_cents: i128,
-    paid_cents: i128,
-    realized_savings_cents: i128,
-}
-
 pub(in crate::cli) fn reconcile(
     ui: &mut Terminal<'_>,
     invoices: &Path,
@@ -131,63 +109,39 @@ pub(in crate::cli) fn reconcile(
         };
         subscriptions.insert((profile.application, profile.workspace), currency);
     }
-    let mut input = csv::Reader::from_path(invoices).map_err(|_| "cannot open invoice CSV")?;
-    let mut seen = BTreeSet::new();
-    let mut totals: BTreeMap<String, BTreeMap<String, Amounts>> = BTreeMap::new();
-    let now = today();
-    for row in input.deserialize::<Invoice>() {
-        let row = row.map_err(|_| "invalid invoice CSV; check columns and amounts")?;
-        let start = parse_date(&format!("{}-01", row.month))?;
-        if (start.year(), start.month()) >= (now.year(), now.month()) {
-            return Err("invoices must cover completed UTC calendar months".into());
-        }
-        let scope = (row.application, row.workspace);
-        if subscriptions.get(&scope).and_then(Option::as_ref) != Some(&row.currency) {
-            return Err(
-                "invoice subscription or currency does not match configured pricing".into(),
-            );
-        }
-        if !seen.insert((scope, start)) {
-            return Err("use one complete invoice per subscription and month".into());
-        }
-        let amounts = totals
-            .entry(row.month)
-            .or_default()
-            .entry(row.currency)
-            .or_default();
-        if row.confirmed {
-            amounts.confirmed += 1;
-            amounts.baseline_cents += i128::from(row.baseline_cents);
-            amounts.paid_cents += i128::from(row.paid_cents);
-            amounts.realized_savings_cents = amounts.baseline_cents - amounts.paid_cents;
-        } else {
-            amounts.pending += 1;
-        }
-    }
-    if totals.is_empty() {
-        return Err("invoice CSV contains no entries".into());
-    }
+    let input = std::fs::File::open(invoices).map_err(|_| "cannot open invoice CSV")?;
+    let report = crate::apps::contracts::invoices::reconcile(&subscriptions, input, today())?;
     if let Some(path) = export {
-        export_json(
-            path,
-            &json!({"kind":"invoice_reconciliation","version":1,"months":totals}),
-        )?;
+        export_json(path, &report)?;
     }
     writeln!(
         ui.out,
-        "Administrator-confirmed invoices only. Pending invoices are excluded."
+        "Confirmed invoices only, by submitted month. Current profiles without pricing: {}.",
+        report.unpriced
     )?;
-    for (month, currencies) in totals {
-        for (currency, amounts) in currencies {
-            writeln!(
+    for (month, currencies) in report.months {
+        for (currency, group) in currencies {
+            write!(
                 ui.out,
-                "{month} | {currency} | {} confirmed | {} pending | baseline {} | paid {} | realized savings {}",
-                amounts.confirmed,
-                amounts.pending,
-                decimal(amounts.baseline_cents),
-                decimal(amounts.paid_cents),
-                decimal(amounts.realized_savings_cents)
+                "{month} | {currency} | {}/{} confirmed | {} pending | {} missing",
+                group.confirmed, group.configured, group.pending, group.missing
             )?;
+            if let Some(sums) = group.amounts {
+                writeln!(
+                    ui.out,
+                    " | {}baseline {} | paid {} | realized savings {}",
+                    if group.confirmed < group.configured {
+                        "partial: "
+                    } else {
+                        ""
+                    },
+                    decimal(sums.baseline_cents),
+                    decimal(sums.paid_cents),
+                    decimal(sums.realized_savings_cents)
+                )?;
+            } else {
+                writeln!(ui.out, " | no confirmed amounts")?;
+            }
         }
     }
     Ok(())

@@ -1013,7 +1013,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -1083,6 +1083,17 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "11" | "15" => handoff::guided_verify(ui, choice == "15")?,
             "13" => guided_import(ui)?,
             "14" => handoff::guided_portfolio(ui)?,
+            "16" => {
+                let input = ui.prompt("Monthly invoice CSV (Enter to cancel):")?;
+                if !input.is_empty() {
+                    let output = ui.prompt("New private JSON path (Enter for screen only):")?;
+                    invoices::reconcile(
+                        ui,
+                        Path::new(&input),
+                        (!output.is_empty()).then(|| Path::new(&output)),
+                    )?;
+                }
+            }
             "12" => {
                 let key = ui.prompt("Prepaid profile key (Enter to cancel):")?;
                 if !key.is_empty() {

@@ -4410,6 +4410,79 @@ fn invoice_reconciliation_requires_closed_matched_periods_and_omits_pending_spen
     assert!(!data.contains("55555") && !data.contains("11111"));
     let saved: serde_json::Value = serde_json::from_str(&data).unwrap();
     assert_eq!(saved["months"]["2025-03"]["USD"]["pending"], 1);
+    assert!(
+        saved["months"]["2025-03"]["USD"]
+            .get("realized_savings_cents")
+            .is_none()
+    );
+    assert_eq!(
+        saved["months"]["2025-02"]["USD"]["realized_savings_cents"],
+        1800
+    );
+}
+
+#[test]
+fn invoice_coverage_includes_absent_currencies_and_distinguishes_zero_from_unknown() {
+    let dir = mapped_workspace("invoice-coverage");
+    let profiles = dir.0.join("seatwise.d");
+    let policy = fs::read_to_string(profiles.join("training.toml")).unwrap();
+    for (name, currency) in [("east", "USD"), ("west", "CAD"), ("unpriced", "")] {
+        let profile = if currency.is_empty() {
+            policy.split("[contract]").next().unwrap()
+        } else {
+            &policy
+        };
+        fs::write(
+            profiles.join(format!("{name}.toml")),
+            profile
+                .replace("workspace = \"sample\"", &format!("workspace = \"{name}\""))
+                .replace("USD", currency),
+        )
+        .unwrap();
+    }
+    fs::write(
+        dir.0.join("paid.csv"),
+        "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n\
+         custom,sample,2025-02,USD,9000,9700,true\n\
+         custom,west,2025-03,CAD,7400,7400,true\n\
+         custom,east,2025-03,USD,9900,9500,false\n",
+    )
+    .unwrap();
+    let out = run_in(
+        &dir.0,
+        &[
+            "contracts",
+            "reconcile",
+            "--invoices",
+            "paid.csv",
+            "--export",
+            "actual.json",
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let screen = text(&out.stdout);
+    assert!(
+        screen.contains("1/2 confirmed | 0 pending | 1 missing | partial:")
+            && screen.contains("realized savings -7.00"),
+        "{screen}"
+    );
+    assert!(screen.contains("0/1 confirmed | 0 pending | 1 missing | no confirmed amounts"));
+    let saved = fs::read_to_string(dir.0.join("actual.json")).unwrap();
+    assert!(!saved.contains("9900") && !saved.contains("sample") && !saved.contains("west"));
+    let data: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(data["version"], 2);
+    assert_eq!(data["unpriced"], 1);
+    let months = &data["months"];
+    assert_eq!(
+        months["2025-02"]["CAD"],
+        serde_json::json!({"configured":1,"confirmed":0,"pending":0,"missing":1})
+    );
+    assert_eq!(months["2025-02"]["USD"]["realized_savings_cents"], -700);
+    assert_eq!(
+        months["2025-03"]["USD"],
+        serde_json::json!({"configured":2,"confirmed":0,"pending":1,"missing":1})
+    );
+    assert_eq!(months["2025-03"]["CAD"]["realized_savings_cents"], 0);
 }
 
 #[test]
