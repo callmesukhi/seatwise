@@ -38,6 +38,9 @@ pub struct Handoff {
     /// Select profile:record from a portfolio (repeat or comma separate).
     #[arg(long, requires_all = ["all", "from"], value_delimiter = ',')]
     select: Vec<String>,
+    /// Recheck other profiles on the same agreement for pricing only (comma separated).
+    #[arg(long, requires_all = ["all", "preview"], value_delimiter = ',')]
+    unchanged: Vec<String>,
     /// Private JSON audit with --report-details records or emails.
     #[arg(long, requires = "destination")]
     from: Option<PathBuf>,
@@ -198,6 +201,9 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         (bundle(worklists), options.select.len())
     };
     if options.preview {
+        for key in &options.unchanged {
+            include_unchanged(ui, key, &saved, &mut scenarios, &mut coverage)?;
+        }
         return portfolio::preview(ui, &scenarios, options.json);
     }
     let export = options
@@ -209,6 +215,38 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         ui.out,
         "{count} manual review items exported. No changes authorized or applied."
     )?;
+    Ok(())
+}
+
+fn include_unchanged<'a>(
+    ui: &mut Terminal<'_>,
+    key: &'a str,
+    saved: &Value,
+    scenarios: &mut BTreeMap<&'a str, portfolio::Scenario>,
+    coverage: &mut Coverage,
+) -> Result<()> {
+    if scenarios.contains_key(key) {
+        return Err("select or hold a profile unchanged only once".into());
+    }
+    let (profile, date, mut evaluation) =
+        current_entry(ui, None, key, &saved["reports"][key], coverage)?;
+    if !evaluation.agreement.as_ref().is_some_and(|terms| {
+        scenarios.values().any(|s| {
+            s.summary
+                .agreement
+                .as_ref()
+                .is_some_and(|a| a.terms == *terms)
+        })
+    }) {
+        return Err("unchanged profiles must belong to a selected shared agreement".into());
+    }
+    for row in &mut evaluation.rows {
+        if matches!(row.outcome, Outcome::Propose(_)) {
+            row.outcome = Outcome::Keep;
+        }
+    }
+    let summary = summarize(&profile, date, &evaluation);
+    scenarios.insert(key, portfolio::Scenario::new(summary, &evaluation.rows));
     Ok(())
 }
 
@@ -561,6 +599,21 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
         worklists.insert(key, work);
         scenarios.insert(key, scenario);
     }
+    for key in &keys {
+        if !worklists.contains_key(key.as_str())
+            && scenarios.values().any(|s| {
+                s.summary.agreement.as_ref().is_some_and(|a| {
+                    saved["reports"][key]["summary"]["agreement"]["terms"]["id"] == a.terms.id
+                })
+            })
+            && ui.confirm(
+                &format!("Recheck {key} unchanged for agreement pricing only?"),
+                false,
+            )?
+        {
+            include_unchanged(ui, key, &saved, &mut scenarios, &mut coverage)?;
+        }
+    }
     portfolio::preview(ui, &scenarios, false)?;
     let dest = ui.prompt("New private worklist bundle without emails (.json, Enter to cancel):")?;
     if dest.is_empty() {
@@ -570,7 +623,7 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
         return Err("portfolio changed during selection; audit again".into());
     }
     let mut coverage = Coverage::default();
-    for &key in worklists.keys() {
+    for &key in scenarios.keys() {
         current_entry(ui, None, key, &saved["reports"][key], &mut coverage)?;
     }
     export_json(Path::new(&dest), &bundle(worklists))?;

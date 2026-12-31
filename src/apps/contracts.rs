@@ -10,11 +10,12 @@ use super::evidence::{Action, Finding, Outcome};
 use super::valid_key;
 use crate::config::BillingModel;
 
+pub(crate) mod agreement;
 pub(crate) mod invoices;
 mod true_up;
 pub use true_up::{Frequency, PeakRate, Settlement, TrueUp};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Renewal {
     pub date: String,

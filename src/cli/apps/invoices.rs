@@ -7,7 +7,7 @@ use clap::Subcommand;
 use serde_json::json;
 
 use super::portfolio::{Coverage, figma_tenant};
-use super::{Result, Terminal, export_json, load_config, profiles};
+use super::{Result, Terminal, billing_profiles, export_json, load_config};
 use crate::cli::export::decimal;
 use crate::people::today;
 
@@ -30,7 +30,7 @@ pub enum ContractCommand {
     },
     /// Compare confirmed invoices and show pending or missing coverage by month and currency.
     Reconcile {
-        /// One full billing month per application and workspace.
+        /// One full billing month per standalone subscription or shared agreement.
         #[arg(long)]
         invoices: PathBuf,
         /// Optional new aggregate JSON file.
@@ -46,6 +46,9 @@ pub(in crate::cli) fn true_up(
     export: Option<&Path>,
 ) -> Result<()> {
     let profile = super::load(key)?;
+    if super::Agreements::read()?.resolve(&profile)?.is_some() {
+        return Err("peak true-ups are not supported for shared agreements".into());
+    }
     let contract = profile
         .contract
         .ok_or("true-up requires a mapped prepaid contract")?;
@@ -97,20 +100,29 @@ pub(in crate::cli) fn reconcile(
 ) -> Result<()> {
     let mut subscriptions = BTreeMap::new();
     let mut coverage = Coverage::default();
-    for (_, profile) in profiles()? {
-        let account = profile.account.as_deref();
+    let mut shared = 0;
+    for (_, profile, agreement) in billing_profiles()? {
         let currency = if let Some(config) = &profile.config {
             let config = load_config(config)?;
-            coverage.check_subscription(&profile, figma_tenant(&config).or(account))?;
+            coverage.check_subscription(
+                &profile,
+                figma_tenant(&config).or(profile.account.as_deref()),
+            )?;
             config.billing().map(|b| b.currency().to_owned())
         } else {
-            coverage.check_subscription(&profile, account)?;
             profile.contract.map(|c| c.currency)
         };
-        subscriptions.insert((profile.application, profile.workspace), currency);
+        let scope = if let Some(terms) = agreement {
+            shared += 1;
+            ("agreement".to_owned(), terms.id)
+        } else {
+            (profile.application, profile.workspace)
+        };
+        subscriptions.insert(scope, currency);
     }
     let input = std::fs::File::open(invoices).map_err(|_| "cannot open invoice CSV")?;
-    let report = crate::apps::contracts::invoices::reconcile(&subscriptions, input, today())?;
+    let report =
+        crate::apps::contracts::invoices::reconcile(&subscriptions, shared, input, today())?;
     if let Some(path) = export {
         export_json(path, &report)?;
     }
@@ -119,6 +131,13 @@ pub(in crate::cli) fn reconcile(
         "Confirmed invoices only, by submitted month. Current profiles without pricing: {}.",
         report.unpriced
     )?;
+    if let Some(count) = report.shared_subscriptions {
+        writeln!(
+            ui.out,
+            "Coverage counts invoices, not applications. {count} subscriptions share {} agreement invoices per month.",
+            report.agreements
+        )?;
+    }
     for (month, currencies) in report.months {
         for (currency, group) in currencies {
             write!(

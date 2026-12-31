@@ -17,6 +17,7 @@ use super::{
     evaluate_bytes, export_json, load, load_config, parse_date, profiles, source, summarize,
 };
 use crate::apps::{
+    contracts::agreement::{self, Estimate},
     contracts::{Projection, RenewalSplit, Stock},
     evidence::{Action, Finding, Outcome},
     find, valid_key,
@@ -111,6 +112,16 @@ struct Totals {
     quarantined: usize,
     without_estimate: usize,
     currencies: BTreeMap<String, Costs>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    agreements: BTreeMap<String, Combined>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Combined {
+    currency: String,
+    subscriptions: usize,
+    billing: Option<Estimate>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,7 +136,7 @@ struct Portfolio {
 }
 
 const INVALID: &str = "expected consistent aggregate-only portfolio reports";
-pub(super) const VERSION: u8 = 3;
+pub(super) const VERSION: u8 = 4;
 
 fn check_inventory(s: &Summary, bill: &Projection) -> Result<()> {
     let mut assigned = 0usize;
@@ -182,7 +193,15 @@ fn check_inventory(s: &Summary, bill: &Projection) -> Result<()> {
 
 fn totals<'a>(summaries: impl Iterator<Item = &'a Summary>, version: u8) -> Result<Totals> {
     let mut total = Totals::default();
-    for s in summaries {
+    let summaries: Vec<_> = summaries.collect();
+    let groups = agreement::groups(summaries.iter().map(|s| {
+        (
+            s.application.as_str(),
+            s.workspace.as_str(),
+            s.agreement.as_ref().map(|a| &a.terms),
+        )
+    }))?;
+    for s in &summaries {
         if s.changes
             .checked_add(s.reviews)
             .and_then(|count| count.checked_add(s.keeps))
@@ -200,7 +219,28 @@ fn totals<'a>(summaries: impl Iterator<Item = &'a Summary>, version: u8) -> Resu
         ] {
             *dest = dest.checked_add(value).ok_or(INVALID)?;
         }
-        if let Some(b) = &s.billing {
+        if let Some(share) = &s.agreement {
+            if version < 4
+                || s.billing.is_some()
+                || s.quarantined != 0
+                || (share.before_agreement.is_none() != s.limitation.is_some())
+            {
+                return Err(INVALID.into());
+            }
+            if let Some(b) = &share.before_agreement {
+                if b.currency != share.terms.currency
+                    || b.current_monthly_cents < 0
+                    || b.next_month_savings_cents > b.current_monthly_cents
+                    || b.renewal_split.is_none()
+                    || b.usage.is_some()
+                    || b.cost_avoidance_monthly_cents.is_some()
+                    || b.prorated_top_up_cents.is_some()
+                {
+                    return Err(INVALID.into());
+                }
+                check_inventory(s, b)?;
+            }
+        } else if let Some(b) = &s.billing {
             if let Some(u) = &b.usage {
                 if u.month != crate::apps::contracts::usage_month(parse_date(&s.as_of)?)?
                     || u.active_user_cents < 0
@@ -244,6 +284,43 @@ fn totals<'a>(summaries: impl Iterator<Item = &'a Summary>, version: u8) -> Resu
             total.without_estimate += 1;
         }
     }
+    for (id, terms) in groups {
+        let members: Vec<_> = summaries
+            .iter()
+            .filter_map(|s| {
+                let share = s.agreement.as_ref()?;
+                (share.terms.id == id)
+                    .then_some((s.as_of.as_str(), share.before_agreement.as_ref()))
+            })
+            .collect();
+        let billing = terms.project(members.iter().copied())?;
+        if let Some(b) = &billing {
+            let c = total.currencies.entry(terms.currency.clone()).or_default();
+            c.subscriptions += members.len();
+            c.current_monthly_cents += b.current_monthly_cents;
+            c.next_month_savings_cents += b.next_month_savings_cents;
+            c.renewal_annual_savings_cents += b.renewal_annual_savings_cents;
+            let sum = c.renewal_split.get_or_insert_default();
+            sum.without_changes_cents += b.renewal_split.without_changes_cents;
+            sum.from_changes_cents += b.renewal_split.from_changes_cents;
+            for (_, component) in &members {
+                let bill = component.ok_or(INVALID)?;
+                if bill.inventory.values().any(|s| s.purchased.is_some()) {
+                    c.prepaid.get_or_insert_default().include(bill);
+                }
+            }
+        } else {
+            total.without_estimate += members.len();
+        }
+        total.agreements.insert(
+            id.to_owned(),
+            Combined {
+                currency: terms.currency.clone(),
+                subscriptions: members.len(),
+                billing,
+            },
+        );
+    }
     Ok(total)
 }
 
@@ -272,7 +349,7 @@ struct Movement {
 
 #[derive(Serialize)]
 pub(super) struct Scenario {
-    summary: Summary,
+    pub(super) summary: Summary,
     by_license: BTreeMap<String, Movement>,
 }
 
@@ -316,19 +393,29 @@ pub(super) fn preview(
         }
         let preview = Preview {
             kind: "manual_selection_preview",
-            version: 1,
+            version: if totals.agreements.is_empty() { 1 } else { 2 },
             scenarios,
             totals,
         };
         writeln!(ui.out, "{}", serde_json::to_string(&preview)?)?;
         return Ok(());
     }
+    let unchanged = scenarios
+        .values()
+        .filter(|s| s.summary.changes == 0)
+        .count();
     writeln!(
         ui.out,
         "{} selected proposals across {} subscriptions. Unselected assignments stay unchanged.",
         totals.changes,
-        scenarios.len()
+        scenarios.len() - unchanged
     )?;
+    if unchanged > 0 {
+        writeln!(
+            ui.out,
+            "{unchanged} additional subscriptions included unchanged for shared billing only."
+        )?;
+    }
     for (key, scenario) in scenarios {
         let s = &scenario.summary;
         writeln!(
@@ -353,7 +440,11 @@ pub(super) fn preview(
         }
         super::display_estimate(ui, s)?;
     }
-    writeln!(ui.out, "Totals for selected subscriptions only:")?;
+    if unchanged == 0 {
+        writeln!(ui.out, "Totals for selected subscriptions only:")?;
+    } else {
+        writeln!(ui.out, "Totals including unchanged agreement members:")?;
+    }
     display_costs(ui, &totals)?;
     writeln!(
         ui.out,
@@ -363,6 +454,28 @@ pub(super) fn preview(
 }
 
 fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
+    for (id, group) in &t.agreements {
+        write!(
+            ui.out,
+            "Agreement {id} ({} subscriptions in scope) | ",
+            group.subscriptions
+        )?;
+        if let Some(b) = &group.billing {
+            writeln!(
+                ui.out,
+                "{} monthly {} | next-month savings {} | potential annual renewal savings {} (included in totals)",
+                group.currency,
+                decimal(b.current_monthly_cents),
+                decimal(b.next_month_savings_cents),
+                decimal(b.renewal_annual_savings_cents)
+            )?;
+        } else {
+            writeln!(
+                ui.out,
+                "No combined estimate: include all members with valid prices and the same UTC inventory date."
+            )?;
+        }
+    }
     for (currency, c) in &t.currencies {
         writeln!(
             ui.out,
@@ -469,6 +582,7 @@ fn figma(p: &Profile, report: &Report) -> Result<Summary> {
         quarantined: s.quarantined,
         activity_gaps: s.activity_gaps,
         billing,
+        agreement: None,
         limitation: s.limitation.clone(),
         opportunities: None,
     })
@@ -483,6 +597,7 @@ pub(super) struct Snapshot {
 
 #[derive(Default)]
 pub(super) struct Coverage {
+    agreements: Option<super::Agreements>,
     workspaces: BTreeSet<(String, String)>,
     accounts: BTreeSet<(String, String)>,
     inventories: BTreeSet<(String, [u8; 32])>,
@@ -491,6 +606,14 @@ pub(super) struct Coverage {
 }
 
 impl Coverage {
+    pub(super) fn agreement(&mut self, p: &Profile) -> Result<Option<agreement::Agreement>> {
+        let book = match &self.agreements {
+            Some(book) => book,
+            None => self.agreements.insert(super::Agreements::read()?),
+        };
+        book.resolve(p)
+    }
+
     pub(super) fn check_subscription(&mut self, p: &Profile, account: Option<&str>) -> Result<()> {
         let key = |value: String| (p.application.clone(), value);
         if !self.workspaces.insert(key(p.workspace.clone()))
@@ -624,6 +747,7 @@ fn collect(
     let notice_deadline = p
         .renewal
         .as_ref()
+        .or_else(|| summary.agreement.as_ref()?.terms.renewal.as_ref())
         .map(|r| r.deadline())
         .transpose()?
         .map(|d| d.to_string());
@@ -704,12 +828,18 @@ pub(in crate::cli) fn run(
         }
         reports.insert(key, entry);
     }
+    let totals = totals(reports.values().map(|entry| &entry.summary), VERSION)?;
+    attention |= totals.agreements.values().any(|a| a.billing.is_none());
     let portfolio = Portfolio {
-        version: VERSION,
+        version: if totals.agreements.is_empty() {
+            3
+        } else {
+            VERSION
+        },
         kind: "portfolio".into(),
         run_date: date.to_string(),
         detail_level: level,
-        totals: totals(reports.values().map(|entry| &entry.summary), VERSION)?,
+        totals,
         reports,
     };
     if let Some(path) = export {
@@ -772,6 +902,17 @@ pub(super) fn history(
         let mut subscriptions = BTreeSet::new();
         for (key, e) in &p.reports {
             let s = &e.summary;
+            if let Some(share) = &s.agreement {
+                let deadline = share
+                    .terms
+                    .renewal
+                    .as_ref()
+                    .map(|r| r.deadline())
+                    .transpose()?;
+                if e.notice_deadline != deadline.map(|d| d.to_string()) {
+                    return Err(INVALID.into());
+                }
+            }
             if !valid_key(key)
                 || e.version != 1
                 || e.detail_level != ReportDetails::Summary

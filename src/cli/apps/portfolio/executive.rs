@@ -86,6 +86,25 @@ pub(super) fn dashboard<'a>(
                     write!(out, "</dl>")?;
                 }
             }
+            for (id, group) in &t.agreements {
+                write!(out, "<h3>Agreement {id}</h3>")?;
+                if let Some(b) = &group.billing {
+                    write!(
+                        out,
+                        "<p>Included once in {} totals: {} monthly, {} next-month savings, {} potential annual renewal savings across {} subscriptions.</p>",
+                        group.currency,
+                        decimal(b.current_monthly_cents),
+                        decimal(b.next_month_savings_cents),
+                        decimal(b.renewal_annual_savings_cents),
+                        group.subscriptions
+                    )?;
+                } else {
+                    write!(
+                        out,
+                        "<p>No combined estimate. Include all members with valid prices and the same UTC inventory date.</p>"
+                    )?;
+                }
+            }
             write!(
                 out,
                 "<div class=\"scroll\" role=\"region\" aria-label=\"Subscriptions\" tabindex=\"0\">\
@@ -127,6 +146,12 @@ pub(super) fn dashboard<'a>(
                     ] {
                         write!(out, "<td>{} {}</td>", b.currency, decimal(amount.into()))?;
                     }
+                } else if let Some(share) = &s.agreement {
+                    write!(
+                        out,
+                        "<td colspan=\"3\">See agreement {}</td>",
+                        share.terms.id
+                    )?;
                 } else {
                     write!(out, "<td colspan=\"3\">No estimate</td>")?;
                 }
@@ -138,7 +163,12 @@ pub(super) fn dashboard<'a>(
             }
             write!(out, "</tbody></table></div>")?;
             for (key, e) in &p.reports {
-                let Some(b) = &e.summary.billing else {
+                let s = &e.summary;
+                let Some(b) = s
+                    .billing
+                    .as_ref()
+                    .or_else(|| s.agreement.as_ref()?.before_agreement.as_ref())
+                else {
                     continue;
                 };
                 write!(
@@ -171,7 +201,7 @@ pub(super) fn dashboard<'a>(
                     )?;
                 }
                 write!(out, "</tbody></table>")?;
-                if let Some(split) = b.renewal_split {
+                if let Some(split) = b.renewal_split.filter(|_| s.agreement.is_none()) {
                     write!(
                         out,
                         "<p>Annual renewal breakdown: {} {} without assignment changes, {} {} from proposals.</p>",
@@ -224,7 +254,7 @@ pub(super) fn dashboard<'a>(
 pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
     write_private_file(path, "portfolio CSV", |file| {
         let mut out = csv::Writer::from_writer(file);
-        out.write_record([
+        let mut headers = vec![
             "profile",
             "application",
             "workspace",
@@ -254,14 +284,19 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
             "prepaid_extra_needed",
             "annual_renewal_without_changes",
             "annual_renewal_from_proposals",
-        ])?;
+        ];
+        let shared = !p.totals.agreements.is_empty();
+        if shared {
+            headers.push("agreement");
+        }
+        out.write_record(&headers)?;
         for (key, e) in &p.reports {
             let s = &e.summary;
             let b = s.billing.as_ref();
             let usage = b.and_then(|b| b.usage.as_ref());
             let split = b.and_then(|b| b.renewal_split);
             let mut capacity = Prepaid::default();
-            if let Some(b) = b {
+            if let Some(b) = b.or_else(|| s.agreement.as_ref()?.before_agreement.as_ref()) {
                 capacity.include(b);
             }
             let count = |n: u128| {
@@ -272,7 +307,7 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
                 }
             };
             let amount = |v: Option<i64>| v.map(|n| decimal(n.into())).unwrap_or_default();
-            out.write_record([
+            let mut row = csv::StringRecord::from(vec![
                 key.as_str(),
                 &s.application,
                 &s.workspace,
@@ -302,7 +337,37 @@ pub(super) fn table(path: &Path, p: &Portfolio) -> Result<()> {
                 &count(capacity.additional_needed),
                 &amount(split.map(|s| s.without_changes_cents)),
                 &amount(split.map(|s| s.from_changes_cents)),
-            ])?;
+            ]);
+            if shared {
+                row.push_field(s.agreement.as_ref().map_or("", |a| a.terms.id.as_str()));
+            }
+            out.write_record(&row)?;
+        }
+        for (id, group) in &p.totals.agreements {
+            let b = group.billing.as_ref();
+            out.write_record(headers.iter().map(|&name| {
+                match name {
+                    "application" => "agreement".to_owned(),
+                    "workspace" | "agreement" => id.clone(),
+                    "currency" => group.currency.clone(),
+                    "current_monthly" => b
+                        .map(|b| decimal(b.current_monthly_cents))
+                        .unwrap_or_default(),
+                    "next_month_savings" => b
+                        .map(|b| decimal(b.next_month_savings_cents))
+                        .unwrap_or_default(),
+                    "potential_annual_renewal_savings" => b
+                        .map(|b| decimal(b.renewal_annual_savings_cents))
+                        .unwrap_or_default(),
+                    "annual_renewal_without_changes" => b
+                        .map(|b| decimal(b.renewal_split.without_changes_cents))
+                        .unwrap_or_default(),
+                    "annual_renewal_from_proposals" => b
+                        .map(|b| decimal(b.renewal_split.from_changes_cents))
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                }
+            }))?;
         }
         out.flush()?;
         out.get_ref().sync_all()?;

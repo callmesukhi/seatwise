@@ -169,7 +169,7 @@ seatwise review --all --from detailed.json --select sales:2,training:3 --preview
 seatwise review --all --from detailed.json --select sales:2,training:3 --export bundle.json
 ```
 
-`--preview` shows counts by license, action and destination, flags access loss, and reprices only the selected proposals. It keeps all other assignments in the selected subscriptions unchanged. It excludes other subscriptions entirely and counts unpriced subscriptions separately. Add `--json` for `manual_selection_preview` version 1 with per-profile `scenarios` and currency-separated `totals`, without individual records. Neither form saves a worklist. Use `--export` instead of `--preview` to repeat the checks and save instructions.
+`--preview` shows counts by license, action and destination, flags access loss, and reprices only the selected proposals. It keeps all other assignments in the selected subscriptions unchanged. Other subscriptions are excluded unless you explicitly include [unchanged agreement members](#shared-commercial-agreements) for pricing. Add `--json` for `manual_selection_preview` (v1 for independent subscriptions, v2 with agreements) with per-profile `scenarios` and currency-separated `totals`, without individual records. Neither form saves a worklist. Use `--export` instead of `--preview` to repeat the checks and save instructions.
 
 Selection is always explicit, capped at 500 total and each profile's limit. Every selected worklist must pass the same review checks, including any grant snapshot binding, before prices are shown or the single output file is created. Keep Figma on its separate approval path.
 
@@ -880,7 +880,7 @@ seatwise report --all --only design,training --export subscriptions.csv
 seatwise app history earlier.json portfolio.json --dashboard history.html
 ```
 
-`report --all` uses the same offline audit and accepts `.html`, `.csv` or `.json`. The HTML dashboard groups estimates by currency and expands each priced profile's seat counts. The CSV contains one row per subscription; blank costs are not zero. Neither format contains per-person details. `audit --all` can export the same formats for an ordinary summary; scheduling and detailed output require JSON. History takes only aggregate JSON, not a CSV, dashboard or worklist. Reports expose internal profile keys and commercial terms, so keep them private.
+`report --all` uses the same offline audit and accepts `.html`, `.csv` or `.json`. The HTML dashboard groups estimates by currency and expands each priced profile's seat counts. The CSV contains one row per subscription plus one financial row per [shared agreement](#shared-commercial-agreements); blank costs are not zero. Neither format contains per-person details. `audit --all` can export the same formats for an ordinary summary; scheduling and detailed output require JSON. History takes only aggregate JSON, not a CSV, dashboard or worklist. Reports expose internal profile keys and commercial terms, so keep them private.
 
 Every profile needs its own saved dated CSV or trusted inbox. `--only` selects specific profile keys. Use a unique workspace per subscription. Duplicate workspaces, vendor accounts or byte-identical inventories within one application stop consolidation. Independently check for overlapping bundles and differently formatted copies: Seatwise cannot discover them. Use single-profile audits for overlapping subscriptions. Never price a bundled add-on twice.
 
@@ -894,7 +894,7 @@ For [one-shot scheduling](reports.md#schedule-an-offline-audit) use a new summar
 
 ## Contracts and deadlines
 
-Use `seatwise contracts list` and `seatwise renewals --within 90` from the private directory. An optional `[renewal]` table on any profile records a quoted `date` and `notice_days` (0–730). Deadlines are calendar days, not business days. Passed deadlines stay visible; renewals are never assumed.
+Use `seatwise contracts list` and `seatwise renewals --within 90` from the private directory. An optional `[renewal]` table on a standalone profile or shared agreement records a quoted `date` and `notice_days` (0–730). Deadlines are calendar days, not business days. Passed deadlines stay visible; renewals are never assumed.
 
 Check renewal notices independently of an audit, even before a roster arrives:
 
@@ -969,6 +969,39 @@ The cap counts **billable quantities**, not people. The seven purchased seats co
 
 Use at least two distinct priced tiers from the same subscription. For a cap alone omit `minimum` and `shortfall_monthly_cents`. A positive minimum requires an explicit positive shortfall rate no greater than the lowest participating marginal price. Seat discounts and the monthly spend floor apply after this charge. Current billing, proposals, renewal and planned demand each use their own totals. A cap violation withholds the estimate. Don't use this model for shared entitlements, retroactive discounts, historical peak charges or agreements spanning profiles.
 
+### Shared commercial agreements
+
+Use this for **one invoice** covering separately priced subscriptions, not a pool of interchangeable seats. In a private directory, put `agreement = "suite"` **above all tables** in each participating profile. Keep each `[contract]` with its own currency, model, tier rates, discounts and quantities. Move the common fee, spend minimum and optional `[renewal]` out of the profiles. Create `seatwise.d/agreements/suite.toml`:
+
+```toml
+id = "suite"
+currency = "USD"
+members = ["custom/east", "custom/west"]
+minimum_monthly_cents = 15000
+fixed_monthly_cents = 1000
+
+[renewal]
+date = "2028-01-01"
+notice_days = 60
+```
+
+Use at least two distinct `application/workspace` pairs, **not profile filenames**. Different mapped products can share an invoice. The agreement ID must match its filename and follow profile key rules. Run `seatwise contracts list` to check every binding. Both sides must agree, including when auditing just one profile. Use the same currency and renewal cycle. No Figma, independent fixed fees or spend floors, metered charges, peak true-ups, proration or planned additions in this model. Do not enter the same entitlement or allowance in multiple profiles.
+
+Seatwise sums the discounted subscription costs, applies the shared minimum, then adds the fee **once**. It repeats that calculation for the current month, next month, renewal without assignment changes and renewal after proposals. With USD 180.00 in current charges before shared terms, USD 160.00 at renewal without changes and USD 130.00 after proposals, the example bills USD 190.00, 170.00 and 160.00 respectively. Of the USD 360.00 annual opportunity, USD 240.00 comes from unused stock and only USD 120.00 from proposals. The floor absorbs the rest. Capacity stays separate by tier and workspace.
+
+```sh
+seatwise audit --all --only east,west --report-details records --export joint.json
+seatwise review --all --from joint.json --select east:2 --unchanged west --preview --json
+```
+
+Here the profile keys happen to match the workspaces. `--unchanged` rechecks the other member's detailed audit and holds every assignment there, even if it has proposals. The guided portfolio review offers this for skipped members. This is preview-only: omit `--unchanged` when exporting a manual worklist. Editing shared terms invalidates a prior review.
+
+Single-profile audits and incomplete selections still show findings but **no standalone estimate**. Include every member with valid pricing and matching UTC inventory dates to price the group. A missing estimate excludes all in-scope members of that agreement from currency totals and triggers scheduled attention. Invalid bindings stop the operation. Check missing profile files with `contracts list` before scheduling.
+
+Portfolio JSON v4 and selection preview v2 put the combined estimate in `totals.agreements.suite.billing`, already included in `totals.currencies`. A member's `summary.billing` is null. Its `agreement.before_agreement` records component calculations for historical checks, **not** invoice amounts or standalone savings. CSV adds an `agreement` column, leaves member costs blank and puts the combined amounts on the `agreement,suite` application/workspace row. History uses the saved terms, never the current files.
+
+Renewal JSON v2 still counts all `profiles` but lists one notice or missing key (`agreement/suite`) per shared contract. Calendar exports likewise issue just one set of reminders. [Paid invoices](#reconcile-paid-invoices) use the same commercial scope.
+
 ### Metered charges
 
 For active-user or consumption charges, configure the meters during guided pricing or add `usage = "usage.csv"` **above all tables** in a mapped profile and append, for example:
@@ -1016,7 +1049,7 @@ Use this only for matching twelve-month agreements with constant net overage rat
 
 ### Reconcile paid invoices
 
-Choose **Reconcile paid invoices** or run `seatwise contracts reconcile --invoices paid.csv --export confirmed.json`. Supply one row per subscription and completed UTC calendar month in its pricing currency. The application and workspace must match; the invoice file is trusted, not fetched or authenticated. For example:
+Choose **Reconcile paid invoices** or run `seatwise contracts reconcile --invoices paid.csv --export confirmed.json`. Supply one row per standalone subscription or shared agreement and completed UTC calendar month in its pricing currency. The application and workspace must match; the invoice file is trusted, not fetched or authenticated. For example:
 
 ```csv
 application,workspace,month,currency,baseline_cents,paid_cents,confirmed
@@ -1027,3 +1060,5 @@ custom,sample,2025-03,USD,12300,10000,false
 Use a like-for-like baseline for the same period adjusted for unrelated changes. Set `confirmed` only after independently matching the paid invoice, scope and reduction to the change. Realized savings are confirmed baseline minus paid amount, including increases. Pending amounts are excluded. Totals stay separate by month and currency. Do not combine overlapping contracts or use an audit estimate as an invoice.
 
 For each month present in the CSV, `invoice_reconciliation` JSON v2 counts `configured`, `confirmed`, `pending` and `missing` subscriptions in **every currently configured currency**, even one without a row that month. `unpriced` counts profiles outside those groups. A partial total covers only the confirmed subset. If none are confirmed the amount fields are absent, not zero. In the example, February has USD 18.00 in confirmed savings and March has no confirmed amount. Seatwise doesn't infer skipped months or which contracts existed historically.
+
+With [shared agreements](#shared-commercial-agreements), use `agreement,suite,2025-02,USD,19000,16000,true` for one confirmed consolidated invoice. Do not supply rows for its members. JSON v3 counts **invoices**, not profiles, in each monthly coverage group. `agreements` counts consolidated contracts and `shared_subscriptions` counts the profiles they cover. A missing member profile, conflicting currency or duplicate invoice stops reconciliation rather than reporting a partial agreement.

@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, write_private_file};
 use super::{ReportDetails, Show};
+use crate::apps::contracts::agreement::{Agreement, Contribution};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{Grants, Source as GrantSource};
 use crate::apps::{
@@ -309,6 +311,93 @@ fn profiles() -> Result<Vec<(String, Profile)>> {
         }
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
+}
+
+// Read one snapshot per operation. Looking up both directions prevents a missing
+// profile binding from silently turning a filtered audit into a standalone bill.
+#[derive(Default)]
+struct Agreements {
+    terms: BTreeMap<String, Agreement>,
+    members: BTreeMap<String, String>,
+}
+
+impl Agreements {
+    fn read() -> Result<Self> {
+        let mut book = Self::default();
+        let dir = Path::new(ROOT).join("agreements");
+        if !dir.try_exists()? {
+            return Ok(book);
+        }
+        for item in fs::read_dir(dir)? {
+            let path = item?.path();
+            if !path.extension().is_some_and(|e| e == "toml") {
+                continue;
+            }
+            let key = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|k| apps::valid_key(k))
+                .ok_or("invalid agreement filename")?;
+            let text =
+                fs::read_to_string(&path).map_err(|_| format!("cannot read agreement {key}"))?;
+            let terms: Agreement = toml::from_str(&text)
+                .map_err(|_| format!("invalid agreement {key}: check TOML and keys"))?;
+            terms.validate()?;
+            if terms.id != key {
+                return Err(format!("agreement ID must match filename {key}.toml").into());
+            }
+            for member in &terms.members {
+                if book
+                    .members
+                    .insert(member.clone(), key.to_owned())
+                    .is_some()
+                {
+                    return Err("a subscription cannot belong to two agreements".into());
+                }
+            }
+            book.terms.insert(key.to_owned(), terms);
+        }
+        Ok(book)
+    }
+
+    fn resolve(&self, profile: &Profile) -> Result<Option<Agreement>> {
+        let scope = format!("{}/{}", profile.application, profile.workspace);
+        let id = self.members.get(&scope);
+        if id != profile.agreement.as_ref() {
+            return Err(format!("check shared agreement and profile binding for {scope}").into());
+        }
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let terms = &self.terms[id];
+        if !profile
+            .contract
+            .as_ref()
+            .is_some_and(|c| c.currency == terms.currency)
+        {
+            return Err("agreement currency does not match the profile".into());
+        }
+        Ok(Some(terms.clone()))
+    }
+}
+
+fn billing_profiles() -> Result<Vec<(String, Profile, Option<Agreement>)>> {
+    let book = Agreements::read()?;
+    let mut coverage = portfolio::Coverage::default();
+    let mut entries = Vec::new();
+    let mut members = 0;
+    for (key, p) in profiles()? {
+        coverage.check_subscription(&p, p.account.as_deref())?;
+        let terms = book.resolve(&p)?;
+        members += usize::from(terms.is_some());
+        entries.push((key, p, terms));
+    }
+    if members != book.members.len() {
+        return Err(
+            "missing shared agreement member; check every application/workspace binding".into(),
+        );
+    }
     Ok(entries)
 }
 
@@ -643,6 +732,7 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
 fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     let profile = load(key)?;
     let app = profile.validate()?;
+    let shared = Agreements::read()?.resolve(&profile)?;
     for (name, link) in &profile.required_by {
         profile.dependent_policy(link, &load(name)?)?;
     }
@@ -684,7 +774,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 .map(|s| (s, p.window_for(s)))
                 .collect::<std::collections::BTreeMap<_, _>>()
         });
-        let report = json!({
+        let mut report = json!({
             "kind":"application_check", "version":1, "catalog_version":apps::CATALOG_VERSION,
             "application":app.id, "collection":app.collection, "declared_plan":plan,
             "capabilities":app.capabilities(plan), "provisioning":vendor,
@@ -692,10 +782,21 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             "owner":policy.map(|p| p.owner), "rules":policy.map(|p| p.licenses.len()),
             "linked_addons":profile.required_by.len(),
         });
+        if let Some(terms) = &shared {
+            report["agreement_members"] = json!(terms.members.len());
+        }
         writeln!(ui.out, "{report}")?;
         return Ok(());
     }
     if let (Some(p), Some(sources)) = (&profile.policy, sources) {
+        if let Some(terms) = shared {
+            writeln!(
+                ui.out,
+                "Shared agreement {} ({} members). Use `contracts list` to check all bindings.",
+                terms.id,
+                terms.members.len()
+            )?;
+        }
         writeln!(
             ui.out,
             "Owner: {:?} | {} rules | {} days | handoff limit {}",
@@ -1026,6 +1127,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     policy: (!figma).then_some(policy),
                     renewal: None,
                     contract: None,
+                    agreement: None,
                     csv: csv.clone(),
                     as_of: as_of.map(|d| d.to_string()),
                     inbox: inbox.clone(),
@@ -1442,6 +1544,7 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
         policy: None,
         renewal: None,
         contract: None,
+        agreement: None,
         csv: None,
         as_of: None,
         inbox: None,
@@ -1485,7 +1588,26 @@ pub(super) fn audit_profile(
 }
 
 pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
-    for (key, p) in profiles()? {
+    let mut listed = BTreeSet::new();
+    for (key, p, shared) in billing_profiles()? {
+        if let Some(terms) = shared {
+            if listed.insert(terms.id.clone()) {
+                writeln!(
+                    ui.out,
+                    "Agreement {} | {} | {} subscriptions | shared floor {} then fixed {} cents/month",
+                    terms.id,
+                    terms.currency,
+                    terms.members.len(),
+                    terms.minimum_monthly_cents,
+                    terms.fixed_monthly_cents
+                )?;
+            }
+            writeln!(
+                ui.out,
+                "{key} contributes to agreement {} (one combined invoice)",
+                terms.id
+            )?;
+        }
         if let Some(c) = p.contract {
             writeln!(
                 ui.out,
@@ -1610,7 +1732,7 @@ pub(super) fn renewals(
     export: Option<&Path>,
     scheduled: bool,
 ) -> Result<ExitCode> {
-    let subscriptions = profiles()?;
+    let subscriptions = billing_profiles()?;
     if subscriptions.is_empty() && export.is_some() {
         return Err("no application profiles; run `seatwise app` first".into());
     }
@@ -1619,10 +1741,22 @@ pub(super) fn renewals(
     let count = subscriptions.len();
     let mut entries = Vec::new();
     let mut missing = Vec::new();
-    let mut coverage = portfolio::Coverage::default();
-    for (key, p) in subscriptions {
-        coverage.check_subscription(&p, p.account.as_deref())?;
-        let Some(r) = p.renewal else {
+    let mut agreements = BTreeSet::new();
+    for (key, p, shared) in subscriptions {
+        let (key, application, workspace, renewal) = if let Some(terms) = shared {
+            if !agreements.insert(terms.id.clone()) {
+                continue;
+            }
+            (
+                format!("agreement/{}", terms.id),
+                "agreement".to_owned(),
+                terms.id,
+                terms.renewal,
+            )
+        } else {
+            (key, p.application, p.workspace, p.renewal)
+        };
+        let Some(r) = renewal else {
             missing.push(key);
             continue;
         };
@@ -1633,8 +1767,8 @@ pub(super) fn renewals(
         }
         entries.push(Notice {
             profile: key,
-            application: p.application,
-            workspace: p.workspace,
+            application,
+            workspace,
             renewal: r.date,
             notice_deadline: deadline.to_string(),
             days_remaining: days,
@@ -1646,7 +1780,7 @@ pub(super) fn renewals(
             Some("json") => export_json(
                 path,
                 &json!({
-                    "kind": "renewal_notices", "version": 1, "as_of": today.to_string(),
+                    "kind": "renewal_notices", "version": if agreements.is_empty() { 1 } else { 2 }, "as_of": today.to_string(),
                     "within_days": within, "profiles": count, "notices": entries, "missing": missing
                 }),
             )?,
@@ -1706,6 +1840,8 @@ pub(super) struct Summary {
     pub quarantined: usize,
     pub activity_gaps: bool,
     pub billing: Option<crate::apps::contracts::Projection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<Contribution>,
     pub limitation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opportunities: Option<Opportunities>,
@@ -1723,6 +1859,7 @@ struct Evaluation {
     rows: Vec<Finding>,
     id: String,
     usage: Option<Vec<u8>>,
+    agreement: Option<Agreement>,
 }
 
 fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary {
@@ -1732,7 +1869,7 @@ fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary 
         .filter(|r| matches!(r.outcome, Outcome::Propose(_)))
         .count();
     let reviews = rows.iter().filter(|r| r.outcome == Outcome::Review).count();
-    let (billing, limitation) = match profile
+    let (mut billing, limitation) = match profile
         .contract
         .as_ref()
         .map(|c| match evaluation.usage.as_deref() {
@@ -1751,6 +1888,10 @@ fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary 
             .filter(|r| r.outcome == Outcome::Propose(evidence::Action::Downgrade))
             .count()
     });
+    let agreement = evaluation.agreement.as_ref().map(|terms| Contribution {
+        terms: terms.clone(),
+        before_agreement: billing.take(),
+    });
     Summary {
         application: profile.application.clone(),
         workspace: profile.workspace.clone(),
@@ -1766,6 +1907,7 @@ fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary 
             .as_ref()
             .is_some_and(|p| p.coverage_days.is_some_and(|n| n < p.required_days())),
         billing,
+        agreement,
         limitation,
         opportunities: Some(Opportunities {
             inactive: rows
@@ -1848,6 +1990,10 @@ fn evaluate_bytes(
         profile,
         date.to_string(),
     ))?);
+    let agreement = coverage.agreement(profile)?;
+    if let Some(terms) = &agreement {
+        digest.update(Sha256::digest(serde_json::to_vec(terms)?));
+    }
     let mut dependency = |path: &Path| {
         let input = fs::read(path).map_err(|_| "cannot read assignment dependency export")?;
         digest.update(Sha256::digest(&input));
@@ -1924,6 +2070,7 @@ fn evaluate_bytes(
         rows,
         id: super::managed::hex_digest(digest.finalize()),
         usage,
+        agreement,
     })
 }
 
@@ -1989,6 +2136,7 @@ pub(super) fn audit(
     writeln!(ui.out, "No licenses changed.")?;
     Ok(summary.changes + summary.reviews > 0
         || summary.limitation.is_some()
+        || summary.agreement.is_some()
         || summary.activity_gaps)
 }
 
@@ -2007,6 +2155,14 @@ fn display_renewal_split(
 }
 
 fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
+    if let Some(share) = &summary.agreement {
+        writeln!(
+            ui.out,
+            "Part of agreement {}. No standalone estimate; price all {} subscriptions together.",
+            share.terms.id,
+            share.terms.members.len()
+        )?;
+    }
     if let Some(b) = &summary.billing {
         writeln!(
             ui.out,

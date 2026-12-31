@@ -897,6 +897,8 @@ pub(crate) struct Profile {
     pub required_by: BTreeMap<String, Dependent>,
     pub policy: Option<evidence::Policy>,
     pub contract: Option<contracts::Contract>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<String>,
     pub renewal: Option<contracts::Renewal>,
 }
 
@@ -964,6 +966,15 @@ impl Profile {
         if self.access_checks.is_some() && self.grants.is_none() {
             return Err("access checks require independent assignment evidence");
         }
+        if self
+            .agreement
+            .as_ref()
+            .is_some_and(|id| !valid_key(id) || self.contract.is_none() || self.renewal.is_some())
+        {
+            return Err(
+                "a shared agreement needs a lowercase key, mapped pricing and renewal terms only on the agreement",
+            );
+        }
         match (app.id, &self.config, &self.policy) {
             ("figma", Some(_), None)
                 if self.contract.is_none()
@@ -991,6 +1002,9 @@ impl Profile {
                 }
                 if let Some(contract) = &self.contract {
                     contract.validate()?;
+                    if self.agreement.is_some() {
+                        contracts::agreement::Agreement::check_pricing(contract)?;
+                    }
                     match app.id {
                         "hubspot" => hubspot::validate_pricing(app, &policy.plan, contract)?,
                         "onepassword" => onepassword::validate_pricing(&policy.plan, contract)?,

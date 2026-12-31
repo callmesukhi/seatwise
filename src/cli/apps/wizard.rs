@@ -215,7 +215,7 @@ pub(super) fn configure(
         && app.can_price(&p.plan)
         && ui.confirm("Configure contract pricing?", false)?
     {
-        let (terms, usage) = contract_terms(ui, app, &p)?;
+        let (terms, usage) = contract_terms(ui, app, &p, None)?;
         profile.usage = usage;
         profile.contract = Some(terms);
     }
@@ -359,6 +359,9 @@ fn edit_plan(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
             false,
         )?
     {
+        if profile.agreement.is_some() {
+            return Err("update the shared agreement and pricing before switching plans".into());
+        }
         profile.contract = None;
         profile.usage = None;
         profile.renewal = None;
@@ -443,9 +446,12 @@ fn contract_terms(
     ui: &mut Terminal<'_>,
     app: &Application,
     policy: &Policy,
+    shared_currency: Option<&str>,
 ) -> Result<(Contract, Option<PathBuf>)> {
-    let mut contract = pricing(ui, app, policy)?;
-    let usage = if ui.confirm("Include monthly active-user or consumption charges?", false)? {
+    let mut contract = pricing(ui, app, policy, shared_currency)?;
+    let usage = if shared_currency.is_none()
+        && ui.confirm("Include monthly active-user or consumption charges?", false)?
+    {
         let path = ui.prompt("Usage CSV for the month before the inventory:")?;
         if path.is_empty() {
             return Err("a usage CSV is required for metered charges".into());
@@ -494,10 +500,15 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "{key} / {} / {}",
         profile.application, profile.workspace
     ))?;
-    writeln!(
-        ui.out,
-        "  1  Change inventory CSV and date\n  2  Change renewal terms"
-    )?;
+    writeln!(ui.out, "  1  Change inventory CSV and date")?;
+    if let Some(id) = &profile.agreement {
+        writeln!(
+            ui.out,
+            "  Shared billing and renewal: seatwise.d/agreements/{id}.toml"
+        )?;
+    } else {
+        writeln!(ui.out, "  2  Change renewal terms")?;
+    }
     if let Some(policy) = &profile.policy {
         writeln!(
             ui.out,
@@ -512,10 +523,11 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         if profile.contract.is_some() {
             writeln!(ui.out, "  5  Update an existing tier")?;
         }
-        if profile
-            .contract
-            .as_ref()
-            .is_some_and(|c| c.model == BillingModel::Prepaid)
+        if profile.agreement.is_none()
+            && profile
+                .contract
+                .as_ref()
+                .is_some_and(|c| c.model == BillingModel::Prepaid)
         {
             writeln!(ui.out, "  6  Set or replace peak-seat true-up terms")?;
         }
@@ -527,8 +539,14 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         writeln!(
             ui.out,
-            "  8  Adjust individual activity windows and coverage\n  9  Map roster and activity columns\n 10  Add or revise license rules\n 11  Update ownership, grant exports and impact checks\n 12  Change plan for this subscription\n 13  Replace vendor account and start a new workspace"
+            "  8  Adjust individual activity windows and coverage\n  9  Map roster and activity columns\n 10  Add or revise license rules\n 11  Update ownership, grant exports and impact checks\n 12  Change plan for this subscription"
         )?;
+        if profile.agreement.is_none() {
+            writeln!(
+                ui.out,
+                " 13  Replace vendor account and start a new workspace"
+            )?;
+        }
         if profile.contract.as_ref().is_some_and(can_share_commitment) {
             writeln!(ui.out, " 14  Set or clear a shared seat commitment")?;
         }
@@ -560,7 +578,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             profile.as_of = Some(date.to_string());
             profile.inbox = None;
         }
-        "2" => renewal(ui, &mut profile)?,
+        "2" if profile.agreement.is_none() => renewal(ui, &mut profile)?,
         "3" if profile.policy.is_some() => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
             p.days = number(ui, "Inactivity days", Some(p.days), 30..=730)?;
@@ -586,7 +604,8 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             )? {
                 return Ok(());
             }
-            let (terms, usage) = contract_terms(ui, app, policy)?;
+            let shared = super::Agreements::read()?.resolve(&profile)?;
+            let (terms, usage) = contract_terms(ui, app, policy, shared.as_ref().map(|a| a.currency.as_str()))?;
             profile.contract = Some(terms);
             profile.usage = usage;
         }
@@ -614,14 +633,16 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                     t.minimum..=t.maximum.unwrap_or(u32::MAX),
                 )?);
             }
-            t.planned_additions = number(
-                ui,
-                "Planned additions",
-                Some(t.planned_additions),
-                0..=u32::MAX,
-            )?;
+            if profile.agreement.is_none() {
+                t.planned_additions = number(
+                    ui,
+                    "Planned additions",
+                    Some(t.planned_additions),
+                    0..=u32::MAX,
+                )?;
+            }
         }
-        "6" if profile
+        "6" if profile.agreement.is_none() && profile
             .contract
             .as_ref()
             .is_some_and(|c| c.model == BillingModel::Prepaid) =>
@@ -777,6 +798,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         "11" if profile.policy.is_some() => edit_authority(ui, &mut profile)?,
         "12" if profile.policy.is_some() => edit_plan(ui, &mut profile)?,
+        "13" if profile.agreement.is_some() => return Err("update the shared agreement and detach this subscription before replacing its workspace".into()),
         "13" if profile.policy.is_some() => rebind(ui, key, &mut profile, &super::profiles()?)?,
         "14" if profile.contract.as_ref().is_some_and(can_share_commitment) => {
             commitment(ui, profile.contract.as_mut().ok_or("missing pricing")?)?;
@@ -787,6 +809,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         _ => return Err("choose an available subscription setting".into()),
     }
     let app = profile.validate()?;
+    super::Agreements::read()?.resolve(&profile)?;
     if let Some(p) = &mut profile.policy {
         if setting != "13"
             && p.coverage_days.is_some()
@@ -920,10 +943,21 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &Application) -> Result<()>
     Ok(())
 }
 
-fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<Contract> {
-    let currency = ui
-        .prompt("Three-letter currency code:")?
-        .to_ascii_uppercase();
+fn pricing(
+    ui: &mut Terminal<'_>,
+    app: &Application,
+    policy: &Policy,
+    shared_currency: Option<&str>,
+) -> Result<Contract> {
+    let currency = if let Some(code) = shared_currency {
+        ui.step(&format!(
+            "Prices in {code}. The agreement sets the spending floor and fixed fee."
+        ))?;
+        code.to_owned()
+    } else {
+        ui.prompt("Three-letter currency code:")?
+            .to_ascii_uppercase()
+    };
     let hubspot = app.id == "hubspot";
     let business = app.id == "onepassword";
     let model = if hubspot {
@@ -946,7 +980,11 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
         }
     };
     let discount_bps = number(ui, "Discount in basis points", Some(0), 0..=10000)? as u16;
-    let fixed_monthly_cents = number(ui, "Fixed monthly fee in hundredths", Some(0), 0..=u32::MAX)?;
+    let fixed_monthly_cents = if shared_currency.is_some() {
+        0
+    } else {
+        number(ui, "Fixed monthly fee in hundredths", Some(0), 0..=u32::MAX)?
+    };
     let mut tiers = BTreeMap::new();
     for key in policy.licenses.keys() {
         ui.step(&format!("Terms / {key}"))?;
@@ -1033,11 +1071,13 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
         tiers,
         meters: BTreeMap::new(),
     };
-    if ui.confirm(
-        "Configure spend floor, shared commitments, included seats, proration, volume bands or forecast growth?",
-        false,
-    )? {
-        advanced(ui, &mut contract, business)?;
+    let options = if shared_currency.is_some() {
+        "Configure tier commitments, included seats or volume bands?"
+    } else {
+        "Configure spend floor, shared commitments, included seats, proration, volume bands or forecast growth?"
+    };
+    if ui.confirm(options, false)? {
+        advanced(ui, &mut contract, business, shared_currency.is_some())?;
     }
     contract.validate()?;
     Ok(contract)
@@ -1067,14 +1107,22 @@ fn meters(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
     }
 }
 
-fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract, fixed_allowances: bool) -> Result<()> {
-    contract.minimum_monthly_cents = number(
-        ui,
-        "Minimum monthly seat charge after discount in hundredths",
-        Some(0),
-        0..=u32::MAX,
-    )?;
-    if contract.model == BillingModel::Prepaid
+fn advanced(
+    ui: &mut Terminal<'_>,
+    contract: &mut Contract,
+    fixed_allowances: bool,
+    shared: bool,
+) -> Result<()> {
+    if !shared {
+        contract.minimum_monthly_cents = number(
+            ui,
+            "Minimum monthly seat charge after discount in hundredths",
+            Some(0),
+            0..=u32::MAX,
+        )?;
+    }
+    if !shared
+        && contract.model == BillingModel::Prepaid
         && ui.confirm("Prorate this cycle's top-ups?", false)?
     {
         let period_days = number(ui, "Days in the billing cycle", None, 1..=31)?;
@@ -1102,12 +1150,14 @@ fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract, fixed_allowances: bo
             )?;
             tier.included = (count > 0).then_some(count);
         }
-        tier.planned_additions = number(
-            ui,
-            "Planned additional seats",
-            Some(0),
-            0..=tier.maximum.unwrap_or(u32::MAX),
-        )?;
+        if !shared {
+            tier.planned_additions = number(
+                ui,
+                "Planned additional seats",
+                Some(0),
+                0..=tier.maximum.unwrap_or(u32::MAX),
+            )?;
+        }
         let mut start = 0;
         let mut price = tier.monthly_cents;
         while price > 0
@@ -1501,6 +1551,7 @@ mod tests {
             },
             app,
             &policy,
+            None,
         )
         .unwrap();
         assert_eq!(contract.model, BillingModel::PerAssignment);
@@ -1524,6 +1575,7 @@ mod tests {
             },
             app,
             &policy,
+            None,
         )
         .unwrap();
         assert_eq!(contract.model, BillingModel::Prepaid);
@@ -1547,6 +1599,7 @@ mod tests {
             },
             crate::apps::find("custom").unwrap(),
             &p,
+            None,
         )
         .unwrap();
         let restored: Contract = toml::from_str(&toml::to_string(&contract).unwrap()).unwrap();

@@ -471,6 +471,52 @@ def check_invoices(directory, run):
         raise SystemExit("Unexpected invoice coverage, amounts or permissions")
 
 
+def check_agreement(directory, run):
+    """Reprice the documented joint invoice without allocating it to either workspace."""
+    profiles = directory / "seatwise.d"
+    guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
+    example = guide.split("### Shared commercial agreements\n", 1)[1].split("```toml\n", 1)[1]
+    (profiles / "agreements").mkdir()
+    (profiles / "agreements/suite.toml").write_text(example.split("```", 1)[0], encoding="ascii")
+    for key, purchased in [("east", 5), ("west", 4)]:
+        path = profiles / f"{key}.toml"
+        profile = path.read_text(encoding="utf-8").split("[renewal]", 1)[0]
+        path.write_text(
+            'agreement = "suite"\n' + profile + '[contract]\ncurrency = "USD"\nmodel = "prepaid"\n'
+            f'tiers.pro = {{ monthly_cents = 2000, purchased = {purchased} }}\n'
+            'tiers.basic = { monthly_cents = 500, purchased = 0 }\n', encoding="utf-8"
+        )
+        with (directory / "original rosters" / f"{key}.csv").open("a", encoding="ascii") as roster:
+            for n in range(3):
+                roster.write(f"{key}-{n},user{n}@example.com,pro,true,2020-01-01,,,\n")
+    run("audit", "--all", "--only", "east,west", "--report-details", "records", "--export", "joint.json")
+    review = ("review", "--all", "--from", "joint.json", "--select", "east:2", "--preview", "--json")
+    partial = json.loads(run(*review))["totals"]
+    held = json.loads(run(*review, "--unchanged", "west"))["totals"]
+    run("report", "--all", "--only", "east,west", "--export", "joint-summary.json")
+    data = (directory / "joint-summary.json").read_bytes()
+    totals = json.loads(data)["totals"]
+    usd = totals["currencies"]["USD"]
+    if (partial["currencies"] or partial["without_estimate"] != 1
+            or held["changes"] != 1 or held["currencies"]["USD"]["next_month_savings_cents"] != -500
+            or usd["subscriptions"] != 2 or usd["current_monthly_cents"] != 19000
+            or usd["next_month_savings_cents"] != -1000 or usd["renewal_annual_savings_cents"] != 36000
+            or usd["renewal_split"] != {"without_changes_cents": 24000, "from_changes_cents": 12000}
+            or b"@" in data):
+        raise SystemExit("Unexpected shared pricing or partial selection")
+    run("app", "history", "joint-summary.json", "--dashboard", "joint.html")
+    if b"Agreement suite" not in (directory / "joint.html").read_bytes():
+        raise SystemExit("Historical report lost its agreement")
+    with (directory / "paid.csv").open("a", encoding="ascii") as invoices:
+        invoices.write("agreement,suite,2025-02,USD,19000,16000,true\n")
+    run("contracts", "reconcile", "--invoices", "paid.csv", "--export", "joint-invoices.json")
+    report = json.loads((directory / "joint-invoices.json").read_bytes())
+    feb = report["months"]["2025-02"]["USD"]
+    if (report["version"] != 3 or report["shared_subscriptions"] != 2 or report["agreements"] != 1
+            or feb["configured"] != 2 or feb["confirmed"] != 2 or feb["realized_savings_cents"] != 4800):
+        raise SystemExit("Joint invoice was not counted once alongside the independent subscription")
+
+
 def check_peaks(directory, run):
     with (directory / "seatwise.d/demo.toml").open("a", encoding="utf-8") as profile:
         profile.write(
@@ -565,6 +611,7 @@ def smoke_test(directory, binary, version):
         raise SystemExit("Dashboard and portfolio summary disagree")
     check_manual_bundle(directory, run)
     check_invoices(directory, run)
+    check_agreement(directory, run)
     check_evidence(directory, run)
     check_peaks(directory, run)
     print(doctor, end="")

@@ -40,20 +40,34 @@ pub(crate) struct Reconciliation {
     kind: &'static str,
     version: u8,
     pub unpriced: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_subscriptions: Option<usize>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub agreements: usize,
     pub months: BTreeMap<String, BTreeMap<String, Coverage>>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Compare each supplied month with the same current set of distinct subscriptions.
 pub(crate) fn reconcile(
     subscriptions: &BTreeMap<(String, String), Option<String>>,
+    shared: usize,
     input: impl Read,
     today: Date,
 ) -> Result<Reconciliation, &'static str> {
     let mut configured = BTreeMap::new();
     let mut report = Reconciliation {
         kind: "invoice_reconciliation",
-        version: 2,
+        version: if shared == 0 { 2 } else { 3 },
         unpriced: 0,
+        shared_subscriptions: (shared > 0).then_some(shared),
+        agreements: subscriptions
+            .keys()
+            .filter(|(app, _)| app == "agreement")
+            .count(),
         months: BTreeMap::new(),
     };
     for currency in subscriptions.values() {

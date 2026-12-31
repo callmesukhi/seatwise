@@ -42,12 +42,14 @@ pub(super) fn export(path: &Path, notices: &[Notice]) -> Result<()> {
                 write!(file, "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{stamp}\r\n")?;
                 write!(file, "DTSTART;VALUE=DATE:{}\r\n", date.replace('-', ""))?;
                 file.write_all(b"CLASS:PRIVATE\r\nSTATUS:TENTATIVE\r\nTRANSP:TRANSPARENT\r\n")?;
-                // The validated profile key is ASCII and at most 64 bytes. Fold
-                // before it to keep both physical lines within RFC 5545's 75 octets.
+                // Fold before the validated key (at most 64 ASCII bytes).
+                let (prefix, key) = n
+                    .profile
+                    .strip_prefix("agreement/")
+                    .map_or(("", n.profile.as_str()), |id| ("agreement/", id));
                 write!(
                     file,
-                    "SUMMARY:{label}:\r\n  {}\r\nEND:VEVENT\r\n",
-                    n.profile
+                    "SUMMARY:{label}: {prefix}\r\n {key}\r\nEND:VEVENT\r\n"
                 )?;
             }
         }

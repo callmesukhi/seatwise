@@ -5925,6 +5925,408 @@ fn peak_true_up_preserves_high_water_counts_and_separates_charges_from_savings()
     assert!(output.status.success() && text(&output.stdout).contains("overage USD 864.00"));
 }
 
+fn shared_agreement(label: &str) -> Workspace {
+    let dir = Workspace::new(label);
+    let profiles = dir.0.join("seatwise.d");
+    fs::create_dir_all(profiles.join("agreements")).unwrap();
+    fs::write(
+        profiles.join("agreements/suite.toml"),
+        r#"
+id = "suite"
+currency = "USD"
+members = ["custom/east", "gong/west"]
+minimum_monthly_cents = 6800
+fixed_monthly_cents = 500
+[renewal]
+date = "2028-01-01"
+notice_days = 60
+"#,
+    )
+    .unwrap();
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    for (key, app, terms, rows) in [
+        (
+            "east",
+            "custom",
+            r#"
+[policy.licenses.pro]
+inactive = "downgrade"
+target = "basic"
+[policy.licenses.basic]
+inactive = "keep"
+[contract]
+currency = "USD"
+model = "prepaid"
+tiers.pro = { monthly_cents = 2000, purchased = 3 }
+tiers.basic = { monthly_cents = 500, purchased = 0 }
+"#,
+            "jo@example.com,pro,false,2020-01-01,2020-02-02\npat@example.com,pro,true,2020-01-01,2020-02-02\n",
+        ),
+        (
+            "west",
+            "gong",
+            r#"
+[policy.licenses.standard]
+inactive = "unassign"
+[contract]
+currency = "USD"
+model = "per_assignment"
+tiers.standard = { monthly_cents = 3000 }
+"#,
+            "kim@example.com,standard,false,2020-01-01,2020-02-02\n",
+        ),
+    ] {
+        fs::write(profiles.join(format!("{key}.toml")), format!(
+            "version=1\napplication='{app}'\nworkspace='{key}'\ncsv='{key}.csv'\nas_of='{today}'\nagreement='suite'\n{terms}"
+        )).unwrap();
+        fs::write(
+            dir.0.join(format!("{key}.csv")),
+            format!("email,license,protected,assigned_on,last_active\n{rows}"),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn shared_agreement_prices_each_scenario_once_and_binds_review_and_history() {
+    let dir = shared_agreement("shared-billing");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    for file in ["summary.json", "report.csv", "report.html"] {
+        let output = run(&["report", "--all", "--export", file]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(!text(&output.stdout).contains('@'));
+        assert!(
+            !fs::read_to_string(dir.0.join(file))
+                .unwrap()
+                .contains("example.com")
+        );
+    }
+    let saved = read("summary.json");
+    assert_eq!(saved["version"], 4);
+    let usd = &saved["totals"]["currencies"]["USD"];
+    assert_eq!(usd["subscriptions"], 2);
+    assert_eq!(usd["current_monthly_cents"], 9500);
+    assert_eq!(usd["next_month_savings_cents"], 2200);
+    assert_eq!(usd["renewal_annual_savings_cents"], 26400);
+    assert_eq!(
+        usd["renewal_split"],
+        serde_json::json!({"without_changes_cents":24000,"from_changes_cents":2400})
+    );
+    assert_eq!(usd["prepaid"]["additional_needed"], 1);
+    assert_eq!(saved["reports"]["east"]["notice_deadline"], "2027-11-02");
+    assert!(saved["reports"]["east"]["summary"]["billing"].is_null());
+    let csv = fs::read_to_string(dir.0.join("report.csv")).unwrap();
+    assert_eq!(csv.matches("USD,95.00,22.00,264.00").count(), 1);
+    assert!(csv.contains(",agreement,suite,") && !csv.contains("60.00,-5.00"));
+    let history = run(&[
+        "app",
+        "history",
+        "summary.json",
+        "--dashboard",
+        "history.html",
+    ]);
+    assert!(history.status.success(), "{}", text(&history.stderr));
+    assert_eq!(
+        fs::read(dir.0.join("report.html")).unwrap(),
+        fs::read(dir.0.join("history.html")).unwrap()
+    );
+    for (field, value) in [
+        (
+            "/reports/west/summary/agreement/terms/id",
+            serde_json::json!("other"),
+        ),
+        (
+            "/reports/east/notice_deadline",
+            serde_json::json!("2027-11-03"),
+        ),
+        (
+            "/reports/east/summary/agreement/before_agreement/inventory/pro/assigned",
+            serde_json::json!(1),
+        ),
+        (
+            "/totals/agreements/suite/billing/current_monthly_cents",
+            serde_json::json!(9000),
+        ),
+    ] {
+        let mut altered = saved.clone();
+        *altered.pointer_mut(field).unwrap() = value;
+        fs::write(dir.0.join("altered.json"), altered.to_string()).unwrap();
+        assert!(
+            !run(&["app", "history", "altered.json"]).status.success(),
+            "{field}"
+        );
+    }
+
+    let audit = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "records",
+        "--export",
+        "records.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let preview = |selected: &str| {
+        run(&[
+            "review",
+            "--all",
+            "--from",
+            "records.json",
+            "--select",
+            selected,
+            "--preview",
+            "--json",
+        ])
+    };
+    let result = preview("east:2,west:2");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let selected: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(selected["version"], 2);
+    assert_eq!(selected["totals"], read("summary.json")["totals"]);
+    let partial: serde_json::Value = serde_json::from_slice(&preview("east:2").stdout).unwrap();
+    assert!(partial["totals"]["currencies"]["USD"].is_null());
+    assert_eq!(partial["totals"]["without_estimate"], 1);
+    let terms = dir.0.join("seatwise.d/agreements/suite.toml");
+    fs::write(
+        &terms,
+        fs::read_to_string(&terms).unwrap().replace("6800", "7100"),
+    )
+    .unwrap();
+    let changed = preview("east:2,west:2");
+    assert!(!changed.status.success() && changed.stdout.is_empty());
+    assert!(run(&["app", "history", "summary.json"]).status.success());
+}
+
+#[test]
+fn agreement_preview_rechecks_explicitly_unchanged_members_without_selecting_their_proposals() {
+    let dir = shared_agreement("shared-preview");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let audit = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "records",
+        "--export",
+        "review.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let preview = |held: &str| {
+        run(&[
+            "review",
+            "--all",
+            "--from",
+            "review.json",
+            "--select",
+            "east:2",
+            "--unchanged",
+            held,
+            "--preview",
+            "--json",
+        ])
+    };
+    let result = preview("west");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["totals"]["changes"], 1);
+    assert_eq!(
+        data["scenarios"]["west"]["by_license"],
+        serde_json::json!({})
+    );
+    assert_eq!(
+        data["totals"]["agreements"]["suite"]["billing"]["next_month_savings_cents"],
+        -500
+    );
+    assert_eq!(
+        data["totals"]["currencies"]["USD"]["current_monthly_cents"],
+        9500
+    );
+    assert!(!text(&result.stdout).contains('@'));
+    for key in ["east", "west,west"] {
+        assert!(!preview(key).status.success());
+    }
+    let path = dir.0.join("west.csv");
+    fs::write(
+        &path,
+        fs::read_to_string(&path).unwrap().replace("kim@", "other@"),
+    )
+    .unwrap();
+    let result = preview("west");
+    assert!(!result.status.success() && result.stdout.is_empty());
+    assert!(text(&result.stderr).contains("review mismatch"));
+}
+
+#[test]
+fn agreement_omits_incomplete_costs_without_dropping_findings_or_duplicating_reminders() {
+    let dir = shared_agreement("shared-coverage");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    for file in ["due.json", "due.ics"] {
+        assert!(run(&["renewals", "--export", file]).status.success());
+    }
+    let due = read("due.json");
+    assert_eq!(due["profiles"], 2);
+    assert_eq!(due["notices"].as_array().unwrap().len(), 1);
+    assert_eq!(due["notices"][0]["profile"], "agreement/suite");
+    let calendar = fs::read_to_string(dir.0.join("due.ics"))
+        .unwrap()
+        .replace("\r\n ", "");
+    assert_eq!(calendar.matches("BEGIN:VEVENT").count(), 2);
+    assert!(calendar.contains("SUMMARY:Notice deadline: agreement/suite"));
+    let only = |file: &str| run(&["audit", "--all", "--only", "west", "--export", file]);
+    assert!(only("partial.json").status.success());
+    let partial = read("partial.json");
+    assert_eq!(partial["totals"]["changes"], 1);
+    assert_eq!(partial["totals"]["without_estimate"], 1);
+    assert!(
+        partial["totals"]["currencies"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    let path = dir.0.join("seatwise.d/west.toml");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(&path, original.replace("agreement='suite'", "")).unwrap();
+    assert!(!only("standalone.json").status.success());
+    assert!(!dir.0.join("standalone.json").exists());
+    let date = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    for (file, config) in [
+        (
+            "mismatch.json",
+            original.replace(&date.to_string(), &date.yesterday().unwrap().to_string()),
+        ),
+        (
+            "unpriced.json",
+            original.replace("tiers.standard", "tiers.other"),
+        ),
+    ] {
+        fs::write(&path, config).unwrap();
+        let result = run(&["audit", "--all", "--export", file]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let data = read(file);
+        assert_eq!(data["totals"]["changes"], 2);
+        assert_eq!(data["totals"]["without_estimate"], 2);
+        assert!(data["totals"]["agreements"]["suite"]["billing"].is_null());
+        assert!(data["totals"]["currencies"].as_object().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn agreement_floor_can_absorb_every_proposal_but_still_supplies_a_price() {
+    let dir = shared_agreement("shared-floor");
+    let terms = dir.0.join("seatwise.d/agreements/suite.toml");
+    let original = fs::read_to_string(&terms).unwrap();
+    fs::write(&terms, original.replace("6800", "10000")).unwrap();
+    let result = run_in(&dir.0, &["audit", "--all", "--export", "costs.json"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("costs.json")).unwrap()).unwrap();
+    let totals = &saved["totals"];
+    assert_eq!(totals["changes"], 2);
+    assert_eq!(totals["without_estimate"], 0);
+    assert_eq!(totals["currencies"]["USD"]["current_monthly_cents"], 10500);
+    assert_eq!(totals["currencies"]["USD"]["next_month_savings_cents"], 0);
+    assert_eq!(
+        totals["currencies"]["USD"]["renewal_annual_savings_cents"],
+        0
+    );
+    for invalid in [
+        original.replace("gong/west", "figma/west"),
+        original.replace("gong/west", "custom/east"),
+        original.replace("suite", "other"),
+    ] {
+        fs::write(&terms, invalid).unwrap();
+        assert!(!run_in(&dir.0, &["audit", "--app", "east"]).status.success());
+    }
+    fs::write(&terms, &original).unwrap();
+    fs::write(
+        terms.with_file_name("also.toml"),
+        original.replace("suite", "also"),
+    )
+    .unwrap();
+    assert!(!run_in(&dir.0, &["audit", "--app", "east"]).status.success());
+}
+
+#[test]
+fn agreement_invoices_reject_member_charges_and_require_complete_consistent_bindings() {
+    let dir = shared_agreement("shared-invoice");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let pay = |rows: &str| {
+        fs::write(
+            dir.0.join("paid.csv"),
+            format!(
+                "application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n{rows}"
+            ),
+        )
+        .unwrap();
+        run(&[
+            "contracts",
+            "reconcile",
+            "--invoices",
+            "paid.csv",
+            "--export",
+            "out.json",
+        ])
+    };
+    let invoice = "agreement,suite,2025-01,USD,9500,7300,true\n";
+    let west = dir.0.join("seatwise.d/west.toml");
+    let original = fs::read_to_string(&west).unwrap();
+    for invalid in [
+        original.replace("USD", "CAD"),
+        original.replace("agreement='suite'", ""),
+        original.replace("agreement='suite'", "agreement='../suite'"),
+        original.replace("[contract]", "[contract]\nfixed_monthly_cents=500"),
+        original.replace("workspace='west'", "workspace='south'"),
+        original.replace("3000", "3000, planned_additions=1"),
+    ] {
+        fs::write(&west, invalid).unwrap();
+        let result = pay(invoice);
+        assert!(
+            !result.status.success()
+                && result.stdout.is_empty()
+                && !dir.0.join("out.json").exists()
+        );
+    }
+    fs::remove_file(&west).unwrap();
+    assert!(!pay(invoice).status.success());
+    fs::write(&west, original).unwrap();
+    assert!(!pay(&invoice.repeat(2)).status.success());
+    assert!(
+        !pay(&format!("{invoice}gong,west,2025-01,USD,3000,0,true\n"))
+            .status
+            .success()
+    );
+    assert!(
+        text(&run(&["contracts", "list"]).stdout)
+            .contains("Agreement suite | USD | 2 subscriptions")
+    );
+    let result = pay(&format!(
+        "{invoice}agreement,suite,2025-02,USD,9500,8300,false\n"
+    ));
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let saved = fs::read_to_string(dir.0.join("out.json")).unwrap();
+    assert!(!saved.contains("suite") && !saved.contains("8300"));
+    let data: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(data["version"], 3);
+    assert_eq!(data["shared_subscriptions"], 2);
+    assert_eq!(data["agreements"], 1);
+    assert_eq!(data["months"]["2025-01"]["USD"]["configured"], 1);
+    assert_eq!(
+        data["months"]["2025-01"]["USD"]["realized_savings_cents"],
+        2200
+    );
+    assert_eq!(data["months"]["2025-02"]["USD"]["pending"], 1);
+}
+
 #[test]
 fn invoice_reconciliation_requires_closed_matched_periods_and_omits_pending_spend() {
     let dir = mapped_workspace("invoices");
