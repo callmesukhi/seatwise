@@ -462,7 +462,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v35 contains 60 named products and `custom`. **23 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v36 contains 60 named products and `custom`. **22 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -507,6 +507,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | Key | Source or limitation |
 |---|---|
 | `airtable` | [Paid collaborators](#airtable-paid-collaborators) across every permission surface or organization-wide Editor seats. Opening a base does not establish paid work. |
+| `cursor` | [Paid team seats](#cursor-team-seats), daily activity and independent paid work. Neither request counts nor an active day establish the need for a paid tier. |
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
 | `monday` | [Work Management](#monday-work-management) account day and independent board work. Confirm the single-product scope and reconcile guest groups separately. |
 | `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
@@ -902,6 +903,64 @@ tiers.seat = { monthly_cents = 1200 }
 ```
 
 Run `seatwise audit --app linear members.csv --as-of 2026-12-20`. One guest needs review, but all three seats still cost USD 36 per month together. Use monthly equivalents for annual agreements. This does not model prorated credits, future invoice adjustments or AI credits. Check [Enterprise SCIM](https://linear.app/docs/scim), team ownership and integrations before any manual decision. Suspension cuts access and can revoke OAuth authorizations. It is never a Seatwise proposal here.
+
+### Cursor team seats
+
+Start with `seatwise app plans cursor`. Cursor's [seat documentation](https://cursor.com/docs/account/teams/members) now describes Grok Build. Confirm the [billing generation](https://cursor.com/docs/account/teams/pricing#legacy-teams-seats) in your own agreement. **Premium alone cannot identify it.**
+
+| Profile plan | Accepted paid `seat_type` | Activity |
+|---|---|---|
+| `teams-legacy` | `standard`, `premium` | Mapped dates. Only Unpaid Admins count as nonpaid. |
+| `teams-x` | `premium`, `super`, `ultra` | Mapped dates. Free members and admins count as nonpaid. |
+| `enterprise` | `contract-paid` after checking the agreement | Mapped dates or redacted daily usage JSON |
+
+Use one numeric team ID and one `seat` row per active paid person. Confirm `member_role` independently of the tier. Use `member` or `admin`, protect all admins and reconcile any owner or custom role before mapping. `product_scope=single-human-team` confirms a single team without service accounts or ambiguous roles. Resolve invitations first. Do not include nonpaid users in the roster. Repeat independent counts on each row: `active_seats + nonpaid_members = team_members`. `nonpaid_admins` is a subset of `nonpaid_members`. Account for at least one administrator across both populations.
+
+Use numeric `user_id` values from a trusted independent identity source, such as [organization membership](https://cursor.com/docs/account/organizations/organization-admin-api#list-organization-members) matched to this team. Never infer them from the encoded `user_...` IDs in `GET /teams/members`, or from email alone. Stop if you cannot establish the mapping.
+
+For mapped CSV supply `last_daily_activity` and `last_paid_work`. The latter is the last independently confirmed use of the **paid team entitlement**, not personal activity, sign-in, generated code volume or spend. Use blank dates for unknowns. An active day with stale paid work prompts investigation. Only two known stale dates with sufficient coverage can support an inactive finding. All findings are **keep or review only**. Check pending tier changes, unused capacity, pooled usage and renewal terms separately. Seatwise never prices these seats or requests removal. [Enterprise SCIM](https://cursor.com/docs/account/teams/scim) requires SSO and enablement; unassignment can remove team access.
+
+For a team with [Enterprise Admin API access](https://cursor.com/docs/api), prepare the independent roster **without** `last_daily_activity`. This example uses a 30-day cutoff and 31 completed days ending 2026-12-20:
+
+```sh
+seatwise app add cursor --plan enterprise --account 7011 --recommended --days 30 --coverage-days 31
+seatwise app roster cursor --source cursor --out team.csv
+```
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,seat_type,active_seats,nonpaid_members,nonpaid_admins,team_members,pending_invites,product_scope,last_paid_work
+lee@example.com,seat,2025-01-01,false,7011,101,active,member,contract-paid,2,1,1,3,0,single-human-team,2026-11-20
+jo@example.com,seat,2025-01-01,false,7011,102,active,member,contract-paid,2,1,1,3,0,single-human-team,2026-11-19
+```
+
+Collect [daily usage](https://cursor.com/docs/account/teams/admin-api#get-daily-usage-data) separately with authorized team usage read access. **Request both `page` and `pageSize`**; unpaginated results omit inactive members. Verify the team behind the key independently: responses do not identify it. Confirm the hourly aggregates have settled and that the team population and numeric IDs were stable throughout. Never give Seatwise a key or raw usage data.
+
+Wrap redacted responses in `usage.json`. The example shows **only the last one-day window**. Prepend the full preceding 30-day window starting at `1795132800000` and ending at `1797724800000`. The excerpt alone will be rejected.
+
+```json
+{
+  "team_id": "7011", "day_basis": "UTC", "nonpaid_user_ids": [903],
+  "windows": [{"pages": [{
+    "period": {"startDate": 1797724800000, "endDate": 1797811200000},
+    "pagination": {"page": 1, "pageSize": 1000, "totalUsers": 3, "totalPages": 1,
+                   "hasNextPage": false, "hasPreviousPage": false},
+    "data": [
+      {"userId": 101, "day": "2026-12-20", "date": 1797724800000, "email": "lee@example.com", "isActive": false},
+      {"userId": 102, "day": "2026-12-20", "date": 1797724800000, "email": "jo@example.com", "isActive": false},
+      {"userId": 903, "day": "2026-12-20", "date": 1797724800000}
+    ]
+  }]}]
+}
+```
+
+The importer accepts only consecutive windows of at most 30 days, with inclusive UTC midnight start and exclusive UTC midnight end in epoch milliseconds. These are **Seatwise input requirements**, not assumptions about every vendor export. Verify both bounds and day basis. Keep every page in sequence and exactly one row per person per day, including `false` days. Keep each person on one page per window. Remove all other fields, including email and activity for nonpaid IDs. If the actual export differs, membership changed or there are gaps, use independently verified mapped dates instead. Never invent rows, shift dates or fill missing activity with `false`.
+
+```sh
+seatwise app import cursor --format cursor --roster team.csv --report usage.json --period 31 --as-of 2026-12-20 --out joined.csv
+seatwise audit --app cursor joined.csv --as-of 2026-12-20
+```
+
+Only the most recent `isActive=true` day joins each paid row. No positive day leaves the date blank, not proof of inactivity. In this example, if Lee's only positive day was November 20 and Jo had none, both need review but only Lee counts as inactive. No nonpaid IDs enter the output.
 
 ### Airtable paid collaborators
 

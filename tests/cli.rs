@@ -3716,6 +3716,185 @@ fn airtable_editor_import_checks_complete_account_and_each_batch() {
 }
 
 #[test]
+fn cursor_import_checks_every_page_user_and_completed_day_before_reporting_activity() {
+    use serde_json::{Value, json};
+    let dir = Workspace::new("cursor");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let added = run(&[
+        "app",
+        "add",
+        "cursor",
+        "--plan",
+        "enterprise",
+        "--account",
+        "7011",
+        "--recommended",
+        "--days",
+        "30",
+        "--coverage-days",
+        "31",
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let check = run(&["app", "check", "cursor", "--json"]);
+    let info: Value = serde_json::from_slice(&check.stdout).unwrap();
+    let native = info["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["format"] == "cursor")
+        .unwrap();
+    assert_eq!(native["history"]["first_stale_period"], 31);
+    assert_eq!(native["roster_activity"], json!(["last_paid_work"]));
+    assert_eq!(native["supplied"], json!(["last_daily_activity"]));
+    assert!(!text(&check.stdout).contains("7011"));
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,seat_type,active_seats,nonpaid_members,nonpaid_admins,team_members,pending_invites,product_scope,last_paid_work\n\
+        lee@example.com,seat,2025-01-01,false,7011,101,active,member,contract-paid,2,1,1,3,0,single-human-team,2026-08-01\n\
+        jo@example.com,seat,2025-01-01,false,7011,102,active,member,contract-paid,2,1,1,3,0,single-human-team,2026-08-01\n";
+    fs::write(dir.0.join("team.csv"), roster).unwrap();
+    let stamp = |n: i64| 1_795_132_800_000_i64 + n * 86_400_000;
+    let window = |from: i64, until: i64| {
+        let mut paid = Vec::new();
+        let mut excluded = Vec::new();
+        for n in (from..until).rev() {
+            let day = jiff::civil::date(2026, 11, 20)
+                .checked_add(jiff::Span::new().days(n))
+                .unwrap()
+                .to_string();
+            paid.push(json!({"userId":101,"email":"LEE@example.com","day":day,"date":stamp(n),"isActive":n==0}));
+            paid.push(json!({"userId":102,"email":"jo@example.com","day":day,"date":stamp(n),"isActive":false}));
+            excluded.push(json!({"userId":903,"day":day,"date":stamp(n)}));
+        }
+        let page = |n, data: Vec<Value>| {
+            json!({
+                "period":{"startDate":stamp(from), "endDate":stamp(until)},
+                "pagination":{"page":n,"pageSize":2,"totalUsers":3,"totalPages":2,
+                    "hasNextPage":n==1,"hasPreviousPage":n==2},
+                "data":data
+            })
+        };
+        json!({"pages":[page(1,paid),page(2,excluded)]})
+    };
+    let report = json!({"team_id":"7011","day_basis":"UTC","nonpaid_user_ids":[903],
+        "windows":[window(0,30),window(30,31)]});
+    let import = |value: &Value| {
+        fs::write(dir.0.join("usage.json"), value.to_string()).unwrap();
+        run(&[
+            "app",
+            "import",
+            "cursor",
+            "--format",
+            "cursor",
+            "--roster",
+            "team.csv",
+            "--report",
+            "usage.json",
+            "--period",
+            "31",
+            "--as-of",
+            "2026-12-20",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    let joined = dir.0.join("joined.csv");
+    for (pointer, bad) in [
+        ("/team_id", json!("999")),
+        ("/day_basis", json!("local")),
+        ("/nonpaid_user_ids", json!([101])),
+        ("/nonpaid_user_ids", json!([903, 903])),
+        ("/windows", json!([window(0, 31)])),
+        ("/windows", json!([window(0, 30)])),
+        ("/windows", json!([window(0, 29), window(30, 31)])),
+        ("/windows", json!([window(0, 30), window(29, 31)])),
+        (
+            "/windows/1/pages",
+            json!([report["windows"][1]["pages"][0]]),
+        ),
+        ("/windows/1/pages/1/period/startDate", json!(stamp(29))),
+        ("/windows/1/pages/1/pagination/page", json!(1)),
+        ("/windows/1/pages/0/pagination/hasNextPage", json!(false)),
+        ("/windows/1/pages/0/pagination/pageSize", json!(0)),
+        ("/windows/1/pages/1/pagination/totalUsers", json!(2)),
+        ("/windows/1/pages/0/pagination", Value::Null),
+        ("/windows/1/pages/0/data/0/isActive", Value::Null),
+        ("/windows/1/pages/0/data/0/email", json!("jo@example.com")),
+        ("/windows/1/pages/0/data/0/userId", json!(888)),
+        ("/windows/1/pages/0/data/0/date", json!(stamp(30) / 1000)),
+        ("/windows/1/pages/0/data/0/day", json!("2026-12-19")),
+        (
+            "/windows/1/pages/1/data/0",
+            json!({"userId":903,"day":"2026-12-20","date":stamp(30),"email":"private@example.com"}),
+        ),
+        (
+            "/windows/1/pages/1/data/0",
+            report["windows"][1]["pages"][0]["data"][0].clone(),
+        ),
+        (
+            "/windows/0/pages/0/data/0",
+            report["windows"][0]["pages"][0]["data"][2].clone(),
+        ),
+        (
+            "/windows/0/pages/0/data/0",
+            json!({"userId":101,"day":"2026-12-19","date":stamp(29),"email":"lee@example.com","isActive":true,"mostUsedModel":"private"}),
+        ),
+        (
+            "/windows/0/pages/1/data",
+            json!(&report["windows"][0]["pages"][1]["data"].as_array().unwrap()[..29]),
+        ),
+    ] {
+        let mut invalid = report.clone();
+        *invalid.pointer_mut(pointer).unwrap() = bad;
+        let result = import(&invalid);
+        assert_eq!(result.status.code(), Some(1), "{pointer}");
+        assert!(
+            !joined.exists() && result.stdout.is_empty() && !text(&result.stderr).contains('@')
+        );
+    }
+    let result = import(&report);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let csv = fs::read_to_string(&joined).unwrap();
+    assert!(csv.lines().nth(1).unwrap().ends_with(",31,2026-11-20"));
+    assert!(csv.lines().nth(2).unwrap().ends_with(",31,"));
+    assert!(!csv.contains("903"));
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "cursor",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    let summary = text(&audit().stdout);
+    assert!(
+        summary.contains("proposals: 0 | reviews: 2 | keeps: 0")
+            && summary.contains("Inactive: 1")
+            && !summary.contains('@'),
+        "{summary}"
+    );
+    fs::write(&joined, csv.replace("2026-11-20", "2026-11-19")).unwrap();
+    assert_eq!(audit().status.code(), Some(1));
+    fs::remove_file(&joined).unwrap();
+    let mut recent = report;
+    recent["windows"][1]["pages"][0]["data"][0]["isActive"] = json!(true);
+    assert!(import(&recent).status.success());
+    assert!(text(&audit().stdout).contains("Inactive: 0"));
+    let path = dir.0.join("seatwise.d/cursor.toml");
+    let profile = fs::read_to_string(&path).unwrap();
+    for bad in [
+        profile.replace("review", "deactivate"),
+        profile.replace("last_paid_work", "last_login"),
+        format!(
+            "{profile}\n[contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.seat.monthly_cents=2000\n"
+        ),
+    ] {
+        fs::write(&path, bad).unwrap();
+        assert_eq!(audit().status.code(), Some(1));
+    }
+}
+
+#[test]
 fn postman_import_requires_complete_scoped_pages_and_joins_by_user_id() {
     use serde_json::{Value, json};
     let dir = Workspace::new("postman");

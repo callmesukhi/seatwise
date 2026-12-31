@@ -7,6 +7,7 @@ use crate::audit::recent;
 
 pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
 pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
+pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
 pub(super) const ASANA: &[&str] = &[
     "personal",
     "starter",
@@ -33,6 +34,7 @@ pub(super) enum Membership {
     Linear,
     Calendly,
     Clickup,
+    Cursor,
     Monday,
     Asana,
     Postman,
@@ -70,6 +72,7 @@ impl Membership {
             ("linear", _) if LINEAR.contains(&plan) => Some(Self::Linear),
             ("calendly", _) if CALENDLY.contains(&plan) => Some(Self::Calendly),
             ("clickup", _) if CLICKUP.contains(&plan) => Some(Self::Clickup),
+            ("cursor", _) if CURSOR.contains(&plan) => Some(Self::Cursor),
             ("monday", _) if MONDAY.contains(&plan) => Some(Self::Monday),
             _ => None,
         }
@@ -95,6 +98,17 @@ impl Membership {
                 "active_viewers",
                 "portal_editors",
                 "active_users",
+                "pending_invites",
+                "product_scope",
+            ],
+            Self::Cursor => &[
+                "member_status",
+                "member_role",
+                "seat_type",
+                "active_seats",
+                "nonpaid_members",
+                "nonpaid_admins",
+                "team_members",
                 "pending_invites",
                 "product_scope",
             ],
@@ -150,6 +164,10 @@ impl Membership {
             Self::AirtableWorkspace | Self::AirtableOrganization => (
                 "last_paid_work",
                 "recent Airtable content activity alone does not establish paid work",
+            ),
+            Self::Cursor => (
+                "last_paid_work",
+                "recent Cursor activity alone does not establish paid team use",
             ),
             Self::Postman => (
                 "last_team_work",
@@ -236,6 +254,7 @@ pub(super) struct Population {
     guests: usize,
     viewers: Option<usize>,
     paused: Option<usize>,
+    nonpaid_admins: Option<usize>,
 }
 
 impl Population {
@@ -292,6 +311,46 @@ impl Population {
                     );
                 }
                 portals
+            }
+            Membership::Cursor => {
+                if !super::usage::numeric_id(get("user_id"))
+                    || get("pending_invites") != "0"
+                    || get("product_scope") != "single-human-team"
+                {
+                    return Err(
+                        "confirm one Cursor team of people with numeric IDs and no pending invitations",
+                    );
+                }
+                if !matches!(
+                    (plan, get("seat_type")),
+                    ("teams-legacy", "standard" | "premium")
+                        | ("teams-x", "premium" | "super" | "ultra")
+                        | ("enterprise", "contract-paid")
+                ) {
+                    return Err("expected a confirmed paid Cursor seat for this plan");
+                }
+                let nonpaid = get("nonpaid_members")
+                    .parse()
+                    .map_err(|_| "include the separate Cursor nonpaid_members count")?;
+                let admins = get("nonpaid_admins")
+                    .parse()
+                    .map_err(|_| "include nonpaid_admins within nonpaid_members")?;
+                let members = get("team_members")
+                    .parse()
+                    .map_err(|_| "include the full Cursor team_members count")?;
+                if self
+                    .nonpaid_admins
+                    .replace(admins)
+                    .is_some_and(|n| n != admins)
+                    || admins > nonpaid
+                    || (plan == "teams-legacy" && admins != nonpaid)
+                    || total.checked_add(nonpaid) != Some(members)
+                {
+                    return Err(
+                        "reconcile Cursor paid seats, nonpaid members and administrators against team membership",
+                    );
+                }
+                nonpaid
             }
             Membership::Postman => {
                 if !super::usage::numeric_id(get("user_id")) {
@@ -406,7 +465,11 @@ impl Population {
             (Membership::AirtableOrganization, "member") => false,
             (Membership::Postman, roles) => postman_privileged(roles, plan)?,
             (
-                Membership::Linear | Membership::Clickup | Membership::Monday | Membership::Asana,
+                Membership::Linear
+                | Membership::Clickup
+                | Membership::Monday
+                | Membership::Asana
+                | Membership::Cursor,
                 "member",
             )
             | (Membership::Calendly, "user") => false,
@@ -418,6 +481,9 @@ impl Population {
             (Membership::Calendly, "manager") => true,
             (Membership::Monday, "owner") => return Err("use only monday.com admins and members"),
             (Membership::Asana, "owner") => return Err("record Asana billing_owner separately"),
+            (Membership::Cursor, "owner") => {
+                return Err("confirm Cursor team admin status separately from the API role");
+            }
             (_, "owner") if product != Membership::Linear || plan == "enterprise" => {
                 self.owners += 1;
                 true
@@ -462,6 +528,12 @@ impl Population {
             Membership::Asana => {
                 if self.owners != 1 || self.admins == 0 {
                     return Err("include the protected Asana administrators and one billing owner");
+                }
+                Ok(None)
+            }
+            Membership::Cursor => {
+                if self.admins == 0 && self.nonpaid_admins == Some(0) {
+                    return Err("account for the Cursor team administrators, paid or unpaid");
                 }
                 Ok(None)
             }

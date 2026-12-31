@@ -142,7 +142,7 @@ pub enum AppCommand {
         /// Native usage report or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Activity report for this roster and date (Airtable, Asana, ClickUp, Outreach, Postman, Zendesk and Gemini: JSON, otherwise CSV).
+        /// Activity report for this roster and date (Airtable, Asana, ClickUp, Cursor, Outreach, Postman, Zendesk and Gemini: JSON, otherwise CSV).
         #[arg(long)]
         report: PathBuf,
     },
@@ -190,6 +190,8 @@ pub enum ImportFormat {
     Outreach,
     /// ClickUp Enterprise Workspace seats and Get User JSON for member review.
     Clickup,
+    /// Redacted Cursor Enterprise daily usage JSON with all users and days.
+    Cursor,
     /// Redacted Airtable Enterprise Scale enterprise and users JSON.
     Airtable,
     /// Redacted Asana Audit Log API login pages for eligible organizations.
@@ -222,6 +224,7 @@ impl ImportFormat {
             Self::Salesforce => Some(NativeReport::Salesforce),
             Self::Outreach => Some(NativeReport::Outreach),
             Self::Clickup => Some(NativeReport::Clickup),
+            Self::Cursor => Some(NativeReport::Cursor),
             Self::Airtable => Some(NativeReport::Airtable),
             Self::Asana => Some(NativeReport::Asana),
             Self::Postman => Some(NativeReport::Postman),
@@ -766,6 +769,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Salesforce => ImportFormat::Salesforce,
         NativeReport::Outreach => ImportFormat::Outreach,
         NativeReport::Clickup => ImportFormat::Clickup,
+        NativeReport::Cursor => ImportFormat::Cursor,
         NativeReport::Airtable => ImportFormat::Airtable,
         NativeReport::Asana => ImportFormat::Asana,
         NativeReport::Postman => ImportFormat::Postman,
@@ -856,6 +860,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Clickup) => {
             "ClickUp Enterprise Workspace seats and Get User JSON (--format clickup, review only)"
+        }
+        SourceKind::Native(NativeReport::Cursor) => {
+            "Cursor daily usage JSON (--format cursor, all paginated members and independent paid work)"
         }
         SourceKind::Native(NativeReport::Zendesk) => {
             "Zendesk Show Many Users JSON (--format zendesk, paid agent seats, review only)"
@@ -1166,6 +1173,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "clickup" => {
                     "ClickUp JSON requires Enterprise, a numeric Workspace ID and standard member roles. Use mapped evidence for Max."
+                }
+                "cursor" => {
+                    "Cursor daily usage JSON requires Enterprise and a numeric team ID. Use mapped dates for teams-legacy or teams-x."
                 }
                 "zendesk" => {
                     "Zendesk agent imports require the suite or support plan family and the lowercase account subdomain."
@@ -1730,6 +1740,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             if matches!(
                 format,
                 NativeReport::Clickup
+                    | NativeReport::Cursor
                     | NativeReport::Airtable
                     | NativeReport::Asana
                     | NativeReport::Postman
@@ -1799,6 +1810,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             ImportFormat::Clickup => {
                 "ClickUp seats and Get User snapshot JSON with team_id and as_of:"
             }
+            ImportFormat::Cursor => "Redacted Cursor daily usage JSON with all pages and UTC days:",
             ImportFormat::Zendesk => "Zendesk Show Many Users JSON for all paid seats:",
             ImportFormat::Docker => "Desktop Insights CSV for assigned Docker Business users:",
             ImportFormat::Gemini => "Gemini Reports API activity pages JSON:",

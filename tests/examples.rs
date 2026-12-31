@@ -589,6 +589,93 @@ fn airtable_checks_every_permission_surface_and_separates_organization_seats() {
 }
 
 #[test]
+fn cursor_counts_paid_people_not_roles_and_requires_independent_paid_work() {
+    use seatwise::apps::{
+        NativeReport, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("cursor").unwrap();
+    let scope = Scope {
+        application: "cursor",
+        workspace: "engineering",
+        account: Some("7011"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let csv = "email,license,assigned_on,protected,account,user_id,member_status,member_role,seat_type,active_seats,nonpaid_members,nonpaid_admins,team_members,pending_invites,product_scope,last_daily_activity,last_paid_work\n\
+        jo@example.com,seat,2025-01-01,true,7011,101,active,admin,premium,2,1,1,3,0,single-human-team,,\n\
+        lee@example.com,seat,2025-01-01,false,7011,102,active,member,premium,2,1,1,3,0,single-human-team,2026-09-01,2026-08-30\n";
+    for plan in ["unknown", "teams", "free", "pro"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+        assert!(app.capabilities(plan).native_format.is_none());
+    }
+    for (plan, tier) in [
+        ("teams-legacy", "standard"),
+        ("teams-x", "super"),
+        ("enterprise", "contract-paid"),
+    ] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        let caps = app.capabilities(plan);
+        assert_eq!(caps.changes, Support::Unsupported);
+        assert!(caps.pricing_models.is_empty());
+        assert_eq!(
+            caps.native_format,
+            (plan == "enterprise").then_some(NativeReport::Cursor)
+        );
+        for account in [None, Some("0"), Some("org")] {
+            assert!(Scope { account, ..scope }.validate_policy(&policy).is_err());
+        }
+        let roster = csv.replace("premium", tier);
+        let run = |input: &str| scope.evaluate(input.as_bytes(), &policy, date, None);
+        let rows = run(&roster).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].classification, Classification::Inactive);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        let active = roster.replace("2026-09-01", "2026-12-10");
+        assert!(run(&active).unwrap()[1].reason.contains("alone"));
+        assert_eq!(
+            run(&active.replace("2026-08-30", "2026-12-11")).unwrap()[1].outcome,
+            Outcome::Keep
+        );
+        assert_eq!(run(csv).is_ok(), plan != "enterprise");
+        let unpaid_admin = roster.replace("active,admin", "active,member");
+        assert!(run(&unpaid_admin).is_ok());
+        assert_eq!(
+            run(&roster.replace(",2,1,1,3,", ",2,2,1,4,")).is_ok(),
+            plan != "teams-legacy"
+        );
+        for invalid in [
+            unpaid_admin.replace(",2,1,1,3,", ",2,0,0,2,"),
+            roster.replace(tier, "free"),
+            roster.replace(
+                tier,
+                if plan == "teams-x" {
+                    "standard"
+                } else {
+                    "ultra"
+                },
+            ),
+            roster.replace("true,7011", "false,7011"),
+            roster.replace("active,member", "active,service"),
+            roster.replace(",102,", ",user_102,"),
+            roster.replace(",102,", ",101,"),
+            roster.replace(",2,1,1,3,", ",3,1,1,4,"),
+            roster.replace(",2,1,1,3,", ",2,1,2,3,"),
+            roster.replace(",2,1,1,3,", ",2,1,1,2,"),
+            roster.replacen(",2,1,1,3,", ",2,0,0,2,", 1),
+            roster.replace(",0,single-human-team", ",1,single-human-team"),
+            roster.replace("single-human-team", "organization"),
+        ] {
+            assert!(run(&invalid).is_err(), "{invalid}");
+        }
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Unassign;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+}
+
+#[test]
 fn postman_counts_people_not_roles_or_support_accounts() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

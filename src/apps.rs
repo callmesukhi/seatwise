@@ -54,7 +54,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 35;
+pub const CATALOG_VERSION: u32 = 36;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -169,7 +169,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
-            "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" => &[],
+            "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -200,6 +200,9 @@ impl Application {
             "monday" => Err("monday.com seat blocks and guest groups require separate pricing"),
             "asana" => Err("reconcile Asana seat blocks and paused licenses separately"),
             "postman" => Err("reconcile Postman Auto-Flex, add-ons and billed capacity separately"),
+            "cursor" => {
+                Err("reconcile Cursor seat tiers, usage charges and commitments separately")
+            }
             "airtable" => Err(
                 "reconcile Airtable billing cycles, unused seats and negotiated terms separately",
             ),
@@ -385,6 +388,15 @@ impl Application {
                 },
                 "Confirm SCIM eligibility and SSO. Business does not support group provisioning. Removing access is not a seat downgrade.",
                 "https://support.airtable.com/articles/1437991116-managing-users-via-idp-sync",
+            ),
+            "cursor" => (
+                match plan {
+                    "enterprise" => Conditional,
+                    "teams-legacy" | "teams-x" => Unsupported,
+                    _ => Unknown,
+                },
+                "Enterprise SCIM requires active SSO and enablement. Unassigning a user removes team access, not just a paid tier.",
+                "https://cursor.com/docs/account/teams/scim",
             ),
             "postman" => (
                 match plan {
@@ -882,13 +894,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gemini-in-workspace-apps",
         signals: &["last_gemini_activity", "last_other_ai_use"],
     },
-    template(
-        AI,
-        "cursor",
-        "Cursor",
-        "https://cursor.com/",
-        "Check IDE telemetry coverage and usage commitments.",
-    ),
+    Application {
+        category: AI,
+        id: "cursor",
+        name: "Cursor",
+        collection: Collection::Mapped,
+        activity: "Map daily activity or import redacted, paginated Enterprise Admin API data for one team. Verify paid team use independently. Spend, code volume and sign-in are not usage dates.",
+        actions: "Review only. Separate paid tiers from free members and unpaid admins. Check pending changes, usage pools and billing dates before considering any downgrade.",
+        source: "https://cursor.com/docs/account/teams/admin-api#get-daily-usage-data",
+        signals: &["last_daily_activity", "last_paid_work"],
+    },
     template(
         HR,
         "workday",

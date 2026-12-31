@@ -145,7 +145,8 @@ impl Application {
                 },
             ],
             (
-                "linear" | "calendly" | "clickup" | "monday" | "asana" | "postman" | "airtable",
+                "linear" | "calendly" | "clickup" | "monday" | "asana" | "postman" | "airtable"
+                | "cursor",
                 _,
             ) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
@@ -409,6 +410,7 @@ impl Application {
                 "enterprise-scale",
             ],
             "clickup" => super::membership::CLICKUP,
+            "cursor" => super::membership::CURSOR,
             "monday" => super::membership::MONDAY,
             "calendly" => super::membership::CALENDLY,
             "zendesk" => super::ZENDESK_PLANS,
@@ -580,6 +582,20 @@ impl Application {
                     "Map organization-wide Editor seats and Last activity from the Users admin panel. No native API import for Business."
                 }),
             ),
+            Collection::Mapped if membership == Some(Membership::Cursor) => (
+                Unsupported,
+                Some(match plan {
+                    "teams-legacy" => {
+                        "Map confirmed Standard and Premium seats with dated team activity. Count Unpaid Admins separately."
+                    }
+                    "teams-x" => {
+                        "Map confirmed Premium, Super and Ultra seats with dated team activity. Exclude Free seats from paid counts."
+                    }
+                    _ => {
+                        "Import redacted Enterprise Admin API daily usage offline. Verify team usage permissions, both pagination parameters, every member and completed UTC days. No key needed by Seatwise."
+                    }
+                }),
+            ),
             Collection::Mapped if membership == Some(Membership::Postman) => (
                 Unsupported,
                 Some(if plan == "enterprise" {
@@ -695,6 +711,7 @@ impl Application {
             "outreach" => Some(NativeReport::Outreach),
             "asana" if asana_logs => Some(NativeReport::Asana),
             "postman" if plan == "enterprise" => Some(NativeReport::Postman),
+            "cursor" if plan == "enterprise" => Some(NativeReport::Cursor),
             "airtable" if plan == "enterprise-scale" => Some(NativeReport::Airtable),
             "clickup" if plan == "enterprise" => Some(NativeReport::Clickup),
             "zendesk" if plan_keys.contains(&plan) => Some(NativeReport::Zendesk),
@@ -746,6 +763,7 @@ impl Application {
                     | "clickup"
                     | "asana"
                     | "postman"
+                    | "cursor"
                     | "airtable"
                     | "docker"
                     | "salesforce"
@@ -767,6 +785,9 @@ impl Application {
                 ),
                 "airtable" if membership == Some(Membership::AirtableOrganization) => Some(
                     "seat: review only. Bind the root organization, count active Editors once and reconcile Viewers and Portal Editors separately. Protect owners and admins.",
+                ),
+                "cursor" if membership.is_some() => Some(
+                    "seat: review only. Confirm Teams billing generation (teams-legacy or teams-x) or Enterprise contract. Count paid seats separately from all nonpaid members and protect admins.",
                 ),
                 "postman" if membership.is_some() => Some(
                     "seat: review only. One row per active paid member, including protected privileged roles. Confirm support users separately and zero pending invites.",
@@ -923,7 +944,7 @@ impl Application {
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
             "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
-            | "postman" | "airtable" => {
+            | "postman" | "airtable" | "cursor" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

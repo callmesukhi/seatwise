@@ -64,6 +64,25 @@ def write_notices(bundle, metadata):
     )
 
 
+def cursor_example(example):
+    # Prepend the other 30 days to the guide's last-day excerpt.
+    report = json.loads(example.split("```json\n")[1].split("```")[0])
+    last = report["windows"][0]["pages"][0]
+    start = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    data = []
+    for offset in range(30):
+        day = start + timedelta(days=offset)
+        for member in last["data"]:
+            row = dict(member, day=day.date().isoformat(), date=int(day.timestamp()) * 1000)
+            if member["userId"] == 101 and offset == 0:
+                row["isActive"] = True
+            data.append(row)
+    first = {"period": {"startDate": 1795132800000, "endDate": 1797724800000},
+             "pagination": last["pagination"], "data": data}
+    report["windows"].insert(0, {"pages": [first]})
+    return json.dumps(report)
+
+
 def check_evidence(directory, run):
     def complete_roster(profile, source, name, inventory):
         run("app", "roster", profile, "--source", source, "--out", name)
@@ -327,6 +346,20 @@ def check_evidence(directory, run):
     if ("@" in audit or summary["changes"] or summary["reviews"] != 2 or summary["keeps"] != 1
             or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
         raise SystemExit("Unexpected Asana member reviews, charges or disclosure")
+
+    example = guide.split("### Cursor team seats\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "cursor", "--plan", "enterprise", "--account", "7011",
+        "--recommended", "--days", "30", "--coverage-days", "31")
+    complete_roster("cursor", "cursor", "cursor-team.csv", example.split("```csv\n")[1].split("```")[0])
+    (directory / "cursor-usage.json").write_text(cursor_example(example), encoding="ascii")
+    run("app", "import", "cursor", "--format", "cursor", "--roster", "cursor-team.csv",
+        "--report", "cursor-usage.json", "--period", "31", "--as-of", "2026-12-20", "--out", "cursor.csv")
+    audit = run("audit", "--app", "cursor", "cursor.csv", "--as-of", "2026-12-20", "--export", "cursor.json")
+    summary = json.loads((directory / "cursor.json").read_bytes())["summary"]
+    if ("@" in audit or summary["changes"] or summary["reviews"] != 2 or summary["keeps"]
+            or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None
+            or "903" in (directory / "cursor.csv").read_text(encoding="ascii")):
+        raise SystemExit("Unexpected Cursor paid seat reviews, charges or disclosure")
 
     example = guide.split("### Airtable paid collaborators\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "airtable", "--name", "boards", "--plan", "team", "--account", "wspSample",
@@ -613,7 +646,8 @@ def check_evidence(directory, run):
     if os.name != "nt":
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
                      "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv",
-                     "outreach.csv", "gemini.csv", "webex.csv", "sheets.csv", "hubspot.csv", "hubspot.json"):
+                     "outreach.csv", "gemini.csv", "webex.csv", "sheets.csv", "hubspot.csv", "hubspot.json",
+                     "cursor.csv", "cursor.json"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 

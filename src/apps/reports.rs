@@ -17,6 +17,7 @@ mod atlassian;
 mod box_users;
 mod chatgpt;
 mod clickup;
+mod cursor;
 mod docker;
 mod gemini;
 mod github_copilot;
@@ -60,6 +61,8 @@ pub enum NativeReport {
     Outreach,
     /// ClickUp Enterprise Workspace seats and Get User snapshot.
     Clickup,
+    /// Redacted paginated Cursor daily usage for one team.
+    Cursor,
     /// Redacted Airtable Enterprise Scale account and user snapshots.
     Airtable,
     /// Redacted Asana organization audit log pages for successful user logins.
@@ -310,6 +313,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         NativeReport::Chatgpt
         | NativeReport::Airtable
         | NativeReport::Clickup
+        | NativeReport::Cursor
         | NativeReport::Zendesk
         | NativeReport::Atlassian
         | NativeReport::Webex
@@ -359,6 +363,9 @@ pub(super) fn check_join(
     if format == NativeReport::Postman {
         postman::check_end(date)?;
     }
+    if format == NativeReport::Cursor {
+        cursor::check_period(date, period)?;
+    }
     // A range export cannot report an event before the range. Last-seen
     // snapshots, in contrast, may legitimately predate the requested coverage.
     if format.bounded_events()
@@ -383,6 +390,7 @@ impl NativeReport {
                 | Self::Gemini
                 | Self::Asana
                 | Self::Postman
+                | Self::Cursor
         )
     }
 
@@ -397,6 +405,7 @@ impl NativeReport {
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
             Self::Clickup => "clickup",
+            Self::Cursor => "cursor",
             Self::Airtable => "airtable",
             Self::Asana => "asana",
             Self::Postman => "postman",
@@ -429,6 +438,7 @@ impl NativeReport {
             | Self::GithubCopilot
             | Self::Outreach
             | Self::Clickup
+            | Self::Cursor
             | Self::Airtable
             | Self::Asana
             | Self::Postman
@@ -450,9 +460,12 @@ impl NativeReport {
             Self::Atlassian => Some("user"),
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
-            Self::Outreach | Self::Clickup | Self::Airtable | Self::Asana | Self::Postman => {
-                Some("seat")
-            }
+            Self::Outreach
+            | Self::Clickup
+            | Self::Cursor
+            | Self::Airtable
+            | Self::Asana
+            | Self::Postman => Some("seat"),
             Self::Zendesk => Some("agent"),
             Self::Docker => Some("desktop"),
             Self::Gemini => Some("expanded"),
@@ -492,6 +505,7 @@ impl NativeReport {
                     self,
                     Self::Outreach
                         | Self::Clickup
+                        | Self::Cursor
                         | Self::Airtable
                         | Self::Asana
                         | Self::Postman
@@ -561,6 +575,14 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
+            Self::Cursor => cursor::parse(
+                report,
+                roster,
+                policy,
+                scope.account.ok_or("missing Cursor team ID")?,
+                date,
+                period,
+            )?,
             Self::Airtable => airtable::parse(
                 report,
                 roster,
@@ -636,6 +658,7 @@ impl NativeReport {
                 | Self::Salesforce
                 | Self::Outreach
                 | Self::Clickup
+                | Self::Cursor
                 | Self::Airtable
                 | Self::Asana
                 | Self::Postman
@@ -678,6 +701,7 @@ impl NativeReport {
                     | Self::Salesforce
                     | Self::Outreach
                     | Self::Clickup
+                    | Self::Cursor
                     | Self::Airtable
                     | Self::Asana
                     | Self::Postman

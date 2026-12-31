@@ -56,6 +56,8 @@ For [Linear](applications.md#linear-workspace-members), verify that paid guests 
 
 For [Airtable](applications.md#airtable-paid-collaborators), compare interface-only Commenters across self-serve plans. Check a missing workspace owner and an organization with restricted Viewers and Portal Editors. Try an org unit, an omitted batch, a changed admin flag and an agent account. Require separately confirmed paid work. No pricing or changes.
 
+For [Cursor](applications.md#cursor-team-seats), confirm the billing generation, numeric identities, admin protections and nonpaid population. Check Enterprise daily usage across two windows with an unpaid admin. Verify the actual UTC boundaries, hourly refresh and every user-day. Try a missing inactive row, overlapping windows and a mismatched email. A complete report with no positive days must leave the date unknown. No pricing or changes.
+
 For [Postman](applications.md#postman-team-seats), reconcile effective team roles and support counts independently of occupied or billed seats. Check the actual team filter, permissions, UTC day basis, refresh lag and BYOK coverage. Try a missing page, support ID outside the roster, duplicate role and recent workspace activity without confirmed team work. No pricing or changes.
 
 For [Asana](applications.md#asana-organization-seats), verify the organization, paid assignments, accepted population and protected billing owner separately from logins. Try a pending invitation, an identity mismatch, an omitted final page and a login with stale organization work. Do not use raw logs or copy SAML details. No pricing or changes.
