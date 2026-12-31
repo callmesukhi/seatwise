@@ -8189,6 +8189,8 @@ fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
         &day,
         "--group-links",
         "parents.csv",
+        "--grants",
+        "workflow.csv",
         "--assignments",
         "roles.csv",
         "--memberships",
@@ -8198,11 +8200,10 @@ fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
     let output = run(&args);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let settings = text(&run(&["app", "check", "zoom", "--json"]).stdout);
-    assert!(!settings.contains("parents.csv"));
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&settings).unwrap()["group_links"],
-        true
-    );
+    assert!(!settings.contains("parents.csv") && !settings.contains("workflow.csv"));
+    let settings = serde_json::from_str::<serde_json::Value>(&settings).unwrap();
+    assert_eq!(settings["group_links"], true);
+    assert_eq!(settings["mixed_grants"], true);
     fs::write(
         dir.0.join("roles.csv"),
         format!(
@@ -8226,7 +8227,8 @@ fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
     fs::write(dir.0.join("seats.csv"),
         "email,authority_id,directory_user_id,license,protected,assigned_on,last_active,last_hosted,last_paid_feature\n\
          lee@example.com,dir,u1,licensed,false,2020-01-01,2020-02-01,2020-03-01,2020-04-01\n\
-         jo@example.com,dir,u2,licensed,false,2020-01-01,2020-02-01,2020-03-01,2020-04-01\n"
+         jo@example.com,dir,u2,licensed,false,2020-01-01,2020-02-01,2020-03-01,2020-04-01\n\
+         sam@example.com,,,licensed,false,2020-01-01,2020-02-01,2020-03-01,2020-04-01\n"
     ).unwrap();
     let path = dir.0.join("parents.csv");
     let links = format!("as_of,authority_id,child_group_id,parent_group_id\n{day},dir,g1,g2\n");
@@ -8243,9 +8245,18 @@ fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
     assert!(!run(&audit).status.success());
     assert!(!dir.0.join("audit.json").exists());
     fs::write(&path, &links).unwrap();
+    assert!(!run(&audit).status.success());
+    let flat = dir.0.join("workflow.csv");
+    let workflow = format!(
+        "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+         {day},zoom,zoom,sam@example.com,licensed,middleware,middleware,automation,g1\n"
+    );
+    fs::write(&flat, &workflow).unwrap();
     let out = run(&audit);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(!text(&out.stdout).contains('@'));
+    assert!(
+        text(&out.stdout).contains("proposals: 2 | reviews: 1") && !text(&out.stdout).contains('@')
+    );
     let saved = fs::read_to_string(dir.0.join("audit.json")).unwrap();
     assert!(saved.contains("nested group") && !saved.contains('@'));
     let review = [
@@ -8254,7 +8265,7 @@ fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
         "--from",
         "audit.json",
         "--select",
-        "zoom:3",
+        "zoom:3,zoom:4",
         "--export",
         "manual.json",
     ];
@@ -8266,10 +8277,25 @@ fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
     assert!(!stale.status.success() && text(&stale.stderr).contains("review mismatch"));
     assert!(!dir.0.join("manual.json").exists());
     fs::write(path, links).unwrap();
+    fs::write(&flat, workflow.replace(",g1", ",g2")).unwrap();
+    let stale = run(&review);
+    assert!(!stale.status.success() && text(&stale.stderr).contains("review mismatch"));
+    assert!(!dir.0.join("manual.json").exists());
+    fs::write(flat, workflow).unwrap();
     let out = run(&review);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let work = fs::read_to_string(dir.0.join("manual.json")).unwrap();
-    assert!(!work.contains('@') && !work.contains("parents.csv"));
+    assert!(!work.contains('@') && !work.contains("parents.csv") && !work.contains("automation"));
+    let bundle: serde_json::Value = serde_json::from_str(&work).unwrap();
+    let items = &bundle["worklists"]["zoom"]["items"];
+    assert_eq!(items[0]["owner"], "google");
+    assert_eq!(items[1]["owner"], "middleware");
+    assert!(
+        items[1]["route"]
+            .as_str()
+            .unwrap()
+            .contains("workflow owner")
+    );
 }
 
 #[test]

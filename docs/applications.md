@@ -134,7 +134,7 @@ Use one spelling and one owner per `authority_id`. A `grant_id` must have one sp
 
 Mapped audits check grant exports configured in `seatwise.d` even for `--app`, `--only` and profiles with no grant file of their own. This check does not read other inventories. A missing, unreadable or invalid grant export stops the check because its scope cannot be established. Splitting the two rows above between separate files is an error, not two dedicated groups. If no grants are configured, a filtered audit warns about malformed TOML in an unselected profile and uses declared ownership only. Fix the profile before relying on its settings.
 
-**Include every authority that assigns this application and workspace.** For example, if a second profile's Entra export includes a `custom/sample` assignment, `custom/sample` cannot rely on an Okta-only export or a `direct` declaration. Supply a complete combined export for that profile using one consistent format. Distinct people can have different owners; competing grants for the same person and license require review. If you cannot reconcile the sources, stop. Incomplete coverage blocks `app ownership`, pricing, preview, worklist creation and verification. After correcting the files, audit again.
+**Include every authority that assigns this application and workspace.** For example, if a second profile's Entra export includes a `custom/sample` assignment, `custom/sample` cannot rely on an Okta-only export or a `direct` declaration. Supply complete evidence for that profile using one format per authority. Distinct people can have different owners; competing grants for the same person and license require review. If you cannot reconcile the sources, stop. Incomplete coverage blocks `app ownership`, pricing, preview, worklist creation and verification. After correcting the files, audit again.
 
 **Separate directory exports.** Instead of repeating application assignments for every member, use `--assignments roles.csv --memberships members.csv` when adding a profile, or set `grants = { assignments = "roles.csv", memberships = "members.csv" }` above the profile tables. Use a complete pair of normalized, same-day exports. This is an offline join, not a live IdP scan.
 
@@ -197,7 +197,7 @@ Exit codes with or without record numbers:
 
 - **0:** all assignments matched. This does not confirm that the export is complete or that changes are safe.
 - **3:** ownership needs review. A blocked route prevents proposals for that assignment. Any grant-only assignment stops the entire subscription audit and pricing, even with a positive access-loss assessment. Reconcile the source exports and rerun. Do not filter away other applications to obtain a match.
-- **1:** invalid input, such as mismatched dates or missing files.
+- **1:** invalid input, such as mismatched dates, missing files, inconsistent snapshots or incomplete grant coverage.
 
 ### Nested directory groups
 
@@ -248,6 +248,36 @@ seatwise audit --all --only meetings
 ```
 
 Expect one review and one manual proposal. Lee's group feeds another group, so removing Lee could affect Gong. Only Jo's separate direct assignment is eligible for a proposal. No access changes. Missing parent membership, inconsistent identifiers, cycles, direct user assignments used as groups and paths ending without an application grant stop the audit. Preserve all three exports unchanged through verification. A changed links file requires a new audit even if the decisions stay the same.
+
+### Mixed assignment sources
+
+If some licenses come from directory groups and others from a separate administrator or workflow, keep the directory files intact. Add one complete flat export for the other authorities with `--grants` alongside `--assignments` and `--memberships`. In guided hybrid setup or `app edit` option 11, enter the flat file after the optional links file. In TOML, add `flat = "other.csv"` inside `grants` alongside `assignments` and `memberships`.
+
+For example, in a fresh directory use the [nested Zoom example](#nested-directory-groups) files and this additional `other.csv`:
+
+```csv
+as_of,application,workspace,email,license,owner,kind,authority_id,grant_id
+2026-12-20,zoom,meetings,jo@example.com,licensed,middleware,middleware,workflow,rule1
+2026-12-20,zoom,meetings,sam@example.com,licensed,direct,direct,console,a1
+```
+
+Append this row to `meetings.csv` under its existing header:
+
+```csv
+sam@example.com,licensed,2025-01-01,false,,,2026-09-01,2026-09-01,2026-09-01
+```
+
+```sh
+seatwise app add zoom --name meetings --owner hybrid --recommended --coverage-days 180 \
+  --assignments roles.csv --memberships effective.csv --group-links links.csv \
+  --grants other.csv --csv meetings.csv --as-of 2026-12-20
+seatwise app ownership meetings --show-records --json
+seatwise audit --app meetings
+```
+
+Expect exit 3 from the comparison: Lee's group is nested and Jo has two competing grants. Only Sam can receive a manual proposal. Directory matches require both stable directory fields. Leave `authority_id` and `directory_user_id` blank for flat assignments in the roster, not in the grant export. A stray directory identifier on such a row requires review.
+
+All files must cover the same UTC date. An authority appearing in both formats stops the audit, even if it only differs in capitalization. Record references point to the directory pair first for a conflict across files. Keep all files unchanged for review and verification. This check neither discovers omitted grants nor contacts a provider.
 
 ### Review potential access loss
 

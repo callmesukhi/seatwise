@@ -268,8 +268,8 @@ pub struct AddProfile {
     /// Declared administrator or identity route. Never enables writes.
     #[arg(long, long_help = crate::apps::evidence::Owner::CHOICES)]
     owner: Option<String>,
-    /// Dated organization-wide assignment dependencies for a mapped profile.
-    #[arg(long, conflicts_with = "assignments")]
+    /// Complete flat grant CSV. With --assignments, include only separate authorities.
+    #[arg(long)]
     grants: Option<PathBuf>,
     /// Complete directory grant-to-application mappings, paired with --memberships.
     #[arg(long, requires = "memberships")]
@@ -278,7 +278,7 @@ pub struct AddProfile {
     #[arg(long, requires = "assignments")]
     memberships: Option<PathBuf>,
     /// Direct child-to-parent group links for the same directory exports.
-    #[arg(long, requires_all = ["assignments", "memberships"], conflicts_with = "grants")]
+    #[arg(long, requires_all = ["assignments", "memberships"])]
     group_links: Option<PathBuf>,
     /// Dated, per-user impact checks for manual access-loss proposals. Requires grants.
     #[arg(long)]
@@ -989,14 +989,16 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if let Some(terms) = &shared {
             report["agreement_members"] = json!(terms.members.len());
         }
-        if matches!(
-            profile.grants,
-            Some(GrantSource::Directory {
-                group_links: Some(_),
-                ..
-            })
-        ) {
-            report["group_links"] = json!(true);
+        if let Some(GrantSource::Directory {
+            group_links, flat, ..
+        }) = &profile.grants
+        {
+            if group_links.is_some() {
+                report["group_links"] = json!(true);
+            }
+            if flat.is_some() {
+                report["mixed_grants"] = json!(true);
+            }
         }
         writeln!(ui.out, "{report}")?;
         return Ok(());
@@ -1031,6 +1033,15 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             None => "declaration only (no independent grant export)",
         };
         writeln!(ui.out, "Ownership evidence: {source}")?;
+        if matches!(
+            profile.grants,
+            Some(GrantSource::Directory { flat: Some(_), .. })
+        ) {
+            writeln!(
+                ui.out,
+                "  Plus flat grants from separate authorities. Leave both directory fields blank for flat assignments."
+            )?;
+        }
         for (name, link) in &profile.required_by {
             writeln!(
                 ui.out,
@@ -1383,6 +1394,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                             assignments: assignments.clone(),
                             memberships: memberships.clone(),
                             group_links: group_links.clone(),
+                            flat: grants.clone(),
                         }),
                         _ => grants.clone().map(GrantSource::Flat),
                     },

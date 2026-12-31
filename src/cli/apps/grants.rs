@@ -110,10 +110,11 @@ impl Exports {
             Source::Directory {
                 memberships,
                 group_links,
+                flat,
                 ..
             } => {
                 let members = dependency(memberships)?;
-                match group_links {
+                let directory = match group_links {
                     None => Grants::from_directory(
                         assignments,
                         members.as_slice(),
@@ -129,6 +130,10 @@ impl Exports {
                         workspace,
                         date,
                     )?,
+                };
+                match flat {
+                    Some(path) => directory.with_flat_grants(dependency(path)?.as_slice())?,
+                    None => directory,
                 }
             }
         })

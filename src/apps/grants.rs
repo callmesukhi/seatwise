@@ -30,6 +30,8 @@ pub(crate) enum Source {
         memberships: PathBuf,
         #[serde(skip_serializing_if = "Option::is_none")]
         group_links: Option<PathBuf>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        flat: Option<PathBuf>,
     },
 }
 
@@ -248,9 +250,17 @@ fn grant_key(authority: &str, grant: &str) -> GrantId {
     (authority.to_ascii_lowercase(), grant.to_ascii_lowercase())
 }
 
+#[derive(PartialEq)]
+enum Layout {
+    Flat,
+    Directory,
+    Mixed,
+}
+
 /// Per-subscription view of an organization-wide assignment export.
 pub struct Grants {
     pub(super) date: Date,
+    layout: Layout,
     application: String,
     workspace: String,
     assignments: BTreeMap<Key, Binding>,
@@ -269,9 +279,10 @@ impl Grants {
         }
     }
 
-    fn empty(application: &str, workspace: &str, date: Date) -> Self {
+    fn empty(application: &str, workspace: &str, date: Date, layout: Layout) -> Self {
         Self {
             date,
+            layout,
             application: application.to_owned(),
             workspace: workspace.to_owned(),
             assignments: BTreeMap::new(),
@@ -306,7 +317,7 @@ impl Grants {
         let mut grants = BTreeMap::<GrantId, FlatGrant>::new();
         let mut selected = Vec::new();
         let stamp = date.to_string();
-        let mut result = Self::empty(application, workspace, date);
+        let mut result = Self::empty(application, workspace, date, Layout::Flat);
         for (index, row) in input.deserialize::<Row>().enumerate() {
             let mut row = row.map_err(|_| "invalid assignment dependency export")?;
             if row.as_of != stamp
@@ -429,7 +440,7 @@ impl Grants {
         let mut sources = BTreeMap::<_, Vec<Assignment>>::new();
         let mut owners = BTreeMap::new();
         let mut records = Records::default();
-        let mut result = Self::empty(application, workspace, date);
+        let mut result = Self::empty(application, workspace, date, Layout::Directory);
         for (index, assignment) in csv::Reader::from_reader(assignments)
             .deserialize::<Assignment>()
             .enumerate()
@@ -546,6 +557,29 @@ impl Grants {
         links.validate()?;
         result.authorities = records.finish();
         Ok(result)
+    }
+
+    /// Supplement a directory snapshot with one complete, same-day flat export
+    /// from other authorities. Do this before attaching impact checks. A second
+    /// route to the same entitlement blocks it, regardless of the owner.
+    pub fn with_flat_grants(mut self, reader: impl Read) -> Result<Self, &'static str> {
+        if self.layout != Layout::Directory || !self.checks.is_empty() {
+            return Err("add flat grants once to a directory snapshot before impact checks");
+        }
+        let flat = Self::read(reader, &self.application, &self.workspace, self.date)?;
+        for (id, snapshot) in flat.authorities {
+            if self.authorities.insert(id, snapshot).is_some() {
+                return Err("an authority cannot appear in both directory and flat grants");
+            }
+        }
+        for (scope, ids) in flat.claims {
+            self.claims.entry(scope).or_default().extend(ids);
+        }
+        for (key, binding) in flat.assignments {
+            self.bind(key, binding.route, binding.source);
+        }
+        self.layout = Layout::Mixed;
+        Ok(self)
     }
 
     /// Check that every occurrence of an authority comes from the same complete
@@ -722,9 +756,10 @@ impl Grants {
         authority: &str,
         user: &str,
     ) -> bool {
-        self.directory_ids
-            .get(&(email.clone(), license.to_owned()))
-            .is_none_or(|(expected, id)| expected == authority && id == user)
+        match self.directory_ids.get(&(email.clone(), license.to_owned())) {
+            Some((expected, id)) => expected == authority && id == user,
+            None => self.layout != Layout::Mixed || (authority.is_empty() && user.is_empty()),
+        }
     }
 
     /// Return only a single unshared, non-dynamic authority for this entitlement.

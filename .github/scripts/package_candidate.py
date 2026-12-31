@@ -194,6 +194,21 @@ def check_evidence(directory, run):
     (directory / "seatwise.d/sales-check.toml").unlink()
     (directory / "sales-check.csv").unlink()
 
+    example = guide.split("### Mixed assignment sources\n", 1)[1].split("\n### ", 1)[0]
+    other, additional = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    (directory / "other.csv").write_text(other, encoding="ascii")
+    (directory / "seatwise.d/meetings.toml").unlink()
+    run("app", "add", "zoom", "--name", "meetings", "--owner", "hybrid", "--recommended",
+        "--coverage-days", "180", "--assignments", "roles.csv", "--memberships", "effective.csv",
+        "--group-links", "links.csv", "--grants", "other.csv", "--csv", "mixed.csv", "--as-of", "2026-12-20")
+    complete_roster("meetings", "mapped", "mixed.csv", roster + additional)
+    mixed = run("app", "ownership", "meetings", "--json", expected=3)
+    if json.loads(mixed)["counts"] != {
+            "inventory": 3, "matched": {"direct": {"direct": 1}},
+            "blocked": {"nested": 1, "conflicting": 1}, "grant_only": 0
+    } or "proposals: 1 | reviews: 2" not in run("audit", "--app", "meetings"):
+        raise SystemExit("Mixed grant sources must preserve directory and independent blockers")
+
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),
         ("zoominfo", "ZoomInfo Usage Insights", [], 2),

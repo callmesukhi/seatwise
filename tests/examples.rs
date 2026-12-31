@@ -1208,6 +1208,84 @@ fn flat_ownership_distinguishes_dedicated_groups_from_conflicting_grants() {
 }
 
 #[test]
+fn mixed_grants_preserve_directory_identity_and_block_competing_routes() {
+    use seatwise::apps::{
+        collector::Scope,
+        evidence::Owner,
+        grants::{Blocker, GrantKind, GrantRecord, Grants},
+    };
+    let scope = Scope {
+        application: "custom",
+        workspace: "east",
+        account: None,
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let directory = || {
+        Grants::from_directory(
+            &b"as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-12-20,dir,g1,entra,group,custom,east,pro\n"[..],
+            &b"as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-12-20,dir,g1,d1,lee@example.com,false\n"[..],
+            "custom",
+            "east",
+            day,
+        )
+        .unwrap()
+    };
+    let header = "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n";
+    let flat = format!("{header}2026-12-20,custom,east,jo@example.com,pro,direct,direct,app,g1\n");
+    let inventory = "email,license,authority_id,directory_user_id\n\
+        lee@example.com,pro,dir,d1\njo@example.com,pro,,\n";
+    let policy = toml::from_str("owner='hybrid'").unwrap();
+    let mixed = directory().with_flat_grants(flat.as_bytes()).unwrap();
+    let counts = mixed
+        .compare(scope, inventory.as_bytes(), &policy, day)
+        .unwrap();
+    assert!(counts.reconciled());
+    assert_eq!(counts.matched[&Owner::Entra][&GrantKind::Group], 1);
+    assert_eq!(counts.matched[&Owner::Direct][&GrantKind::Direct], 1);
+    let paired = GrantRecord::Directory {
+        assignment: 2,
+        membership: 2,
+    };
+    for (roster, source) in [
+        (inventory.replace("dir,d1", "dir,d2"), paired),
+        (
+            inventory.replace("pro,,", "pro,dir,d2"),
+            GrantRecord::Flat { grant: 2 },
+        ),
+    ] {
+        let (counts, records) = mixed
+            .compare_records(scope, roster.as_bytes(), &policy, day)
+            .unwrap();
+        assert_eq!(counts.blocked[&Blocker::Mismatch], 1);
+        assert_eq!(records.blocked[0].source, Some(source));
+    }
+    let duplicate =
+        format!("{flat}2026-12-20,custom,east,lee@example.com,pro,direct,direct,app,g2\n");
+    let both = directory().with_flat_grants(duplicate.as_bytes()).unwrap();
+    let (counts, records) = both
+        .compare_records(scope, inventory.as_bytes(), &policy, day)
+        .unwrap();
+    assert_eq!(counts.blocked[&Blocker::Conflicting], 1);
+    assert_eq!(records.blocked[0].source, Some(paired));
+    let west = format!("{flat}2026-12-20,custom,west,pat@example.com,pro,direct,direct,app,g3\n");
+    let complete = directory().with_flat_grants(west.as_bytes()).unwrap();
+    let other = Scope {
+        workspace: "west",
+        ..scope
+    };
+    assert!(Grants::check_coverage([(other, None), (scope, Some(&complete))]).is_err());
+    for invalid in [
+        flat.replace(",app,", ",DIR,"),
+        flat.replace("12-20", "12-19"),
+    ] {
+        assert!(directory().with_flat_grants(invalid.as_bytes()).is_err());
+    }
+    assert!(mixed.with_flat_grants(flat.as_bytes()).is_err());
+}
+
+#[test]
 fn nested_directory_grants_require_consistent_effective_membership_on_every_path() {
     use seatwise::UserEmail;
     use seatwise::apps::{

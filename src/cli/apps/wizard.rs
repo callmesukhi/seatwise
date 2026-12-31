@@ -124,7 +124,7 @@ pub(super) fn configure(
         }
         let grants = ui.prompt("Complete assignment or dependency CSV (Enter to skip):")?;
         if !grants.is_empty() {
-            profile.grants = Some(grant_source(ui, grants)?);
+            profile.grants = Some(grant_source(ui, grants, p.owner)?);
         }
         p.max_changes = number(ui, "Maximum records per worklist", Some(25), 1..=500)? as usize;
     }
@@ -262,17 +262,24 @@ fn choose_owner(ui: &mut Terminal<'_>, current: Owner) -> Result<Owner> {
     }
 }
 
-fn grant_source(ui: &mut Terminal<'_>, grants: String) -> Result<GrantSource> {
+fn grant_source(ui: &mut Terminal<'_>, grants: String, owner: Owner) -> Result<GrantSource> {
     let members = ui.prompt("Membership CSV (Enter for already joined dependencies):")?;
     Ok(if members.is_empty() {
         GrantSource::Flat(grants.into())
     } else {
         let links =
             ui.prompt("Child-to-parent group links CSV (Enter for no nesting evidence):")?;
+        let flat = if owner == Owner::Hybrid {
+            let path = ui.prompt("Flat grants CSV from separate authorities (Enter for none):")?;
+            (!path.is_empty()).then(|| path.into())
+        } else {
+            None
+        };
         GrantSource::Directory {
             assignments: grants.into(),
             memberships: members.into(),
             group_links: (!links.is_empty()).then(|| links.into()),
+            flat,
         }
     })
 }
@@ -286,7 +293,7 @@ fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     let changed = owner != p.owner || !grants.is_empty();
     p.owner = owner;
     if !grants.is_empty() {
-        profile.grants = Some(grant_source(ui, grants)?);
+        profile.grants = Some(grant_source(ui, grants, owner)?);
     }
     if changed && profile.access_checks.is_some() {
         profile.access_checks = None;
@@ -1629,6 +1636,14 @@ mod tests {
         assert!(profile.access_checks.is_none());
         edit(&mut profile, "\njoined.csv\n\n\n");
         assert!(profile.access_checks.is_none());
+        edit(
+            &mut profile,
+            "hybrid\nroles.csv\nmembers.csv\n\nother.csv\n\n",
+        );
+        assert!(matches!(
+            profile.grants,
+            Some(GrantSource::Directory { flat: Some(ref path), .. }) if path == Path::new("other.csv")
+        ));
     }
 
     #[test]
