@@ -57,7 +57,7 @@ impl Action {
 }
 
 /// A single authority for an assignment. Hybrid is resolved per CSV record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Owner {
     /// Administrator must first establish the source of truth.
@@ -516,6 +516,22 @@ pub(super) fn evaluate_for(
     profile: Option<Scope<'_>>,
     dependencies: Option<&Grants>,
 ) -> Result<Vec<Finding>, &'static str> {
+    let (rows, grant_only) = inspect(reader, policy, as_of, profile, dependencies)?;
+    if grant_only != 0 {
+        return Err(
+            "grant export includes assignments absent from this inventory; reconcile with `seatwise app ownership PROFILE`",
+        );
+    }
+    Ok(rows)
+}
+
+pub(super) fn inspect(
+    reader: impl Read,
+    policy: &Policy,
+    as_of: Date,
+    profile: Option<Scope<'_>>,
+    dependencies: Option<&Grants>,
+) -> Result<(Vec<Finding>, usize), &'static str> {
     if let Some(scope) = profile {
         scope.validate_policy(policy)?;
         if dependencies.is_some_and(|g| {
@@ -1147,12 +1163,12 @@ pub(super) fn evaluate_for(
                 && required_bases.contains(&(item.email.clone(), item.license.clone()))
             {
                 Some("assigned add-on requires this base license; re-audit after verified removal")
-            } else if dependencies.is_some_and(|map| map.nested(&item.email, &item.license)) {
-                Some("nested group also feeds a parent group; review all dependent grants")
-            } else if item.owner.is_none() && dependencies.is_some() {
-                Some("missing, conflicting, shared or indirect assignment authority")
             } else if item.owner.is_none() {
-                Some("missing or ambiguous assignment owner")
+                Some(
+                    dependencies.map_or("missing or ambiguous assignment owner", |map| {
+                        map.blocker(item).reason()
+                    }),
+                )
             } else if policy.short_coverage(&item.license) {
                 Some("activity coverage shorter than policy window")
             } else if action.access_risk() && grant_counts[&item.email] > 1 {
@@ -1183,7 +1199,8 @@ pub(super) fn evaluate_for(
             item.target = None;
         }
     }
-    Ok(result)
+    let grant_only = dependencies.map_or(0, |map| map.grant_only(&grants));
+    Ok((result, grant_only))
 }
 
 #[cfg(test)]

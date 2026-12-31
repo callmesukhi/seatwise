@@ -128,6 +128,8 @@ as_of,application,workspace,email,license,owner,kind,authority_id,grant_id
 
 Both grants require review because the group serves multiple entitlements. The snapshot must match the inventory date. `hybrid` can resolve owners from it when the inventory omits `owner`. Missing, duplicate, conflicting, shared, `dynamic` or `inherited` grants block proposals. A unique `direct`, `group`, `attribute` or `middleware` route must agree with the declared authority. This check cannot discover omitted dependencies. Without a snapshot the route is only a declaration. Recheck upstream before acting.
 
+Use one spelling and one owner per `authority_id`. A `grant_id` must have one spelling and kind within that authority. Matching ignores ASCII case when detecting collisions, not when accepting a route. A static group can serve several people on the same entitlement. A `direct` assignment ID belongs to one person; do not reuse it as a role or tier ID.
+
 **Separate directory exports.** Instead of repeating application assignments for every member, use `--assignments roles.csv --memberships members.csv` when adding a profile, or set `grants = { assignments = "roles.csv", memberships = "members.csv" }` above the profile tables. Use a complete pair of normalized, same-day exports. This is an offline join, not a live IdP scan.
 
 ```csv
@@ -175,6 +177,16 @@ Selection is always explicit, capped at 500 total and each profile's limit. Ever
 
 Inspect the report and choose only actual proposal record numbers. Use a saved CSV/date or inbox, or repeat the audit input with `--csv file.csv --as-of YYYY-MM-DD` on `review`. The handoff re-evaluates fresh inputs (today or yesterday UTC), compares the profile, date, inventory and detailed records, and recalculates costs for just the selection against the full roster. `max_changes` defaults to 25 per handoff (1–500). `--emails` explicitly includes addresses. Keep both files private. `--include-access-loss` is required to queue removal of app access, suspension or deactivation for additional review. A worklist is **not approval** and is never executable. Obtain separate approval, recheck the live grant, snapshot and verify manually. Never disable a directory identity. Use the existing [Figma approval flow](approvals.md) for Figma.
 
+### Compare assignment owners
+
+Run `seatwise app ownership sales` (home option **20**) before auditing a mapped profile with independent grants. It reads the saved inventory or inbox. To compare a different snapshot without changing the profile, use `seatwise app ownership sales --csv seats.csv --as-of 2026-12-20 --json`. Grant exports must have the same date. This offline check needs no credentials, impact attestations or billing information.
+
+The `assignment_ownership` v1 report counts every inventory assignment, including protected and active people. `counts.matched` groups confirmed routes by owner and grant kind. `counts.blocked` counts one primary reason per remaining assignment: `missing`, `shared`, `nested`, `indirect`, `conflicting` or `mismatch` (declared owner or directory identity). `counts.grant_only` counts distinct email/license pairs in the selected application and workspace that are absent from the inventory. Neither output includes people, grant IDs or directory IDs.
+
+- **0:** all assignments matched. This does not confirm that the export is complete or that changes are safe.
+- **3:** ownership needs review. A blocked route prevents proposals for that assignment. Any grant-only assignment stops the entire subscription audit and pricing, even with a positive access-loss assessment. Reconcile the source exports and rerun. Do not filter away other applications to obtain a match.
+- **1:** invalid input, such as mismatched dates or missing files.
+
 ### Nested directory groups
 
 A group can have one application assignment and still provide access elsewhere through a parent. For directories with effective nesting, add `--group-links links.csv` to the separate directory exports, or set `group_links = "links.csv"` alongside `assignments` and `memberships` inside `grants`. Guided setup asks for this file after the membership CSV. `app check` reports the setting, not the contents. Without it Seatwise cannot infer relationships between different group IDs.
@@ -218,6 +230,7 @@ jo@example.com,licensed,2025-01-01,false,example-directory,d2,2026-09-01,2026-09
 seatwise app add zoom --name meetings --owner hybrid --recommended --coverage-days 180 \
   --assignments roles.csv --memberships effective.csv --group-links links.csv \
   --csv meetings.csv --as-of 2026-12-20
+seatwise app ownership meetings --json  # expected exit 3: one nested grant, one direct match
 seatwise audit --all --only meetings
 ```
 

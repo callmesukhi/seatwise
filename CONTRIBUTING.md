@@ -23,7 +23,7 @@ Run `cargo run --locked --example audit` from the checkout to try the [Rust exam
 
 To integrate another directory, see the [provider SDK](docs/providers.md#custom-providers) and run `cargo run --locked --example provider`. Keep the audit engine provider-independent. Resolving a group does not prove that moving a member preserves access.
 
-For mapped applications, use `apps::grants::Grants::from_directory_with_links` with complete assignments, effective members and [direct group links](docs/applications.md#nested-directory-groups), then pass the scoped grants to `Scope::evaluate`. Test a parent outside the selected application. Do not infer dedicated ownership from filtered exports.
+For mapped applications, use `apps::grants::Grants::from_directory_with_links` with complete assignments, effective members and [direct group links](docs/applications.md#nested-directory-groups). `Grants::compare(scope, inventory, policy, date)` returns [aggregate ownership counts](docs/applications.md#compare-assignment-owners), never proposals. Pass the same scoped grants to `Scope::evaluate` for an audit. Test a parent outside the selected application and grants missing from the inventory. Do not infer dedicated ownership from filtered exports.
 
 Use `seatwise::apps::contracts::invoices::reconcile` with a complete slice of `Subscription`s, a [paid invoice CSV](docs/applications.md#reconcile-paid-invoices) reader, today's UTC date and either `None` or an inclusive month range such as `Some("2025-01"..="2025-03")`. Include unpriced subscriptions with no currency and supply identical `Agreement` terms on every shared member. The library validates scope without loading profiles or accessing credentials. Invoice evidence is independent of activity forecasts.
 

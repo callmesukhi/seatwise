@@ -863,6 +863,70 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 }
 
 #[test]
+fn flat_ownership_distinguishes_dedicated_groups_from_conflicting_grants() {
+    use seatwise::apps::{
+        collector::Scope,
+        evidence::{Action, Outcome, Owner, Policy},
+        grants::{Blocker, GrantKind, Grants},
+    };
+
+    let scope = Scope {
+        application: "custom",
+        workspace: "east",
+        account: None,
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let policy: Policy =
+        toml::from_str("owner='hybrid'\nlicenses.pro.inactive='unassign'").unwrap();
+    let inventory = b"email,license,assigned_on,protected,last_active\n\
+        lee@example.com,pro,2025-01-01,false,2026-01-01\n\
+        jo@example.com,pro,2025-01-01,true,2026-01-01\n";
+    let read = |first: &str, second: &str| {
+        let data = format!(
+            "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+             {day},custom,east,lee@example.com,pro,{first}\n\
+             {day},custom,east,jo@example.com,pro,{second}\n\
+             {day},custom,west,lee@example.com,extra,entra,direct,other,g1\n"
+        );
+        Grants::read(data.as_bytes(), "custom", "east", day).unwrap()
+    };
+    let group = "okta,group,dir,g1";
+    let valid = read(group, group);
+    let comparison = valid.compare(scope, &inventory[..], &policy, day).unwrap();
+    assert!(comparison.reconciled());
+    assert_eq!(comparison.matched[&Owner::Okta][&GrantKind::Group], 2);
+    let rows = scope
+        .evaluate(&inventory[..], &policy, day, Some(&valid))
+        .unwrap();
+    assert_eq!(rows[0].outcome, Outcome::Propose(Action::Unassign));
+    assert_eq!(rows[1].outcome, Outcome::Keep);
+    for (first, second) in [
+        ("okta,direct,dir,g1", "okta,direct,dir,g1"),
+        (group, "okta,dynamic,dir,g1"),
+        ("okta,dynamic,dir,g1", group),
+        (group, "entra,group,dir,g1"),
+        (group, "entra,group,dir,g2"),
+        (group, "okta,group,dir,G1"),
+        (group, "okta,group,DIR,g1"),
+    ] {
+        let grants = read(first, second);
+        let counts = grants.compare(scope, &inventory[..], &policy, day).unwrap();
+        assert!(!counts.reconciled());
+        assert_eq!(
+            counts.blocked[&Blocker::Conflicting],
+            2,
+            "{first} / {second}"
+        );
+        let rows = scope
+            .evaluate(&inventory[..], &policy, day, Some(&grants))
+            .unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Review);
+        assert_eq!(rows[0].reason, Blocker::Conflicting.reason());
+        assert_eq!(rows[1].outcome, Outcome::Keep);
+    }
+}
+
+#[test]
 fn nested_directory_grants_require_consistent_effective_membership_on_every_path() {
     use seatwise::UserEmail;
     use seatwise::apps::{
@@ -900,6 +964,25 @@ fn nested_directory_grants_require_consistent_effective_membership_on_every_path
     };
     let user = |name| UserEmail::parse(&format!("{name}@example.com")).unwrap();
     let app = read(people, links, "custom", "sample").unwrap();
+    let scope = seatwise::apps::collector::Scope {
+        application: "custom",
+        workspace: "sample",
+        account: None,
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let policy = toml::from_str("owner='hybrid'").unwrap();
+    let inventory = b"email,license,authority_id,directory_user_id\n\
+        pat@example.com,pro,dir,u3\n\
+        kim@example.com,pro,second,u1\n";
+    let counts = app.compare(scope, &inventory[..], &policy, day).unwrap();
+    assert_eq!(counts.grant_only, 1);
+    assert!(counts.blocked.is_empty());
+    assert!(!counts.reconciled());
+    assert!(
+        scope
+            .evaluate(&inventory[..], &policy, day, Some(&app))
+            .is_err()
+    );
     assert_eq!(app.resolve(&user("lee"), "pro"), None);
     assert_eq!(
         app.resolve(&user("kim"), "pro"),

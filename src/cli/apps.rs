@@ -76,6 +76,20 @@ pub enum AppCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Compare a mapped inventory with independent grant evidence. Exit 3 for unresolved assignments.
+    Ownership {
+        /// Local profile key with a configured grant source.
+        profile: String,
+        /// Override the saved inventory for this comparison only.
+        #[arg(long, requires = "as_of")]
+        csv: Option<PathBuf>,
+        /// UTC date of the override inventory and grant exports.
+        #[arg(long, requires = "csv", value_parser = parse_date)]
+        as_of: Option<Date>,
+        /// Print aggregate route and discrepancy counts without personal identifiers.
+        #[arg(long)]
+        json: bool,
+    },
     /// Update a saved subscription in a terminal, retaining a private backup.
     Edit {
         /// Local profile key.
@@ -1147,7 +1161,7 @@ fn list(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Result<()> {
+pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Result<ExitCode> {
     let reader_profile = |key: &str| {
         load(key).map_err(|_| "cannot load application profile; check `seatwise app list`")
     };
@@ -1156,6 +1170,14 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             portfolio::history(ui, files, dashboard.as_deref())
         }
         Some(AppCommand::Check { profile, json }) => check(ui, profile, *json),
+        Some(AppCommand::Ownership {
+            profile,
+            csv,
+            as_of,
+            json,
+        }) => {
+            return ownership(ui, profile, csv.as_deref(), *as_of, *json);
+        }
         Some(AppCommand::Edit { profile }) => wizard::edit(ui, profile),
         Some(AppCommand::Roster {
             profile,
@@ -1347,7 +1369,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         }
         None if ui.input.is_none() => catalog(ui, "", "unknown", false),
         None => home(ui, config),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn import(
@@ -1438,7 +1461,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n 18  Change agreement members or split an invoice\n 19  Save a billing scope for past invoices\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n 18  Change agreement members or split an invoice\n 19  Save a billing scope for past invoices\n 20  Compare inventory and assignment owners\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -1515,6 +1538,12 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 }
             }
             "16" | "19" => invoices::guided(ui, choice == "19")?,
+            "20" => {
+                let key = ui.prompt("Profile with independent grants (Enter to cancel):")?;
+                if !key.is_empty() {
+                    let _ = ownership(ui, &key, None, None, false)?;
+                }
+            }
             "12" => {
                 let key = ui.prompt("Prepaid profile key (Enter to cancel):")?;
                 if !key.is_empty() {
@@ -2201,30 +2230,88 @@ fn write_json(path: &Path, report: &impl Serialize, max_mib: Option<u64>) -> Res
     })
 }
 
-fn evaluate_bytes(
-    profile: &Profile,
-    bytes: &[u8],
-    date: Date,
-    coverage: &mut portfolio::Coverage,
-) -> Result<Evaluation> {
+fn ownership(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    csv: Option<&Path>,
+    date: Option<Date>,
+    json: bool,
+) -> Result<ExitCode> {
+    let profile = load(key)?;
     let policy = profile
         .policy
         .as_ref()
-        .ok_or("use the Figma review workflow for People exports")?;
-    let mut digest = Sha256::new();
-    digest.update(serde_json::to_vec(&(
-        env!("CARGO_PKG_VERSION"),
-        apps::CATALOG_VERSION,
-        profile,
-        date.to_string(),
-    ))?);
-    let agreement = coverage.agreement(profile)?;
-    if let Some(terms) = &agreement {
-        digest.update(Sha256::digest(serde_json::to_vec(terms)?));
+        .ok_or("use the Figma People workflow")?;
+    if profile.grants.is_none() {
+        return Err("configure independent grant evidence with `app edit` option 11 first".into());
     }
+    let (csv, date, inbox) = source(Some(&profile), csv, date, None)?;
+    if json && csv.is_none() && inbox.is_none() {
+        return Err("save a dated inventory or inbox, or supply --csv and --as-of".into());
+    }
+    let (path, date) = super::export_source(ui, csv, date, inbox)?;
+    if date > crate::people::today() {
+        return Err("future inventory date; check the UTC export date".into());
+    }
+    let grants = read_grants(&profile, date, None)?.ok_or("missing grant evidence")?;
+    let inventory = fs::File::open(path).map_err(|_| "cannot open assignment CSV")?;
+    let counts = grants.compare(profile.scope(), inventory, policy, date)?;
+    let matched = counts.reconciled();
+    if json {
+        let report = json!({
+            "kind":"assignment_ownership", "version":1, "application":profile.application,
+            "workspace":profile.workspace, "as_of":date.to_string(),
+            "reconciled":matched, "counts":counts,
+        });
+        writeln!(ui.out, "{report}")?;
+    } else {
+        writeln!(
+            ui.out,
+            "{} / {} | {date} UTC | {} inventory assignments",
+            profile.application, profile.workspace, counts.inventory
+        )?;
+        for (owner, routes) in &counts.matched {
+            for (kind, count) in routes {
+                writeln!(ui.out, "  {count}  {owner:?} / {kind:?}")?;
+            }
+        }
+        for (issue, count) in &counts.blocked {
+            writeln!(ui.out, "  {count}  Review: {}", issue.reason())?;
+        }
+        if counts.grant_only > 0 {
+            writeln!(
+                ui.out,
+                "  {}  Grant-only assignments. Reconcile the inventory before auditing.",
+                counts.grant_only
+            )?;
+        }
+        writeln!(
+            ui.out,
+            "{} No changes or approvals.",
+            if matched {
+                "All assignments matched."
+            } else {
+                "Ownership needs review."
+            }
+        )?;
+    }
+    Ok(if matched {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    })
+}
+
+fn read_grants(
+    profile: &Profile,
+    date: Date,
+    mut digest: Option<&mut Sha256>,
+) -> Result<Option<Grants>> {
     let mut dependency = |path: &Path| {
         let input = fs::read(path).map_err(|_| "cannot read assignment dependency export")?;
-        digest.update(Sha256::digest(&input));
+        if let Some(digest) = digest.as_mut() {
+            digest.update(Sha256::digest(&input));
+        }
         Ok::<_, &'static str>(input)
     };
     let grants = match &profile.grants {
@@ -2261,6 +2348,31 @@ fn evaluate_bytes(
             })
         }
     };
+    Ok(grants)
+}
+
+fn evaluate_bytes(
+    profile: &Profile,
+    bytes: &[u8],
+    date: Date,
+    coverage: &mut portfolio::Coverage,
+) -> Result<Evaluation> {
+    let policy = profile
+        .policy
+        .as_ref()
+        .ok_or("use the Figma review workflow for People exports")?;
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&(
+        env!("CARGO_PKG_VERSION"),
+        apps::CATALOG_VERSION,
+        profile,
+        date.to_string(),
+    ))?);
+    let agreement = coverage.agreement(profile)?;
+    if let Some(terms) = &agreement {
+        digest.update(Sha256::digest(serde_json::to_vec(terms)?));
+    }
+    let grants = read_grants(profile, date, Some(&mut digest))?;
     let grants = if let Some(path) = &profile.access_checks {
         let checks = fs::read(path).map_err(|_| "cannot read access impact evidence")?;
         digest.update(Sha256::digest(&checks));

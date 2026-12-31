@@ -457,7 +457,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             }
             install::run(ui, upgrade_from.as_deref(), rollback_to.as_deref())
         }
-        Command::App(menu) => apps::run(ui, &cli.config, menu),
+        Command::App(menu) => return apps::run(ui, &cli.config, menu),
         Command::Report { all, only, export } => {
             if !all || cli.config != Path::new(DEFAULT_FILE_NAME) {
                 return Err("report --all uses each profile's own configuration".into());

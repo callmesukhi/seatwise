@@ -11,7 +11,8 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    evidence::{Action, Finding, Owner},
+    collector::Scope,
+    evidence::{self, Action, Finding, Owner, Policy},
     valid_key,
 };
 use crate::UserEmail;
@@ -29,7 +30,7 @@ pub(crate) enum Source {
 }
 
 /// How access reaches the application, independent of the directory vendor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantKind {
     /// An application-specific direct assignment.
@@ -46,6 +47,60 @@ pub enum GrantKind {
     Inherited,
 }
 
+/// Why an assignment cannot be attributed to a single authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blocker {
+    /// The inventory assignment has no corresponding grant.
+    Missing,
+    /// The grant has more than one entitlement or subscription binding.
+    Shared,
+    /// This group also feeds a parent group.
+    Nested,
+    /// Dynamic or inherited membership cannot establish a direct route.
+    Indirect,
+    /// Multiple grants, a reused direct assignment or incompatible routing evidence.
+    Conflicting,
+    /// The roster's directory identity or owner disagrees with the resolved grant.
+    Mismatch,
+}
+
+impl Blocker {
+    /// Non-personal explanation suitable for a review.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Missing => "no independent grant for this assignment",
+            Self::Shared => "shared grant also supplies another entitlement",
+            Self::Nested => "nested group also feeds a parent group; review all dependent grants",
+            Self::Indirect => "dynamic or inherited membership; check the upstream assignment",
+            Self::Conflicting => "conflicting or duplicate grants; verify the assignment authority",
+            Self::Mismatch => "check the declared owner and directory identity against the grant",
+        }
+    }
+}
+
+/// Aggregate ownership evidence, not approval or a claim of vendor permissions.
+#[derive(Default, Debug, Serialize)]
+pub struct Ownership {
+    /// Number of distinct application assignments, including protected users.
+    pub inventory: usize,
+    /// Corroborated assignment counts by authority and delivery method.
+    pub matched: BTreeMap<Owner, BTreeMap<GrantKind, usize>>,
+    /// One primary explanation per unmatched inventory assignment.
+    pub blocked: BTreeMap<Blocker, usize>,
+    /// Distinct entitlements in the scoped grant export but absent from inventory.
+    pub grant_only: usize,
+}
+
+impl Ownership {
+    /// Every assignment has a corroborated route, with no grant-only assignments.
+    pub fn reconciled(&self) -> bool {
+        self.inventory > 0 && self.blocked.is_empty() && self.grant_only == 0
+    }
+}
+
+type Route = Result<(Owner, GrantKind), Blocker>;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
@@ -58,6 +113,30 @@ struct Row {
     kind: GrantKind,
     authority_id: String,
     grant_id: String,
+}
+
+struct FlatGrant {
+    id: String,
+    kind: GrantKind,
+    scope: (String, String, String),
+    blocker: Option<Blocker>,
+}
+
+impl Row {
+    fn route(&self) -> Route {
+        let compatible = match self.kind {
+            GrantKind::Group | GrantKind::Attribute => self.owner.is_idp(),
+            GrantKind::Middleware => self.owner == Owner::Middleware,
+            GrantKind::Direct => !matches!(
+                self.owner,
+                Owner::Hybrid | Owner::Manual | Owner::Middleware
+            ),
+            GrantKind::Dynamic | GrantKind::Inherited => return Err(Blocker::Indirect),
+        };
+        compatible
+            .then_some((self.owner, self.kind))
+            .ok_or(Blocker::Conflicting)
+    }
 }
 
 #[derive(Deserialize)]
@@ -124,9 +203,8 @@ pub struct Grants {
     pub(super) date: Date,
     application: String,
     workspace: String,
-    assignments: BTreeMap<Key, Option<(Owner, GrantKind)>>,
+    assignments: BTreeMap<Key, Route>,
     directory_ids: BTreeMap<Key, (String, String)>,
-    nested: BTreeSet<Key>,
     checks: BTreeMap<Key, AccessCheck>,
 }
 
@@ -146,7 +224,6 @@ impl Grants {
             workspace: workspace.to_owned(),
             assignments: BTreeMap::new(),
             directory_ids: BTreeMap::new(),
-            nested: BTreeSet::new(),
             checks: BTreeMap::new(),
         }
     }
@@ -162,7 +239,8 @@ impl Grants {
         let mut input = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .from_reader(reader);
-        let mut scopes = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut authorities = BTreeMap::new();
+        let mut grants = BTreeMap::<GrantId, FlatGrant>::new();
         let mut selected = Vec::new();
         let stamp = date.to_string();
         for row in input.deserialize::<Row>() {
@@ -177,31 +255,50 @@ impl Grants {
                 return Err("check dependency date, application, workspace and stable grant IDs");
             }
             let email = UserEmail::parse(&row.email).map_err(|_| "invalid dependency principal")?;
-            let selected_scope = row.application == application && row.workspace == workspace;
             let key = grant_key(&row.authority_id, &row.grant_id);
-            scopes.entry(key.clone()).or_default().insert((
-                row.application,
-                row.workspace,
-                row.license.clone(),
-            ));
-            if selected_scope {
-                selected.push(((email, row.license), key, row.owner, row.kind));
+            let authority = authorities
+                .entry(key.0.clone())
+                .or_insert_with(|| Some((row.authority_id.clone(), row.owner)));
+            if authority
+                .as_ref()
+                .is_some_and(|(id, owner)| *id != row.authority_id || *owner != row.owner)
+            {
+                *authority = None;
             }
+            if row.application == application && row.workspace == workspace {
+                selected.push(((email, row.license.clone()), key.clone(), row.route()));
+            }
+            let scope = (row.application, row.workspace, row.license);
+            grants
+                .entry(key)
+                .and_modify(|grant| {
+                    // A direct assignment identifies one person, unlike a group or rule.
+                    if grant.kind != row.kind
+                        || grant.id != row.grant_id
+                        || row.kind == GrantKind::Direct
+                    {
+                        grant.blocker = Some(Blocker::Conflicting);
+                    } else if grant.scope != scope {
+                        grant.blocker.get_or_insert(Blocker::Shared);
+                    }
+                })
+                .or_insert(FlatGrant {
+                    id: row.grant_id,
+                    kind: row.kind,
+                    scope,
+                    blocker: None,
+                });
         }
         let mut assignments = BTreeMap::new();
-        for (assignment, key, owner, kind) in selected {
-            let compatible = match kind {
-                GrantKind::Group | GrantKind::Attribute => owner.is_idp(),
-                GrantKind::Middleware => owner == Owner::Middleware,
-                GrantKind::Direct => {
-                    !matches!(owner, Owner::Hybrid | Owner::Manual | Owner::Middleware)
-                }
-                GrantKind::Dynamic | GrantKind::Inherited => false,
+        for (assignment, key, route) in selected {
+            let route = if authorities[&key.0].is_none() {
+                Err(Blocker::Conflicting)
+            } else {
+                grants[&key].blocker.map_or(route, Err)
             };
-            let route = (compatible && scopes[&key].len() == 1).then_some((owner, kind));
             assignments
                 .entry(assignment)
-                .and_modify(|v| *v = None)
+                .and_modify(|v| *v = Err(Blocker::Conflicting))
                 .or_insert(route);
         }
         Ok(Self {
@@ -333,19 +430,22 @@ impl Grants {
             {
                 let entitlement = (email.clone(), a.license.clone());
                 // A second binding is a dependency even when its app is not in this audit.
-                if child {
-                    result.nested.insert(entitlement.clone());
-                }
-                let route =
-                    (routes.len() == 1 && !child && !m.inherited && a.kind != GrantKind::Dynamic)
-                        .then_some((a.owner, a.kind));
+                let route = if child {
+                    Err(Blocker::Nested)
+                } else if routes.len() != 1 {
+                    Err(Blocker::Shared)
+                } else if m.inherited || a.kind == GrantKind::Dynamic {
+                    Err(Blocker::Indirect)
+                } else {
+                    Ok((a.owner, a.kind))
+                };
                 result
                     .directory_ids
                     .insert(entitlement.clone(), identity.clone());
                 result
                     .assignments
                     .entry(entitlement)
-                    .and_modify(|v| *v = None)
+                    .and_modify(|v| *v = Err(Blocker::Conflicting))
                     .or_insert(route);
             }
         }
@@ -356,8 +456,56 @@ impl Grants {
         Ok(result)
     }
 
-    pub(super) fn nested(&self, email: &UserEmail, license: &str) -> bool {
-        !self.nested.is_empty() && self.nested.contains(&(email.clone(), license.to_owned()))
+    /// Compare both directions of a dated application inventory and a grant snapshot.
+    /// Unlike an audit this can report extra grants, but it returns no proposals.
+    pub fn compare(
+        &self,
+        scope: Scope<'_>,
+        inventory: impl Read,
+        policy: &Policy,
+        date: Date,
+    ) -> Result<Ownership, &'static str> {
+        let (rows, grant_only) =
+            evidence::inspect(inventory, policy, date, Some(scope), Some(self))?;
+        let mut summary = Ownership {
+            inventory: rows.len(),
+            grant_only,
+            ..Ownership::default()
+        };
+        for row in rows {
+            match (row.owner, row.grant) {
+                (Some(owner), Some(kind)) => {
+                    *summary
+                        .matched
+                        .entry(owner)
+                        .or_default()
+                        .entry(kind)
+                        .or_default() += 1;
+                }
+                _ => {
+                    *summary.blocked.entry(self.blocker(&row)).or_default() += 1;
+                }
+            }
+        }
+        Ok(summary)
+    }
+
+    pub(super) fn grant_only(&self, inventory: &BTreeSet<Key>) -> usize {
+        self.assignments
+            .keys()
+            .filter(|key| !inventory.contains(*key))
+            .count()
+    }
+
+    pub(super) fn blocker(&self, row: &Finding) -> Blocker {
+        match self
+            .assignments
+            .get(&(row.email.clone(), row.license.clone()))
+        {
+            None => Blocker::Missing,
+            Some(Err(why)) => *why,
+            Some(Ok(_)) => Blocker::Mismatch,
+        }
     }
 
     /// Attach same-day, application-specific impact attestations for manual access-loss
@@ -432,6 +580,6 @@ impl Grants {
         self.assignments
             .get(&(email.clone(), license.to_owned()))
             .copied()
-            .flatten()
+            .and_then(Result::ok)
     }
 }

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare assignment owners](docs/applications.md#compare-assignment-owners) offline with `app ownership PROFILE --json` or home option 20. Reused direct IDs and conflicting grant definitions block proposals. Grant-only assignments stop the subscription audit, including savings projections and manual handoff, until the roster is reconciled.
 - [Inspect native archives offline](docs/releasing.md#inspect-the-inner-archive-without-running-it) against an independently recorded digest and reviewed Git commit. Packaging and package-manager drafts check the installer and bundled source files as well as executable checksums. This is not publisher signing.
 - Preserve historical invoice coverage across catalog changes. A trusted billing snapshot can still be reconciled when its plan is no longer eligible for new pricing.
 - Add `--group-links` to [directory evidence](docs/applications.md#nested-directory-groups) to check multi-level membership against parent grants across applications. Nested child assignments require review. Keep all three exports unchanged through handoff and verification.

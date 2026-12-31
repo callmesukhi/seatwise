@@ -160,6 +160,11 @@ def check_evidence(directory, run):
         "--coverage-days", "180", "--assignments", "roles.csv", "--memberships", "effective.csv",
         "--group-links", "links.csv", "--csv", "meetings.csv", "--as-of", "2026-12-20")
     complete_roster("meetings", "mapped", "meetings.csv", roster)
+    ownership = run("app", "ownership", "meetings", "--json", expected=3)
+    if (json.loads(ownership)["counts"] != {
+            "inventory": 2, "matched": {"google": {"direct": 1}}, "blocked": {"nested": 1}, "grant_only": 0
+    } or "@" in ownership or "example-directory" in ownership):
+        raise SystemExit("Unexpected ownership counts or disclosure for the nested directory")
     audit = run("audit", "--all", "--only", "meetings")
     if "proposals: 1 | reviews: 1" not in audit or "@" in audit or "example-directory" in audit:
         raise SystemExit("Filtered audit must check nested grants without disclosing directory identities")
@@ -660,10 +665,13 @@ def check_peaks(directory, run):
 
 
 def smoke_test(directory, binary, version):
-    def run(*args):
-        return subprocess.check_output(
-            [directory / binary, *args], cwd=directory, encoding="utf-8"
+    def run(*args, expected=0):
+        result = subprocess.run(
+            [directory / binary, *args], cwd=directory, encoding="utf-8", stdout=subprocess.PIPE
         )
+        if result.returncode != expected:
+            raise SystemExit(f"Expected exit {expected}, got {result.returncode} for {args}")
+        return result.stdout
 
     for filename in ("THIRD-PARTY-NOTICES.txt", "RUST-STD-NOTICES.html"):
         if not (directory / filename).stat().st_size:

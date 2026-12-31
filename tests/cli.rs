@@ -5624,6 +5624,23 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     assert!(text(&audit("ids.json").stdout).contains("proposals: 0 | reviews: 2"));
     fs::write(&inventory, &roster).unwrap();
     assert!(text(&audit("new.json").stdout).contains("proposals: 1 | reviews: 1"));
+    let routes = dir.0.join("routes.csv");
+    let original_routes = fs::read_to_string(&routes).unwrap();
+    fs::write(&routes, format!(
+        "{original_routes}{today},custom,sample,lee@example.com,addon,okta,group,example,extra\n"
+    )).unwrap();
+    let incomplete = audit("incomplete.json");
+    assert_eq!(incomplete.status.code(), Some(1));
+    assert!(text(&incomplete.stderr).contains("app ownership"));
+    assert!(!text(&incomplete.stderr).contains('@'));
+    assert!(!dir.0.join("incomplete.json").exists());
+    assert!(
+        !review("new.json", "2", &["--include-access-loss"])
+            .status
+            .success()
+    );
+    assert!(!dir.0.join("queue.json").exists());
+    fs::write(&routes, original_routes).unwrap();
     fs::write(&impact, format!("{checks}\n")).unwrap();
     assert!(
         !review("new.json", "2", &["--include-access-loss"])
@@ -7617,6 +7634,93 @@ fn directory_snapshots_bind_the_member_and_all_group_dependencies_to_review() {
     }
     fs::write(&roles, assignments.replace("okta", "direct_scim")).unwrap();
     assert!(!run(&audit).status.success());
+}
+
+#[test]
+fn ownership_compares_both_directions_without_reporting_people_or_projecting_costs() {
+    let dir = Workspace::new("ownership");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = "2026-01-01";
+    let add = [
+        "app",
+        "add",
+        "custom",
+        "--owner",
+        "hybrid",
+        "--grants",
+        "grants.csv",
+        "--csv",
+        "inventory.csv",
+        "--as-of",
+        day,
+    ];
+    assert!(run(&add).status.success());
+    let grants = format!(
+        "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+         {day},custom,custom,lee@example.com,pro,okta,group,tenant,shared1\n\
+         {day},gong,sales,lee@example.com,paid,okta,group,tenant,shared1\n\
+         {day},custom,custom,jo@example.com,pro,okta,dynamic,tenant,team2\n\
+         {day},custom,custom,kim@example.com,pro,direct_scim,direct,client,assignment3\n\
+         {day},custom,custom,pat@example.com,pro,okta,group,tenant,team4\n\
+         {day},custom,custom,pat@example.com,pro,okta,group,tenant,team5\n"
+    );
+    fs::write(dir.0.join("grants.csv"), &grants).unwrap();
+    let input = "email,license,owner\nlee@example.com,pro,okta\njo@example.com,pro,okta\n\
+                 kim@example.com,pro,entra\nsam@example.com,pro,okta\n";
+    fs::write(dir.0.join("inventory.csv"), input).unwrap();
+    let args = ["app", "ownership", "custom", "--json"];
+    let out = run(&args);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["kind"], "assignment_ownership");
+    assert_eq!(report["reconciled"], false);
+    assert_eq!(
+        report["counts"],
+        serde_json::json!({
+            "inventory":4, "grant_only":1, "matched":{},
+            "blocked":{"missing":1,"indirect":1,"shared":1,"mismatch":1}
+        })
+    );
+    let screen = run(&args[..3]);
+    assert_eq!(screen.status.code(), Some(3));
+    assert!(text(&screen.stdout).contains("Grant-only assignments"));
+    for result in [&out, &screen] {
+        for private in [
+            "@",
+            "tenant",
+            "shared1",
+            "assignment3",
+            "grants.csv",
+            "savings",
+        ] {
+            assert!(!text(&result.stdout).contains(private));
+        }
+    }
+    assert_eq!(
+        run(&["audit", "--all", "--only", "custom"]).status.code(),
+        Some(1)
+    );
+    let clean = grants
+        .lines()
+        .filter(|line| line.starts_with("as_of") || line.contains("kim@"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(dir.0.join("grants.csv"), clean).unwrap();
+    fs::write(
+        dir.0.join("one.csv"),
+        "email,license\nkim@example.com,pro\n",
+    )
+    .unwrap();
+    let mut override_args = args.to_vec();
+    override_args.extend(["--csv", "one.csv", "--as-of", day]);
+    let result = run(&override_args);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["reconciled"], true);
+    assert_eq!(report["counts"]["matched"]["direct_scim"]["direct"], 1);
+    *override_args.last_mut().unwrap() = "2025-12-31";
+    assert_eq!(run(&override_args).status.code(), Some(1));
+    assert_eq!(run(&args).status.code(), Some(3));
 }
 
 #[test]
