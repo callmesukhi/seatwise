@@ -175,6 +175,11 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Docusign
+                && !self.account.is_some_and(crate::user::lowercase_uuid)
+            {
+                return Err("bind the lowercase Docusign API account GUID, not an account number");
+            }
             if product == super::membership::Membership::Intercom
                 && !self.account.is_some_and(|id| {
                     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())

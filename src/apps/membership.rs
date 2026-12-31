@@ -11,6 +11,7 @@ pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
 pub(super) const GITHUB: &[&str] = &["cloud-personal", "cloud-managed"];
 pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
 pub(super) const MAILCHIMP: &[&str] = &["free", "essentials", "standard", "premium"];
+pub(super) const DOCUSIGN: &[&str] = &["standard", "business-pro"];
 pub(super) const ASANA: &[&str] = &[
     "personal",
     "starter",
@@ -38,6 +39,7 @@ pub(super) enum Membership {
     Calendly,
     Clickup,
     Cursor,
+    Docusign,
     Github,
     Intercom,
     Mailchimp,
@@ -80,6 +82,7 @@ impl Membership {
             ("calendly", _) if CALENDLY.contains(&plan) => Some(Self::Calendly),
             ("clickup", _) if CLICKUP.contains(&plan) => Some(Self::Clickup),
             ("cursor", _) if CURSOR.contains(&plan) => Some(Self::Cursor),
+            ("docusign", _) if DOCUSIGN.contains(&plan) => Some(Self::Docusign),
             ("github", _) if GITHUB.contains(&plan) => Some(Self::Github),
             ("intercom", _) if INTERCOM.contains(&plan) => Some(Self::Intercom),
             ("monday", _) if MONDAY.contains(&plan) => Some(Self::Monday),
@@ -89,6 +92,15 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Docusign => &[
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "active_seats",
+                "purchased_seats",
+                "pending_invites",
+                "product_scope",
+            ],
             Self::Mailchimp => &[
                 "member_status",
                 "member_role",
@@ -197,6 +209,10 @@ impl Membership {
     /// A recent secondary signal alone need not justify the license.
     pub(super) fn work_review(self, signals: &[Observation]) -> Option<&'static str> {
         let (work, reason) = match self {
+            Self::Docusign => (
+                "last_envelope_sent",
+                "recent Docusign account work alone does not establish a need to send envelopes",
+            ),
             Self::Intercom => (
                 "last_full_work",
                 "recent Intercom login alone does not establish Full-seat work",
@@ -320,7 +336,34 @@ impl Population {
                 "use Airtable user IDs beginning with usr and confirm no pending invitations",
             );
         }
+        if matches!(product, Membership::Mailchimp | Membership::Docusign)
+            && !matches!(
+                (get("integration_owner"), protected),
+                ("false", _) | ("true", "true")
+            )
+        {
+            return Err("confirm integration_owner and protect all integration owners");
+        }
         let other = match product {
+            Membership::Docusign => {
+                if get("product_scope") != plan
+                    || get("pending_invites") != "0"
+                    || !crate::user::lowercase_uuid(get("user_id"))
+                {
+                    return Err(
+                        "confirm one eSignature plan, lowercase user GUIDs and no pending invitations",
+                    );
+                }
+                let purchased = get("purchased_seats")
+                    .parse()
+                    .map_err(|_| "confirm purchased_seats from Docusign Plan and Billing")?;
+                if total > purchased || purchased > 50 {
+                    return Err(
+                        "use a Standard or Business Pro account with enough seats and at most 50",
+                    );
+                }
+                purchased
+            }
             Membership::Mailchimp => {
                 if get("product_scope") != plan
                     || get("access_type") != "direct"
@@ -339,15 +382,6 @@ impl Population {
                 };
                 if total > limit {
                     return Err("direct users exceed the Mailchimp Marketing plan's seat limit");
-                }
-                match get("integration_owner") {
-                    "false" => (),
-                    "true" if protected == "true" => (),
-                    _ => {
-                        return Err(
-                            "confirm integration_owner and protect Mailchimp integration owners",
-                        );
-                    }
                 }
                 0
             }
@@ -566,6 +600,15 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
+            (Membership::Docusign, "sender") => false,
+            (Membership::Docusign, "viewer") => true,
+            (Membership::Docusign, "admin") => {
+                self.admins += 1;
+                true
+            }
+            (Membership::Docusign, _) => {
+                return Err("use only standard Docusign permission profiles");
+            }
             (Membership::Mailchimp, "author" | "viewer")
                 if matches!(plan, "standard" | "premium") =>
             {
@@ -631,6 +674,9 @@ impl Population {
             return Err("expected a numeric monday.com user ID");
         }
         if privileged && protected != "true" {
+            if product == Membership::Docusign {
+                return Err("protect DS Admins and DS Viewers; only DS Senders can be reviewed");
+            }
             return Err(
                 "protect workspace owners, administrators, service accounts and team or group managers",
             );
@@ -651,6 +697,12 @@ impl Population {
             );
         }
         match product {
+            Membership::Docusign => {
+                if self.admins == 0 {
+                    return Err("include the protected Docusign account administrators");
+                }
+                Ok(None)
+            }
             Membership::Mailchimp => {
                 if self.owners != 1 {
                     return Err("include exactly one protected Mailchimp account owner");

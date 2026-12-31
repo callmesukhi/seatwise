@@ -214,6 +214,8 @@ pub enum ImportFormat {
     GithubLicenses,
     /// Intercom v2.19 redacted teammate list and successful login pages.
     Intercom,
+    /// Docusign eSignature User Activity CSV with Sender User ID.
+    Docusign,
     /// Salesforce active User SOQL export for base-license review.
     Salesforce,
     /// Outreach REST v2 unlocked users JSON for seat review.
@@ -255,6 +257,7 @@ impl ImportFormat {
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::GithubLicenses => Some(NativeReport::GithubLicenses),
             Self::Intercom => Some(NativeReport::Intercom),
+            Self::Docusign => Some(NativeReport::Docusign),
             Self::Salesforce => Some(NativeReport::Salesforce),
             Self::Outreach => Some(NativeReport::Outreach),
             Self::Clickup => Some(NativeReport::Clickup),
@@ -771,6 +774,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
         NativeReport::Intercom => ImportFormat::Intercom,
+        NativeReport::Docusign => ImportFormat::Docusign,
         NativeReport::Salesforce => ImportFormat::Salesforce,
         NativeReport::Outreach => ImportFormat::Outreach,
         NativeReport::Clickup => ImportFormat::Clickup,
@@ -860,6 +864,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Intercom) => {
             "Redacted Intercom teammates and successful logins (--format intercom, independent Full-seat work required)"
+        }
+        SourceKind::Native(NativeReport::Docusign) => {
+            "Docusign User Activity CSV (--format docusign, independent account work required)"
         }
         SourceKind::Native(NativeReport::Postman) => {
             "Postman Enterprise Active users JSON (--format postman, one team, independent work required)"
@@ -1211,6 +1218,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "intercom" => {
                     "Intercom imports need one paid workspace, its app ID and at most 365 completed UTC days of logins."
+                }
+                "docusign" => {
+                    "Docusign imports require Standard or Business Pro, the API account GUID and independent last_other_work."
                 }
                 "github" => {
                     "GitHub license CSV needs cloud-personal or cloud-managed, the enterprise slug and independent last_enterprise_activity."
@@ -1907,6 +1917,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             ImportFormat::Asana => "Redacted Asana login pages JSON (never raw audit logs):",
             ImportFormat::Intercom => {
                 "Redacted Intercom teammates and login pages JSON (no IP addresses or metadata):"
+            }
+            ImportFormat::Docusign => {
+                "Six-column User Activity CSV with Sender User ID and User Status (verify account and UTC range):"
             }
             ImportFormat::Postman => {
                 "Postman Active users JSON with team query and complete pages:"

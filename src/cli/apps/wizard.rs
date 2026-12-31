@@ -204,6 +204,8 @@ pub(super) fn configure(
             "Verified Intercom workspace app ID (required, not the contract ID):"
         } else if app.id == "mailchimp" && capabilities.preset.is_some() {
             "Verified Mailchimp Marketing account ID (required, not an audience ID):"
+        } else if app.id == "docusign" && capabilities.preset.is_some() {
+            "Lowercase Docusign API account GUID (required, not the account number):"
         } else if app.id == "outreach" {
             "Confirmed Outreach account label (required for offline users JSON, Enter to skip):"
         } else if app.id == "zendesk" && capabilities.native_format.is_some() {

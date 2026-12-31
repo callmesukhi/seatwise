@@ -150,7 +150,7 @@ impl Application {
             ],
             (
                 "linear" | "calendly" | "clickup" | "monday" | "asana" | "postman" | "airtable"
-                | "cursor" | "intercom" | "mailchimp",
+                | "cursor" | "intercom" | "mailchimp" | "docusign",
                 _,
             ) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
@@ -389,6 +389,7 @@ impl Application {
             "github" => super::membership::GITHUB,
             "intercom" => super::membership::INTERCOM,
             "mailchimp" => super::membership::MAILCHIMP,
+            "docusign" => super::membership::DOCUSIGN,
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
             "miro" => &[
@@ -583,6 +584,12 @@ impl Application {
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Docusign) => (
+                Unsupported,
+                Some(
+                    "Verify administrator access to all users and the User Activity Report, including Sender User ID and User Status. Offline CSV only. Map both dates if the report cannot cover the roster.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Mailchimp) => (
                 Unsupported,
                 Some(
@@ -757,6 +764,7 @@ impl Application {
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
             "github" if membership.is_some() => Some(NativeReport::GithubLicenses),
             "intercom" if membership.is_some() => Some(NativeReport::Intercom),
+            "docusign" if membership.is_some() => Some(NativeReport::Docusign),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
@@ -814,6 +822,7 @@ impl Application {
                     | "postman"
                     | "cursor"
                     | "intercom"
+                    | "docusign"
                     | "airtable"
                     | "docker"
                     | "salesforce"
@@ -830,6 +839,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "docusign" if membership.is_some() => Some(
+                    "seat: review DS Senders only. Reconcile active users against purchased seats on one eSignature account. Protect DS Admins, DS Viewers and integration owners. No pricing or access changes.",
+                ),
                 "mailchimp" if membership.is_some() => Some(match plan {
                     "free" => "seat: one protected Owner. No additional direct users.",
                     "essentials" => {
@@ -1020,7 +1032,8 @@ impl Application {
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
             "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
-            | "postman" | "airtable" | "cursor" | "github" | "intercom" | "mailchimp" => {
+            | "postman" | "airtable" | "cursor" | "github" | "intercom" | "mailchimp"
+            | "docusign" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

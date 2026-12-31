@@ -625,7 +625,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v41 contains 60 named products and `custom`. **20 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v42 contains 60 named products and `custom`. **19 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -1498,6 +1498,48 @@ tiers.full-time = { purchased = 5, monthly_cents = 2000 }
 ```
 
 Run `seatwise audit --app freshdesk agents.csv --as-of 2026-12-20`. Expect two keeps and two reviews (one inactive, one missing evidence). All four assignments remain. Only the already unused fifth seat contributes to the USD 240 annual renewal opportunity. No current invoice reduction or worklist results. [Deactivation](https://support.freshdesk.com/support/solutions/articles/50000008338-deactivate-or-delete-support-agents) can unassign tickets and delete schedules without reducing the subscription. Check automations, add-ons, billing and upstream ownership separately.
+
+### Docusign eSignature senders
+
+Use one `standard` or `business-pro` eSignature account, not CLM or an organization-wide export. Other plans allow `keep` only. **DS Viewer is not a free tier.** Each user needs a [subscription seat](https://support.docusign.com/s/articles/FAQ-Seats-and-Users-eSignature?language=en_US). [Closing a user](https://support.docusign.com/s/articles/What-Happens-to-a-Users-Data-Once-the-User-is-Closed?language=en_US) removes access and can delete scheduled reports without reducing the subscription. Check outstanding envelopes, templates, integrations and the [account's SCIM connector](https://support.docusign.com/s/document-item?language=en_US&bundleId=rrf1583359212854&topicId=xuw1746566890048.html). Seatwise offers reviews only. Reconcile renewal terms, [envelope allowances and overages](https://support.docusign.com/s/articles/FAQ-Docusign-overage-charges?language=en_US) separately.
+
+```sh
+seatwise app add docusign --plan standard --account aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa --recommended --coverage-days 120
+seatwise app roster docusign --source docusign --out assignments.csv
+```
+
+In **Admin > Users**, verify every active user and the separate total (`active_seats`). Compare with `purchased_seats` in **Plan and Billing**. This workflow requires enough purchased seats, at most 50, with no pending invitations. Repeat both counts, the plan and the lowercase [API account GUID](https://developers.docusign.com/docs/esign-rest-api/reference/accounts/accounts/get/) on every row. Use lowercase user GUIDs, current emails and current assignment dates. Map only the [standard permission profiles](https://developers.docusign.com/docs/admin-api/admin101/concepts/permission-profiles/): DS Admin (`admin`), DS Sender (`sender`) and DS Viewer (`viewer`). Protect all admins, viewers, integration owners, service accounts and delegated administrators. Don't use a custom permission profile as a proxy for Sender.
+
+Supply `last_other_work` independently: the last verified UTC date of other work by that person in this account, including template use, signing or viewing. A recipient completing an envelope is not work by the sender. Leave unknown dates blank. Example `assignments.csv`:
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,integration_owner,active_seats,purchased_seats,pending_invites,product_scope,last_other_work
+ops@example.com,seat,2025-01-01,true,aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,11111111-1111-4111-8111-111111111111,active,admin,true,5,6,0,standard,2026-12-18
+jo@example.com,seat,2025-01-01,false,aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,22222222-2222-4222-8222-222222222222,active,sender,false,5,6,0,standard,2026-09-02
+lee@example.com,seat,2025-01-01,false,aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,33333333-3333-4333-8333-333333333333,active,sender,false,5,6,0,standard,2026-12-19
+sam@example.com,seat,2025-01-01,false,aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,44444444-4444-4444-8444-444444444444,active,sender,false,5,6,0,standard,2026-09-02
+pat@example.com,seat,2025-01-01,true,aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,55555555-5555-4555-8555-555555555555,active,viewer,false,5,6,0,standard,2026-12-18
+```
+
+An administrator with report access should use the [User Activity Report](https://support.docusign.com/s/document-item?language=en_US&bundleId=cnu1642812012214&topicId=gow1581636888152.html) for all senders, adding **Sender User ID** and **User Status**. Independently verify account, filters, freshness, time zone and inclusive period of completed UTC days through the roster date. The six fields do not authenticate the account or range. Keep only these columns in `activity.csv`; never include envelope or recipient details. Use verified UTC dates (`YYYY-MM-DD`) or timestamps ending in `Z` or `+00:00`. Don't assume a local date is UTC.
+
+```csv
+Sender User ID,Email,User Status,Templates Created,Envelopes Sent,Last Envelope Sent
+11111111-1111-4111-8111-111111111111,ops@example.com,Active,0,1,2026-12-15T12:00:00Z
+22222222-2222-4222-8222-222222222222,jo@example.com,Active,0,2,2026-09-01T13:00:00Z
+33333333-3333-4333-8333-333333333333,lee@example.com,Active,1,1,2026-09-03T10:00:00Z
+44444444-4444-4444-8444-444444444444,sam@example.com,Active,0,0,
+55555555-5555-4555-8555-555555555555,pat@example.com,Active,0,0,
+```
+
+Require exactly one matching Active row per assignment, including protected users. A positive send count requires a last send inside the period. Zero with no date means unknown, not inactivity. Creating a template during the period contradicts a `last_other_work` date before the period; a count cannot fill in a missing date. If the report omits anyone, includes an older send outside the range or cannot be verified, don't invent rows. Use a mapped roster with `last_envelope_sent` and `last_other_work` or supply both dates through `signals-v1`.
+
+```sh
+seatwise app import docusign --format docusign --roster assignments.csv --report activity.csv --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app docusign checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+Expect two protected keeps and three reviews. Only record 3 is inactive. Record 4 has recent other work but no recent send. Record 5 has no verified send date. None releases a seat.
 
 ### Mailchimp Marketing seats
 

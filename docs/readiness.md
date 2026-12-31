@@ -68,6 +68,8 @@ For [Intercom](applications.md#intercom-full-seats), compare the confirmed Full 
 
 For [Mailchimp Marketing](applications.md#mailchimp-marketing-seats), reconcile direct seats with the Users page, not audience contacts. Try an agency connection, an unprotected integration owner and a Manager on Standard. Each must block the audit. A Viewer with no verified work date needs review, not revocation or an estimate.
 
+For [Docusign eSignature](applications.md#docusign-esignature-senders), verify the account, sender IDs, complete UTC range, role assignments and purchased seats independently. Try a missing Viewer, a changed sender ID and a send outside the range. All should stop the import. Confirm that zero sends do not establish inactivity, and no review changes permissions or forecasts savings.
+
 For [Freshdesk](applications.md#freshdesk-full-time-agents), reconcile active full-time support agents separately from occasional agents, purchased stock and service accounts. Try an unprotected administrator, a paid integration, a recent email reply and a missing date. Verify that unused purchased capacity is the only source of renewal savings.
 
 For [Linear](applications.md#linear-workspace-members), verify that paid guests count once, protected roles remain and omitting a guest stops the audit. For [Calendly](applications.md#calendly-organization-seats), confirm owner, admin and team privileges separately. Test recent bookings with stale host work and a pending invitation. The booking alone must not establish inactivity and the invitation must suppress estimates.

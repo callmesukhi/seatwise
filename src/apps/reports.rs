@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use csv::StringRecord;
-use jiff::civil::Date;
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::Serialize;
 
 use super::collector::{Scope, identities};
@@ -19,6 +19,7 @@ mod chatgpt;
 mod clickup;
 mod cursor;
 mod docker;
+mod docusign;
 mod gemini;
 mod github_copilot;
 mod github_licenses;
@@ -81,6 +82,8 @@ pub enum NativeReport {
     Zendesk,
     /// Docker Business Desktop Insights CSV for assigned product licenses.
     Docker,
+    /// Docusign eSignature User Activity CSV with Sender User ID.
+    Docusign,
     /// Google Admin SDK Reports v1 feature events for Gemini in Workspace apps.
     Gemini,
     /// Google Workspace Licensing v1 assignments and Directory v1 user details.
@@ -112,6 +115,19 @@ fn report_headers<'a>(csv: &'a mut csv::Reader<&[u8]>) -> Result<&'a StringRecor
         return Err("invalid or duplicate user report headers");
     }
     Ok(headers)
+}
+
+fn utc_activity(value: &str, date: Date) -> Option<Date> {
+    if let Some(day) = evidence::date(value, date) {
+        return Some(day);
+    }
+    if !value.ends_with('Z') && !value.ends_with("+00:00") {
+        return None;
+    }
+    let day = TimeZone::UTC
+        .to_datetime(value.parse::<Timestamp>().ok()?)
+        .date();
+    (day > jiff::civil::date(1970, 1, 1) && day <= date).then_some(day)
 }
 
 fn user_dates(
@@ -290,7 +306,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             }
         }
         NativeReport::Notion => {
-            if !scope.account.is_some_and(notion::valid_id) || minimum > 365 {
+            if !scope.account.is_some_and(crate::user::lowercase_uuid) || minimum > 365 {
                 return Err(
                     "Notion requires a lowercase workspace UUID and at most 365 completed UTC days",
                 );
@@ -344,6 +360,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             return Err("configure the Webex site label as the account before import");
         }
         NativeReport::Chatgpt
+        | NativeReport::Docusign
         | NativeReport::GithubLicenses
         | NativeReport::Airtable
         | NativeReport::Clickup
@@ -388,6 +405,9 @@ pub(super) fn check_join(
     if format == NativeReport::Notion {
         notion::check_end(date)?;
     }
+    if format == NativeReport::Docusign {
+        docusign::check_period(date, period)?;
+    }
     if format == NativeReport::Gemini {
         gemini::check_period(date, period)?;
     }
@@ -423,6 +443,7 @@ impl NativeReport {
             self,
             Self::Notion
                 | Self::Chatgpt
+                | Self::Docusign
                 | Self::GithubCopilot
                 | Self::Gemini
                 | Self::Asana
@@ -452,6 +473,7 @@ impl NativeReport {
             Self::Postman => "postman",
             Self::Zendesk => "zendesk",
             Self::Docker => "docker",
+            Self::Docusign => "docusign",
             Self::Gemini => "gemini",
             Self::GoogleWorkspace => "google-workspace",
             Self::Webex => "webex",
@@ -476,6 +498,7 @@ impl NativeReport {
             Self::Docker => &policy.signals[..2],
             Self::Graph => &policy.signals,
             Self::Chatgpt
+            | Self::Docusign
             | Self::Notion
             | Self::Atlassian
             | Self::Box
@@ -508,6 +531,7 @@ impl NativeReport {
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
             Self::Outreach
+            | Self::Docusign
             | Self::GithubLicenses
             | Self::Intercom
             | Self::Clickup
@@ -553,6 +577,7 @@ impl NativeReport {
                 if matches!(
                     self,
                     Self::Outreach
+                        | Self::Docusign
                         | Self::GithubLicenses
                         | Self::Intercom
                         | Self::Clickup
@@ -579,7 +604,7 @@ impl NativeReport {
                         return Err("expected alphanumeric Google Directory user IDs");
                     }
                 }
-                if self == Self::Notion && !ids.keys().all(|id| notion::valid_id(id)) {
+                if self == Self::Notion && !ids.keys().all(|id| crate::user::lowercase_uuid(id)) {
                     return Err("expected lowercase Notion user UUIDs");
                 }
                 if matches!(self, Self::Box | Self::GithubCopilot)
@@ -676,6 +701,7 @@ impl NativeReport {
                 date,
             )?,
             Self::Docker => docker::parse(report, roster, policy, date)?,
+            Self::Docusign => docusign::parse(report, &people, date, period)?,
             Self::Zendesk => zendesk::parse(
                 report,
                 roster,
@@ -739,6 +765,7 @@ impl NativeReport {
                 | Self::Postman
                 | Self::Zendesk
                 | Self::Docker
+                | Self::Docusign
                 | Self::GoogleWorkspace
                 | Self::Webex
                 | Self::Smartsheet
@@ -783,6 +810,7 @@ impl NativeReport {
                     | Self::Postman
                     | Self::Zendesk
                     | Self::Docker
+                    | Self::Docusign
                     | Self::Gemini
                     | Self::GoogleWorkspace
                     | Self::Webex

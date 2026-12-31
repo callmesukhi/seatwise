@@ -2,23 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::civil::Date;
 
-use super::{Result, Usage, column, report_headers, user_dates};
-use crate::{UserEmail, apps::evidence};
-
-fn last_activity(value: &str, date: Date) -> Option<Date> {
-    if let Some(day) = evidence::date(value, date) {
-        return Some(day);
-    }
-    if !value.ends_with('Z') && !value.ends_with("+00:00") {
-        return None;
-    }
-    let day = TimeZone::UTC
-        .to_datetime(value.parse::<Timestamp>().ok()?)
-        .date();
-    (day > jiff::civil::date(1970, 1, 1) && day <= date).then_some(day)
-}
+use super::{Result, Usage, column, report_headers, user_dates, utc_activity};
+use crate::UserEmail;
 
 pub(super) fn parse(report: &[u8], date: Date) -> Result<BTreeMap<UserEmail, Usage>> {
     let mut csv = csv::Reader::from_reader(report);
@@ -44,6 +31,6 @@ pub(super) fn parse(report: &[u8], date: Date) -> Result<BTreeMap<UserEmail, Usa
         {
             return Ok(None);
         }
-        Ok(last_activity(&row[last], date))
+        Ok(utc_activity(&row[last], date))
     })
 }

@@ -7,10 +7,6 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use super::{Result, Usage, column, report_headers, user_dates};
 use crate::{UserEmail, apps::evidence};
 
-pub(super) fn valid_id(id: &str) -> bool {
-    crate::user::nonzero_uuid(id) && !id.bytes().any(|b| b.is_ascii_uppercase())
-}
-
 pub(super) fn check_end(date: Date) -> Result<()> {
     if date >= crate::people::today() {
         return Err("use a Notion report ending on a completed UTC day");
@@ -44,7 +40,7 @@ pub(super) fn parse(
         let first = evidence::date(&row[start], date).ok_or("invalid Notion range start")?;
         if &row[workspace] != account
             || zone.is_some_and(|i| &row[i] != "UTC")
-            || !valid_id(&row[id])
+            || !crate::user::lowercase_uuid(&row[id])
             || evidence::date(&row[end], date) != Some(date)
             || i64::from((date - first).get_days()) + 1 != i64::from(period)
         {

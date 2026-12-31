@@ -1568,6 +1568,141 @@ fn airtable_checks_every_permission_surface_and_separates_organization_seats() {
 }
 
 #[test]
+fn docusign_reconciles_the_whole_account_and_reviews_only_senders() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("docusign").unwrap();
+    let account = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let scope = Scope {
+        application: app.id,
+        workspace: "esign",
+        account: Some(account),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let format = NativeReport::Docusign;
+    let report = "Email,User Status,Sender User ID,Templates Created,Envelopes Sent,Last Envelope Sent\n\
+        JO@example.com,Active,22222222-2222-4222-8222-222222222222,1,2,2026-08-23T00:00:00Z\n\
+        pat@example.com,Active,33333333-3333-4333-8333-333333333333,0,0,\n\
+        ops@example.com,Active,11111111-1111-4111-8111-111111111111,0,0,\n";
+    for plan in ["unknown", "personal", "enhanced"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+        assert!(app.capabilities(plan).native_format.is_none());
+        assert_eq!(app.capabilities(plan).changes, Support::Unsupported);
+    }
+    for plan in ["standard", "business-pro"] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        let sources = scope.sources(&policy).unwrap();
+        let source = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Native(format))
+            .unwrap();
+        assert_eq!(source.supplied, ["last_envelope_sent"]);
+        assert_eq!(source.roster_activity, ["last_other_work"]);
+        assert!(app.capabilities(plan).pricing_models.is_empty());
+        let roster = format!(
+            "email,license,assigned_on,protected,account,user_id,member_status,member_role,integration_owner,active_seats,purchased_seats,pending_invites,product_scope,last_other_work\n\
+             ops@example.com,seat,2025-01-01,true,{account},11111111-1111-4111-8111-111111111111,active,admin,false,3,4,0,{plan},\n\
+             jo@example.com,seat,2025-01-01,false,{account},22222222-2222-4222-8222-222222222222,active,sender,false,3,4,0,{plan},2026-09-01\n\
+             pat@example.com,seat,2025-01-01,true,{account},33333333-3333-4333-8333-333333333333,active,viewer,false,3,4,0,{plan},2026-12-19\n"
+        );
+        let import = |input: &str, file: &str| {
+            format.import(scope, &policy, input.as_bytes(), file.as_bytes(), date, 120)
+        };
+        let audit = |bytes: &[u8]| scope.evaluate(bytes, &policy, date, None);
+        let csv = String::from_utf8(import(&roster, report).unwrap()).unwrap();
+        assert!(!csv.contains("Templates Created") && !csv.contains("00:00:00"));
+        let rows = audit(csv.as_bytes()).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert_eq!(rows[1].classification, Classification::Inactive);
+        assert_eq!(rows[2].outcome, Outcome::Keep);
+        assert!(audit(csv.replace(",120,2026-08-23", ",120,2026-08-22").as_bytes()).is_err());
+        for (send, work, class) in [
+            (
+                "2,2026-12-20T23:59:59+00:00",
+                "2026-09-01",
+                Classification::Retained,
+            ),
+            ("0,", "2026-09-01", Classification::InsufficientEvidence),
+            ("2,2026-08-23", "", Classification::InsufficientEvidence),
+            (
+                "2,2026-08-23",
+                "2026-12-19",
+                Classification::InsufficientEvidence,
+            ),
+        ] {
+            let joined = import(
+                &roster.replace("2026-09-01", work),
+                &report.replace("2,2026-08-23T00:00:00Z", send),
+            )
+            .unwrap();
+            assert_eq!(audit(&joined).unwrap()[1].classification, class);
+        }
+        for bad in [
+            roster.replace(account, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+            roster.replace(
+                "22222222-2222-4222-8222-222222222222",
+                "00000000-0000-0000-0000-000000000000",
+            ),
+            roster.replace(",active,", ",closed,"),
+            roster.replace(",admin,", ",sender,"),
+            roster.replace(",sender,", ",custom,"),
+            roster.replace(",sender,false,", ",sender,true,"),
+            roster.replacen(",true,", ",false,", 1),
+            roster.replace(
+                "pat@example.com,seat,2025-01-01,true",
+                "pat@example.com,seat,2025-01-01,false",
+            ),
+            roster.replace(",3,4,0,", ",4,4,0,"),
+            roster.replace(",3,4,0,", ",3,2,0,"),
+            roster.replace(",3,4,0,", ",3,51,0,"),
+            roster.replacen(",3,4,0,", ",3,5,0,", 1),
+            roster.replace(",3,4,0,", ",3,4,1,"),
+            roster.replace(&format!(",{plan},"), ",other,"),
+            roster.replace(",last_other_work", ",other"),
+        ] {
+            assert!(audit(bad.as_bytes()).is_err(), "{bad}");
+        }
+        for bad in [
+            report.replace("Active", "Closed"),
+            report.replace("22222222-", "22222221-"),
+            report.replace("JO@", "other@"),
+            report.replace("JO@", "pat@"),
+            report
+                .lines()
+                .filter(|s| !s.starts_with("pat@"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            report.replace("User Status", "User Status,Name"),
+            report.replace("1,2,2026", "-1,2,2026"),
+            report.replace("1,2,2026", "1,0,2026"),
+            report.replace("2026-08-23T00:00:00Z", ""),
+            report.replace("2026-08-23", "2026-08-22"),
+            report.replace("2026-08-23", "2026-12-21"),
+            report.replace("00Z", "00-05:00"),
+        ] {
+            assert!(import(&roster, &bad).is_err(), "{bad}");
+        }
+        assert!(import(&roster.replace("2026-09-01", "2026-08-22"), report).is_err());
+        assert!(
+            Scope {
+                account: Some("123"),
+                ..scope
+            }
+            .validate_policy(&policy)
+            .is_err()
+        );
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Deactivate;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+}
+
+#[test]
 fn mailchimp_checks_direct_seats_against_the_marketing_plan_and_protects_integrations() {
     use seatwise::apps::{
         Support,

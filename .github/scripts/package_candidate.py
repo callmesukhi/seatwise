@@ -504,6 +504,27 @@ def check_evidence(directory, run):
             or "Inactive: 1 |" not in audit or "@" in audit or "studio" in audit):
         raise SystemExit("Unexpected Webex site assignment, activity classification or disclosure")
 
+    example = guide.split("### Docusign eSignature senders\n", 1)[1].split("\n### ", 1)[0]
+    seats, activity = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    account = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    run("app", "add", "docusign", "--plan", "standard", "--account", account,
+        "--recommended", "--coverage-days", "120")
+    complete_roster("docusign", "docusign", "esign-seats.csv", seats)
+    esign = ("app", "import", "docusign", "--format", "docusign", "--roster", "esign-seats.csv",
+             "--report", "sends.csv", "--as-of", "2026-12-20", "--period", "120", "--out", "esign.csv")
+    (directory / "sends.csv").write_text(activity.replace("Active", "Closed", 1), encoding="ascii")
+    run(*esign, expected=1)
+    if (directory / "esign.csv").exists():
+        raise SystemExit("Unexpected output for a closed Docusign account user")
+    (directory / "sends.csv").write_text(activity, encoding="ascii")
+    run(*esign)
+    audit = run("audit", "--app", "docusign", "esign.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 5 | proposals: 0 | reviews: 3 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "unpriced" not in audit
+            or "@" in audit or account in audit or "2026-09-03" in audit
+            or "Envelopes Sent" in (directory / "esign.csv").read_text()):
+        raise SystemExit("Unexpected Docusign assignment, sender classification or disclosure")
+
     example = guide.split("### Mailchimp Marketing seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "mailchimp", "--plan", "standard", "--account", "sample123",
         "--recommended", "--coverage-days", "120")

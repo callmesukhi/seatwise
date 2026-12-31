@@ -14,6 +14,10 @@ pub(crate) fn nonzero_uuid(id: &str) -> bool {
         })
 }
 
+pub(crate) fn lowercase_uuid(id: &str) -> bool {
+    nonzero_uuid(id) && !id.bytes().any(|b| b.is_ascii_uppercase())
+}
+
 /// A person's email address, as it appears in Figma's People CSV.
 ///
 /// Addresses are trimmed and lowercased so that comparisons (for example against

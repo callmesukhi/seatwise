@@ -54,7 +54,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 41;
+pub const CATALOG_VERSION: u32 = 42;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -194,7 +194,7 @@ impl Application {
         match self.id {
             "github" if self.plan_keys().contains(&plan) => &[],
             "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor"
-            | "intercom" | "mailchimp" => &[],
+            | "intercom" | "mailchimp" | "docusign" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -233,6 +233,9 @@ impl Application {
             }
             "mailchimp" => Err(
                 "Mailchimp Marketing seats are included; reconcile plan, contacts and sends separately",
+            ),
+            "docusign" => Err(
+                "reconcile Docusign subscription seats, envelope allowances and overages separately",
             ),
             "cursor" => {
                 Err("reconcile Cursor seat tiers, usage charges and commitments separately")
@@ -375,6 +378,11 @@ impl Application {
                 Unknown,
                 "Owners and admins manage direct users. SCIM not verified. Revoking a user removes their API keys; check integrations and agency access separately.",
                 "https://mailchimp.com/help/manage-user-levels-in-your-account/",
+            ),
+            "docusign" if membership::DOCUSIGN.contains(&plan) => (
+                Conditional,
+                "Verify organization entitlement and the separate SCIM connector for this account. An eSignature permission profile is not a billing tier.",
+                "https://support.docusign.com/s/document-item?language=en_US&bundleId=rrf1583359212854&topicId=xuw1746566890048.html",
             ),
             "confluence" | "jira" => (
                 Conditional,
@@ -1049,13 +1057,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.semrush.com/",
         "Review scheduled reports and project ownership.",
     ),
-    template(
-        OPERATIONS,
-        "docusign",
-        "DocuSign",
-        "https://www.docusign.com/",
-        "Check pending envelopes, templates and sender rights.",
-    ),
+    Application {
+        id: "docusign",
+        category: OPERATIONS,
+        name: "Docusign eSignature",
+        collection: Collection::Mapped,
+        activity: "Compare Last Envelope Sent from the User Activity Report with independent account work. Verify account, sender IDs, all senders and UTC range. Completion by a recipient is not sender activity.",
+        actions: "Review only. DS Viewer still uses a seat. Closing access does not reduce billed seats. Check pending envelopes, templates, scheduled reports, integrations and envelope allowances before renewal.",
+        source: "https://support.docusign.com/s/articles/FAQ-Seats-and-Users-eSignature?language=en_US",
+        signals: &["last_envelope_sent", "last_other_work"],
+    },
     Application {
         id: "smartsheet",
         category: OPERATIONS,
