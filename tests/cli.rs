@@ -5447,6 +5447,53 @@ fn renewal_proposals_can_cost_more_than_keeping_every_assignment() {
 }
 
 #[test]
+fn included_assignments_are_not_purchases_or_discount_band_units() {
+    let dir = mapped_workspace("included");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let terms = fs::read_to_string(&path)
+        .unwrap()
+        .replace("prepaid", "per_assignment")
+        .replace("purchased = 5, ", "")
+        .replace(
+            "purchased = 2",
+            "included = 2, planned_additions = 2, bands = [{ after = 1, monthly_cents = 400 }]",
+        );
+    fs::write(&path, &terms).unwrap();
+    let result = run_in(&dir.0, &["report", "--all", "--export", "included.json"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let data: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("included.json")).unwrap()).unwrap();
+    let bill = &data["reports"]["training"]["summary"]["billing"];
+    assert_eq!(bill["current_monthly_cents"], 8200);
+    assert_eq!(bill["next_month_savings_cents"], 1350);
+    assert_eq!(bill["renewal_annual_savings_cents"], 16200);
+    assert_eq!(bill["cost_avoidance_monthly_cents"], -270);
+    let stock = &bill["inventory"]["basic"];
+    assert_eq!(stock["assigned"], 1);
+    assert_eq!(stock["projected"], 3);
+    assert!(stock["purchased"].is_null() && stock["unused_now"].is_null());
+    assert_eq!(stock["additional_needed"], 0);
+    let list = run_in(&dir.0, &["contracts", "list"]);
+    assert!(text(&list.stdout).contains("first 2 included"));
+    for invalid in [
+        terms.replace("included = 2", "included = 6"),
+        terms.replace("included = 2", "included = 2, minimum = 1"),
+        terms
+            .replace("per_assignment", "prepaid")
+            .replace("minimum = 3", "minimum = 3, purchased = 5")
+            .replace("included = 2", "included = 2, purchased = 4"),
+        format!("{terms}\n[contract.commitment]\ntiers=['pro','basic']\nmaximum=12\n"),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(
+            !run_in(&dir.0, &["app", "check", "training"])
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn unlimited_free_destinations_preserve_assignments_without_prepaid_stock_or_topups() {
     let dir = mapped_workspace("unlimited");
     let path = dir.0.join("seatwise.d/training.toml");

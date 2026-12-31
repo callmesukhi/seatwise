@@ -888,6 +888,8 @@ For Figma use [native billing](reports.md#estimate-billing-impact). For mapped a
 
 For a verified free, unlimited tier in a prepaid subscription, use `tiers.viewer = { monthly_cents = 0, unlimited = true }` or confirm unlimited stock when entering a zero rate. These assignments still appear in inventory and verification but never consume prepaid capacity or require top-ups. Omit purchased quantities, limits, planned growth, release terms, shared commitments and true-ups for that tier. A zero price alone doesn't make a tier unlimited.
 
+For a limited number of included assignments, use `model = "per_assignment"` and, for example, `tiers.guest = { included = 20, monthly_cents = 500 }`. The first 20 assignments cost nothing extra. With 22 guests, two are chargeable and the monthly subtotal is 10.00. Volume bands count only chargeable units, while allocation caps count everyone. This allowance is neither purchased stock nor a minimum. Do not combine it with a tier minimum or shared commitment. Omit `included` when all assignments are charged.
+
 The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. Renewal is a separate forecast, not an immediate refund.
 
 | Renewal scenario | Billable quantities | Monthly | Annual reduction vs. current |

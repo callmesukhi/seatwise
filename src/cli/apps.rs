@@ -1497,6 +1497,12 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                     writeln!(ui.out, "  {tier}: free and unlimited | no purchased stock")?;
                     continue;
                 }
+                if let Some(included) = t.included {
+                    writeln!(
+                        ui.out,
+                        "  {tier}: first {included} included; rates and bands apply to excess assignments only"
+                    )?;
+                }
                 writeln!(
                     ui.out,
                     "  {tier}: {} cents/month | minimum {} | maximum {} | purchased {}",

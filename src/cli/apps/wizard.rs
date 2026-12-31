@@ -994,6 +994,7 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
             key.clone(),
             Tier {
                 monthly_cents,
+                included: None,
                 unlimited,
                 bands: vec![],
                 planned_additions: 0,
@@ -1017,7 +1018,7 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
         meters: BTreeMap::new(),
     };
     if ui.confirm(
-        "Configure spend floor, shared commitments, proration, volume bands or forecast growth?",
+        "Configure spend floor, shared commitments, included seats, proration, volume bands or forecast growth?",
         false,
     )? {
         advanced(ui, &mut contract)?;
@@ -1071,6 +1072,19 @@ fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
             continue;
         }
         ui.step(&format!("Forecast and marginal rates / {key}"))?;
+        if contract.model == BillingModel::PerAssignment
+            && tier.minimum == 0
+            && tier.monthly_cents > 0
+            && tier.included.is_none()
+        {
+            let count = number(
+                ui,
+                "Assignments included before charges start",
+                Some(0),
+                0..=tier.maximum.unwrap_or(u32::MAX),
+            )?;
+            tier.included = (count > 0).then_some(count);
+        }
         tier.planned_additions = number(
             ui,
             "Planned additional seats",
@@ -1085,7 +1099,7 @@ fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
         {
             start = number(
                 ui,
-                "Apply after this many units",
+                "Apply after this many chargeable units",
                 None,
                 start + 1..=u32::MAX,
             )?;
@@ -1113,7 +1127,7 @@ fn can_share_commitment(contract: &Contract) -> bool {
     contract
         .tiers
         .values()
-        .filter(|t| !t.unlimited)
+        .filter(|t| !t.unlimited && t.included.is_none())
         .nth(1)
         .is_some()
 }
@@ -1125,7 +1139,7 @@ fn commitment(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
         contract
             .tiers
             .iter()
-            .filter(|(_, t)| !t.unlimited)
+            .filter(|(_, t)| !t.unlimited && t.included.is_none())
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>()
             .join(", ")

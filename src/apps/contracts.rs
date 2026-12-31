@@ -103,6 +103,9 @@ impl Commitment {
             if tier.unlimited {
                 return Err("unlimited free seats cannot count toward a shared commitment");
             }
+            if tier.included.is_some() {
+                return Err("tiers with included seats cannot count toward a shared commitment");
+            }
             // A top-up must not reduce a prepaid bill by replacing a larger fee.
             if self.shortfall_monthly_cents > tier.lowest_rate() {
                 return Err("shortfall price exceeds a participating tier's lowest marginal rate");
@@ -219,8 +222,11 @@ pub struct Band {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tier {
-    /// Monthly unit price before the first volume threshold.
+    /// Monthly price per chargeable unit before the first volume threshold.
     pub monthly_cents: u32,
+    /// Initial assignments included at no extra cost, before per-assignment rates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub included: Option<u32>,
     /// Ordered marginal price reductions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bands: Vec<Band>,
@@ -250,6 +256,7 @@ impl Tier {
     }
 
     fn subtotal(&self, units: usize) -> i128 {
+        let units = units.saturating_sub(self.included.unwrap_or_default() as usize);
         let mut total = units as i128 * i128::from(self.monthly_cents);
         let mut previous = self.monthly_cents;
         for band in &self.bands {
@@ -345,6 +352,18 @@ impl Contract {
             return Err("use normalized meter keys and positive block sizes");
         }
         for (name, tier) in &self.tiers {
+            if let Some(included) = tier.included {
+                if self.model != BillingModel::PerAssignment
+                    || included == 0
+                    || tier.monthly_cents == 0
+                    || tier.minimum != 0
+                    || tier.maximum.is_some_and(|limit| limit < included)
+                {
+                    return Err(
+                        "included seats require per_assignment pricing, a positive allowance and overage rate, no minimum and a compatible cap",
+                    );
+                }
+            }
             if tier.unlimited
                 && (self.model != BillingModel::Prepaid
                     || tier.monthly_cents != 0

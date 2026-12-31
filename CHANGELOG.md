@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Per-assignment contracts can set an `included` quantity per tier. Only excess assignments count toward usage of the tier's marginal rates, including in renewal and growth scenarios.
 - Prepaid contracts now accept `unlimited = true` for verified free tiers. These assignments stay in the inventory without consuming purchased capacity or generating top-ups.
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 34 are unverified CSV templates, not integrations.
 - Catalog v24 adds [HubSpot seats](docs/applications.md#hubspot-seats). Replace former template rules with `keep` or an eligible manual downgrade to `view-only`. Only confirmed seats-based plans support pricing and proposals. Regenerate detailed audits and worklists.
