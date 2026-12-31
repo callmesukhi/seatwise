@@ -423,6 +423,34 @@ pub(super) fn date(value: &str, as_of: Date) -> Option<Date> {
         .filter(|d| *d > jiff::civil::date(1970, 1, 1) && *d <= as_of && d.to_string() == value)
 }
 
+// Keep the full inventory for pricing, even when a member is held unchanged.
+pub(crate) fn retain_proposals(
+    rows: &mut [Finding],
+    records: &[usize],
+    limit: usize,
+) -> Result<(), &'static str> {
+    let selected: BTreeSet<_> = records.iter().copied().collect();
+    if selected.len() != records.len() || selected.len() > limit {
+        return Err("duplicate records or selection exceeds the handoff limit");
+    }
+    for &record in &selected {
+        let row = record
+            .checked_sub(2)
+            .and_then(|i| rows.get(i))
+            .filter(|r| r.record == record)
+            .ok_or("record not present in reviewed inventory")?;
+        if !matches!(row.outcome, Outcome::Propose(_)) {
+            return Err("select only proposed records from this audit");
+        }
+    }
+    for row in rows {
+        if matches!(row.outcome, Outcome::Propose(_)) && !selected.contains(&row.record) {
+            row.outcome = Outcome::Keep;
+        }
+    }
+    Ok(())
+}
+
 // An add-on remains assigned until a later inventory confirms its removal.
 pub(crate) fn protect_base(
     rows: &mut [Finding],

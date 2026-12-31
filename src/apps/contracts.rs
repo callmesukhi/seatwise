@@ -11,7 +11,7 @@ use super::valid_key;
 use crate::config::BillingModel;
 
 pub(crate) mod agreement;
-pub use agreement::Agreement;
+pub use agreement::{Agreement, AgreementMember, Estimate as AgreementEstimate};
 pub mod invoices;
 mod true_up;
 pub use true_up::{Frequency, PeakRate, Settlement, TrueUp};

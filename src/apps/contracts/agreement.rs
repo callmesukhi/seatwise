@@ -2,9 +2,72 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{Contract, Projection, Renewal, RenewalSplit, valid_key};
+use crate::apps::{
+    Dependent,
+    collector::Scope,
+    evidence::{self, Policy},
+    grants::Grants,
+};
+
+/// One complete mapped inventory for a shared forecast. Inputs are borrowed,
+/// not paths or previously calculated amounts.
+#[derive(Clone, Copy)]
+pub struct AgreementMember<'a> {
+    /// Exact application, workspace and optional vendor account.
+    pub scope: Scope<'a>,
+    /// UTC date of this inventory, not the date the forecast is run.
+    pub as_of: Date,
+    /// Raw or enriched CSV, including retained and protected assignments.
+    pub inventory: &'a [u8],
+    /// Application rules and plan for the supplied inventory.
+    pub policy: &'a Policy,
+    /// Independently confirmed component prices, without shared charges.
+    pub contract: &'a Contract,
+    /// Independent authority and access-impact evidence when applicable.
+    pub grants: Option<&'a Grants>,
+    /// Declare all dependent add-ons. Each must be another member of this invoice.
+    pub required_by: &'a [Dependent],
+    /// `None` models all proposals. `Some(&[])` holds this member unchanged.
+    /// Otherwise supply distinct proposed CSV record numbers including the header.
+    pub selected: Option<&'a [usize]>,
+}
+
+#[derive(Default)]
+pub(crate) struct SubscriptionIndex {
+    workspaces: BTreeSet<(String, String)>,
+    accounts: BTreeSet<(String, String)>,
+    inventories: BTreeSet<(String, [u8; 32])>,
+}
+
+impl SubscriptionIndex {
+    pub(crate) fn include(&mut self, scope: Scope<'_>) -> Result<(), &'static str> {
+        let key = |value| (scope.application.to_owned(), value);
+        if !self.workspaces.insert(key(scope.workspace.to_owned()))
+            || scope
+                .account
+                .is_some_and(|a| !self.accounts.insert(key(a.to_ascii_lowercase())))
+        {
+            return Err("duplicate subscription or vendor account; check profiles for overlap");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn inventory(
+        &mut self,
+        application: &str,
+        digest: [u8; 32],
+    ) -> Result<(), &'static str> {
+        if !self.inventories.insert((application.to_owned(), digest)) {
+            return Err("duplicate inventory; audit overlapping profiles separately");
+        }
+        Ok(())
+    }
+}
 
 /// One commercial invoice covering distinct, independently inventoried subscriptions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,12 +96,17 @@ pub(crate) struct Contribution {
     pub before_agreement: Option<Projection>,
 }
 
+/// Shared forecast in hundredths of the agreement currency. Not a paid invoice.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Estimate {
+pub struct Estimate {
+    /// Recurring expense including the shared minimum and fixed fee.
     pub current_monthly_cents: i128,
+    /// Full-month difference after proposals; negative means an increase.
     pub next_month_savings_cents: i128,
+    /// Annualized opportunity at renewal, not realized savings.
     pub renewal_annual_savings_cents: i128,
+    /// Contributions from existing capacity and proposed changes respectively.
     pub renewal_split: RenewalSplit<i128>,
 }
 
@@ -66,10 +134,68 @@ impl Agreement {
         Ok(())
     }
 
-    // Membership and uniqueness are checked by groups before combining components.
-    pub(crate) fn project<'a>(
+    /// Evaluate and price a complete invoice at one UTC inventory date.
+    /// The caller must verify completeness, account bindings, common identity
+    /// namespaces for linked assignments and all dependencies. An external
+    /// add-on cannot be omitted or represented by a partial inventory.
+    /// A selection models costs only; it never exports or authorizes changes.
+    pub fn forecast(&self, members: &[AgreementMember<'_>]) -> Result<Estimate, &'static str> {
+        self.validate()?;
+        if members.len() != self.members.len() {
+            return Err("a shared forecast requires every agreement member exactly once");
+        }
+        let mut index = SubscriptionIndex::default();
+        let mut inputs = BTreeMap::new();
+        for m in members {
+            let app = m.scope.validate()?;
+            index.include(m.scope)?;
+            index.inventory(app.id, Sha256::digest(m.inventory).into())?;
+            if !self
+                .members
+                .contains(&format!("{}/{}", app.id, m.scope.workspace))
+            {
+                return Err("subscription is not part of the shared agreement");
+            }
+            if m.contract.currency != self.currency {
+                return Err("agreement currency does not match the subscription");
+            }
+            app.validate_pricing(&m.policy.plan, m.contract)?;
+            Self::check_pricing(m.contract)?;
+            inputs.insert((app.id, m.scope.workspace), m);
+        }
+        let mut components = Vec::with_capacity(members.len());
+        for m in members {
+            let mut rows = m.scope.evaluate(m.inventory, m.policy, m.as_of, m.grants)?;
+            for link in m.required_by {
+                link.validate_base(m.scope, m.policy)?;
+                let addon = inputs
+                    .get(&(link.application.as_str(), link.workspace.as_str()))
+                    .ok_or("linked add-on is missing from the shared forecast")?;
+                link.validate_addon(
+                    m.scope,
+                    addon.scope,
+                    addon.policy,
+                    !addon.required_by.is_empty(),
+                )?;
+                let assignments =
+                    addon
+                        .scope
+                        .evaluate(addon.inventory, addon.policy, addon.as_of, None)?;
+                evidence::protect_base(&mut rows, link, &assignments)?;
+            }
+            if let Some(records) = m.selected {
+                evidence::retain_proposals(&mut rows, records, m.policy.max_changes)?;
+            }
+            components.push((m.as_of, m.contract.project(&rows)?));
+        }
+        self.project(components.iter().map(|(date, bill)| (*date, Some(bill))))?
+            .ok_or("a shared forecast requires matching UTC inventory dates")
+    }
+
+    // Callers validate membership and uniqueness before combining components.
+    pub(crate) fn project<'a, D: Copy + PartialEq>(
         &self,
-        components: impl Iterator<Item = (&'a str, Option<&'a Projection>)>,
+        components: impl Iterator<Item = (D, Option<&'a Projection>)>,
     ) -> Result<Option<Estimate>, &'static str> {
         let mut date = None;
         let mut count = 0;

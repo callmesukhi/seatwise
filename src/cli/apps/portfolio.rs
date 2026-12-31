@@ -598,9 +598,7 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct Coverage {
     agreements: Option<super::Agreements>,
-    workspaces: BTreeSet<(String, String)>,
-    accounts: BTreeSet<(String, String)>,
-    inventories: BTreeSet<(String, [u8; 32])>,
+    subscriptions: agreement::SubscriptionIndex,
     snapshots: BTreeMap<String, Snapshot>,
     pub(super) originals: BTreeMap<String, PathBuf>,
 }
@@ -615,14 +613,9 @@ impl Coverage {
     }
 
     pub(super) fn check_subscription(&mut self, p: &Profile, account: Option<&str>) -> Result<()> {
-        let key = |value: String| (p.application.clone(), value);
-        if !self.workspaces.insert(key(p.workspace.clone()))
-            || account.is_some_and(|a| !self.accounts.insert(key(a.to_ascii_lowercase())))
-        {
-            return Err(
-                "duplicate subscription or vendor account; check profiles for overlap".into(),
-            );
-        }
+        let mut scope = p.scope();
+        scope.account = account;
+        self.subscriptions.include(scope)?;
         Ok(())
     }
 
@@ -659,12 +652,8 @@ impl Coverage {
     ) -> Result<()> {
         self.check_subscription(p, account)?;
         let snapshot = self.snapshot(key, p, date, bytes)?;
-        if !self
-            .inventories
-            .insert((p.application.clone(), snapshot.inventory))
-        {
-            return Err("duplicate inventory; audit overlapping profiles separately".into());
-        }
+        self.subscriptions
+            .inventory(&p.application, snapshot.inventory)?;
         Ok(())
     }
 }

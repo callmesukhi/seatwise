@@ -557,6 +557,272 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 }
 
 #[test]
+fn shared_forecast_reprices_the_complete_inventory_and_only_selected_proposals() {
+    use seatwise::apps::{
+        collector::Scope,
+        contracts::{Agreement, AgreementMember, Contract, RenewalSplit},
+        evidence::Policy,
+    };
+
+    let terms: Agreement = toml::from_str(
+        "id='suite'\ncurrency='USD'\nmembers=['custom/east','custom/west']\n\
+         minimum_monthly_cents=6800\nfixed_monthly_cents=500",
+    )
+    .unwrap();
+    let prepaid: Contract = toml::from_str(
+        "currency='USD'\nmodel='prepaid'\ntiers.pro={monthly_cents=2000,purchased=3}\n\
+         tiers.basic={monthly_cents=500,purchased=0}",
+    )
+    .unwrap();
+    let variable: Contract =
+        toml::from_str("currency='USD'\nmodel='per_assignment'\ntiers.standard.monthly_cents=3000")
+            .unwrap();
+    let downgrade: Policy = toml::from_str(
+        "licenses.pro={inactive='downgrade',target='basic'}\nlicenses.basic.inactive='keep'",
+    )
+    .unwrap();
+    let unassign: Policy = toml::from_str("licenses.standard.inactive='unassign'").unwrap();
+    let east = AgreementMember {
+        scope: Scope {
+            application: "custom",
+            workspace: "east",
+            account: Some("east"),
+        },
+        inventory: b"account,email,license,protected,assigned_on,last_active\n\
+                    east,jo@example.com,pro,false,2020-01-01,2020-02-02\n\
+                    east,pat@example.com,pro,true,2020-01-01,2020-02-02\n",
+        as_of: jiff::civil::date(2025, 1, 1),
+        contract: &prepaid,
+        policy: &downgrade,
+        grants: None,
+        required_by: &[],
+        selected: None,
+    };
+    let west = AgreementMember {
+        scope: Scope {
+            workspace: "west",
+            account: Some("west"),
+            ..east.scope
+        },
+        inventory: b"account,email,license,protected,assigned_on,last_active\n\
+                    west,kim@example.com,standard,false,2020-01-01,2020-02-02\n",
+        contract: &variable,
+        policy: &unassign,
+        ..east
+    };
+    let all = terms.forecast(&[west, east]).unwrap();
+    assert_eq!(all.current_monthly_cents, 9500);
+    assert_eq!(all.next_month_savings_cents, 2200);
+    assert_eq!(all.renewal_annual_savings_cents, 26400);
+    assert_eq!(
+        all.renewal_split,
+        RenewalSplit {
+            without_changes_cents: 24000,
+            from_changes_cents: 2400
+        }
+    );
+    let hold = AgreementMember {
+        selected: Some(&[]),
+        ..west
+    };
+    let selected = terms
+        .forecast(&[
+            AgreementMember {
+                selected: Some(&[2]),
+                ..east
+            },
+            hold,
+        ])
+        .unwrap();
+    assert_eq!(selected.next_month_savings_cents, -500);
+    assert_eq!(selected.renewal_split, all.renewal_split);
+    let retained = terms
+        .forecast(&[
+            hold,
+            AgreementMember {
+                selected: Some(&[]),
+                ..east
+            },
+        ])
+        .unwrap();
+    assert_eq!(retained.next_month_savings_cents, 0);
+    assert_eq!(retained.renewal_annual_savings_cents, 24000);
+    assert!(terms.forecast(&[east]).is_err());
+    assert!(terms.forecast(&[east, east]).is_err());
+    for records in [&[2, 2][..], &[3], &[1], &[9]] {
+        assert!(
+            terms
+                .forecast(&[
+                    AgreementMember {
+                        selected: Some(records),
+                        ..east
+                    },
+                    west
+                ])
+                .is_err()
+        );
+    }
+    let mut wrong_price: Contract =
+        toml::from_str("currency='EUR'\nmodel='per_assignment'\ntiers.standard.monthly_cents=3000")
+            .unwrap();
+    for invalid in [
+        AgreementMember {
+            scope: Scope {
+                workspace: "south",
+                ..west.scope
+            },
+            ..west
+        },
+        AgreementMember {
+            as_of: jiff::civil::date(2025, 1, 2),
+            ..west
+        },
+        AgreementMember {
+            contract: &wrong_price,
+            ..west
+        },
+        AgreementMember {
+            inventory: b"",
+            ..west
+        },
+        AgreementMember {
+            scope: Scope {
+                account: None,
+                ..west.scope
+            },
+            ..east
+        },
+        AgreementMember {
+            scope: Scope {
+                account: Some("EAST"),
+                ..west.scope
+            },
+            ..west
+        },
+    ] {
+        assert!(terms.forecast(&[east, invalid]).is_err());
+    }
+    wrong_price.currency = "USD".into();
+    wrong_price.fixed_monthly_cents = 1;
+    assert!(
+        terms
+            .forecast(&[
+                east,
+                AgreementMember {
+                    contract: &wrong_price,
+                    ..west
+                }
+            ])
+            .is_err()
+    );
+    let docker = Agreement {
+        members: vec!["custom/east".into(), "docker/west".into()],
+        ..terms
+    };
+    let unsupported = AgreementMember {
+        scope: Scope {
+            application: "docker",
+            ..west.scope
+        },
+        ..west
+    };
+    assert!(
+        docker
+            .forecast(&[east, unsupported])
+            .unwrap_err()
+            .contains("Docker product assignments")
+    );
+}
+
+#[test]
+fn shared_forecast_keeps_linked_bases_even_when_the_addon_is_also_proposed() {
+    use seatwise::apps::{
+        Dependent,
+        collector::Scope,
+        contracts::{Agreement, AgreementMember},
+    };
+
+    let terms: Agreement = toml::from_str(
+        "id='suite'\ncurrency='USD'\nmembers=['microsoft-365/suite','microsoft-365-copilot/ai']",
+    )
+    .unwrap();
+    let links = [Dependent {
+        application: "microsoft-365-copilot".into(),
+        workspace: "ai".into(),
+        license: "copilot".into(),
+        base: "pro".into(),
+    }];
+    let base = AgreementMember {
+        scope: Scope {
+            application: "microsoft-365",
+            workspace: "suite",
+            account: Some("tenant-1"),
+        },
+        as_of: jiff::civil::date(2026, 1, 1),
+        inventory: b"account,user_id,email,license,protected,assigned_on,last_active\n\
+                    tenant-1,u1,lee@example.com,pro,false,2020-01-01,2021-01-01\n\
+                    tenant-1,u2,jo@example.com,pro,false,2020-01-01,2021-01-01\n",
+        policy: &toml::from_str("licenses.pro.inactive='unassign'").unwrap(),
+        contract: &toml::from_str(
+            "currency='USD'\nmodel='per_assignment'\ntiers.pro.monthly_cents=3000",
+        )
+        .unwrap(),
+        grants: None,
+        required_by: &links,
+        selected: None,
+    };
+    let extra = AgreementMember {
+        scope: Scope {
+            application: "microsoft-365-copilot",
+            workspace: "ai",
+            ..base.scope
+        },
+        inventory: b"account,user_id,email,license,protected,assigned_on,last_active\n\
+                    tenant-1,u1,LEE@example.com,copilot,false,2020-01-01,2021-01-01\n",
+        policy: &toml::from_str("licenses.copilot.inactive='remove_addon'").unwrap(),
+        contract: &toml::from_str(
+            "currency='USD'\nmodel='per_assignment'\ntiers.copilot.monthly_cents=1000",
+        )
+        .unwrap(),
+        required_by: &[],
+        ..base
+    };
+    let forecast = terms.forecast(&[extra, base]).unwrap();
+    assert_eq!(forecast.current_monthly_cents, 7000);
+    assert_eq!(forecast.next_month_savings_cents, 4000);
+    assert!(
+        terms
+            .forecast(&[
+                AgreementMember {
+                    selected: Some(&[2]),
+                    ..base
+                },
+                extra
+            ])
+            .is_err()
+    );
+    let held = AgreementMember {
+        selected: Some(&[]),
+        ..extra
+    };
+    assert_eq!(
+        terms
+            .forecast(&[base, held])
+            .unwrap()
+            .next_month_savings_cents,
+        3000
+    );
+    for invalid in [
+        AgreementMember { scope: Scope { account: None, ..extra.scope }, ..extra },
+        AgreementMember { required_by: &links, ..extra },
+        AgreementMember { inventory: b"account,user_id,email,license,protected,assigned_on,last_active\n\
+                                      tenant-1,u2,lee@example.com,copilot,false,2020-01-01,2021-01-01\n", ..extra },
+    ] {
+        assert!(terms.forecast(&[base, invalid]).is_err());
+    }
+}
+
+#[test]
 fn invoice_scope_counts_each_agreement_once_and_rejects_ambiguous_bindings() {
     use seatwise::apps::contracts::{
         Agreement,

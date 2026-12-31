@@ -168,6 +168,45 @@ impl Application {
         }
     }
 
+    fn validate_pricing(
+        &self,
+        plan: &str,
+        contract: &contracts::Contract,
+    ) -> Result<(), &'static str> {
+        contract.validate()?;
+        match self.id {
+            "docker" => {
+                Err("Docker product assignments cannot establish billed organization seats")
+            }
+            "hubspot" => hubspot::validate_pricing(self, plan, contract),
+            "onepassword" => onepassword::validate_pricing(plan, contract),
+            "zendesk"
+                if !self.can_price(plan)
+                    || contract.model != crate::config::BillingModel::Prepaid
+                    || contract.tiers.len() != 1
+                    || contract
+                        .tiers
+                        .get("agent")
+                        .is_none_or(|tier| tier.unlimited || tier.access_loss_releases_license) =>
+            {
+                Err("price only purchased Zendesk Suite or Support agent seats")
+            }
+            "gemini"
+                if !self.can_price(plan) || contract.tiers.keys().any(|key| key != "expanded") =>
+            {
+                Err(
+                    "price only confirmed AI Expanded Access on an eligible plan; keep Workspace costs separate",
+                )
+            }
+            "smartsheet"
+                if !self.can_price(plan) || contract.tiers.keys().any(|key| key != "member") =>
+            {
+                Err("price only confirmed paid Smartsheet Members on the current seat model")
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Evaluate the declared edition offline, separately from Seatwise's readers.
     pub fn provisioning(&self, plan: &str) -> Provisioning {
         use Availability::*;
@@ -888,13 +927,73 @@ pub(crate) fn valid_key(value: &str) -> bool {
             && value.as_bytes()[3].is_ascii_digit())
 }
 
+/// A separately inventoried add-on that requires a base entitlement in this subscription.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Dependent {
+pub struct Dependent {
+    /// Catalog key of the add-on application.
     pub application: String,
+    /// Workspace containing the add-on assignments.
     pub workspace: String,
+    /// Only entitlement permitted in the linked inventory.
     pub license: String,
+    /// Entitlement to protect while the add-on is assigned.
     pub base: String,
+}
+
+impl Dependent {
+    fn validate_base(
+        &self,
+        scope: collector::Scope<'_>,
+        policy: &evidence::Policy,
+    ) -> Result<(), &'static str> {
+        if scope.account.is_none()
+            || !valid_key(&self.workspace)
+            || !valid_key(&self.license)
+            || self.application == scope.application
+            || self.application == "figma"
+            || find(&self.application).is_none()
+            || !policy.licenses.get(&self.base).is_some_and(|r| {
+                r.requires.is_none() && r.inactive != evidence::Action::RemoveAddon
+            })
+        {
+            return Err(
+                "required_by needs a bound account, distinct mapped application, profile, workspace, add-on and independent base rule",
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_addon(
+        &self,
+        base: collector::Scope<'_>,
+        addon: collector::Scope<'_>,
+        policy: &evidence::Policy,
+        chained: bool,
+    ) -> Result<(), &'static str> {
+        if addon.application != self.application
+            || addon.workspace != self.workspace
+            || base.account.is_none()
+            || base.account != addon.account
+            || chained
+        {
+            return Err(
+                "expected the linked add-on workspace, same account, saved inventory and no chained links",
+            );
+        }
+        if !policy.licenses.get(&self.license).is_some_and(|r| {
+            r.requires.is_none()
+                && matches!(
+                    r.inactive,
+                    evidence::Action::Keep
+                        | evidence::Action::Review
+                        | evidence::Action::RemoveAddon
+                )
+        }) {
+            return Err("linked add-on needs a keep, review or remove_addon rule without requires");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -928,29 +1027,16 @@ impl Profile {
         link: &Dependent,
         addon: &'a Profile,
     ) -> Result<&'a evidence::Policy, &'static str> {
-        if addon.application != link.application
-            || addon.workspace != link.workspace
-            || self.account.is_none()
-            || self.account != addon.account
-            || !addon.required_by.is_empty()
-            || (addon.csv.is_none() && addon.inbox.is_none())
-        {
-            return Err(
-                "expected the linked add-on workspace, same account, saved inventory and no chained links",
-            );
+        if addon.csv.is_none() && addon.inbox.is_none() {
+            return Err("expected a saved add-on inventory");
         }
         let policy = addon.policy.as_ref().ok_or("expected a mapped add-on")?;
-        if !policy.licenses.get(&link.license).is_some_and(|r| {
-            r.requires.is_none()
-                && matches!(
-                    r.inactive,
-                    evidence::Action::Keep
-                        | evidence::Action::Review
-                        | evidence::Action::RemoveAddon
-                )
-        }) {
-            return Err("linked add-on needs a keep, review or remove_addon rule without requires");
-        }
+        link.validate_addon(
+            self.scope(),
+            addon.scope(),
+            policy,
+            !addon.required_by.is_empty(),
+        )?;
         Ok(policy)
     }
 
@@ -1004,64 +1090,15 @@ impl Profile {
             (_, None, Some(policy)) => {
                 self.scope().validate_policy(policy)?;
                 for (key, link) in &self.required_by {
-                    if self.account.is_none()
-                        || !valid_key(key)
-                        || !valid_key(&link.workspace)
-                        || !valid_key(&link.license)
-                        || link.application == self.application
-                        || link.application == "figma"
-                        || find(&link.application).is_none()
-                        || !policy.licenses.get(&link.base).is_some_and(|r| {
-                            r.requires.is_none() && r.inactive != evidence::Action::RemoveAddon
-                        })
-                    {
-                        return Err(
-                            "required_by needs a bound account, distinct mapped application, profile, workspace, add-on and independent base rule",
-                        );
+                    if !valid_key(key) {
+                        return Err("required_by needs a valid profile key");
                     }
+                    link.validate_base(self.scope(), policy)?;
                 }
                 if let Some(contract) = &self.contract {
-                    contract.validate()?;
+                    app.validate_pricing(&policy.plan, contract)?;
                     if self.agreement.is_some() {
                         contracts::agreement::Agreement::check_pricing(contract)?;
-                    }
-                    match app.id {
-                        "docker" => {
-                            return Err(
-                                "Docker product assignments cannot establish billed organization seats",
-                            );
-                        }
-                        "hubspot" => hubspot::validate_pricing(app, &policy.plan, contract)?,
-                        "onepassword" => onepassword::validate_pricing(&policy.plan, contract)?,
-                        "zendesk"
-                            if !app.can_price(&policy.plan)
-                                || contract.model != crate::config::BillingModel::Prepaid
-                                || contract.tiers.len() != 1
-                                || contract.tiers.get("agent").is_none_or(|tier| {
-                                    tier.unlimited || tier.access_loss_releases_license
-                                }) =>
-                        {
-                            return Err(
-                                "price only purchased Zendesk Suite or Support agent seats",
-                            );
-                        }
-                        "gemini"
-                            if !app.can_price(&policy.plan)
-                                || contract.tiers.keys().any(|key| key != "expanded") =>
-                        {
-                            return Err(
-                                "price only confirmed AI Expanded Access on an eligible plan; keep Workspace costs separate",
-                            );
-                        }
-                        "smartsheet"
-                            if !app.can_price(&policy.plan)
-                                || contract.tiers.keys().any(|key| key != "member") =>
-                        {
-                            return Err(
-                                "price only confirmed paid Smartsheet Members on the current seat model",
-                            );
-                        }
-                        _ => {}
                     }
                 }
             }

@@ -138,7 +138,7 @@ fn ledger(subscriptions: &[Subscription]) -> Result<Ledger<'_>, &'static str> {
             s.agreement.as_ref(),
         )
     }))?;
-    let mut accounts = BTreeSet::new();
+    let mut index = agreement::SubscriptionIndex::default();
     let mut ledger = Ledger {
         invoices: BTreeMap::new(),
         unpriced: 0,
@@ -146,20 +146,15 @@ fn ledger(subscriptions: &[Subscription]) -> Result<Ledger<'_>, &'static str> {
         agreements: groups.len(),
     };
     for s in subscriptions {
-        let app = Scope {
+        let scope = Scope {
             application: &s.application,
             workspace: &s.workspace,
             account: s.account.as_deref(),
-        }
-        .validate()?;
+        };
+        let app = scope.validate()?;
+        index.include(scope)?;
         if s.currency.is_some() && !app.can_price(&s.plan) {
             return Err("billing is not supported for this application and plan");
-        }
-        if s.account
-            .as_ref()
-            .is_some_and(|a| !accounts.insert((&s.application, a.to_ascii_lowercase())))
-        {
-            return Err("duplicate subscription or vendor account; check profiles for overlap");
         }
         if s.currency
             .as_ref()

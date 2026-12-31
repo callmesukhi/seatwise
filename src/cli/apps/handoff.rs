@@ -17,7 +17,7 @@ use super::{
     portfolio::{self, Coverage},
     source, summarize, write_private_file,
 };
-use crate::apps::evidence::{Finding, Outcome, Owner};
+use crate::apps::evidence::{Finding, Outcome, Owner, retain_proposals};
 use crate::apps::verification::{self, Status};
 use crate::cli::export_source;
 use crate::cli::managed::{hex_digest, read_artifact};
@@ -240,11 +240,7 @@ fn include_unchanged<'a>(
     }) {
         return Err("unchanged profiles must belong to a selected shared agreement".into());
     }
-    for row in &mut evaluation.rows {
-        if matches!(row.outcome, Outcome::Propose(_)) {
-            row.outcome = Outcome::Keep;
-        }
-    }
+    retain_proposals(&mut evaluation.rows, &[], 0)?;
     let summary = summarize(&profile, date, &evaluation);
     scenarios.insert(key, portfolio::Scenario::new(summary, &evaluation.rows));
     Ok(())
@@ -332,23 +328,14 @@ fn worklist(
     options: Selection<'_>,
 ) -> Result<(Value, Summary)> {
     let policy = profile.policy.as_ref().ok_or("expected a mapped profile")?;
-    let selected: BTreeSet<_> = options.records.iter().copied().collect();
-    if selected.is_empty()
-        || selected.len() != options.records.len()
-        || selected.len() > policy.max_changes
-    {
-        return Err("duplicate records or selection exceeds the handoff limit".into());
+    if options.records.is_empty() {
+        return Err("select at least one proposed record".into());
     }
+    retain_proposals(&mut evaluation.rows, options.records, policy.max_changes)?;
     let mut items = Vec::new();
-    for row in &mut evaluation.rows {
-        if !selected.contains(&row.record) {
-            if matches!(row.outcome, Outcome::Propose(_)) {
-                row.outcome = Outcome::Keep;
-            }
-            continue;
-        }
+    for row in &evaluation.rows {
         let Outcome::Propose(action) = row.outcome else {
-            return Err("select only proposed records from this audit".into());
+            continue;
         };
         if action.access_risk() && !options.include_access_loss {
             return Err(
@@ -375,9 +362,6 @@ fn worklist(
         };
         item["access_loss_review"] = json!(action.access_risk());
         items.push(item);
-    }
-    if items.len() != selected.len() {
-        return Err("record not present in reviewed inventory".into());
     }
     let application = profile.validate()?;
     let scenario = summarize(profile, date, evaluation);
