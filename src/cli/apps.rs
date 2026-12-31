@@ -101,7 +101,7 @@ pub enum AppCommand {
         /// Native usage report or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Activity report for this roster and date (Outreach: JSON, otherwise CSV).
+        /// Activity report for this roster and date (Outreach and Gemini: JSON, otherwise CSV).
         #[arg(long)]
         report: PathBuf,
     },
@@ -147,6 +147,8 @@ pub enum ImportFormat {
     Salesforce,
     /// Outreach REST v2 unlocked users JSON for seat review.
     Outreach,
+    /// Google Reports API activity JSON for Gemini in Workspace apps.
+    Gemini,
     /// External activity dates with exact account, user and entitlement matching.
     SignalsV1,
 }
@@ -162,6 +164,7 @@ impl ImportFormat {
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::Salesforce => Some(NativeReport::Salesforce),
             Self::Outreach => Some(NativeReport::Outreach),
+            Self::Gemini => Some(NativeReport::Gemini),
             Self::SignalsV1 => None,
         }
     }
@@ -465,6 +468,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::Salesforce => ImportFormat::Salesforce,
         NativeReport::Outreach => ImportFormat::Outreach,
+        NativeReport::Gemini => ImportFormat::Gemini,
     }
 }
 
@@ -527,6 +531,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         SourceKind::Native(NativeReport::Box) => "Box User Details (--format box)",
         SourceKind::Native(NativeReport::Outreach) => {
             "Outreach unlocked users JSON (--format outreach, one seat per user, review only)"
+        }
+        SourceKind::Native(NativeReport::Gemini) => {
+            "Gemini Workspace events JSON (--format gemini, AI Expanded Access review only)"
         }
         SourceKind::Native(NativeReport::Salesforce) => {
             "Salesforce active users (--format salesforce, one base license per user, review only)"
@@ -736,6 +743,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             .any(|s| matches!(s.kind, SourceKind::Native(_)))
         {
             let guidance = match app.id {
+                "gemini" => {
+                    "Gemini imports require an eligible Workspace plan, a Google customer ID, catalog signals and at most 180 days of Workspace activity."
+                }
                 "outreach" => {
                     "Outreach users JSON requires an account, catalog signals and only keep or review rules for standalone seats."
                 }
@@ -1251,7 +1261,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             ui.out,
             "3  Import a native {} {} (--format {})",
             app.name,
-            if format == NativeReport::Outreach {
+            if matches!(format, NativeReport::Outreach | NativeReport::Gemini) {
                 "JSON"
             } else {
                 "CSV"
@@ -1302,10 +1312,10 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         .prompt("Trusted roster CSV without the supplied activity columns:")?
         .into();
     let report = if let Some(format) = format {
-        let prompt = if format == ImportFormat::Outreach {
-            "Counted Outreach users JSON:"
-        } else {
-            "Activity report CSV:"
+        let prompt = match format {
+            ImportFormat::Outreach => "Counted Outreach users JSON:",
+            ImportFormat::Gemini => "Gemini Reports API activity pages JSON:",
+            _ => "Activity report CSV:",
         };
         Some((format, PathBuf::from(ui.prompt(prompt)?)))
     } else {

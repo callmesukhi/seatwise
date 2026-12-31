@@ -121,6 +121,17 @@ impl Application {
                 },
             ],
             ("dropbox", _) => &[KEEP],
+            ("gemini", plan) if super::GEMINI_EXPANDED.contains(&plan) => &[
+                ManualOption {
+                    license: Some("expanded"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("expanded"),
+                    ..REVIEW
+                },
+            ],
+            ("gemini", _) => &[KEEP],
             ("zoominfo", _) => &[KEEP, REVIEW],
             ("box", _) => &[
                 KEEP,
@@ -240,6 +251,7 @@ impl Application {
             "notion" => &["free", "plus", "business", "enterprise"],
             "box" => super::BOX_PLANS,
             "dropbox" => super::DROPBOX_TEAMS,
+            "gemini" => super::GEMINI_EXPANDED,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["basic", "pro", "business", "education", "enterprise"],
@@ -353,6 +365,12 @@ impl Application {
                     "Offline REST v2 users JSON: users.read and complete visibility of unlocked users; confirm API entitlement separately",
                 ),
             ),
+            Collection::Mapped if self.id == "gemini" && plan_keys.contains(&plan) => (
+                Unsupported,
+                Some(
+                    "Offline Google Admin SDK Reports v1 JSON: Reports privilege, admin.reports.audit.readonly, actual customer ID and up to 180 completed UTC days",
+                ),
+            ),
             Collection::Mapped if self.id == "zoominfo" => (
                 Unsupported,
                 Some(
@@ -384,6 +402,7 @@ impl Application {
             "box" if plan_keys.contains(&plan) => Some(NativeReport::Box),
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "outreach" => Some(NativeReport::Outreach),
+            "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
@@ -408,6 +427,7 @@ impl Application {
                     | "confluence"
                     | "box"
                     | "github-copilot"
+                    | "gemini"
                     | "salesforce"
             ) && plan == "unknown"
             {
@@ -435,6 +455,9 @@ impl Application {
                 "zoominfo" => Some(
                     "seat: review only, using last_login and last_active for one confirmed package",
                 ),
+                "gemini" if native_format.is_some() => Some(
+                    "expanded: review only, using last_gemini_activity and independent last_other_ai_use",
+                ),
                 "miro" if plan == "enterprise-flp" => Some(
                     "full or collaborate -> free-restricted: require last_miro_activity and last_active",
                 ),
@@ -449,7 +472,7 @@ impl Application {
                 ),
                 _ => None,
             },
-            changes: if matches!(self.id, "box" | "dropbox" | "zoominfo") {
+            changes: if matches!(self.id, "box" | "dropbox" | "zoominfo" | "gemini") {
                 Unsupported
             } else if self.collection == Collection::People && plan == "enterprise" {
                 Conditional
@@ -477,6 +500,11 @@ impl Application {
             ..Policy::default()
         };
         match self.id {
+            "gemini" => {
+                policy
+                    .licenses
+                    .insert("expanded".into(), Rule::new(Action::Review));
+            }
             "dropbox" => {
                 policy
                     .licenses

@@ -153,6 +153,8 @@ pub(super) fn configure(
             "18-character Salesforce organization ID (required for SOQL imports, Enter to skip):"
         } else if app.id == "outreach" {
             "Confirmed Outreach account label (required for offline users JSON, Enter to skip):"
+        } else if app.id == "gemini" {
+            "Google customer ID beginning with C (required for offline activity JSON, Enter to skip):"
         } else if matches!(app.id, "jira" | "confluence") {
             "Exact site label from the Cloud app access column (Enter to skip):"
         } else {
@@ -160,7 +162,7 @@ pub(super) fn configure(
         })?;
         if !account.is_empty() {
             profile.account = Some(account);
-            if matches!(app.id, "notion" | "box" | "salesforce")
+            if matches!(app.id, "notion" | "box" | "salesforce" | "gemini")
                 && p.signals == app.signals
                 && capabilities.native_format.is_some()
                 && !profile
@@ -173,6 +175,8 @@ pub(super) fn configure(
                     "Box reports require a numeric enterprise ID"
                 } else if app.id == "salesforce" {
                     "Salesforce reports require an 18-character organization ID"
+                } else if app.id == "gemini" {
+                    "Gemini reports require a Google customer ID and at most 180 days of Workspace activity"
                 } else {
                     "Notion reports require a lowercase workspace UUID and at most 365 days of page activity"
                 }.into());
@@ -195,7 +199,10 @@ pub(super) fn configure(
             }
         }
     }
-    if !p.licenses.is_empty() && ui.confirm("Configure contract pricing?", false)? {
+    if !p.licenses.is_empty()
+        && app.can_price(&p.plan)
+        && ui.confirm("Configure contract pricing?", false)?
+    {
         let (terms, usage) = contract_terms(ui, &p)?;
         profile.usage = usage;
         profile.contract = Some(terms);
@@ -423,6 +430,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     }
     let original = fs::read_to_string(path)?;
     let mut profile = super::parse_profile(key, &original)?;
+    let app = profile.validate()?;
     let before = toml::to_string_pretty(&profile)?;
     let original_signals: BTreeSet<_> = profile
         .policy
@@ -445,10 +453,10 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             policy.plan,
             profile.account.as_deref().unwrap_or("unbound")
         )?;
-        writeln!(
-            ui.out,
-            "  3  Update activity and review limits\n  4  Set up or replace pricing"
-        )?;
+        writeln!(ui.out, "  3  Update activity and review limits")?;
+        if app.can_price(&policy.plan) {
+            writeln!(ui.out, "  4  Set up or replace pricing")?;
+        }
         if profile.contract.is_some() {
             writeln!(ui.out, "  5  Update an existing tier")?;
         }
@@ -510,7 +518,11 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 1..=500,
             )? as usize;
         }
-        "4" if profile.policy.is_some() => {
+        "4" if profile
+            .policy
+            .as_ref()
+            .is_some_and(|p| app.can_price(&p.plan)) =>
+        {
             let policy = profile.policy.as_ref().ok_or("missing mapped policy")?;
             if policy.licenses.is_empty() {
                 return Err("configure license rules before setting prices".into());
@@ -685,7 +697,6 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             }
         }
         "10" if profile.policy.is_some() => {
-            let app = profile.validate()?;
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
             rules(ui, p, app)?;
             if p.licenses.values().any(|rule| rule.inactive.access_risk()) {

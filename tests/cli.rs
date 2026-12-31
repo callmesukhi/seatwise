@@ -1234,6 +1234,9 @@ fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_co
     );
     assert!(!summary.contains('@') && !summary.contains("987654321") && !summary.contains("2025"));
     assert!(valid.stderr.is_empty());
+    fs::write(&path, roster.replace("2025-02-01", "2024-12-31")).unwrap();
+    let earlier = fetch(&["--check-only"]);
+    assert!(earlier.status.success() && text(&earlier.stdout).contains("activity on 2."));
     assert_eq!(fetch(&[]).status.code(), Some(2));
     assert_eq!(
         fetch(&["--check-only", "--out", "joined.csv"])
@@ -2243,6 +2246,184 @@ fn github_copilot_report_matches_current_logins_and_never_infers_expired_activit
         fs::write(&joined, bad).unwrap();
         assert!(!audit().status.success());
     }
+}
+
+#[test]
+fn gemini_only_joins_individual_events_to_confirmed_expanded_assignments() {
+    let dir = Workspace::new("gemini");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |plan: &str| {
+        run(&[
+            "app",
+            "add",
+            "gemini",
+            "--plan",
+            plan,
+            "--account",
+            "C123",
+            "--recommended",
+            "--coverage-days",
+            "120",
+        ])
+    };
+    assert!(!add("business-starter").status.success());
+    assert!(add("business-standard").status.success());
+    let check = run(&["app", "check", "gemini", "--json"]);
+    assert!(check.status.success() && !text(&check.stdout).contains("C123"));
+    let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let native = info["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["format"] == "gemini")
+        .unwrap();
+    assert_eq!(native["license"], "expanded");
+    assert_eq!(
+        native["roster_activity"],
+        serde_json::json!(["last_other_ai_use"])
+    );
+    assert_eq!(native["history"]["first_stale_period"], 91);
+    assert_eq!(native["history"]["maximum_days"], 180);
+
+    let roster = "account,user_id,email,license,assigned_on,protected,last_other_ai_use\n\
+        C123,123456789012345678901,lee@example.com,expanded,2025-01-01,false,2026-09-03\n\
+        C123,222,jo@example.com,expanded,2025-01-01,false,2026-09-01\n\
+        C123,333,kim@example.com,expanded,2025-01-01,false,2026-09-02\n";
+    let event = |id, email, time, qualifier| {
+        serde_json::json!({
+            "kind":"audit#activity", "ipAddress":"192.0.2.1",
+            "id":{"customerId":"C123", "applicationName":"gemini_in_workspace_apps",
+                  "time":time, "uniqueQualifier":qualifier},
+            "actor":{"profileId":id, "email":email, "callerType":"USER"},
+            "events":[{"type":"ai_usage_event","name":"feature_utilization"}]
+        })
+    };
+    let first = serde_json::json!({"kind":"reports#activities","nextPageToken":"opaque","items":[
+        event("123456789012345678901","LEE@example.com","2026-12-18T23:00:00-05:00","-1"),
+        event("999","unbilled@example.com","1788220800","2")
+    ]});
+    let last = serde_json::json!({"kind":"reports#activities","items":[
+        event("222","jo@example.com","1788220800","3"),
+        event("123456789012345678901","lee@example.com","1788220800","4")
+    ]});
+    let pages = format!("{first}\n{last}");
+    let joined = dir.0.join("joined.csv");
+    let import = |csv: &str, data: &str, end: &str, days: &str| {
+        fs::write(dir.0.join("roster.csv"), csv).unwrap();
+        fs::write(dir.0.join("events.json"), data).unwrap();
+        run(&[
+            "app",
+            "import",
+            "gemini",
+            "--format",
+            "gemini",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "events.json",
+            "--as-of",
+            end,
+            "--period",
+            days,
+            "--out",
+            "joined.csv",
+        ])
+    };
+    let end = "2026-12-20";
+    for (path, value) in [
+        ("/id/customerId", serde_json::json!("C456")),
+        ("/id/applicationName", serde_json::json!("login")),
+        ("/id/time", serde_json::json!("2026-08-22T23:59:59Z")),
+        ("/id/time", serde_json::json!("2026-12-21T00:00:00Z")),
+        ("/id/time", serde_json::json!("bad")),
+        (
+            "/actor/profileId",
+            serde_json::json!("105250506097979753968"),
+        ),
+        ("/actor/profileId", serde_json::json!("999")),
+        ("/actor/email", serde_json::json!("unbilled@example.com")),
+        ("/actor/callerType", serde_json::json!("KEY")),
+        ("/events/0/name", serde_json::json!("different")),
+        ("/events/0/type", serde_json::json!("different")),
+    ] {
+        let mut bad = first.clone();
+        *bad["items"][0].pointer_mut(path).unwrap() = value;
+        let out = import(roster, &format!("{bad}\n{last}"), end, "120");
+        assert!(
+            !out.status.success() && !joined.exists() && !text(&out.stderr).contains('@'),
+            "{path}"
+        );
+    }
+    let mut agent = first.clone();
+    agent["items"][0]["isAgenticAction"] = true.into();
+    let mut impersonated = first.clone();
+    impersonated["items"][0]["actor"]["applicationInfo"] =
+        serde_json::json!({"impersonation":true});
+    let mut failed = first.clone();
+    failed["items"][0]["events"][0]["status"] = serde_json::json!({"eventStatus":"FAILED"});
+    for bad in [
+        first.to_string(),
+        format!("{pages}\n{last}"),
+        format!("{first}\n{pages}"),
+        pages.replace("\"-1\"", "\"oops\""),
+        pages.replace("\"4\"", "\"3\""),
+        format!("{agent}\n{last}"),
+        format!("{impersonated}\n{last}"),
+        format!("{failed}\n{last}"),
+    ] {
+        assert!(!import(roster, &bad, end, "120").status.success() && !joined.exists());
+    }
+    for bad in [
+        roster.replace("expanded", "workspace"),
+        roster.replace("C123", "C456"),
+        roster.replace("333", "105250506097979753968"),
+        roster.replace("last_other_ai_use", "login"),
+    ] {
+        assert!(!import(&bad, &pages, end, "120").status.success() && !joined.exists());
+    }
+    for days in ["89", "181"] {
+        assert!(!import(roster, &pages, end, days).status.success() && !joined.exists());
+    }
+    let out = import(roster, &pages, end, "120");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let csv = fs::read_to_string(&joined).unwrap();
+    assert!(csv.lines().nth(1).unwrap().ends_with(",120,2026-12-19"));
+    assert!(csv.lines().nth(2).unwrap().ends_with(",120,2026-09-01"));
+    assert!(csv.lines().nth(3).unwrap().ends_with(",120,"));
+    assert!(!csv.contains("unbilled") && !csv.contains("192.0.2.1") && !csv.contains("opaque"));
+    let audit = || run(&["audit", "--app", "gemini", "joined.csv", "--as-of", end]);
+    let result = audit();
+    let summary = text(&result.stdout);
+    assert!(
+        result.status.success()
+            && summary.contains("proposals: 0 | reviews: 2 | keeps: 1")
+            && summary.contains("Inactive: 1")
+            && !summary.contains('@'),
+        "{summary}"
+    );
+    for bad in [
+        csv.replace("333", "105250506097979753968"),
+        csv.replace(",120,2026-09-01", ",120,2026-08-22"),
+        csv.replace("expanded", "workspace"),
+    ] {
+        fs::write(&joined, bad).unwrap();
+        assert!(!audit().status.success());
+    }
+    fs::write(&joined, &csv).unwrap();
+    let profile = dir.0.join("seatwise.d/gemini.toml");
+    let config = fs::read_to_string(&profile).unwrap();
+    let priced = format!(
+        "{config}\n[contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.expanded.monthly_cents=1000\n"
+    );
+    fs::write(&profile, &priced).unwrap();
+    let result = audit();
+    assert!(result.status.success() && text(&result.stdout).contains("current monthly 30.00"));
+    fs::write(
+        &profile,
+        format!("{priced}tiers.workspace.monthly_cents=500\n"),
+    )
+    .unwrap();
+    assert!(!audit().status.success());
 }
 
 #[test]

@@ -47,7 +47,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 20;
+pub const CATALOG_VERSION: u32 = 21;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -99,6 +99,12 @@ const DESIGN: &str = "Design and collaboration";
 const SALES: &str = "Sales and intelligence";
 const COMMUNICATION: &str = "Communication";
 const PRODUCTIVITY: &str = "Productivity";
+const GEMINI_EXPANDED: &[&str] = &[
+    "business-standard",
+    "business-plus",
+    "enterprise-standard",
+    "enterprise-plus",
+];
 const DROPBOX_TEAMS: &[&str] = &[
     "standard",
     "business",
@@ -143,6 +149,10 @@ const fn template(
 }
 
 impl Application {
+    pub(crate) fn can_price(&self, plan: &str) -> bool {
+        self.id != "gemini" || GEMINI_EXPANDED.contains(&plan)
+    }
+
     /// Evaluate the declared edition offline, separately from Seatwise's readers.
     pub fn provisioning(&self, plan: &str) -> Provisioning {
         use Availability::*;
@@ -236,6 +246,11 @@ impl Application {
                 Conditional,
                 "Microsoft Entra SCIM can provision and deprovision team members independently of SSO. Confirm assignment ownership and file transfers.",
                 "https://help.dropbox.com/integrations/microsoft-entra-id",
+            ),
+            "gemini" if GEMINI_EXPANDED.contains(&plan) => (
+                Conditional,
+                "Confirm regional eligibility, purchase owner and the separate AI Expanded Access assignment. Individual purchases and bundled Workspace features are not organization-paid add-ons.",
+                "https://knowledge.workspace.google.com/admin/generative-ai/workspace-with-gemini/ai-expanded-access",
             ),
             "box" if BOX_PLANS.contains(&plan) => (
                 Conditional,
@@ -652,13 +667,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://support.claude.com/en/articles/12883420-view-usage-analytics-for-team-and-enterprise-plans",
         signals: &["last_active"],
     },
-    template(
-        AI,
-        "gemini",
-        "Gemini",
-        "https://workspace.google.com/",
-        "Check Workspace bundle coverage and add-on usage.",
-    ),
+    Application {
+        category: AI,
+        id: "gemini",
+        name: "Gemini in Google Workspace",
+        collection: Collection::Mapped,
+        activity: "Import Google Reports API Workspace feature events offline with --format gemini. Check other Gemini use separately. The 28-day adoption summary and legacy Directory column are not last-use evidence.",
+        actions: "Review paid AI Expanded Access assignments only. Usage does not prove a higher limit was needed. Never remove the base Workspace license or count included features as savings.",
+        source: "https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gemini-in-workspace-apps",
+        signals: &["last_gemini_activity", "last_other_ai_use"],
+    },
     template(
         AI,
         "cursor",
@@ -868,6 +886,14 @@ impl Profile {
                 self.scope().validate_policy(policy)?;
                 if let Some(contract) = &self.contract {
                     contract.validate()?;
+                    if !app.can_price(&policy.plan)
+                        || (app.id == "gemini"
+                            && contract.tiers.keys().any(|key| key != "expanded"))
+                    {
+                        return Err(
+                            "price only confirmed AI Expanded Access on an eligible plan; keep Workspace costs separate",
+                        );
+                    }
                 }
             }
             _ => return Err("mapped applications require [policy], not a Figma config"),

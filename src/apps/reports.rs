@@ -14,6 +14,7 @@ use crate::UserEmail;
 mod atlassian;
 mod box_users;
 mod chatgpt;
+mod gemini;
 mod github_copilot;
 mod notion;
 mod outreach;
@@ -49,6 +50,8 @@ pub enum NativeReport {
     Salesforce,
     /// Counted Outreach REST v2 users JSON for unlocked seats.
     Outreach,
+    /// Google Admin SDK Reports v1 feature events for Gemini in Workspace apps.
+    Gemini,
 }
 
 pub(super) struct Usage {
@@ -182,6 +185,15 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             }
             Periods::OneOf(vec![super::usage::COPILOT_RETENTION])
         }
+        NativeReport::Gemini => {
+            if !scope.account.is_some_and(gemini::customer_id) || minimum > gemini::MAX_DAYS {
+                return Err("use a Google customer ID and at most 180 days of Gemini activity");
+            }
+            Periods::Range {
+                minimum,
+                maximum: Some(gemini::MAX_DAYS),
+            }
+        }
         NativeReport::Notion => {
             if !scope.account.is_some_and(notion::valid_id) || minimum > 365 {
                 return Err(
@@ -269,6 +281,9 @@ pub(super) fn check_join(
     if format == NativeReport::Notion {
         notion::check_end(date)?;
     }
+    if format == NativeReport::Gemini {
+        gemini::check_period(date, period)?;
+    }
     // A range export cannot report an event before the range. Last-seen
     // snapshots, in contrast, may legitimately predate the requested coverage.
     if format.bounded_events()
@@ -285,7 +300,10 @@ pub(super) fn check_join(
 
 impl NativeReport {
     pub(crate) fn bounded_events(self) -> bool {
-        matches!(self, Self::Notion | Self::Chatgpt | Self::GithubCopilot)
+        matches!(
+            self,
+            Self::Notion | Self::Chatgpt | Self::GithubCopilot | Self::Gemini
+        )
     }
 
     pub(crate) fn key(self) -> &'static str {
@@ -298,6 +316,7 @@ impl NativeReport {
             Self::GithubCopilot => "github-copilot",
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
+            Self::Gemini => "gemini",
         }
     }
 
@@ -318,6 +337,7 @@ impl NativeReport {
             | Self::Box
             | Self::GithubCopilot
             | Self::Outreach
+            | Self::Gemini
             | Self::Salesforce => &policy.signals[..1],
         }
     }
@@ -331,6 +351,7 @@ impl NativeReport {
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
             Self::Outreach => Some("seat"),
+            Self::Gemini => Some("expanded"),
         }
     }
 
@@ -357,9 +378,12 @@ impl NativeReport {
                 for independent in &policy.signals[1..] {
                     column(fields, independent)?;
                 }
-                if self == Self::Outreach {
+                if matches!(self, Self::Outreach | Self::Gemini) {
                     column(fields, &policy.assigned)?;
                     column(fields, &policy.protected)?;
+                }
+                if self == Self::Gemini && !ids.keys().all(|id| gemini::profile_id(id)) {
+                    return Err("expected individual Google profile IDs for AI Expanded Access");
                 }
                 if self == Self::Notion && !ids.keys().all(|id| notion::valid_id(id)) {
                     return Err("expected lowercase Notion user UUIDs");
@@ -413,6 +437,13 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
+            Self::Gemini => gemini::parse(
+                report,
+                scope.account.ok_or("missing Google customer ID")?,
+                &people,
+                date,
+                period,
+            )?,
             Self::Chatgpt => chatgpt::parse(
                 report,
                 scope.account.ok_or("missing workspace account")?,
@@ -477,6 +508,7 @@ impl NativeReport {
                     | Self::Box
                     | Self::Salesforce
                     | Self::Outreach
+                    | Self::Gemini
                     | Self::GithubCopilot => stable == id,
                 });
                 if !matches {

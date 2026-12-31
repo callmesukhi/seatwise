@@ -20,6 +20,8 @@ For [Outreach](applications.md#outreach-unlocked-seats), verify account, timesta
 
 For [ZoomInfo](applications.md#zoominfo-usage-insights), compare the Usage Data filters, time zone and provisioned package against the billed roster. Check a recent user with no credits spent and a missing activity date. Neither should be classified as inactive.
 
+For [Gemini](applications.md#gemini-in-workspace), compare the organization-paid add-on roster with the customer, profile IDs and UTC event range. Include a bundled-only user, an assignment without events and out-of-order use across pages. Confirm that only the paid roster remains, missing dates are unknown and no recommendation releases capacity. Test partial pagination, failed events, impersonation and account drift separately.
+
 For [GitHub Copilot](applications.md#github-copilot-organization-activity), compare the organization activity export against the full billed roster, including pending cancellations. Check renamed logins, older assignments, missing IDE telemetry and the 90-day boundary. Authentication alone must not supply activity or release a seat.
 
 Exercise [manual outcome comparison](applications.md#compare-the-outcome-of-manual-work) on synthetic data before relying on a worklist. Omit the old tier, then the new one. Simulate a changed ID, disabled access, another entitlement lost and an administrator role change. None may produce a matching receipt. Reconcile against the original roster, not a later export with reordered rows.

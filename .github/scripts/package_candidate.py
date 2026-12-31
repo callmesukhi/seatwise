@@ -185,6 +185,20 @@ def check_evidence(directory, run):
                 or "Inactive: 1 |" not in audit or "@" in audit):
             raise SystemExit(f"Unexpected {app} license count, activity classification or disclosure")
 
+    example = guide.split("### Gemini in Workspace\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "gemini", "--plan", "business-standard", "--account", "C123",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("gemini", "gemini", "gemini-paid.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    (directory / "events.json").write_text(example.split("```jsonl\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    run("app", "import", "gemini", "--format", "gemini", "--roster", "gemini-paid.csv",
+        "--report", "events.json", "--as-of", "2026-12-20", "--period", "120", "--out", "gemini.csv")
+    audit = run("audit", "--app", "gemini", "gemini.csv", "--as-of", "2026-12-20")
+    with (directory / "gemini.csv").open(encoding="ascii", newline="") as f:
+        dates = [row["last_gemini_activity"] for row in csv.DictReader(f)]
+    if (dates != ["2026-12-19", "2026-09-01", ""] or "proposals: 0 | reviews: 2 | keeps: 1" not in audit
+            or "Inactive: 1 |" not in audit or "@" in audit or "C123" in audit):
+        raise SystemExit("Unexpected Gemini activity dates, reviews or disclosure")
+
     example = guide.split("### Outreach unlocked seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "outreach", "--account", "team-1", "--recommended", "--coverage-days", "120")
     complete_roster("outreach", "outreach", "outreach-seats.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])

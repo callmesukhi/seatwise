@@ -244,7 +244,7 @@ impl Scope<'_> {
         if let Ok((format, periods)) = reports::requirements(*self, policy) {
             let date = match format {
                 NativeReport::Graph => EvidenceDate::Refresh,
-                NativeReport::Notion => EvidenceDate::CompletedDay,
+                NativeReport::Notion | NativeReport::Gemini => EvidenceDate::CompletedDay,
                 NativeReport::Chatgpt => EvidenceDate::PeriodEnd,
                 NativeReport::Atlassian
                 | NativeReport::Box

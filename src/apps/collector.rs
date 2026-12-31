@@ -399,6 +399,13 @@ mod tests {
         assert_eq!(rows[1].outcome, evidence::Outcome::Review);
         assert_eq!(rows[2].outcome, evidence::Outcome::Keep);
         assert_eq!(rows[2].last_active, Some(date(2026, 12, 19)));
+        let earlier = report.replace("extra,2026-09-10", "extra,2024-09-10");
+        let joined = scope
+            .import(&policy, roster, earlier.as_bytes(), day, 120)
+            .unwrap();
+        let rows = scope.evaluate(&joined[..], &policy, day, None).unwrap();
+        assert_eq!(rows[0].outcome, evidence::Outcome::Review);
+        assert!(rows[0].reason.contains("predates"));
     }
 
     #[test]

@@ -210,7 +210,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v20 contains 60 named products and `custom`. **38 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v21 contains 60 named products and `custom`. **37 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -253,6 +253,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
 | `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
+| `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
 | `microsoft-365-copilot` | [Copilot usage detail](https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail). Track separately from the base subscription. |
 | `salesforce` | [Active User SOQL export](#salesforce-base-licenses) for base licenses. For mapped [Login History](https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5), filter successes, include API activity and check actual use. [Freezing](https://help.salesforce.com/s/articleView?id=users_freeze.htm&language=en_US&type=0) does not release a license. |
@@ -379,6 +380,42 @@ seatwise audit --app zoominfo sales.csv --as-of 2026-12-20
 With 120 confirmed days of coverage, recent activity retains the first seat despite an older login. The second needs inactivity review; the third lacks evidence. No seat is released. Count neither zero credits nor an empty [credit transactions report](https://www.zoominfo.com/release-notes-hub/unified-credit-report-dashboard) as inactivity. Price usage separately only if your agreement bills for it.
 
 ZoomInfo profiles allow `keep` and `review` only. Check [automatic provisioning](https://help.zoominfo.com/s/article/How-to-Set-Up-Auto-Provisioning-for-Admins) through SCIM or Salesforce subscription sets before relying on the admin console. [Deactivation](https://help.zoominfo.com/s/article/How-to-Manage-Users-from-the-Admin-Portal) removes access. Check every affected product, the user's saved lists, searches and tags, and actual reassignment rights separately.
+
+### Gemini in Workspace
+
+Start with the organization's **paid [AI Expanded Access](https://knowledge.workspace.google.com/admin/generative-ai/workspace-with-gemini/ai-expanded-access) assignments**, not everyone who used Gemini. Check the purchase owner, region and Workspace edition: `business-standard`, `business-plus`, `enterprise-standard` or `enterprise-plus`. Use `expanded` for this add-on only. Exclude individual purchases, included features, legacy licenses and Education products. Price the add-on separately, never the base Workspace subscription or shared credits. A change may not reduce the current month's invoice.
+
+```sh
+seatwise app add gemini --plan business-standard --account C123 --recommended --coverage-days 120
+seatwise app roster gemini --source gemini --out paid.csv
+```
+
+Fill the generated roster with the actual customer ID, Google profile IDs as text, primary emails and independent evidence of other qualifying use (for example, higher-limit features outside the audit stream). Leave uncertain dates blank. These are fictional assignments:
+
+```csv
+email,license,assigned_on,protected,account,user_id,last_other_ai_use
+lee@example.com,expanded,2026-01-01,false,C123,101,2026-09-03
+jo@example.com,expanded,2026-02-01,false,C123,102,2026-09-01
+kim@example.com,expanded,2026-03-01,false,C123,103,2026-09-02
+```
+
+An authorized administrator must independently confirm Reports access, `https://www.googleapis.com/auth/admin.reports.audit.readonly`, reporting lag and full coverage. Save [activities.list](https://developers.google.com/workspace/admin/reports/reference/rest/v1/activities/list) responses for `users/all/applications/gemini_in_workspace_apps` with the customer ID, `eventName=feature_utilization` and exact UTC `startTime` and `endTime`. Include every nonempty page in order, separated by whitespace, with no enclosing array. Follow `nextPageToken` during collection, not in Seatwise. Keep these files private. Seatwise checks page markers but cannot authenticate an export, detect every omitted page or verify the requested range.
+
+Example `events.json` with two pages:
+
+```jsonl
+{"kind":"reports#activities","nextPageToken":"example-next","items":[{"id":{"customerId":"C123","applicationName":"gemini_in_workspace_apps","time":"2026-12-18T23:00:00-05:00","uniqueQualifier":"1"},"actor":{"callerType":"USER","profileId":"101","email":"lee@example.com"},"events":[{"type":"ai_usage_event","name":"feature_utilization"}]}]}
+{"kind":"reports#activities","items":[{"id":{"customerId":"C123","applicationName":"gemini_in_workspace_apps","time":"2026-09-01T12:15:00Z","uniqueQualifier":"2"},"actor":{"callerType":"USER","profileId":"102","email":"jo@example.com"},"events":[{"type":"ai_usage_event","name":"feature_utilization"}]}]}
+```
+
+```sh
+seatwise app import gemini --format gemini --roster paid.csv --report events.json --as-of 2026-12-20 --period 120 --out usage.csv
+seatwise audit --app gemini usage.csv --as-of 2026-12-20
+```
+
+Seatwise keeps Lee's assignment, flags Jo for inactivity review and leaves Kim's missing date unknown. It doesn't propose any changes. Only the latest matching individual [feature event](https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gemini-in-workspace-apps) supplies `last_gemini_activity`. Both ID and email must agree. Unrelated Workspace users add no assignments. Missing pages, duplicate events, ambiguous actors, agent actions and impersonation block import. A completely empty report cannot establish customer identity; use mapped evidence with unknown dates instead.
+
+Use up to 180 completed UTC days starting no earlier than 2025-06-20. Check that data has arrived before declaring coverage. The [Admin console usage summary](https://knowledge.workspace.google.com/admin/generative-ai/review-gemini-usage-in-your-organization) can lag by several days. Neither its 28-day totals nor the legacy Directory last-use column establishes a reliable last event. Even recent Gemini use doesn't establish that someone needs the paid add-on.
 
 ### Outreach unlocked seats
 
