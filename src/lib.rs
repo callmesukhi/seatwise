@@ -7,7 +7,8 @@
 //! feature also builds the command line, credential store and live clients.
 //! Use [`report::Report`] for Figma inventory and billing, [`apps::collector::Scope`]
 //! for mapped applications, [`apps::portfolio::audit`] for cross-application
-//! forecasts and [`provider::Local`] for private directory exports.
+//! forecasts, [`apps::portfolio::Workspace`] for saved CLI settings and
+//! [`provider::Local`] for private directory exports.
 //!
 //! The Figma connector retains the following safety model:
 //!

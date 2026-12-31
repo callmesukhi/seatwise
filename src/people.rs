@@ -31,6 +31,22 @@ pub(crate) fn fresh_export(exported: Date, today: Date) -> bool {
     (0..=1).contains(&(today - exported).get_days())
 }
 
+pub(crate) fn parse_export_date(value: &str) -> Result<Date, &'static str> {
+    value
+        .parse::<Date>()
+        .ok()
+        .filter(|date| value.len() == 10 && date.to_string() == value)
+        .ok_or("enter the UTC export date as YYYY-MM-DD, for example 2026-12-20")
+}
+
+pub(crate) fn delivery_date(name: &str) -> Result<Option<Date>, &'static str> {
+    name.strip_prefix("people-")
+        .and_then(|s| s.strip_suffix(".csv"))
+        .map(parse_export_date)
+        .transpose()
+        .map_err(|_| "expected people-YYYY-MM-DD.csv in the delivery directory")
+}
+
 /// Person's name.
 pub const NAME: &str = "name";
 /// Person's email address.

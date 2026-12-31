@@ -1,0 +1,15 @@
+[package]
+name = "offline-consumer"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace]
+
+[dependencies]
+seatwise = { path = "../..", default-features = false }
+
+[[bin]]
+name = "offline-consumer"
+path = "../../examples/workspace.rs"

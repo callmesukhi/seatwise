@@ -27,7 +27,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use jiff::civil::Date;
 
 use crate::config::DEFAULT_FILE_NAME;
-use crate::people::{HeaderError, fresh_export, today};
+use crate::people::{HeaderError, fresh_export, parse_export_date as parse_date, today};
 use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
@@ -312,14 +312,6 @@ impl Command {
             Command::Provider { .. } => "provider",
         }
     }
-}
-
-fn parse_date(value: &str) -> std::result::Result<Date, &'static str> {
-    value
-        .parse::<Date>()
-        .ok()
-        .filter(|date| value.len() == 10 && date.to_string() == value)
-        .ok_or("enter the UTC export date as YYYY-MM-DD, for example 2026-12-20")
 }
 
 /// Runs a parsed command line and returns the process exit code.

@@ -6,7 +6,8 @@ use std::path::Path;
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 
-use super::{Notice, Result, write_private_file};
+use super::{Result, write_private_file};
+use crate::apps::portfolio::Notice;
 use crate::cli::managed::hex_digest;
 
 pub(super) fn export(path: &Path, notices: &[Notice]) -> Result<()> {

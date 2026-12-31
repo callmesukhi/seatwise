@@ -9,7 +9,6 @@ use super::{
     reports,
     usage::Adapter,
 };
-#[cfg(feature = "cli")]
 use super::{Profile, evidence::Owner, grants};
 
 /// Evidence path, independent of how the administrator manages licenses.
@@ -136,7 +135,6 @@ impl Adapter<'_> {
     }
 }
 
-#[cfg(feature = "cli")]
 impl Profile {
     pub(crate) fn ownership_columns(&self) -> &'static [&'static str] {
         match self.grants {

@@ -15,7 +15,7 @@ use super::{ReportDetails, Show};
 use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
-use crate::apps::portfolio::{Summary, figma_tenant};
+use crate::apps::portfolio::{Agreements, Bindings, Notices, ROOT, Summary, figma_tenant};
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
@@ -30,8 +30,6 @@ pub use invoices::ContractCommand;
 pub(super) mod portfolio;
 mod reader;
 mod wizard;
-
-const ROOT: &str = "seatwise.d";
 
 /// Local application management. No implicit network discovery.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -356,12 +354,7 @@ pub(super) fn load(key: &str) -> Result<Profile> {
 }
 
 fn parse_profile(key: &str, text: &str) -> Result<Profile> {
-    let profile: Profile = toml::from_str(text)
-        .map_err(|_| format!("invalid profile {key}: check TOML, keys and types"))?;
-    profile
-        .validate()
-        .map_err(|error| format!("invalid profile {key}: {error}"))?;
-    Ok(profile)
+    Ok(Profile::parse(key, text)?)
 }
 
 fn profile_keys(root: &Path) -> Result<Vec<String>> {
@@ -390,14 +383,6 @@ fn profiles() -> Result<Vec<(String, Profile)>> {
         .collect()
 }
 
-// Read one snapshot per operation. Looking up both directions prevents a missing
-// profile binding from silently turning a filtered audit into a standalone bill.
-#[derive(Default)]
-struct Agreements {
-    terms: BTreeMap<String, Agreement>,
-    members: BTreeMap<String, String>,
-}
-
 impl Agreements {
     fn read() -> Result<Self> {
         Self::read_in(Path::new(ROOT))
@@ -421,63 +406,14 @@ impl Agreements {
                 .ok_or("invalid agreement filename")?;
             let text =
                 fs::read_to_string(&path).map_err(|_| format!("cannot read agreement {key}"))?;
-            let terms: Agreement = toml::from_str(&text)
-                .map_err(|_| format!("invalid agreement {key}: check TOML and keys"))?;
-            terms.validate()?;
-            if terms.id != key {
-                return Err(format!("agreement ID must match filename {key}.toml").into());
-            }
-            for member in &terms.members {
-                if book
-                    .members
-                    .insert(member.clone(), key.to_owned())
-                    .is_some()
-                {
-                    return Err("a subscription cannot belong to two agreements".into());
-                }
-            }
-            book.terms.insert(key.to_owned(), terms);
+            book.insert(key, &text)?;
         }
         Ok(book)
     }
-
-    fn resolve(&self, profile: &Profile) -> Result<Option<Agreement>> {
-        let scope = format!("{}/{}", profile.application, profile.workspace);
-        let id = self.members.get(&scope);
-        if id != profile.agreement.as_ref() {
-            return Err(format!("check shared agreement and profile binding for {scope}").into());
-        }
-        let Some(id) = id else {
-            return Ok(None);
-        };
-        let terms = &self.terms[id];
-        let contract = profile
-            .contract
-            .as_ref()
-            .filter(|c| c.currency == terms.currency)
-            .ok_or("agreement currency does not match the profile")?;
-        terms.check_member(&scope, contract)?;
-        Ok(Some(terms.clone()))
-    }
 }
 
-fn billing_profiles() -> Result<Vec<(String, Profile, Option<Agreement>)>> {
-    let book = Agreements::read()?;
-    let mut coverage = portfolio::Coverage::default();
-    let mut entries = Vec::new();
-    let mut members = 0;
-    for (key, p) in profiles()? {
-        coverage.check_subscription(&p, p.account.as_deref())?;
-        let terms = book.resolve(&p)?;
-        members += usize::from(terms.is_some());
-        entries.push((key, p, terms));
-    }
-    if members != book.members.len() {
-        return Err(
-            "missing shared agreement member; check every application/workspace binding".into(),
-        );
-    }
-    Ok(entries)
+fn billing_profiles() -> Result<Bindings> {
+    Ok(Agreements::read()?.bind(profiles()?.into_iter().collect())?)
 }
 
 type Source<'a> = (Option<&'a Path>, Option<Date>, Option<&'a Path>);
@@ -1988,7 +1924,7 @@ pub(super) fn audit_profile(
 
 pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
     let mut listed = BTreeSet::new();
-    for (key, p, shared) in billing_profiles()? {
+    for (key, (p, shared)) in billing_profiles()? {
         if let Some(terms) = shared {
             if listed.insert(terms.id.clone()) {
                 writeln!(
@@ -2116,16 +2052,6 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
 
 const NOTICE_WINDOW: u16 = 90;
 
-#[derive(Serialize)]
-struct Notice {
-    profile: String,
-    application: String,
-    workspace: String,
-    renewal: String,
-    notice_deadline: String,
-    days_remaining: i32,
-}
-
 pub(super) fn renewals(
     ui: &mut Terminal<'_>,
     within: Option<u16>,
@@ -2138,76 +2064,35 @@ pub(super) fn renewals(
     }
     let today = crate::people::today();
     let within = within.or(scheduled.then_some(NOTICE_WINDOW));
-    let count = subscriptions.len();
-    let mut entries = Vec::new();
-    let mut missing = Vec::new();
-    let mut agreements = BTreeSet::new();
-    for (key, p, shared) in subscriptions {
-        let (key, application, workspace, renewal) = if let Some(terms) = shared {
-            if !agreements.insert(terms.id.clone()) {
-                continue;
-            }
-            (
-                format!("agreement/{}", terms.id),
-                "agreement".to_owned(),
-                terms.id,
-                terms.renewal,
-            )
-        } else {
-            (key, p.application, p.workspace, p.renewal)
-        };
-        let Some(r) = renewal else {
-            missing.push(key);
-            continue;
-        };
-        let deadline = r.deadline()?;
-        let days = (deadline - today).get_days();
-        if within.is_some_and(|n| days > i32::from(n)) {
-            continue;
-        }
-        entries.push(Notice {
-            profile: key,
-            application,
-            workspace,
-            renewal: r.date,
-            notice_deadline: deadline.to_string(),
-            days_remaining: days,
-        });
-    }
-    entries.sort_by_key(|n| n.days_remaining);
+    let report = Notices::from_profiles(&subscriptions, today, within)?;
     if let Some(path) = export {
         match path.extension().and_then(|s| s.to_str()) {
-            Some("json") => export_json(
-                path,
-                &json!({
-                    "kind": "renewal_notices", "version": if agreements.is_empty() { 1 } else { 2 }, "as_of": today.to_string(),
-                    "within_days": within, "profiles": count, "notices": entries, "missing": missing
-                }),
-            )?,
+            Some("json") => export_json(path, &report)?,
             _ if scheduled => {
                 return Err(
                     "scheduled renewal checks require a .json report including missing terms"
                         .into(),
                 );
             }
-            Some("ics") => calendar::export(path, &entries)?,
+            Some("ics") => calendar::export(path, &report.notices)?,
             _ => return Err("use a new .json or .ics file for renewal notices".into()),
         }
     }
     writeln!(
         ui.out,
-        "Notice deadlines (UTC, as of {today}) | {count} profiles | {} matching | {} without terms",
-        entries.len(),
-        missing.len()
+        "Notice deadlines (UTC, as of {today}) | {} profiles | {} matching | {} without terms",
+        report.profiles,
+        report.notices.len(),
+        report.missing.len()
     )?;
     if scheduled {
-        return Ok(if entries.is_empty() && missing.is_empty() {
+        return Ok(if report.notices.is_empty() && report.missing.is_empty() {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(3)
         });
     }
-    for notice in entries {
+    for notice in report.notices {
         let remaining = match notice.days_remaining {
             n if n < 0 => "deadline passed".to_string(),
             0 => "due today".to_string(),
@@ -2220,7 +2105,7 @@ pub(super) fn renewals(
             notice.profile, notice.renewal, notice.notice_deadline
         )?;
     }
-    for key in missing {
+    for key in report.missing {
         writeln!(ui.out, "{key} | no renewal terms configured")?;
     }
     Ok(ExitCode::SUCCESS)

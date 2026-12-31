@@ -53,7 +53,13 @@ jobs:
       - name: Test the offline engine without terminal or live client dependencies
         run: |
           cargo test --locked --no-default-features
-          deps=$(cargo tree --color never --locked --no-default-features --target all --edges normal,build --prefix none --format '{p}')
+          cargo tree --locked --no-default-features --target all > /dev/null
+          # Start from the reviewed versions. Cargo prunes unused packages
+          # and adds the separate consumer in a disposable, offline lockfile.
+          mkdir -p target/offline
+          cp tests/offline/Cargo.toml Cargo.lock target/offline/
+          cargo run --offline --manifest-path target/offline/Cargo.toml --target-dir target
+          deps=$(cargo tree --manifest-path target/offline/Cargo.toml --color never --frozen --target all --edges normal,build --prefix none --format '{p}')
           if grep -E '^(clap|dialoguer|console|keyring|rawzip|ureq|native-tls|zeroize) ' <<< "$deps"; then
             echo "CLI dependencies found in the offline engine" >&2
             exit 1

@@ -1,6 +1,5 @@
 //! Application capabilities are distinct from upstream identity providers.
 
-#[cfg(feature = "cli")]
 use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -1062,7 +1061,7 @@ pub(crate) fn valid_key(value: &str) -> bool {
 }
 
 /// A separately inventoried add-on that requires a base entitlement in this subscription.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dependent {
     /// Catalog key of the add-on application.
@@ -1130,7 +1129,6 @@ impl Dependent {
     }
 }
 
-#[cfg(feature = "cli")]
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
@@ -1156,8 +1154,16 @@ pub(crate) struct Profile {
     pub renewal: Option<contracts::Renewal>,
 }
 
-#[cfg(feature = "cli")]
 impl Profile {
+    pub(crate) fn parse(key: &str, text: &str) -> Result<Self, String> {
+        let profile: Self = toml::from_str(text)
+            .map_err(|_| format!("invalid profile {key}: check TOML, keys and types"))?;
+        profile
+            .validate()
+            .map_err(|error| format!("invalid profile {key}: {error}"))?;
+        Ok(profile)
+    }
+
     pub(crate) fn dependent_policy<'a>(
         &self,
         link: &Dependent,
@@ -1196,10 +1202,11 @@ impl Profile {
         {
             return Err("choose a CSV with its UTC export date, or an inbox, not both");
         }
-        if self.as_of.as_ref().is_some_and(|date| {
-            date.parse::<jiff::civil::Date>()
-                .map_or(true, |d| d.to_string() != *date)
-        }) {
+        if self
+            .as_of
+            .as_ref()
+            .is_some_and(|date| crate::people::parse_export_date(date).is_err())
+        {
             return Err("invalid profile export date; use YYYY-MM-DD");
         }
         if self.usage.is_some() != self.contract.as_ref().is_some_and(|c| !c.meters.is_empty()) {

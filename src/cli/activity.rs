@@ -46,15 +46,12 @@ pub(super) fn pickup(dir: &Path, today: Date) -> Result<(PathBuf, Date)> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(stamp) = name
-            .to_str()
-            .and_then(|s| s.strip_prefix("people-"))
-            .and_then(|s| s.strip_suffix(".csv"))
-        else {
+        let Some(name) = name.to_str() else {
             continue;
         };
-        let date = parse_date(stamp)
-            .map_err(|_| "expected people-YYYY-MM-DD.csv in the delivery directory")?;
+        let Some(date) = crate::people::delivery_date(name)? else {
+            continue;
+        };
         if date > today || !entry.file_type()?.is_file() {
             return Err("future or non-regular delivery; check the export directory".into());
         }

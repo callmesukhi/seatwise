@@ -42,6 +42,7 @@ FILES = (
     "examples/provider.rs",
     "examples/people.sample.csv",
     "examples/seatwise.toml",
+    "examples/workspace.rs",
 )
 SOURCES = (*FILES, "Cargo.toml", "install.cmd", "install.command")
 

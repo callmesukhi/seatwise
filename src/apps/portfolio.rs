@@ -1,7 +1,14 @@
 //! Local, aggregate-only subscription audits. Estimates are scenarios, never
 //! evidence of payment, approval or an effective change.
 
+mod notices;
 mod totals;
+mod workspace;
+
+pub use notices::{Notice, Notices};
+pub use workspace::Workspace;
+#[cfg(feature = "cli")]
+pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
 
 use std::collections::BTreeMap;
 

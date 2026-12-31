@@ -332,7 +332,7 @@ impl Coverage {
             Some(book) => book,
             None => self.agreements.insert(super::Agreements::read()?),
         };
-        book.resolve(p)
+        Ok(book.resolve(p)?)
     }
 
     pub(super) fn check_subscription(&mut self, p: &Profile, account: Option<&str>) -> Result<()> {

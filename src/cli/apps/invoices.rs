@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use serde_json::json;
 
-use super::{Result, Terminal, billing_profiles, export_json, figma_tenant, load_config};
+use super::{Result, Terminal, billing_profiles, export_json, load_config};
 use crate::apps::contracts::invoices::{self, Snapshot, Subscription};
 use crate::cli::export::decimal;
 use crate::cli::managed::read_artifact;
@@ -126,27 +126,7 @@ pub(in crate::cli) fn true_up(
 }
 
 fn subscriptions() -> Result<Vec<Subscription>> {
-    let mut subscriptions = Vec::new();
-    for (_, profile, agreement) in billing_profiles()? {
-        let (account, currency) = if let Some(config) = &profile.config {
-            let config = load_config(config)?;
-            (
-                figma_tenant(&config, profile.account.as_deref())?.map(str::to_owned),
-                config.billing().map(|b| b.currency().to_owned()),
-            )
-        } else {
-            (profile.account, profile.contract.map(|c| c.currency))
-        };
-        subscriptions.push(Subscription {
-            application: profile.application,
-            workspace: profile.workspace,
-            account,
-            plan: profile.policy.map_or_else(|| "unknown".into(), |p| p.plan),
-            currency,
-            agreement,
-        });
-    }
-    Ok(subscriptions)
+    crate::apps::portfolio::billing_scope(&billing_profiles()?, load_config)
 }
 
 pub(in crate::cli) fn snapshot(

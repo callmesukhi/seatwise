@@ -10,8 +10,7 @@ use snapshots::Records;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-#[cfg(feature = "cli")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -23,7 +22,6 @@ use super::{
 };
 use crate::UserEmail;
 
-#[cfg(feature = "cli")]
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum Source {
@@ -38,7 +36,6 @@ pub(crate) enum Source {
     },
 }
 
-#[cfg(feature = "cli")]
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum FlatSource {
@@ -46,7 +43,6 @@ pub(crate) enum FlatSource {
     Bound { bound: PathBuf },
 }
 
-#[cfg(feature = "cli")]
 impl Source {
     pub(crate) fn bound(&self) -> bool {
         matches!(
@@ -57,6 +53,65 @@ impl Source {
                     ..
                 }
         )
+    }
+
+    pub(crate) fn assignments(&self) -> &Path {
+        match self {
+            Self::Flat(FlatSource::Legacy(path) | FlatSource::Bound { bound: path }) => path,
+            Self::Directory { assignments, .. } => assignments,
+        }
+    }
+
+    pub(crate) fn parse<B: AsRef<[u8]>>(
+        &self,
+        assignments: &[u8],
+        application: &str,
+        workspace: &str,
+        date: Date,
+        mut dependency: impl FnMut(&Path) -> Result<B, &'static str>,
+    ) -> Result<Grants, &'static str> {
+        match self {
+            Self::Flat(FlatSource::Legacy(_)) => {
+                Grants::read(assignments, application, workspace, date)
+            }
+            Self::Flat(FlatSource::Bound { .. }) => {
+                Grants::read_bound(assignments, application, workspace, date)
+            }
+            Self::Directory {
+                memberships,
+                group_links,
+                flat,
+                ..
+            } => {
+                let members = dependency(memberships)?;
+                let directory = match group_links {
+                    None => Grants::from_directory(
+                        assignments,
+                        members.as_ref(),
+                        application,
+                        workspace,
+                        date,
+                    )?,
+                    Some(path) => Grants::from_directory_with_links(
+                        assignments,
+                        members.as_ref(),
+                        dependency(path)?.as_ref(),
+                        application,
+                        workspace,
+                        date,
+                    )?,
+                };
+                match flat {
+                    Some(FlatSource::Legacy(path)) => {
+                        directory.with_flat_grants(dependency(path)?.as_ref())
+                    }
+                    Some(FlatSource::Bound { bound }) => {
+                        directory.with_bound_flat_grants(dependency(bound)?.as_ref())
+                    }
+                    None => Ok(directory),
+                }
+            }
+        }
     }
 }
 

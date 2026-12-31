@@ -23,12 +23,6 @@ impl FlatSource {
             Self::Bound { .. } => schema::BOUND_FLAT.key,
         }
     }
-
-    fn path(&self) -> &Path {
-        match self {
-            Self::Legacy(path) | Self::Bound { bound: path } => path,
-        }
-    }
 }
 
 pub(super) fn inputs(profile: &Profile) -> serde_json::Value {
@@ -194,56 +188,13 @@ impl Exports {
             }
             Ok(input)
         };
-        let assignments = dependency(match source {
-            Source::Flat(flat) => flat.path(),
-            Source::Directory { assignments, .. } => assignments,
-        })?;
+        let assignments = dependency(source.assignments())?;
         let (app, workspace, date) = match selected {
             Some((p, date)) => (p.application.as_str(), p.workspace.as_str(), date),
             // Empty scope selects no people. Other directories may have different dates.
             None => ("", "", export_date(&assignments)?),
         };
-        let assignments = assignments.as_slice();
-        Ok(match source {
-            Source::Flat(FlatSource::Legacy(_)) => Grants::read(assignments, app, workspace, date)?,
-            Source::Flat(FlatSource::Bound { .. }) => {
-                Grants::read_bound(assignments, app, workspace, date)?
-            }
-            Source::Directory {
-                memberships,
-                group_links,
-                flat,
-                ..
-            } => {
-                let members = dependency(memberships)?;
-                let directory = match group_links {
-                    None => Grants::from_directory(
-                        assignments,
-                        members.as_slice(),
-                        app,
-                        workspace,
-                        date,
-                    )?,
-                    Some(path) => Grants::from_directory_with_links(
-                        assignments,
-                        members.as_slice(),
-                        dependency(path)?.as_slice(),
-                        app,
-                        workspace,
-                        date,
-                    )?,
-                };
-                match flat {
-                    Some(FlatSource::Legacy(path)) => {
-                        directory.with_flat_grants(dependency(path)?.as_slice())?
-                    }
-                    Some(FlatSource::Bound { bound }) => {
-                        directory.with_bound_flat_grants(dependency(bound)?.as_slice())?
-                    }
-                    None => directory,
-                }
-            }
-        })
+        Ok(source.parse(&assignments, app, workspace, date, dependency)?)
     }
 }
 

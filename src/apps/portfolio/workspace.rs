@@ -1,0 +1,370 @@
+//! Saved CLI settings and evidence supplied by the host, never read from disk.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path};
+
+use jiff::civil::Date;
+
+use super::{Agreement, Figma, Mapped, Portfolio, SubscriptionIndex, figma_tenant};
+use crate::Config;
+use crate::apps::collector::Scope;
+use crate::apps::contracts::invoices::Subscription;
+use crate::apps::{Profile, Source, grants::Grants, valid_key};
+use crate::people::{delivery_date, fresh_export, parse_export_date};
+
+pub(crate) const ROOT: &str = "seatwise.d";
+pub(crate) type Bindings = BTreeMap<String, (Profile, Option<Agreement>)>;
+
+fn relative(path: &Path) -> &Path {
+    path.strip_prefix(".").unwrap_or(path)
+}
+
+// Check both directions so an omitted profile binding cannot turn a shared
+// invoice into a standalone bill, even for a filtered CLI audit.
+#[derive(Default)]
+pub(crate) struct Agreements {
+    pub(crate) terms: BTreeMap<String, Agreement>,
+    pub(crate) members: BTreeMap<String, String>,
+}
+
+impl Agreements {
+    pub(crate) fn insert(&mut self, key: &str, text: &str) -> Result<(), String> {
+        let terms: Agreement = toml::from_str(text)
+            .map_err(|_| format!("invalid agreement {key}: check TOML and keys"))?;
+        terms.validate()?;
+        if terms.id != key {
+            return Err(format!("agreement ID must match filename {key}.toml"));
+        }
+        for member in &terms.members {
+            if self
+                .members
+                .insert(member.clone(), key.to_owned())
+                .is_some()
+            {
+                return Err("a subscription cannot belong to two agreements".into());
+            }
+        }
+        self.terms.insert(key.to_owned(), terms);
+        Ok(())
+    }
+
+    pub(crate) fn resolve(&self, profile: &Profile) -> Result<Option<Agreement>, String> {
+        let scope = format!("{}/{}", profile.application, profile.workspace);
+        let id = self.members.get(&scope);
+        if id != profile.agreement.as_ref() {
+            return Err(format!(
+                "check shared agreement and profile binding for {scope}"
+            ));
+        }
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let terms = &self.terms[id];
+        let contract = profile
+            .contract
+            .as_ref()
+            .filter(|c| c.currency == terms.currency)
+            .ok_or("agreement currency does not match the profile")?;
+        terms.check_member(&scope, contract)?;
+        Ok(Some(terms.clone()))
+    }
+
+    pub(crate) fn bind(&self, profiles: BTreeMap<String, Profile>) -> Result<Bindings, String> {
+        let mut index = SubscriptionIndex::default();
+        let mut bindings = BTreeMap::new();
+        let mut members = 0;
+        for (key, profile) in profiles {
+            index.include(profile.scope())?;
+            let terms = self.resolve(&profile)?;
+            members += usize::from(terms.is_some());
+            bindings.insert(key, (profile, terms));
+        }
+        if members != self.members.len() {
+            return Err(
+                "missing shared agreement member; check every application/workspace binding".into(),
+            );
+        }
+        Ok(bindings)
+    }
+}
+
+pub(crate) fn billing_scope<E: From<&'static str>>(
+    profiles: &Bindings,
+    config: impl Fn(&Path) -> Result<Config, E>,
+) -> Result<Vec<Subscription>, E> {
+    let mut index = SubscriptionIndex::default();
+    let mut subscriptions = Vec::with_capacity(profiles.len());
+    for (profile, agreement) in profiles.values() {
+        let native = profile.config.as_deref().map(&config).transpose()?;
+        let mut scope = profile.scope();
+        let currency = if let Some(settings) = &native {
+            scope.account = figma_tenant(settings, scope.account)?;
+            settings.billing().map(|b| b.currency().to_owned())
+        } else {
+            profile.contract.as_ref().map(|c| c.currency.clone())
+        };
+        index.include(scope)?;
+        subscriptions.push(Subscription {
+            application: profile.application.clone(),
+            workspace: profile.workspace.clone(),
+            account: scope.account.map(str::to_owned),
+            plan: profile
+                .policy
+                .as_ref()
+                .map_or_else(|| "unknown".into(), |p| p.plan.clone()),
+            currency,
+            agreement: agreement.clone(),
+        });
+    }
+    Ok(subscriptions)
+}
+
+/// A private in-memory snapshot of saved profiles and their input files.
+///
+/// Paths are only keys into the supplied bytes. No file, credential, environment
+/// variable or service is consulted. The host must supply the whole workspace,
+/// verify source trust and use the actual UTC date when evaluating freshness.
+/// A missing profile not referenced by any input cannot be discovered.
+pub struct Workspace<'a> {
+    files: BTreeMap<&'a Path, &'a [u8]>,
+    profiles: Bindings,
+}
+
+impl<'a> Workspace<'a> {
+    /// Load versioned `seatwise.d/KEY.toml` and `seatwise.d/agreements/ID.toml`
+    /// from unique, relative names. Include the CSVs, Figma policy and all
+    /// dependencies under their configured names. Profile scopes and shared
+    /// invoice bindings must be complete. Evidence is read at audit time.
+    pub fn from_files(
+        files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) -> Result<Self, String> {
+        let mut inputs = BTreeMap::new();
+        let mut profiles = BTreeMap::new();
+        let mut agreements = Agreements::default();
+        let root = Path::new(ROOT);
+        let shared = root.join("agreements");
+        for (name, bytes) in files {
+            let path = relative(Path::new(name));
+            if path.as_os_str().is_empty()
+                || !path.components().all(|c| matches!(c, Component::Normal(_)))
+                || inputs.insert(path, bytes).is_some()
+            {
+                return Err("expected unique relative workspace file names".into());
+            }
+            if path.extension().is_none_or(|e| e != "toml")
+                || !matches!(path.parent(), Some(p) if p == root || p == shared)
+            {
+                continue;
+            }
+            let key = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|k| valid_key(k))
+                .ok_or("invalid profile or agreement filename")?;
+            let text =
+                std::str::from_utf8(bytes).map_err(|_| "expected UTF-8 workspace settings")?;
+            if path.parent() == Some(root) {
+                profiles.insert(key.to_owned(), Profile::parse(key, text)?);
+            } else {
+                agreements.insert(key, text)?;
+            }
+        }
+        if profiles.is_empty() {
+            return Err("no application profiles in seatwise.d".into());
+        }
+        Ok(Self {
+            files: inputs,
+            profiles: agreements.bind(profiles)?,
+        })
+    }
+
+    /// Local keys and declared subscription scopes in key order. Keep account IDs
+    /// private. Figma policies can supply a tenant not present in the profile.
+    pub fn profiles(&self) -> impl Iterator<Item = (&str, Scope<'_>)> {
+        self.profiles
+            .iter()
+            .map(|(key, (p, _))| (key.as_str(), p.scope()))
+    }
+
+    /// Mapped source choices with the saved ownership and linked-ID requirements.
+    /// Figma requires the separate People workflow.
+    pub fn sources(&self, key: &str) -> Result<Vec<Source<'_>>, &'static str> {
+        let (p, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        p.sources()
+    }
+
+    /// Private inputs for [`crate::apps::contracts::invoices::reconcile`] or
+    /// [`crate::apps::contracts::invoices::Snapshot::capture`]. Includes effective
+    /// vendor account identifiers. Reads Figma policies but not inventories.
+    pub fn billing_scope(&self) -> Result<Vec<Subscription>, &'static str> {
+        billing_scope(&self.profiles, |path| self.figma_config(path))
+    }
+
+    /// Notice dates from profile and agreement settings only. `None` includes
+    /// every deadline. A window always includes overdue and due-today notices.
+    pub fn renewals(
+        &self,
+        today: Date,
+        within: Option<u16>,
+    ) -> Result<super::Notices, &'static str> {
+        super::Notices::from_profiles(&self.profiles, today, within)
+    }
+
+    /// Audit every saved subscription. Fixed exports may be historical; inboxes
+    /// require a delivery on the supplied UTC day or the preceding day.
+    pub fn audit(&self, today: Date) -> Result<Portfolio, String> {
+        self.evaluate(today, None)
+    }
+
+    /// Model only the specified proposals against **all** subscriptions, including
+    /// unchanged profiles and shared invoices. Require fresh inventories throughout.
+    /// An empty selection models the current assignments. No approval is created.
+    pub fn preview(
+        &self,
+        today: Date,
+        selections: &[(&str, &[usize])],
+    ) -> Result<Portfolio, String> {
+        let mut selected = BTreeMap::new();
+        for &(key, records) in selections {
+            if !self.profiles.contains_key(key) || selected.insert(key, records).is_some() {
+                return Err("select each known profile at most once".into());
+            }
+        }
+        self.evaluate(today, Some(selected))
+    }
+
+    fn file(&self, path: &Path) -> Result<&'a [u8], &'static str> {
+        self.files
+            .get(relative(path))
+            .copied()
+            .ok_or("missing workspace input")
+    }
+
+    fn figma_config(&self, path: &Path) -> Result<Config, &'static str> {
+        let text =
+            std::str::from_utf8(self.file(path)?).map_err(|_| "expected UTF-8 Figma policy")?;
+        Config::from_toml_str(text).map_err(|_| "invalid Figma policy")
+    }
+
+    fn inventory(&self, p: &Profile, today: Date) -> Result<(Date, &'a [u8]), &'static str> {
+        if let (Some(csv), Some(date)) = (&p.csv, &p.as_of) {
+            let date = parse_export_date(date)?;
+            if date > today {
+                return Err("future inventory date");
+            }
+            return Ok((date, self.file(csv)?));
+        }
+        let dir = p
+            .inbox
+            .as_deref()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(relative)
+            .ok_or("save a dated CSV or inbox for each profile")?;
+        let mut latest = None;
+        for (&path, &bytes) in &self.files {
+            if path.parent() != Some(dir) {
+                continue;
+            }
+            let Some(date) = delivery_date(
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or("invalid inbox file")?,
+            )?
+            else {
+                continue;
+            };
+            if date > today {
+                return Err("future delivery in export directory");
+            }
+            if fresh_export(date, today) && latest.is_none_or(|(d, _)| d < date) {
+                latest = Some((date, bytes));
+            }
+        }
+        latest.ok_or("no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)")
+    }
+
+    fn grants(&self, p: &Profile, date: Date) -> Result<Option<Grants>, &'static str> {
+        let Some(source) = &p.grants else {
+            return Ok(None);
+        };
+        let grants = source.parse(
+            self.file(source.assignments())?,
+            &p.application,
+            &p.workspace,
+            date,
+            |path| self.file(path),
+        )?;
+        Ok(Some(match &p.access_checks {
+            Some(path) => grants.with_access_checks(self.file(path)?)?,
+            None => grants,
+        }))
+    }
+
+    fn evaluate(
+        &self,
+        today: Date,
+        selected: Option<BTreeMap<&str, &[usize]>>,
+    ) -> Result<Portfolio, String> {
+        let mut mapped = Vec::new();
+        let mut people = Vec::new();
+        for (key, (p, terms)) in &self.profiles {
+            let (as_of, inventory) = self
+                .inventory(p, today)
+                .map_err(|e| format!("profile {key}: {e}"))?;
+            if selected.is_some() && !fresh_export(as_of, today) {
+                return Err(format!(
+                    "profile {key}: preview needs today's or yesterday's UTC inventory"
+                ));
+            }
+            let records = selected
+                .as_ref()
+                .map(|s| s.get(key.as_str()).copied().unwrap_or_default());
+            if let Some(path) = &p.config {
+                let config = self
+                    .figma_config(path)
+                    .map_err(|e| format!("profile {key}: {e}"))?;
+                people.push((p, as_of, inventory, config, records));
+                continue;
+            }
+            for (addon, link) in &p.required_by {
+                let (dependent, _) = self
+                    .profiles
+                    .get(addon)
+                    .ok_or("missing linked add-on profile")?;
+                p.dependent_policy(link, dependent)?;
+            }
+            let links: Vec<_> = p.required_by.values().cloned().collect();
+            let grants = self.grants(p, as_of)?;
+            let usage = p.usage.as_ref().map(|path| self.file(path)).transpose()?;
+            let policy = p.policy.as_ref().ok_or("expected a mapped policy")?;
+            let entry = Mapped {
+                selected: records,
+                contract: p.contract.as_ref(),
+                usage,
+                agreement: terms.as_ref(),
+                ..Mapped::new(p.scope(), as_of, inventory, policy)
+            };
+            mapped.push((entry, grants, links));
+        }
+        let inputs: Vec<_> = mapped
+            .iter()
+            .map(|(entry, grants, links)| Mapped {
+                grants: grants.as_ref(),
+                required_by: links,
+                ..*entry
+            })
+            .collect();
+        let native: Vec<_> = people
+            .iter()
+            .map(|(p, date, csv, config, records)| Figma {
+                workspace: &p.workspace,
+                account: p.account.as_deref(),
+                as_of: *date,
+                inventory: csv,
+                config,
+                selected: *records,
+            })
+            .collect();
+        Ok(super::audit(&inputs, &native)?)
+    }
+}

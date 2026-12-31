@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use seatwise::apps::portfolio::Workspace;
 use seatwise::{Config, Decision, Seat, audit, read_people};
 
 const EXAMPLE_CONFIG: &str = include_str!("../examples/seatwise.toml");
@@ -9,6 +10,218 @@ const SAMPLE_PEOPLE: &str = include_str!("../examples/people.sample.csv");
 
 /// Domains reserved for documentation by RFC 2606.
 const RESERVED_DOMAINS: [&str; 3] = ["example.com", "example.net", "example.org"];
+
+fn workspace<'a>(files: &[(&'a str, &'a str)]) -> Result<Workspace<'a>, String> {
+    Workspace::from_files(files.iter().map(|&(name, text)| (name, text.as_bytes())))
+}
+
+#[test]
+fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
+    let profile = (
+        "seatwise.d/training.toml",
+        include_str!("../examples/custom.toml"),
+    );
+    let day = jiff::civil::date(2026, 12, 20);
+    let settings = workspace(&[profile]).unwrap();
+    assert_eq!(settings.profiles().next().unwrap().1.workspace, "sample");
+    assert!(settings.audit(day).is_err()); // The configured file exists in the checkout.
+    assert_eq!(settings.renewals(day, None).unwrap().notices.len(), 1);
+    assert!(workspace(&[profile, ("./seatwise.d/training.toml", profile.1)]).is_err());
+    assert!(workspace(&[profile, ("../seats.csv", "")]).is_err());
+    for text in [
+        "version=2",
+        "token='private-value'",
+        "application='private-value'\n[",
+    ] {
+        let error = workspace(&[(profile.0, text)]).err().unwrap();
+        assert!(!error.contains("private-value"));
+    }
+    let native = (
+        "seatwise.d/figma.toml",
+        "version=1\napplication='figma'\nworkspace='design'\n\
+        config='policy.toml'\naccount='456'\ninbox='./exports'",
+    );
+    let people = ("exports/people-2026-12-20.csv", SAMPLE_PEOPLE);
+    let policy = "mode='figma_direct'\nfigma_plan='enterprise'\n\
+        [figma_direct]\ntenant_id='123'\nallowed_user_ids=[]";
+    let parsed = Config::from_toml_str(policy).unwrap();
+    assert_eq!(parsed.figma_direct().unwrap().tenant_id(), "123");
+    for text in [policy, "token='private-value'"] {
+        let saved = workspace(&[native, people, ("policy.toml", text)]).unwrap();
+        let error = saved.audit(day).unwrap_err();
+        assert!(!error.contains("private-value"));
+        assert!(saved.billing_scope().is_err());
+    }
+    let files = [native, people, ("policy.toml", EXAMPLE_CONFIG)];
+    let saved = workspace(&[
+        files[0],
+        files[1],
+        files[2],
+        ("exports/people-2026-12-19.csv", "old"),
+    ])
+    .unwrap();
+    assert_eq!(saved.audit(day).unwrap().totals.changes, 3);
+    assert!(saved.audit(day.yesterday().unwrap()).is_err());
+    assert!(saved.audit(jiff::civil::date(2026, 12, 22)).is_err());
+    assert!(
+        workspace(&[files[0], files[1], files[2], ("exports/people-bad.csv", "")])
+            .unwrap()
+            .audit(day)
+            .is_err()
+    );
+}
+
+#[test]
+fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
+    let day = jiff::civil::date(2026, 12, 20);
+    let east = "version=1\napplication='custom'\nworkspace='east'\nagreement='suite'\n\
+        csv='east.csv'\nas_of='2026-12-20'\npolicy.licenses.pro.inactive='unassign'\n\
+        [contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.pro.monthly_cents=1500";
+    let west = east.replace("east", "west");
+    let terms = "id='suite'\nmembers=['custom/east','custom/west']\ncurrency='USD'\n\
+        fixed_monthly_cents=300\nminimum_monthly_cents=1000\n\
+        renewal={date='2027-01-19',notice_days=30}";
+    let profiles = [
+        ("seatwise.d/first.toml", east),
+        ("seatwise.d/second.toml", west.as_str()),
+        ("seatwise.d/agreements/suite.toml", terms),
+    ];
+    assert!(workspace(&profiles[..2]).is_err());
+    assert!(workspace(&profiles[1..]).is_err());
+    let detached = east.replace("agreement='suite'\n", "");
+    assert!(workspace(&[(profiles[0].0, &detached), profiles[1], profiles[2]]).is_err());
+    let saved = workspace(&profiles).unwrap();
+    let dates = saved.renewals(day, Some(0)).unwrap();
+    assert_eq!((dates.profiles, dates.notices.len()), (2, 1));
+    assert_eq!(dates.notices[0].profile, "agreement/suite");
+    let invoice = b"application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n\
+        agreement,suite,2026-11,USD,3300,3300,true\n";
+    let paid = seatwise::apps::contracts::invoices::reconcile(
+        &saved.billing_scope().unwrap(),
+        invoice.as_slice(),
+        day,
+        None,
+    )
+    .unwrap();
+    assert_eq!(paid.months["2026-11"]["USD"].configured, 1);
+    let roster = "email,license,assigned_on,protected,last_active\n\
+        lee@example.com,pro,2020-01-01,false,2021-01-01\n";
+    let other = roster.replace("lee@", "jo@");
+    let saved = workspace(&[
+        profiles[0],
+        profiles[1],
+        profiles[2],
+        ("east.csv", roster),
+        ("west.csv", &other),
+    ])
+    .unwrap();
+    let later = jiff::civil::date(2027, 1, 1);
+    let all = saved.audit(later).unwrap();
+    assert_eq!(all.totals.currencies["USD"].next_month_savings_cents, 2000);
+    assert!(saved.preview(later, &[("first", &[2])]).is_err());
+    let selection = saved.preview(day, &[("first", &[2])]).unwrap();
+    assert_eq!((selection.totals.changes, selection.totals.keeps), (1, 1));
+    let usd = &selection.totals.currencies["USD"];
+    assert_eq!(
+        (usd.current_monthly_cents, usd.next_month_savings_cents),
+        (3300, 1500)
+    );
+    assert_eq!(saved.preview(day, &[]).unwrap().totals.changes, 0);
+    assert!(saved.preview(day, &[("east", &[2])]).is_err());
+    assert!(
+        saved
+            .preview(day, &[("first", &[2]), ("first", &[])])
+            .is_err()
+    );
+}
+
+#[test]
+fn saved_workspace_requires_the_named_addon_even_if_its_scope_exists() {
+    let day = jiff::civil::date(2026, 12, 20);
+    let base = (
+        "seatwise.d/base.toml",
+        "version=1\napplication='microsoft-365'\n\
+        workspace='suite'\naccount='tenant-1'\ncsv='suite.csv'\nas_of='2026-12-20'\n\
+        policy.licenses.pro.inactive='unassign'\n[required_by.assistant]\n\
+        application='microsoft-365-copilot'\nworkspace='ai'\nlicense='copilot'\nbase='pro'",
+    );
+    let addon = "version=1\napplication='microsoft-365-copilot'\nworkspace='ai'\naccount='tenant-1'\n\
+        csv='extra.csv'\nas_of='2026-12-20'\npolicy.licenses.copilot.inactive='remove_addon'";
+    let inventory = "account,user_id,email,license,protected,assigned_on,last_active\n\
+        tenant-1,u1,lee@example.com,pro,false,2020-01-01,2021-01-01\n";
+    let extra = inventory.replace(",pro,", ",copilot,");
+    let mut files = [
+        base,
+        ("seatwise.d/assistant.toml", addon),
+        ("suite.csv", inventory),
+        ("extra.csv", &extra),
+    ];
+    let saved = workspace(&files).unwrap();
+    assert!(
+        saved.sources("base").unwrap()[0]
+            .roster
+            .contains(&"user_id")
+    );
+    assert_eq!(saved.audit(day).unwrap().totals.reviews, 1);
+    assert!(saved.preview(day, &[("base", &[2])]).is_err());
+    files[1].0 = "seatwise.d/renamed.toml";
+    assert!(workspace(&files).unwrap().audit(day).is_err());
+}
+
+#[test]
+fn saved_workspace_requires_grant_dependencies_and_meter_statements() {
+    let day = jiff::civil::date(2026, 12, 20);
+    let profile = (
+        "seatwise.d/ops.toml",
+        "version=1\napplication='custom'\nworkspace='ops'\n\
+        csv='seats.csv'\nas_of='2026-12-20'\nusage='usage.csv'\n\
+        grants={assignments='groups.csv',memberships='members.csv',group_links='links.csv'}\n\
+        policy.owner='okta'\npolicy.licenses.pro.inactive='unassign'\n\
+        [contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.pro.monthly_cents=1500\n\
+        meters.calls={basis='consumption',included=20,block_size=5,block_cents=70}",
+    );
+    let files = [
+        profile,
+        (
+            "seats.csv",
+            "email,license,authority_id,directory_user_id,protected,assigned_on,last_active\n\
+            lee@example.com,pro,dir,u1,false,2020-01-01,2021-01-01\n",
+        ),
+        (
+            "groups.csv",
+            "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+            2026-12-20,dir,leaf,okta,group,custom,ops,pro\n\
+            2026-12-20,dir,root,okta,group,gong,sales,paid\n",
+        ),
+        (
+            "members.csv",
+            "as_of,authority_id,grant_id,user_id,email,inherited\n\
+            2026-12-20,dir,leaf,u1,lee@example.com,false\n\
+            2026-12-20,dir,root,u1,lee@example.com,true\n",
+        ),
+        (
+            "links.csv",
+            "as_of,authority_id,child_group_id,parent_group_id\n\
+            2026-12-20,dir,leaf,root\n",
+        ),
+        (
+            "usage.csv",
+            "application,workspace,month,meter,basis,units\n\
+            custom,ops,2026-11,calls,consumption,26\n",
+        ),
+    ];
+    let saved = workspace(&files).unwrap();
+    let sources = saved.sources("ops").unwrap();
+    assert!(sources[0].roster.contains(&"directory_user_id"));
+    let report = saved.audit(day).unwrap();
+    assert_eq!((report.totals.reviews, report.totals.changes), (1, 0));
+    assert_eq!(report.totals.currencies["USD"].current_monthly_cents, 1640);
+    for omitted in 2..files.len() {
+        let mut partial = files.to_vec();
+        partial.remove(omitted);
+        assert!(workspace(&partial).unwrap().audit(day).is_err());
+    }
+}
 
 #[test]
 fn offline_directory_comparison_requires_the_expected_tenants_and_inventory_date() {
