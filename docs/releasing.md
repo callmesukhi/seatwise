@@ -34,6 +34,7 @@ The Mailchimp Standard example must count five direct users, flag one inactive A
 The Docusign eSignature example must retain the Admin and Viewer, distinguish one inactive Sender from two other reviews and omit send counts from the joined roster.
 The GitHub Enterprise Cloud example must reconcile four assignments across two organizations, including a protected owner and a paid collaborator, without copying logins or repository names. Only one of the two reviews should count as inactive.
 The standalone JetBrains usage sample must count four All Products Pack sessions across three distinct allocations with a peak of two for 1,800 seconds and 16,200 allocation-seconds of use.
+The separate JetBrains Account example must reject a server assignment, reconcile four named licenses, classify only one of two reviews as inactive and omit license IDs from the joined CSV.
 
 `app deliver` must copy the exact synthetic People CSV. `app check --all --json` must distinguish the empty inbox from that fresh delivery with findings, without printing the inbox path or personal details. A mismatched `--expect-date`, a new subscription outside `--expect-scope` or a truncated People export under `--expect-counts` must block both the check and the scheduled report.
 The `signals-v1` import with `--deliver` must publish an audit-ready joined inventory directly to a saved inbox and pass the exact-date check without exposing identities or the inbox path.

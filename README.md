@@ -38,6 +38,7 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | [Account activity and board work](docs/applications.md#monday-work-management) with optional GraphQL enrichment | monday.com Work Management (single paid product, guest-seat reconciliation, review only) |
 | Mapped [active users and pending invitations](docs/applications.md#calendly-organization-seats), bookings and scheduling work | Calendly paid organizations (review only) |
 | [Assigned product licenses](docs/applications.md#docker-product-licenses) with independent activity and optional Business Desktop Insights CSV | Docker Team and Business (review only, no seat pricing) |
+| [Named licenses](docs/applications.md#jetbrains-named-licenses), independent IDE work and optional redacted JetBrains Account JSON | IntelliJ IDEA Ultimate commercial subscriptions (review only) |
 | [Concurrent IDE use](docs/applications.md#jetbrains-license-vault-cloud) from a usage statistics CSV | JetBrains standalone License Vault Cloud (aggregate usage only, not named assignments or savings) |
 | [Paid team roles](docs/applications.md#postman-team-seats) and independent team work | Postman Team and Enterprise (optional offline Enterprise Active users JSON, review only) |
 | [Paid team seats](docs/applications.md#cursor-team-seats) with independent paid work and optional Enterprise daily usage JSON | Cursor legacy Teams, Teams on The X Subscription and Enterprise (review only) |
@@ -52,7 +53,7 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | Claude |
-| Operator-supplied named-seat evidence and rules | 19 CSV templates (including JetBrains named seats) and custom applications |
+| Operator-supplied named-seat evidence and rules | 18 CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

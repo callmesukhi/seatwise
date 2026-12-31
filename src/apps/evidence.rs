@@ -650,6 +650,9 @@ pub(super) fn inspect(
                 && !(membership == Some(super::membership::Membership::Github)
                     && !enriched
                     && header == "github_login")
+                && !(membership == Some(super::membership::Membership::Jetbrains)
+                    && !enriched
+                    && header == "jetbrains_license_id")
                 && !super::collector::MARKERS.contains(&header.as_str())
             {
                 return Err(if membership.is_some() {
@@ -713,7 +716,8 @@ pub(super) fn inspect(
         let license = get(&policy.license);
         let status_review = if let Some(product) = membership {
             population.record(product, &policy.plan, license, get(&policy.protected), get)?;
-            None
+            (product == super::membership::Membership::Jetbrains && get("offline_code") == "true")
+                .then_some("JetBrains offline activation code generated; verify use independently")
         } else if let Some(population) = &mut business {
             if (license != "member" || get("team_status") != "active")
                 && !get("last_sign_in_or_use").is_empty()

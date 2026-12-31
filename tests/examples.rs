@@ -1881,6 +1881,207 @@ fn airtable_checks_every_permission_surface_and_separates_organization_seats() {
 }
 
 #[test]
+fn jetbrains_named_licenses_bind_current_assignees_and_keep_offline_use_uncertain() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Classification, Outcome},
+        find,
+    };
+    use serde_json::{Value, json};
+    let app = find("jetbrains").unwrap();
+    let format = NativeReport::JetbrainsLicenses;
+    let scope = Scope {
+        application: app.id,
+        workspace: "ideas",
+        account: Some("7351"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let mut policy = app.recommended_policy_for("idea-ultimate").unwrap();
+    policy.coverage_days = Some(120);
+    let capabilities = app.capabilities(&policy.plan);
+    assert_eq!(capabilities.native_format, Some(format));
+    assert_eq!(capabilities.pool_report, Some("jetbrains-usage"));
+    assert_eq!(capabilities.changes, Support::Unsupported);
+    assert!(capabilities.pricing_models.is_empty());
+    assert!(app.recommended_policy_for("vault").is_err());
+    let sources = scope.sources(&policy).unwrap();
+    let native = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Native(format))
+        .unwrap();
+    assert_eq!(native.supplied, ["last_license_seen"]);
+    assert_eq!(native.roster_activity, ["last_ide_work"]);
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,product_scope,offline_code,jetbrains_license_id,last_ide_work\n\
+        kit@example.com,seat,2025-03-01,false,7351,u7,active,user,2,II,false,DEMO-A,2026-09-01\n\
+        ren@example.com,seat,2025-03-01,true,7351,u2,active,admin,2,II,false,DEMO-B,\n";
+    let license = |id: &str, email: &str| {
+        json!({
+            "licenseId":id,"product":{"code":"II"},"assignee":{"type":"USER","email":email},
+            "isAvailableToAssign":false,"isSuspended":false,"isTrial":false,
+            "subscription":{"isOutdated":false,"validUntilDate":"2027-04-01T00:00:00Z"},
+            "lastSeen":{"isOfflineCodeGenerated":false,"lastAssignmentDate":"2025-03-01T12:00:00Z",
+                        "lastSeenDate":"2026-09-01T23:50:00-04:00"}
+        })
+    };
+    let export = json!({
+        "customer_code":"7351","as_of":"2026-12-20","assigned":true,"product_code":"II","per_page":1,
+        "pages":[{"page":1,"total_count":2,"licenses":[license("DEMO-B","ren@example.com")]},
+                 {"page":2,"total_count":2,"licenses":[license("DEMO-A","KIT@example.com")]}]
+    });
+    let import = |csv: &str, report: &Value| {
+        format.import(
+            scope,
+            &policy,
+            csv.as_bytes(),
+            report.to_string().as_bytes(),
+            date,
+            120,
+        )
+    };
+    let audit = |csv: &str, report: &Value| {
+        let joined = import(csv, report).unwrap();
+        assert!(!std::str::from_utf8(&joined).unwrap().contains("DEMO-"));
+        scope
+            .evaluate(joined.as_slice(), &policy, date, None)
+            .unwrap()
+    };
+    let rows = audit(roster, &export);
+    assert_eq!(rows[0].outcome, Outcome::Review);
+    assert_eq!(rows[0].classification, Classification::Inactive);
+    assert_eq!(rows[0].last_active, Some(jiff::civil::date(2026, 9, 2)));
+    assert_eq!(rows[1].outcome, Outcome::Keep);
+    for seen in [
+        Value::Null,
+        json!("2025-03-01T11:59:59Z"),
+        json!("2026-12-19T12:00:00Z"),
+    ] {
+        let mut report = export.clone();
+        report["pages"][1]["licenses"][0]["lastSeen"]["lastSeenDate"] = seen;
+        assert_eq!(
+            audit(roster, &report)[0].classification,
+            Classification::InsufficientEvidence
+        );
+    }
+    let mut offline = export.clone();
+    offline["pages"][1]["licenses"][0]["lastSeen"]["isOfflineCodeGenerated"] = json!(true);
+    assert!(import(roster, &offline).is_err());
+    let offline_roster = roster.replace("false,DEMO-A", "true,DEMO-A");
+    assert_eq!(
+        audit(&offline_roster, &offline)[0].classification,
+        Classification::InsufficientEvidence
+    );
+    assert_eq!(
+        audit(&roster.replace("2026-09-01", "2026-12-15"), &export)[0].outcome,
+        Outcome::Keep
+    );
+    for (path, value) in [
+        ("/customer_code", json!("7352")),
+        ("/as_of", json!("2026-12-19")),
+        ("/assigned", json!(false)),
+        ("/product_code", json!("OTHER")),
+        ("/per_page", json!(0)),
+        ("/pages", json!([export["pages"][0]])),
+        ("/pages/1/page", json!(1)),
+        ("/pages/0/total_count", json!(1)),
+        ("/pages/0/licenses/0/licenseId", json!("DEMO-A")),
+        (
+            "/pages/0/licenses/0/assignee/email",
+            json!("kit@example.com"),
+        ),
+        ("/pages/0/licenses/0/assignee/type", json!("LICENSE_KEY")),
+        (
+            "/pages/0/licenses/0/assignee",
+            json!(["USER", "ren@example.com"]),
+        ),
+        ("/pages/0/licenses/0/product/code", json!("OTHER")),
+        ("/pages/0/licenses/0/isTrial", json!(true)),
+        ("/pages/0/licenses/0/isSuspended", json!(true)),
+        ("/pages/0/licenses/0/isAvailableToAssign", json!(true)),
+        ("/pages/0/licenses/0/subscription/isOutdated", json!(true)),
+        (
+            "/pages/0/licenses/0/subscription/validUntilDate",
+            json!("2026-12-20T23:59:59Z"),
+        ),
+        (
+            "/pages/0/licenses/0/lastSeen/lastAssignmentDate",
+            json!("2025-03-02T00:00:00Z"),
+        ),
+        (
+            "/pages/0/licenses/0/lastSeen/lastSeenDate",
+            json!("2026-12-21T00:00:00Z"),
+        ),
+    ] {
+        let mut report = export.clone();
+        *report.pointer_mut(path).unwrap() = value;
+        assert!(import(roster, &report).is_err(), "{path}");
+    }
+    let mut extra = export.clone();
+    extra["pages"][0]["licenses"][0]["assignee"]["name"] = json!("not required");
+    assert!(import(roster, &extra).is_err());
+    for bad in [
+        roster.replace("u7", "u2"),
+        roster.replace("u7", "DEMO-B"),
+        roster.replace("DEMO-A", "DEMO-B"),
+        roster.replace("DEMO-A", " DEMO-A"),
+        roster.replace("active,user", "invited,user"),
+        roster.replace("true,7351", "false,7351"),
+        roster.replace(",2,II,", ",3,II,"),
+        roster.replace(",2,II,", ",2,PACK,"),
+    ] {
+        assert!(import(&bad, &export).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn jetbrains_collectors_require_product_evidence_and_never_offer_revocation() {
+    use seatwise::apps::{
+        collector::Scope,
+        evidence::{Action, Classification, Rule},
+        find,
+    };
+    let scope = Scope {
+        application: "jetbrains",
+        workspace: "ideas",
+        account: Some("7351"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let mut policy = find("jetbrains")
+        .unwrap()
+        .recommended_policy_for("idea-ultimate")
+        .unwrap();
+    policy.coverage_days = Some(120);
+    for account in [None, Some("team-123")] {
+        assert!(Scope { account, ..scope }.validate_policy(&policy).is_err());
+    }
+    let collector = "email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,product_scope,offline_code\n\
+        kit@example.com,seat,2025-03-01,false,7351,u7,active,user,1,II,true\n";
+    let template = scope
+        .template(&policy, collector.as_bytes(), date, 120)
+        .unwrap();
+    let filled = String::from_utf8(template)
+        .unwrap()
+        .replace("seat,,", "seat,2026-09-01,2026-09-02");
+    let joined = scope
+        .import(&policy, collector.as_bytes(), filled.as_bytes(), date, 120)
+        .unwrap();
+    let row = &scope
+        .evaluate(joined.as_slice(), &policy, date, None)
+        .unwrap()[0];
+    assert!(row.reason.contains("offline activation"));
+    assert_eq!(row.classification, Classification::InsufficientEvidence);
+    for action in [Action::Unassign, Action::Deactivate] {
+        policy.licenses.insert("seat".into(), Rule::new(action));
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+    policy
+        .licenses
+        .insert("seat".into(), Rule::new(Action::Review));
+    policy.signals.pop();
+    assert!(scope.validate_policy(&policy).is_err());
+}
+
+#[test]
 fn docusign_reconciles_the_whole_account_and_reviews_only_senders() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

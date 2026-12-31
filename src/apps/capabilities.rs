@@ -153,7 +153,7 @@ impl Application {
             ],
             (
                 "linear" | "calendly" | "clickup" | "monday" | "asana" | "postman" | "airtable"
-                | "cursor" | "intercom" | "mailchimp" | "docusign",
+                | "cursor" | "intercom" | "mailchimp" | "docusign" | "jetbrains",
                 _,
             ) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
@@ -391,6 +391,7 @@ impl Application {
             "slack" => &["free", "pro", "business-plus", "enterprise"],
             "github" => super::membership::GITHUB,
             "intercom" => super::membership::INTERCOM,
+            "jetbrains" => super::membership::JETBRAINS,
             "mailchimp" => super::membership::MAILCHIMP,
             "docusign" => super::membership::DOCUSIGN,
             "github-copilot" => &["business", "enterprise"],
@@ -587,6 +588,12 @@ impl Application {
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Jetbrains) => (
+                Unsupported,
+                Some(
+                    "JetBrains Account API v1: organization-wide Viewer, API enabled. Offline redacted customer license pages only. Verify individual work independently.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Docusign) => (
                 Unsupported,
                 Some(
@@ -766,6 +773,7 @@ impl Application {
             "google-workspace" if plan_keys.contains(&plan) => Some(NativeReport::GoogleWorkspace),
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
             "github" if membership.is_some() => Some(NativeReport::GithubLicenses),
+            "jetbrains" if membership.is_some() => Some(NativeReport::JetbrainsLicenses),
             "intercom" if membership.is_some() => Some(NativeReport::Intercom),
             "docusign" if membership.is_some() => Some(NativeReport::Docusign),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
@@ -789,6 +797,7 @@ impl Application {
             native_format,
             pool_report: (self.id == "jetbrains").then_some("jetbrains-usage"),
             native_sku: match native_format {
+                Some(NativeReport::JetbrainsLicenses) => Some(super::membership::IDEA_PRODUCT),
                 Some(NativeReport::GoogleWorkspace) => super::workspace_sku(plan),
                 _ => None,
             },
@@ -798,7 +807,11 @@ impl Application {
             inventory: if self.collection == Collection::People
                 || matches!(
                     native_format,
-                    Some(NativeReport::GithubLicenses | NativeReport::Intercom)
+                    Some(
+                        NativeReport::GithubLicenses
+                            | NativeReport::Intercom
+                            | NativeReport::JetbrainsLicenses
+                    )
                 ) {
                 Supported
             } else {
@@ -827,6 +840,7 @@ impl Application {
                     | "cursor"
                     | "intercom"
                     | "docusign"
+                    | "jetbrains"
                     | "airtable"
                     | "docker"
                     | "salesforce"
@@ -843,6 +857,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "jetbrains" if membership.is_some() => Some(
+                    "seat: review assigned commercial IntelliJ IDEA Ultimate licenses (II) only. Protect administrators and services. Verify offline code use separately. No pricing or changes.",
+                ),
                 "docusign" if membership.is_some() => Some(
                     "seat: review DS Senders only. Reconcile active users against purchased seats on one eSignature account. Protect DS Admins, DS Viewers and integration owners. No pricing or access changes.",
                 ),
@@ -1037,7 +1054,7 @@ impl Application {
             }
             "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
             | "postman" | "airtable" | "cursor" | "github" | "intercom" | "mailchimp"
-            | "docusign" => {
+            | "docusign" | "jetbrains" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

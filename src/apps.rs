@@ -55,7 +55,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 43;
+pub const CATALOG_VERSION: u32 = 44;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -195,7 +195,7 @@ impl Application {
         match self.id {
             "github" if self.plan_keys().contains(&plan) => &[],
             "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor"
-            | "intercom" | "mailchimp" | "docusign" => &[],
+            | "intercom" | "mailchimp" | "docusign" | "jetbrains" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -223,6 +223,7 @@ impl Application {
             "docker" => {
                 Err("Docker product assignments cannot establish billed organization seats")
             }
+            "jetbrains" => Err("JetBrains assigned licenses do not establish billed subscriptions"),
             "clickup" => Err(
                 "ClickUp guest demand can require open paid seats; reconcile billing separately",
             ),
@@ -379,6 +380,11 @@ impl Application {
                 Unknown,
                 "Owners and admins manage direct users. SCIM not verified. Revoking a user removes their API keys; check integrations and agency access separately.",
                 "https://mailchimp.com/help/manage-user-levels-in-your-account/",
+            ),
+            "jetbrains" if membership::JETBRAINS.contains(&plan) => (
+                Conditional,
+                "JetBrains Account API, not SCIM. Organization admins enable the API. Verify team scope and upstream assignment rules. Revocation can remove product access.",
+                "https://sales.jetbrains.com/hc/en-gb/articles/4406854152978-JetBrains-Account-API",
             ),
             "docusign" if membership::DOCUSIGN.contains(&plan) => (
                 Conditional,
@@ -818,11 +824,11 @@ pub const CATALOG: &[Application] = &[
         id: "jetbrains",
         category: ENGINEERING,
         name: "JetBrains",
-        collection: Collection::Template,
-        activity: "Standalone License Vault Cloud: use `app jetbrains-usage` for concurrent IDE use from the Active users CSV. Profile capabilities below apply only to separately mapped named seats.",
-        actions: "Vault sessions cannot establish billed quantities, idle users or reclaimable licenses. Check allocations, release rules and denied requests separately.",
-        source: "https://www.jetbrains.com/help/license-vault-cloud/Reports.html",
-        signals: &["last_active"],
+        collection: Collection::Mapped,
+        activity: "Named IntelliJ IDEA Ultimate subscriptions: corroborate license last seen with independent IDE work. For standalone License Vault Cloud concurrency use `app jetbrains-usage` separately.",
+        actions: "Review only. Verify offline activation, assignment history and renewal terms. Neither named assignments nor Vault sessions establish savings.",
+        source: "https://account.jetbrains.com/api-doc",
+        signals: &["last_license_seen", "last_ide_work"],
     },
     Application {
         category: ENGINEERING,

@@ -179,6 +179,14 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Jetbrains
+                && (!self.account.is_some_and(super::usage::numeric_id)
+                    || uses_reserved(&["jetbrains_license_id"]))
+            {
+                return Err(
+                    "bind the numeric JetBrains customer code and reserve jetbrains_license_id for imports",
+                );
+            }
             if product == super::membership::Membership::Docusign
                 && !self.account.is_some_and(crate::user::lowercase_uuid)
             {
@@ -384,6 +392,14 @@ impl Scope<'_> {
         let headers = input.headers().map_err(|_| "invalid roster")?.clone();
         if headers.iter().any(|h| MARKERS.contains(&h)) {
             return Err("use the original roster without previously imported evidence");
+        }
+        if self.application == "jetbrains"
+            && super::membership::JETBRAINS.contains(&policy.plan.as_str())
+            && headers.iter().any(|h| h == "jetbrains_license_id")
+        {
+            return Err(
+                "omit jetbrains_license_id from the signals-v1 roster; use it only for jetbrains-licenses",
+            );
         }
         if self.application == "github"
             && super::membership::GITHUB.contains(&policy.plan.as_str())

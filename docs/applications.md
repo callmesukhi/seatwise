@@ -636,7 +636,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v43 contains 60 named products and `custom`. **19 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v44 contains 60 named products and `custom`. **18 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -1134,6 +1134,68 @@ Seatwise keeps Lee's assignment, flags Jo for inactivity review and leaves Kim's
 
 Use up to 180 completed UTC days starting no earlier than 2025-06-20. Check that data has arrived before declaring coverage. The [Admin console usage summary](https://knowledge.workspace.google.com/admin/generative-ai/review-gemini-usage-in-your-organization) can lag by several days. Neither its 28-day totals nor the legacy Directory last-use column establishes a reliable last event. Even recent Gemini use doesn't establish that someone needs the paid add-on.
 
+### JetBrains named licenses
+
+Use `idea-ultimate` for one JetBrains Account customer with commercial IntelliJ IDEA Ultimate subscriptions (product `II`). This is a Seatwise product key, not a billing plan. Count **every assigned license** for that product across all teams. Confirm one active subscription per person. Stop if the population includes trials, suspended, expired, perpetual-only, server, pooled or key-based licenses. Don't substitute a pack, a team list, unclaimed invitations or the selected rows in a spreadsheet.
+
+```sh
+seatwise app add jetbrains --plan idea-ultimate --account 7351 --recommended --coverage-days 120
+seatwise app roster jetbrains --source jetbrains-licenses --out named.csv
+```
+
+Fill the roster from independent records. Repeat the [customer code](https://sales.jetbrains.com/hc/en-gb/articles/206544829), verified assigned count (`active_seats`) and product code. Use stable person IDs, **not** license IDs, with the current assignment email and UTC assignment date. Resolve aliases and reassignments first. Map organization and team administrators to `admin`, services to `service`, others to `user`. Protect administrators, services and integration owners. `offline_code` means an [offline activation code](https://sales.jetbrains.com/hc/en-gb/articles/39149016986258) was generated, not that it was used. Never include the code.
+
+Supply `last_ide_work` independently: the last verified UTC day this person used paid IDE functionality under this assignment, including offline use. A license contact, login or download doesn't establish work. Leave unverifiable dates blank. Example `named.csv`:
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,active_seats,product_scope,offline_code,jetbrains_license_id,last_ide_work
+kit@example.com,seat,2025-03-01,false,7351,u7,active,user,4,II,false,DEMO-A,2026-09-01
+ren@example.com,seat,2025-03-01,false,7351,u2,active,user,4,II,true,DEMO-B,2026-09-02
+tay@example.com,seat,2025-03-01,true,7351,u9,active,admin,4,II,false,DEMO-C,
+sol@example.com,seat,2025-03-01,false,7351,u3,active,user,4,II,false,DEMO-D,2026-12-17
+```
+
+For the optional offline import, have an authorized organization-wide [Viewer](https://sales.jetbrains.com/hc/en-gb/articles/4406854152978) obtain all [Account API v1](https://account.jetbrains.com/api-doc) `GET /api/v1/customer/licenses` pages with the correct `X-Customer-Code`, `productCode=II`, `assigned=true`, no assignee filter and a fixed `perPage` (1-200). Follow pagination outside Seatwise. Verify scope, visibility and snapshot consistency independently. Never supply API credentials, raw headers, activation data or license keys.
+
+Use this **Seatwise wrapper** for the redacted response arrays. Record the actual request scope, export day, page numbers starting at 1 and each `X-Total-Count` as `total_count`. Keep only the shown response fields. Use timestamps with offsets. The subscription must remain valid beyond the export day. Confirm assignment dates and offline flags against the roster; don't invent missing flags. A missing, null or pre-assignment `lastSeenDate` supplies no activity.
+
+```json
+{
+  "customer_code":"7351","as_of":"2026-12-20","product_code":"II","assigned":true,"per_page":2,
+  "pages":[
+    {"page":1,"total_count":4,"licenses":[
+      {"licenseId":"DEMO-D","product":{"code":"II"},"assignee":{"type":"USER","email":"sol@example.com"},
+       "isAvailableToAssign":false,"isSuspended":false,"isTrial":false,
+       "subscription":{"isOutdated":false,"validUntilDate":"2027-04-01T00:00:00Z"},
+       "lastSeen":{"isOfflineCodeGenerated":false,"lastAssignmentDate":"2025-03-01T12:00:00Z","lastSeenDate":"2026-12-19T08:00:00Z"}},
+      {"licenseId":"DEMO-C","product":{"code":"II"},"assignee":{"type":"USER","email":"tay@example.com"},
+       "isAvailableToAssign":false,"isSuspended":false,"isTrial":false,
+       "subscription":{"isOutdated":false,"validUntilDate":"2027-04-01T00:00:00Z"},
+       "lastSeen":{"isOfflineCodeGenerated":false,"lastAssignmentDate":"2025-03-01T12:00:00Z","lastSeenDate":null}}
+    ]},
+    {"page":2,"total_count":4,"licenses":[
+      {"licenseId":"DEMO-B","product":{"code":"II"},"assignee":{"type":"USER","email":"ren@example.com"},
+       "isAvailableToAssign":false,"isSuspended":false,"isTrial":false,
+       "subscription":{"isOutdated":false,"validUntilDate":"2027-04-01T00:00:00Z"},
+       "lastSeen":{"isOfflineCodeGenerated":true,"lastAssignmentDate":"2025-03-01T12:00:00Z","lastSeenDate":"2026-09-02T12:00:00Z"}},
+      {"licenseId":"DEMO-A","product":{"code":"II"},"assignee":{"type":"USER","email":"kit@example.com"},
+       "isAvailableToAssign":false,"isSuspended":false,"isTrial":false,
+       "subscription":{"isOutdated":false,"validUntilDate":"2027-04-01T00:00:00Z"},
+       "lastSeen":{"isOfflineCodeGenerated":false,"lastAssignmentDate":"2025-03-01T12:00:00Z","lastSeenDate":"2026-09-01T12:00:00Z"}}
+    ]}
+  ]
+}
+```
+
+```sh
+seatwise app import jetbrains --format jetbrains-licenses --roster named.csv --report assigned.json --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app jetbrains checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+The import drops license IDs. `--period` is independently confirmed coverage, not an API retention guarantee. The example keeps two assignments and flags two for review. Only Kit has two stale signals without an offline code. Ren needs investigation, not an inactivity label. Recent contact alone with stale work also requires review. [Revocation](https://sales.jetbrains.com/hc/en-gb/articles/207739209) can immediately interrupt access. No license changes or savings estimates are offered.
+
+For mapped CSV, omit `jetbrains_license_id` and include both `last_license_seen` and `last_ide_work`. For `signals-v1`, omit the ID and both dates from the roster and supply the dates through the collector. Other plans allow `keep` only. Replace old JetBrains template change rules and pricing before auditing again.
+
 ### JetBrains License Vault Cloud
 
 For one **standalone License Vault Cloud** instance, use **Dashboard > Active users > Export usage statistics** with the **Manage licensing and billing** permission. Select complete days, confirm the UTC boundaries and export after the last day ends. Check that the file covers the whole intended vault and period. It carries no vault ID or proof of completeness. Do not combine vaults or use the JetBrains Account license spreadsheet, IDE Services reports or the denials report.
@@ -1153,7 +1215,7 @@ If **any** `used_to` is blank, the product was running at export. Supply the act
 
 `jetbrains_usage` v1 reports only the inclusive range and aggregate `usage` for the requested license. Durations round down after summing. No profile, personal records, worklist or financial estimate is created. **This measures concurrent product use, not the peak number of licenses held or needed.** Background IDEs can remain active. Check the allocation dashboard, denials, prepaid versus postpaid stock and [release rules](https://www.jetbrains.com/help/license-vault-cloud/Floating-licensing.html). A license can remain assigned for three days after use without floating licensing. [Floating and postpaid features](https://www.jetbrains.com/help/license-vault-cloud/Plans.html) are separate. Never feed these session peaks into `contracts true-up` as a billing statement.
 
-`app add jetbrains` remains an operator-defined template for **separate named assignments**. Never turn these sessions into a roster or assume a missing user is inactive.
+For [named assignments](#jetbrains-named-licenses), use a separate profile. Never turn these sessions into a roster or assume a missing user is inactive.
 
 ### Docker product licenses
 

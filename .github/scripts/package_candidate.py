@@ -559,6 +559,28 @@ def check_evidence(directory, run):
             or "@" in audit or "sample123" in audit or "lite@" in (directory / "intercom.csv").read_text()):
         raise SystemExit("Unexpected Intercom Full-seat count, login-only review or disclosure")
 
+    example = guide.split("### JetBrains named licenses\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "jetbrains", "--plan", "idea-ultimate", "--account", "7351",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("jetbrains", "jetbrains-licenses", "named.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    assigned = example.split("```json\n", 1)[1].split("```", 1)[0]
+    pages = directory / "assigned.json"
+    pages.write_text(assigned.replace('"USER"', '"SERVER"', 1), encoding="ascii")
+    named = ("app", "import", "jetbrains", "--format", "jetbrains-licenses", "--roster", "named.csv",
+             "--report", "assigned.json", "--as-of", "2026-12-20", "--period", "120", "--out", "idea.csv")
+    run(*named, expected=1)
+    if (directory / "idea.csv").exists():
+        raise SystemExit("JetBrains server license accepted as a named assignment")
+    pages.write_text(assigned, encoding="ascii")
+    run(*named)
+    audit = run("audit", "--app", "jetbrains", "idea.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    joined = (directory / "idea.csv").read_text()
+    if ("assignments: 4 | proposals: 0 | reviews: 2 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "offline activation" not in audit or "unpriced" not in audit
+            or any(value in audit for value in ("@", "7351", "DEMO-", "2026-09-02"))
+            or "jetbrains_license_id" in joined or "DEMO-" in joined):
+        raise SystemExit("Unexpected JetBrains named license review or disclosure")
+
     example = guide.split("### GitHub Enterprise Cloud licenses\n", 1)[1].split("\n### ", 1)[0]
     roster, licenses = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     run("app", "add", "github", "--name", "code", "--plan", "cloud-personal",

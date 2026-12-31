@@ -261,6 +261,8 @@ pub enum ImportFormat {
     GithubCopilot,
     /// GitHub.com Enterprise licenses CSV. Activity comes from the roster.
     GithubLicenses,
+    /// Redacted JetBrains Account v1 named licenses JSON with independent IDE work.
+    JetbrainsLicenses,
     /// Intercom v2.19 redacted teammate list and successful login pages.
     Intercom,
     /// Docusign eSignature User Activity CSV with Sender User ID.
@@ -305,6 +307,7 @@ impl ImportFormat {
             Self::Box => Some(NativeReport::Box),
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::GithubLicenses => Some(NativeReport::GithubLicenses),
+            Self::JetbrainsLicenses => Some(NativeReport::JetbrainsLicenses),
             Self::Intercom => Some(NativeReport::Intercom),
             Self::Docusign => Some(NativeReport::Docusign),
             Self::Salesforce => Some(NativeReport::Salesforce),
@@ -708,6 +711,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks teammate inventory and successful logins, not Full-seat work."
         )?;
+    } else if app.id == "jetbrains" {
+        writeln!(
+            ui.out,
+            "Import checks named license assignments and last contact, not IDE work or pooled usage."
+        )?;
     } else {
         writeln!(
             ui.out,
@@ -819,6 +827,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Box => ImportFormat::Box,
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
+        NativeReport::JetbrainsLicenses => ImportFormat::JetbrainsLicenses,
         NativeReport::Intercom => ImportFormat::Intercom,
         NativeReport::Docusign => ImportFormat::Docusign,
         NativeReport::Salesforce => ImportFormat::Salesforce,
@@ -952,6 +961,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::GithubLicenses) => {
             "GitHub.com Enterprise license inventory (--format github-licenses, independent activity required)"
+        }
+        SourceKind::Native(NativeReport::JetbrainsLicenses) => {
+            "JetBrains Account assigned licenses (--format jetbrains-licenses, independent IDE work required)"
         }
         SourceKind::Api => "Optional reader (app fetch)",
     }
@@ -1270,6 +1282,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "github" => {
                     "GitHub license CSV needs cloud-personal or cloud-managed, the enterprise slug and independent last_enterprise_activity."
+                }
+                "jetbrains" => {
+                    "Named licenses require idea-ultimate, a numeric customer code and independent last_ide_work. Use app jetbrains-usage for License Vault instead."
                 }
                 "github-copilot" => {
                     "GitHub Copilot imports require Business or Enterprise, an organization login, catalog signals and at most 90 days of Copilot activity."
@@ -2122,6 +2137,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         let prompt = match format {
             ImportFormat::GithubLicenses => {
                 "GitHub.com Enterprise license CSV (verify enterprise and date separately):"
+            }
+            ImportFormat::JetbrainsLicenses => {
+                "Redacted JetBrains Account assigned license pages JSON (never activation codes or keys):"
             }
             ImportFormat::Outreach => "Counted Outreach users JSON:",
             ImportFormat::Asana => "Redacted Asana login pages JSON (never raw audit logs):",

@@ -200,6 +200,8 @@ pub(super) fn configure(
             "18-character Salesforce organization ID (required for SOQL imports, Enter to skip):"
         } else if app.id == "github" && capabilities.preset.is_some() {
             "GitHub.com enterprise slug (required, not an organization login):"
+        } else if app.id == "jetbrains" && capabilities.preset.is_some() {
+            "Numeric JetBrains Account customer code (required, not a team or license ID):"
         } else if app.id == "intercom" && capabilities.preset.is_some() {
             "Verified Intercom workspace app ID (required, not the contract ID):"
         } else if app.id == "mailchimp" && capabilities.preset.is_some() {

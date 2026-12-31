@@ -24,6 +24,7 @@ mod gemini;
 mod github_copilot;
 mod github_licenses;
 mod intercom;
+mod jetbrains_licenses;
 mod notion;
 mod outreach;
 mod postman;
@@ -62,6 +63,9 @@ pub enum NativeReport {
     /// GitHub Enterprise Cloud license CSV, without activity dates.
     #[serde(rename = "github-licenses")]
     GithubLicenses,
+    /// Redacted JetBrains Account v1 assigned license pages for a single product.
+    #[serde(rename = "jetbrains-licenses")]
+    JetbrainsLicenses,
     /// Redacted Intercom teammates and successful sign-ins for one workspace.
     Intercom,
     /// Active Salesforce base licenses from a User SOQL query.
@@ -213,7 +217,10 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
     {
         return Err("mapped column conflicts with a native roster field");
     }
-    let minimum = if format == NativeReport::GithubLicenses {
+    let minimum = if matches!(
+        format,
+        NativeReport::GithubLicenses | NativeReport::JetbrainsLicenses
+    ) {
         policy.required_days()
     } else {
         format
@@ -362,6 +369,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         NativeReport::Chatgpt
         | NativeReport::Docusign
         | NativeReport::GithubLicenses
+        | NativeReport::JetbrainsLicenses
         | NativeReport::Airtable
         | NativeReport::Clickup
         | NativeReport::Cursor
@@ -463,6 +471,7 @@ impl NativeReport {
             Self::Box => "box",
             Self::GithubCopilot => "github-copilot",
             Self::GithubLicenses => "github-licenses",
+            Self::JetbrainsLicenses => "jetbrains-licenses",
             Self::Intercom => "intercom",
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
@@ -485,6 +494,7 @@ impl NativeReport {
         match self {
             Self::GithubCopilot => &["github_login", "pending_cancellation"],
             Self::GithubLicenses => &["github_login"],
+            Self::JetbrainsLicenses => &["jetbrains_license_id"],
             Self::Docker => &["docker_id"],
             Self::Salesforce => &["salesforce_license_id"],
             _ => &[],
@@ -499,6 +509,7 @@ impl NativeReport {
             Self::Graph => &policy.signals,
             Self::Chatgpt
             | Self::Docusign
+            | Self::JetbrainsLicenses
             | Self::Notion
             | Self::Atlassian
             | Self::Box
@@ -533,6 +544,7 @@ impl NativeReport {
             Self::Outreach
             | Self::Docusign
             | Self::GithubLicenses
+            | Self::JetbrainsLicenses
             | Self::Intercom
             | Self::Clickup
             | Self::Cursor
@@ -579,6 +591,7 @@ impl NativeReport {
                     Self::Outreach
                         | Self::Docusign
                         | Self::GithubLicenses
+                        | Self::JetbrainsLicenses
                         | Self::Intercom
                         | Self::Clickup
                         | Self::Cursor
@@ -657,6 +670,14 @@ impl NativeReport {
             Self::Box => box_users::parse(report, date)?,
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::GithubLicenses => github_licenses::parse(report, roster, &people, &policy.plan)?,
+            Self::JetbrainsLicenses => jetbrains_licenses::parse(
+                report,
+                roster,
+                &people,
+                policy,
+                scope.account.ok_or("missing JetBrains customer code")?,
+                date,
+            )?,
             Self::Intercom => intercom::parse(
                 report,
                 roster,
@@ -755,6 +776,7 @@ impl NativeReport {
                 | Self::Box
                 | Self::GithubCopilot
                 | Self::GithubLicenses
+                | Self::JetbrainsLicenses
                 | Self::Intercom
                 | Self::Salesforce
                 | Self::Outreach
@@ -816,6 +838,7 @@ impl NativeReport {
                     | Self::Webex
                     | Self::Smartsheet
                     | Self::GithubLicenses
+                    | Self::JetbrainsLicenses
                     | Self::Intercom
                     | Self::GithubCopilot => stable == id,
                 });

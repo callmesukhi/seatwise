@@ -10,6 +10,8 @@ pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
 pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
 pub(super) const GITHUB: &[&str] = &["cloud-personal", "cloud-managed"];
 pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
+pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
+pub(super) const IDEA_PRODUCT: &str = "II";
 pub(super) const MAILCHIMP: &[&str] = &["free", "essentials", "standard", "premium"];
 pub(super) const DOCUSIGN: &[&str] = &["standard", "business-pro"];
 pub(super) const ASANA: &[&str] = &[
@@ -42,6 +44,7 @@ pub(super) enum Membership {
     Docusign,
     Github,
     Intercom,
+    Jetbrains,
     Mailchimp,
     Monday,
     Asana,
@@ -85,6 +88,7 @@ impl Membership {
             ("docusign", _) if DOCUSIGN.contains(&plan) => Some(Self::Docusign),
             ("github", _) if GITHUB.contains(&plan) => Some(Self::Github),
             ("intercom", _) if INTERCOM.contains(&plan) => Some(Self::Intercom),
+            ("jetbrains", _) if JETBRAINS.contains(&plan) => Some(Self::Jetbrains),
             ("monday", _) if MONDAY.contains(&plan) => Some(Self::Monday),
             _ => None,
         }
@@ -92,6 +96,13 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Jetbrains => &[
+                "member_status",
+                "member_role",
+                "active_seats",
+                "product_scope",
+                "offline_code",
+            ],
             Self::Docusign => &[
                 "member_status",
                 "member_role",
@@ -209,6 +220,10 @@ impl Membership {
     /// A recent secondary signal alone need not justify the license.
     pub(super) fn work_review(self, signals: &[Observation]) -> Option<&'static str> {
         let (work, reason) = match self {
+            Self::Jetbrains => (
+                "last_ide_work",
+                "recent JetBrains license contact alone does not establish paid IDE use",
+            ),
             Self::Docusign => (
                 "last_envelope_sent",
                 "recent Docusign account work alone does not establish a need to send envelopes",
@@ -345,6 +360,16 @@ impl Population {
             return Err("confirm integration_owner and protect all integration owners");
         }
         let other = match product {
+            Membership::Jetbrains => {
+                if get("product_scope") != IDEA_PRODUCT
+                    || !matches!(get("offline_code"), "true" | "false")
+                {
+                    return Err(
+                        "confirm JetBrains product II and offline_code for every named assignment",
+                    );
+                }
+                0
+            }
             Membership::Docusign => {
                 if get("product_scope") != plan
                     || get("pending_invites") != "0"
@@ -600,6 +625,9 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
+            (Membership::Jetbrains, "user") => false,
+            (Membership::Jetbrains, "admin" | "service") => true,
+            (Membership::Jetbrains, _) => return Err("expected JetBrains user, admin or service"),
             (Membership::Docusign, "sender") => false,
             (Membership::Docusign, "viewer") => true,
             (Membership::Docusign, "admin") => {
@@ -721,6 +749,7 @@ impl Population {
             Membership::AirtableWorkspace
             | Membership::AirtableOrganization
             | Membership::Intercom
+            | Membership::Jetbrains
             | Membership::Postman => Ok(None),
             Membership::Asana => {
                 if self.owners != 1 || self.admins == 0 {
