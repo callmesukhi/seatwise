@@ -71,8 +71,15 @@ fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
         require_ownership: true,
         ..Schedule::default()
     };
-    assert!(snapshot.check_schedule(day, strict)?.ready());
-    assert!(snapshot.run_schedule(day, strict)?.needs_attention);
+    let pin = snapshot
+        .check_schedule_with_pin(day, strict, None)?
+        .mapped_pin
+        .ok_or("unidentified workshop assignments")?;
+    assert!(
+        snapshot
+            .run_schedule_with_pin(day, strict, &pin)?
+            .needs_attention
+    );
     let review = snapshot.review(day)?;
     assert!(matches!(
         review.proposals["workshop"].as_slice(),

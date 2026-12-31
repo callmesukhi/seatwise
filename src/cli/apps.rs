@@ -100,7 +100,7 @@ pub enum AppCommand {
     /// Check one profile's settings or rehearse all scheduled audit inputs offline.
     Check {
         /// Local profile key. Checks settings without opening inventories.
-        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date", "expect_scope", "expect_counts", "require_ownership"])]
+        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date", "expect_scope", "expect_counts", "require_ownership", "show_mapped_pin", "expect_mapped_pin"])]
         profile: Option<String>,
         /// Check all saved inventories and dependencies. Exit 3 if blocked. No report written.
         #[arg(long)]
@@ -117,6 +117,12 @@ pub enum AppCommand {
         /// Require independent grants for every mapped assignment, including protected users.
         #[arg(long, requires = "all")]
         require_ownership: bool,
+        /// Show a private SHA-256 for the complete mapped assignment set. Requires accounts and stable user IDs. Excludes Figma.
+        #[arg(long, requires = "all", conflicts_with = "expect_mapped_pin")]
+        show_mapped_pin: bool,
+        /// Require a match with an independently reviewed mapped assignment set. Excludes Figma.
+        #[arg(long, requires = "all", value_name = "SHA256")]
+        expect_mapped_pin: Option<String>,
         /// Print source requirements for one profile, or input status by key with --all.
         #[arg(long)]
         json: bool,
@@ -1541,6 +1547,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             expect_scope,
             expect_counts,
             require_ownership,
+            show_mapped_pin,
+            expect_mapped_pin,
             ..
         }) => match profile {
             Some(key) => check(ui, key, *json),
@@ -1551,10 +1559,12 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 return portfolio::check_all(
                     ui,
                     *json,
+                    *show_mapped_pin,
                     portfolio::ScheduleFiles {
                         expected_date: *expect_date,
                         reference: expect_scope.as_deref().map(|path| (path, *expect_counts)),
                         require_ownership: *require_ownership,
+                        expect_mapped_pin: expect_mapped_pin.as_deref(),
                     },
                 );
             }
@@ -2090,7 +2100,8 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 check(ui, &key, false)?;
             }
             "28" => {
-                let _ = portfolio::check_all(ui, false, portfolio::ScheduleFiles::default())?;
+                let _ =
+                    portfolio::check_all(ui, false, false, portfolio::ScheduleFiles::default())?;
             }
             "29" => portfolio::delivery::guided(ui)?,
             "30" => guided_jetbrains(ui)?,
@@ -2481,6 +2492,7 @@ pub(super) fn audit_profile(
                 expect_scope: None,
                 expect_counts: false,
                 require_ownership: false,
+                expect_mapped_pin: None,
                 all: key.is_none(),
                 only: vec![],
                 app: key,

@@ -20,7 +20,7 @@ pub use notices::{Notice, Notices};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
 use readiness::EvaluationError;
-pub(crate) use readiness::RequiredOwnership;
+pub(crate) use readiness::MappedChecks;
 pub use readiness::{CheckBlocker, InputStatus, Schedule, ScheduledCheck};
 #[cfg(feature = "cli")]
 pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
@@ -164,7 +164,7 @@ fn evaluate(
     mapped: &[Mapped<'_>],
     people: &[Figma<'_>],
     mut details: Option<Details<'_>>,
-    mut ownership: Option<&mut RequiredOwnership>,
+    mut checks: Option<&mut MappedChecks>,
 ) -> Result<Portfolio, EvaluationError> {
     if mapped.is_empty() && people.is_empty() {
         return Err("expected at least one subscription".into());
@@ -180,8 +180,8 @@ fn evaluate(
             .ok_or("selection exceeds the portfolio limit")?;
     }
     let mut subscriptions = evaluate_mapped(mapped, |m, rows| {
-        if let Some(check) = &mut ownership {
-            check.observe(m.scope, rows);
+        if let Some(check) = &mut checks {
+            check.observe(m.scope, &m.policy.plan, rows);
         }
         if let Some(details) = &mut details {
             let scope = (m.scope.application.to_owned(), m.scope.workspace.to_owned());

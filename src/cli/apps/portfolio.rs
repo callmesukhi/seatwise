@@ -24,7 +24,7 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     portfolio::{
-        Costs, History, InputStatus, PortfolioOwnership, Prepaid, Proposal, RequiredOwnership,
+        Costs, History, InputStatus, MappedChecks, PortfolioOwnership, Prepaid, Proposal,
         ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
@@ -370,7 +370,7 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct Coverage {
     agreements: Option<super::Agreements>,
-    ownership: Option<RequiredOwnership>,
+    mapped: MappedChecks,
     pub(super) grants: super::grants::Exports,
     pub(super) subscriptions: agreement::SubscriptionIndex,
     snapshots: BTreeMap<String, Snapshot>,
@@ -656,9 +656,10 @@ fn collect(
     }
     coverage.check(key, p, p.account.as_deref(), as_of, bytes)?;
     let evaluation = evaluate_bytes(p, bytes, as_of, coverage)?;
-    if let Some(check) = &mut coverage.ownership {
-        check.observe(p.scope(), &evaluation.rows);
-    }
+    let policy = p.policy.as_ref().ok_or("expected a mapped policy")?;
+    coverage
+        .mapped
+        .observe(p.scope(), &policy.plan, &evaluation.rows);
     if let Some((ui, show)) = display {
         super::display_rows(ui, &evaluation.rows, show)?;
     }
@@ -683,6 +684,7 @@ pub(in crate::cli) struct ScheduleFiles<'a> {
     pub expected_date: Option<Date>,
     pub reference: Option<(&'a Path, bool)>,
     pub require_ownership: bool,
+    pub expect_mapped_pin: Option<&'a str>,
 }
 
 fn schedule_guard(
@@ -742,9 +744,11 @@ pub(in crate::cli) fn run(
         ).into());
     }
     let mut coverage = Coverage {
-        ownership: schedule
-            .is_some_and(|s| s.require_ownership)
-            .then(RequiredOwnership::default),
+        mapped: MappedChecks::new(
+            schedule.as_ref().is_some_and(|s| s.require_ownership),
+            false,
+            schedule.and_then(|s| s.expect_mapped_pin),
+        )?,
         ..Coverage::default()
     };
     let mut reports = BTreeMap::new();
@@ -786,9 +790,7 @@ pub(in crate::cli) fn run(
         }
         reports.insert(key, entry);
     }
-    if let Some(check) = coverage.ownership {
-        check.validate()?;
-    }
+    coverage.mapped.validate().map_err(|(_, message)| message)?;
     let (version, totals) = consolidate(reports.values().map(|entry| &entry.summary))?;
     let portfolio = Portfolio {
         version,

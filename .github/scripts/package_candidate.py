@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1398,13 +1399,13 @@ def smoke_test(directory, binary, version):
     (directory / "seatwise.d/unexpected.toml").unlink()
     (directory / "seatwise.d/trial.toml").unlink()
     delivery.unlink()
-    run("app", "add", "custom", "--name", "fresh", "--inbox", inbox.name)
+    run("app", "add", "custom", "--name", "fresh", "--account", "demo-team", "--inbox", inbox.name)
     (directory / "fresh-roster.csv").write_text(
-        "email,user_id,license,assigned_on,protected\nlee@example.com,u1,seat,2020-01-01,false\n",
+        "email,user_id,account,license,assigned_on,protected\nlee@example.com,u1,demo-team,seat,2020-01-01,false\n",
         encoding="ascii")
     (directory / "fresh-report.csv").write_text(
         "format,application,workspace,account,as_of,period,user_id,email,license,last_active\n"
-        f"signals-v1,custom,fresh,,{stamp},120,u1,lee@example.com,seat,\n", encoding="ascii")
+        f"signals-v1,custom,fresh,demo-team,{stamp},120,u1,lee@example.com,seat,\n", encoding="ascii")
     join = ("app", "import", "fresh", "--format", "signals-v1", "--roster", "fresh-roster.csv",
             "--report", "fresh-report.csv", "--period", "120", "--as-of", stamp)
     joined = run(*join, "--deliver")
@@ -1417,6 +1418,19 @@ def smoke_test(directory, binary, version):
     if (missing.get("mapped_reconciled") is not False or missing["blocked_at"] != "ownership"
             or refused or (directory / "missing.json").exists()):
         raise SystemExit("Missing assignment evidence must prevent a guarded forecast")
+    capture = json.loads(run(*check, "--show-mapped-pin"))
+    pin = capture["mapped_pin"]
+    if capture["version"] != 5 or not re.fullmatch("[0-9a-f]{64}", pin):
+        raise SystemExit("Missing private mapped assignment pin")
+    pinned = ("--expect-mapped-pin", pin)
+    run("audit", "--all", "--scheduled", *pinned, "--export", "matched.json", expected=3)
+    delivery.write_bytes(delivery.read_bytes().replace(b",u1,", b",u2,"))
+    changed = json.loads(run(*check, *pinned, expected=3))
+    refused = run("audit", "--all", "--scheduled", *pinned, "--export", "substitution.json", expected=1)
+    if (changed["blocked_at"] != "assignments" or changed["mapped_pin"] is not None
+            or refused or (directory / "substitution.json").exists()
+            or pin in (directory / "matched.json").read_text(encoding="utf-8")):
+        raise SystemExit("Replacing a mapped ID must block reporting without disclosing a new pin")
     (directory / "seatwise.d/fresh.toml").unlink()
     delivery.unlink()
     inbox.rmdir()

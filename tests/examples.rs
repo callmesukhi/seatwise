@@ -385,6 +385,80 @@ fn strict_schedules_check_current_grants_even_for_retained_users() {
 }
 
 #[test]
+fn mapped_pin_tracks_entitlements_not_file_order_or_activity() {
+    use seatwise::apps::portfolio::{CheckBlocker, InputStatus, Schedule};
+    let today = jiff::civil::date(2026, 12, 20);
+    let schedule = Schedule::default();
+    let profile = "version=1\napplication='custom'\nworkspace='east'\naccount='org'\ncsv='east.csv'\nas_of='2026-12-20'\n[policy]\nplan='annual'";
+    let header = "account,user_id,email,license,protected,assigned_on,last_active";
+    let first = "org,a,jo@example.com,pro,true,2025-01-01,";
+    let second = "org,b,lee@example.com,basic,false,2025-01-01,2026-03-01";
+    let rows = format!("{header}\n{first}\n{second}\n");
+    let saved = workspace(&[("seatwise.d/team.toml", profile), ("east.csv", &rows)]).unwrap();
+    let pin = saved
+        .check_schedule_with_pin(today, schedule, None)
+        .unwrap()
+        .mapped_pin
+        .unwrap();
+    let next = profile.replace("2026-12-20", "2026-12-21");
+    let reordered = format!("{header}\n{second}\n{first}\n")
+        .replace("2026-03-01", "2026-12-21")
+        .replace("jo@", "JO@");
+    let fresh = workspace(&[("seatwise.d/renamed.toml", &next), ("east.csv", &reordered)]).unwrap();
+    let tomorrow = today.tomorrow().unwrap();
+    let report = fresh
+        .run_schedule_with_pin(tomorrow, schedule, &pin.to_uppercase())
+        .unwrap();
+    assert_eq!(
+        report.summary_json,
+        fresh.scheduled(tomorrow).unwrap().summary_json
+    );
+    assert!(
+        !std::str::from_utf8(&report.summary_json)
+            .unwrap()
+            .contains(&pin)
+    );
+    assert!(fresh.run_schedule_with_pin(tomorrow, schedule, "").is_err());
+    assert!(
+        fresh
+            .check_schedule_with_pin(tomorrow, schedule, Some(&"Z".repeat(64)))
+            .is_err()
+    );
+    for (config, csv) in [
+        (profile.to_string(), rows.replace(",a,", ",new,")),
+        (profile.to_string(), rows.replace("jo@", "kit@")),
+        (profile.to_string(), rows.replace(",pro,", ",basic,")),
+        (profile.replace("annual", "monthly"), rows.clone()),
+        (profile.replace("org", "org2"), rows.replace("org", "org2")),
+        (profile.replace("'east'", "'west'"), rows.clone()),
+    ] {
+        let changed = workspace(&[("seatwise.d/team.toml", &config), ("east.csv", &csv)]).unwrap();
+        let check = changed
+            .check_schedule_with_pin(today, schedule, Some(&pin))
+            .unwrap();
+        assert_eq!(check.scheduled_attention, Err(CheckBlocker::Assignments));
+        assert!(check.mapped_pin.is_none());
+        assert!(
+            changed
+                .run_schedule_with_pin(today, schedule, &pin)
+                .is_err()
+        );
+    }
+    for (config, csv) in [
+        (profile.replace("account='org'\n", ""), rows.clone()),
+        (profile.to_string(), rows.replace(",a,", ",,")),
+        (profile.to_string(), rows.replace(",a,", ",b,")),
+    ] {
+        let invalid = workspace(&[("seatwise.d/team.toml", &config), ("east.csv", &csv)]).unwrap();
+        let check = invalid
+            .check_schedule_with_pin(today, schedule, None)
+            .unwrap();
+        assert_eq!(check.profiles["team"], InputStatus::UnidentifiedAssignments);
+        assert!(!check.ready() && check.mapped_pin.is_none());
+    }
+}
+
+#[test]
 fn scheduled_counts_compare_each_subscription_to_the_latest_trusted_run() {
     use seatwise::apps::portfolio::{CheckBlocker, History, InputStatus};
     let day = jiff::civil::date(2026, 12, 20);

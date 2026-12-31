@@ -127,7 +127,7 @@ pub enum Command {
     /// Audit a named application, or a standalone Figma People CSV, without changing seats.
     #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app","all"]).multiple(true)),
               group(clap::ArgGroup::new("dated").args(["as_of","inbox","app","all"]).multiple(true)),
-              group(clap::ArgGroup::new("batch").args(["scheduled","expect_date","expect_scope","expect_counts","require_ownership"]).multiple(true)
+              group(clap::ArgGroup::new("batch").args(["scheduled","expect_date","expect_scope","expect_counts","require_ownership","expect_mapped_pin"]).multiple(true)
                   .conflicts_with_all(["show","report_details","departments"])))]
     Audit {
         /// Audit saved profiles together, offline. Detailed or scheduled portfolios use JSON.
@@ -179,6 +179,10 @@ pub enum Command {
         #[arg(long, requires_all = ["scheduled", "all"],
             conflicts_with_all = ["only", "app", "csv", "inbox", "as_of", "directory", "activity"])]
         require_ownership: bool,
+        /// Match the reviewed mapped assignment set from app check --all --show-mapped-pin. Excludes Figma.
+        #[arg(long, requires_all = ["scheduled", "all"], value_name = "SHA256",
+            conflicts_with_all = ["only", "app", "csv", "inbox", "as_of", "directory", "activity"])]
+        expect_mapped_pin: Option<String>,
     },
     /// Review a fresh export in a terminal. Offline unless you specify --live.
     Monthly(Monthly),
@@ -618,6 +622,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             expect_scope,
             expect_counts,
             require_ownership,
+            expect_mapped_pin,
         } => {
             let window = if *scheduled {
                 ui.input = None;
@@ -645,6 +650,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                         expected_date: *expect_date,
                         reference: expect_scope.as_deref().map(|path| (path, *expect_counts)),
                         require_ownership: *require_ownership,
+                        expect_mapped_pin: expect_mapped_pin.as_deref(),
                     }),
                     *show,
                     export.as_deref(),

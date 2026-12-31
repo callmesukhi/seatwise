@@ -13784,6 +13784,112 @@ fn scheduled_ownership_rechecks_protected_assignments_before_saving_mixed_report
 }
 
 #[test]
+fn scheduled_mapped_pin_stops_a_replacement_even_when_all_grants_and_counts_match() {
+    use seatwise::apps::portfolio::{History, Schedule, Workspace as Saved};
+    use serde_json::Value;
+    let (dir, day) = mixed_workspace("mapped-pin");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let profile = dir.0.join("seatwise.d/training.toml");
+    fs::remove_file(&profile).unwrap();
+    let show = ["app", "check", "--all", "--show-mapped-pin", "--json"];
+    let figma_only = run(&show);
+    assert_eq!(figma_only.status.code(), Some(3));
+    assert!(serde_json::from_slice::<Value>(&figma_only.stdout).unwrap()["mapped_pin"].is_null());
+    fs::write(profile, format!(
+        "version=1\napplication='custom'\nworkspace='west'\ncsv='roster.csv'\nas_of='{day}'\n\
+        account='org'\ngrants={{bound='grants.csv'}}\n[policy]\nowner='direct'\ncoverage_days=120\n\
+        [policy.licenses.pro]\ninactive='unassign'\n[contract]\ncurrency='USD'\nmodel='per_assignment'\n\
+        tiers.pro={{monthly_cents=4000}}"
+    )).unwrap();
+    let deliver = |id: &str, activity: &str| {
+        fs::write(
+            dir.0.join("roster.csv"),
+            format!(
+                "account,user_id,email,license,protected,assigned_on,last_active\n\
+            org,{id},lee@example.com,pro,false,2020-01-01,{activity}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(dir.0.join("grants.csv"), format!(
+            "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+            {day},custom,west,org,{id},lee@example.com,pro,direct,direct,vendor,item-1\n"
+        )).unwrap();
+    };
+    deliver("u1", &day);
+    let capture = run(&show);
+    assert!(capture.status.success(), "{}", text(&capture.stderr));
+    let result: Value = serde_json::from_slice(&capture.stdout).unwrap();
+    let pin = result["mapped_pin"].as_str().unwrap();
+    assert_eq!(result["version"], 5);
+    assert!(!text(&capture.stdout).contains('@'));
+    let guard = ["--expect-mapped-pin", pin];
+    let job = ["audit", "--all", "--scheduled", "--export"];
+    assert_eq!(
+        run(&[&job[..], &["approved.json"], &guard].concat())
+            .status
+            .code(),
+        Some(3)
+    );
+    let approved = fs::read(dir.0.join("approved.json")).unwrap();
+    assert!(!text(&approved).contains(pin));
+    let flags = [
+        "--expect-scope",
+        "approved.json",
+        "--expect-counts",
+        "--require-ownership",
+    ];
+    let check = || run(&[&["app", "check", "--all", "--json"][..], &flags, &guard].concat());
+    assert!(check().status.success());
+    deliver("replacement", "2025-01-01");
+    let mismatch = check();
+    assert_eq!(mismatch.status.code(), Some(3));
+    let report: Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+    assert_eq!(report["blocked_at"], "assignments");
+    assert_eq!(report["counts_match"], true);
+    assert_eq!(report["mapped_reconciled"], true);
+    assert!(report["mapped_pin"].is_null());
+    let blocked = run(&[&job[..], &["blocked.json"], &flags, &guard].concat());
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(blocked.stdout.is_empty() && !dir.0.join("blocked.json").exists());
+    for private in [pin, "replacement", "lee@", "480.00"] {
+        assert!(
+            !text(&blocked.stderr).contains(private) && !text(&mismatch.stdout).contains(private)
+        );
+    }
+    let today = day.parse().unwrap();
+    let mut history = History::new(today);
+    history.add(&approved).unwrap();
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/figma.toml",
+            "seatwise.toml",
+            "people.csv",
+            "seatwise.d/training.toml",
+            "roster.csv",
+            "grants.csv",
+        ],
+    );
+    let saved = Saved::from_files(files.iter().map(|(key, data)| (*key, data.as_slice()))).unwrap();
+    let options = Schedule {
+        reference: Some(&history),
+        expect_counts: true,
+        require_ownership: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        saved
+            .check_schedule_with_pin(today, options, Some(pin))
+            .unwrap()
+            .json(),
+        report
+    );
+    assert!(saved.run_schedule_with_pin(today, options, pin).is_err());
+    assert!(saved.run_schedule(today, options).is_ok());
+    assert_eq!(run(&[&show[..], &guard].concat()).status.code(), Some(2));
+}
+
+#[test]
 fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
     let dir = Workspace::new("scope-flags");
     for args in [
@@ -13837,6 +13943,7 @@ fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
             &["--expect-counts"],
             &["--expect-scope", "approved.json", "--expect-counts"],
             &["--require-ownership"],
+            &["--expect-mapped-pin", &"a".repeat(64)],
         ] {
             let result = run_in(&dir.0, &[args, flags].concat());
             assert_eq!(result.status.code(), Some(2), "{args:?} {flags:?}");

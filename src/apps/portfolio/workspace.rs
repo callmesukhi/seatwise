@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Agreement, BySubscription, CheckBlocker, Details, EvaluationError, Figma, FollowUps, History,
-    InputStatus, Mapped, Portfolio, PortfolioOwnership, RequiredOwnership, Review, Schedule,
+    InputStatus, Mapped, MappedChecks, Portfolio, PortfolioOwnership, Review, Schedule,
     ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
@@ -160,7 +160,7 @@ pub struct ScheduledAudit {
 
 enum Run<'a> {
     Audit,
-    Scheduled(Option<Date>, Option<&'a mut RequiredOwnership>),
+    Scheduled(Option<Date>, &'a mut MappedChecks),
     Preview(BTreeMap<&'a str, &'a [usize]>),
     Review(Details<'a>, Option<&'a mut BTreeMap<String, String>>),
 }
@@ -419,8 +419,37 @@ impl<'a> Workspace<'a> {
         today: Date,
         schedule: Schedule<'_>,
     ) -> Result<ScheduledCheck, &'static str> {
+        self.check_inputs(
+            today,
+            schedule,
+            MappedChecks::new(schedule.require_ownership, false, None)?,
+        )
+    }
+
+    /// Rehearse a schedule with mapped assignment continuity. Pass `None` to
+    /// obtain a private [`ScheduledCheck::mapped_pin`] for independently reviewed
+    /// inputs, or `Some(pin)` to compare without revealing a replacement.
+    /// All mapped profiles need bound accounts and stable user IDs. Excludes Figma.
+    pub fn check_schedule_with_pin(
+        &self,
+        today: Date,
+        schedule: Schedule<'_>,
+        expected: Option<&str>,
+    ) -> Result<ScheduledCheck, &'static str> {
+        self.check_inputs(
+            today,
+            schedule,
+            MappedChecks::new(schedule.require_ownership, expected.is_none(), expected)?,
+        )
+    }
+
+    fn check_inputs(
+        &self,
+        today: Date,
+        schedule: Schedule<'_>,
+        mut checks: MappedChecks,
+    ) -> Result<ScheduledCheck, &'static str> {
         let guard = schedule.guard(today, self.profiles().map(|(_, scope)| scope))?;
-        let mut ownership = schedule.require_ownership.then(RequiredOwnership::default);
         let expected = schedule.expected_date;
         let mut profiles = BTreeMap::new();
         let mut inventories = Inventories::new();
@@ -440,19 +469,15 @@ impl<'a> Workspace<'a> {
         } else if inventories.len() != profiles.len() {
             Err(CheckBlocker::Inputs)
         } else {
-            match self.evaluate_inputs(&inventories, Run::Scheduled(expected, ownership.as_mut())) {
+            match self.evaluate_inputs(&inventories, Run::Scheduled(expected, &mut checks)) {
                 Ok(portfolio) => {
                     let report = self.summary_document(portfolio, today)?;
                     for (key, entry) in report.reports {
-                        let status = ScheduledCheck::status(
-                            &entry,
-                            today,
-                            guard.as_ref(),
-                            ownership.as_ref(),
-                        )?;
+                        let status =
+                            ScheduledCheck::status(&entry, today, guard.as_ref(), &checks)?;
                         profiles.insert(key, status);
                     }
-                    ScheduledCheck::attention(&profiles, &report.totals, ownership.as_ref())
+                    ScheduledCheck::attention(&profiles, &report.totals, &checks)
                 }
                 Err(error) => {
                     if let Some(key) = self.failed_profile(&error) {
@@ -462,15 +487,14 @@ impl<'a> Workspace<'a> {
                 }
             }
         };
-        Ok(ScheduledCheck {
+        Ok(ScheduledCheck::new(
             today,
             profiles,
-            scope: guard.map(|g| g.scope),
-            scope_requested: schedule.reference.is_some(),
-            counts_requested: schedule.expect_counts,
-            ownership_requested: schedule.require_ownership,
+            guard,
+            schedule.reference.map(|_| schedule.expect_counts),
+            &checks,
             scheduled_attention,
-        })
+        ))
     }
 
     /// Run one offline scheduled audit with all supplied requirements on the
@@ -480,23 +504,40 @@ impl<'a> Workspace<'a> {
         today: Date,
         schedule: Schedule<'_>,
     ) -> Result<ScheduledAudit, String> {
+        self.run_checked(today, schedule, None)
+    }
+
+    /// Run the schedule only if every mapped assignment still matches a
+    /// previously reviewed [`Self::check_schedule_with_pin`] digest. This does
+    /// not pin Figma People, activity evidence, policy rules or grant ownership.
+    pub fn run_schedule_with_pin(
+        &self,
+        today: Date,
+        schedule: Schedule<'_>,
+        expected: &str,
+    ) -> Result<ScheduledAudit, String> {
+        self.run_checked(today, schedule, Some(expected))
+    }
+
+    fn run_checked(
+        &self,
+        today: Date,
+        schedule: Schedule<'_>,
+        expected: Option<&str>,
+    ) -> Result<ScheduledAudit, String> {
         let guard = schedule.guard(today, self.profiles().map(|(_, scope)| scope))?;
         if guard.as_ref().is_some_and(|g| !g.scope.matches()) {
             return Err("portfolio scope changed".into());
         }
-        let mut ownership = schedule.require_ownership.then(RequiredOwnership::default);
-        let portfolio = self.evaluate(
-            today,
-            Run::Scheduled(schedule.expected_date, ownership.as_mut()),
-        )?;
+        let mut checks = MappedChecks::new(schedule.require_ownership, false, expected)?;
+        let portfolio =
+            self.evaluate(today, Run::Scheduled(schedule.expected_date, &mut checks))?;
         if guard.is_some_and(|g| portfolio.subscriptions.iter().any(|s| g.count_mismatch(s))) {
             return Err(
                 "subscription inventory counts changed; verify the complete rosters".into(),
             );
         }
-        if let Some(check) = ownership {
-            check.validate()?;
-        }
+        checks.validate().map_err(|(_, message)| message)?;
         let report = self.summary_document(portfolio, today)?;
         let summary_json =
             serde_json::to_vec_pretty(&report).map_err(|_| "cannot encode portfolio summary")?;
@@ -702,9 +743,9 @@ impl<'a> Workspace<'a> {
         inventories: &Inventories<'_>,
         run: Run<'_>,
     ) -> Result<Portfolio, EvaluationError> {
-        let (selected, details, mut ids, ownership) = match run {
+        let (selected, details, mut ids, checks) = match run {
             Run::Audit => (None, None, None, None),
-            Run::Scheduled(_, ownership) => (None, None, None, ownership),
+            Run::Scheduled(_, checks) => (None, None, None, Some(checks)),
             Run::Preview(records) => (Some(records), None, None, None),
             Run::Review(rows, ids) => (None, Some(rows), ids, None),
         };
@@ -787,7 +828,7 @@ impl<'a> Workspace<'a> {
                 selected: *records,
             })
             .collect();
-        super::evaluate(&inputs, &native, details, ownership)
+        super::evaluate(&inputs, &native, details, checks)
     }
 
     fn summary_document(

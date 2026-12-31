@@ -2388,6 +2388,23 @@ seatwise audit --all --scheduled --require-ownership --export reports/new.json
 
 Combine this with `--expect-date`, `--expect-scope` and `--expect-counts` as needed. The guard checks **current** ownership, not whether it changed since a prior audit. It can't detect assignments omitted from all inputs or prove that a group is dedicated. Use `bound-flat` to check immutable application IDs, not just email. Leave the flag off for ordinary declaration-only audits.
 
+To catch **replacement users or licenses** even when counts and current grants match, pin the mapped assignments. Use this only when changes should stop an unattended run. Each mapped subscription must have an account binding and stable `user_id` values, including for protected users. Verify the complete rosters against the source, then run once:
+
+```sh
+seatwise app check --all --show-mapped-pin --json
+```
+
+Keep the 64-character `mapped_pin` in a separate trusted location. It represents the entire set, not individual users. Treat it as private: small rosters can be guessable. Keep job arguments and logs private too. Substitute that **reviewed value** for `SHA256` below. Never generate a new reference as part of the scheduled job.
+
+```sh
+seatwise app check --all --expect-mapped-pin SHA256 --json &&
+seatwise audit --all --scheduled --expect-mapped-pin SHA256 --export reports/new.json
+```
+
+Seatwise compares each application, workspace, account and plan with its user IDs, normalized emails and licenses. A replacement in both roster and grants still blocks the forecast. Row order, local profile filenames, dates and activity changes don't affect the pin. After legitimate staff or license changes, review the new roster before replacing it.
+
+This check **excludes Figma People**, which lacks stable application IDs. At least one mapped subscription is required. Use `--expect-scope` and `--expect-counts` for portfolio coverage, `--require-ownership` for independent grants and `--expect-date` for the export day. A matching pin doesn't authenticate the data or verify roles, protections, policy, owner, billing terms or activity.
+
 **Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
 
 The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null`), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice.
@@ -2398,6 +2415,8 @@ With `--expect-counts` the check returns v3. `counts_match` is `true` for a matc
 
 With `--require-ownership` the check returns v4. `mapped_reconciled` is `true` on success, `false` when blocked at `ownership`, or `null` if another check prevents a complete comparison. Requested scope and count fields are retained. An unreadable grant file or a grant absent from the roster blocks the underlying audit at `inputs` before ownership can be confirmed.
 
+Either pin flag selects v5. `mapped_pin` is populated only for a ready `--show-mapped-pin` check. Comparison never returns a replacement pin. `blocked_at: "assignments"` means the mapped set is unavailable or different; earlier count and ownership checks can still have passed. No individual differences are disclosed. An invalid SHA-256 fails with exit 1.
+
 | Profile status | Meaning |
 |---|---|
 | `checked`, `attention` | Evidence evaluated, with `attention` indicating findings or a due notice. Neither guarantees the whole portfolio is ready. |
@@ -2406,6 +2425,7 @@ With `--require-ownership` the check returns v4. `mapped_reconciled` is `true` o
 | `invalid_evidence` | The inventory, policy, dependencies or subscription scope failed reconciliation. Check other profiles for conflicts. |
 | `count_mismatch` | At least one of the three inventory counts differs from the trusted summary. |
 | `unresolved_ownership` | No independent assignment source or at least one assignment without a single matching grant. |
+| `unidentified_assignments` | The mapped profile lacks a bound account or unambiguous user IDs for pinning. |
 | `input_only` | The file was fresh and readable, but invalid settings, changed scope or a prior reconciliation failure prevented checking its contents. |
 
 ## Contracts and deadlines
