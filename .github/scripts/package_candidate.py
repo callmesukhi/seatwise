@@ -165,6 +165,12 @@ def check_evidence(directory, run):
             "inventory": 2, "matched": {"google": {"direct": 1}}, "blocked": {"nested": 1}, "grant_only": 0
     } or "@" in ownership or "example-directory" in ownership):
         raise SystemExit("Unexpected ownership counts or disclosure for the nested directory")
+    located = run("app", "ownership", "meetings", "--json", "--show-records", expected=3)
+    if (json.loads(located)["records"] != {
+            "blocked": [{"inventory": 2, "reason": "nested", "source": {"assignment": 2, "membership": 2}}],
+            "grant_only": []
+    } or "@" in located or "example-directory" in located):
+        raise SystemExit("Incorrect source records or disclosure for the nested directory")
     audit = run("audit", "--all", "--only", "meetings")
     if "proposals: 1 | reviews: 1" not in audit or "@" in audit or "example-directory" in audit:
         raise SystemExit("Filtered audit must check nested grants without disclosing directory identities")

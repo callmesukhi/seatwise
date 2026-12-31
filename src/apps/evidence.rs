@@ -516,8 +516,8 @@ pub(super) fn evaluate_for(
     profile: Option<Scope<'_>>,
     dependencies: Option<&Grants>,
 ) -> Result<Vec<Finding>, &'static str> {
-    let (rows, grant_only) = inspect(reader, policy, as_of, profile, dependencies)?;
-    if grant_only != 0 {
+    let (rows, inventory) = inspect(reader, policy, as_of, profile, dependencies)?;
+    if dependencies.is_some_and(|map| map.grant_only(&inventory).next().is_some()) {
         return Err(
             "grant export includes assignments absent from this inventory; reconcile with `seatwise app ownership PROFILE`",
         );
@@ -525,13 +525,15 @@ pub(super) fn evaluate_for(
     Ok(rows)
 }
 
+type InventoryKeys = BTreeSet<(UserEmail, String)>;
+
 pub(super) fn inspect(
     reader: impl Read,
     policy: &Policy,
     as_of: Date,
     profile: Option<Scope<'_>>,
     dependencies: Option<&Grants>,
-) -> Result<(Vec<Finding>, usize), &'static str> {
+) -> Result<(Vec<Finding>, InventoryKeys), &'static str> {
     if let Some(scope) = profile {
         scope.validate_policy(policy)?;
         if dependencies.is_some_and(|g| {
@@ -1233,8 +1235,7 @@ pub(super) fn inspect(
             item.target = None;
         }
     }
-    let grant_only = dependencies.map_or(0, |map| map.grant_only(&grants));
-    Ok((result, grant_only))
+    Ok((result, grants))
 }
 
 #[cfg(test)]

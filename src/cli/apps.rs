@@ -90,6 +90,9 @@ pub enum AppCommand {
         /// Print aggregate route and discrepancy counts without personal identifiers.
         #[arg(long)]
         json: bool,
+        /// Include CSV record numbers for unresolved assignments (header is 1). No identities.
+        #[arg(long)]
+        show_records: bool,
     },
     /// Update a saved subscription in a terminal, retaining a private backup.
     Edit {
@@ -1186,8 +1189,9 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             csv,
             as_of,
             json,
+            show_records,
         }) => {
-            return ownership(ui, profile, csv.as_deref(), *as_of, *json);
+            return ownership(ui, profile, csv.as_deref(), *as_of, *json, *show_records);
         }
         Some(AppCommand::Edit { profile }) => wizard::edit(ui, profile),
         Some(AppCommand::Roster {
@@ -1552,7 +1556,9 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "20" => {
                 let key = ui.prompt("Profile with independent grants (Enter to cancel):")?;
                 if !key.is_empty() {
-                    let _ = ownership(ui, &key, None, None, false)?;
+                    let show_records =
+                        ui.confirm("Show CSV record numbers for unresolved assignments?", false)?;
+                    let _ = ownership(ui, &key, None, None, false, show_records)?;
                 }
             }
             "12" => {
@@ -2249,6 +2255,7 @@ fn ownership(
     csv: Option<&Path>,
     date: Option<Date>,
     json: bool,
+    show_records: bool,
 ) -> Result<ExitCode> {
     let profile = load(key)?;
     let policy = profile
@@ -2270,14 +2277,17 @@ fn ownership(
         .read(&profile, date, None)?
         .ok_or("missing grant evidence")?;
     let inventory = fs::File::open(path).map_err(|_| "cannot open assignment CSV")?;
-    let counts = grants.compare(profile.scope(), inventory, policy, date)?;
+    let (counts, records) = grants.compare_records(profile.scope(), inventory, policy, date)?;
     let matched = counts.reconciled();
     if json {
-        let report = json!({
-            "kind":"assignment_ownership", "version":1, "application":profile.application,
+        let mut report = json!({
+            "kind":"assignment_ownership", "version":if show_records { 2 } else { 1 }, "application":profile.application,
             "workspace":profile.workspace, "as_of":date.to_string(),
             "reconciled":matched, "counts":counts,
         });
+        if show_records {
+            report["records"] = serde_json::to_value(records)?;
+        }
         writeln!(ui.out, "{report}")?;
     } else {
         writeln!(
@@ -2299,6 +2309,9 @@ fn ownership(
                 "  {}  Grant-only assignments. Reconcile the inventory before auditing.",
                 counts.grant_only
             )?;
+        }
+        if show_records && !matched {
+            grants::show_records(ui, &records)?;
         }
         writeln!(
             ui.out,

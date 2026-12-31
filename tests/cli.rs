@@ -7909,6 +7909,8 @@ fn ownership_compares_both_directions_without_reporting_people_or_projecting_cos
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["kind"], "assignment_ownership");
+    assert_eq!(report["version"], 1);
+    assert!(report.get("records").is_none());
     assert_eq!(report["reconciled"], false);
     assert_eq!(
         report["counts"],
@@ -7920,7 +7922,29 @@ fn ownership_compares_both_directions_without_reporting_people_or_projecting_cos
     let screen = run(&args[..3]);
     assert_eq!(screen.status.code(), Some(3));
     assert!(text(&screen.stdout).contains("Grant-only assignments"));
-    for result in [&out, &screen] {
+    assert!(!text(&screen.stdout).contains("Inventory 2"));
+    let details = run(&["app", "ownership", "custom", "--show-records", "--json"]);
+    assert_eq!(details.status.code(), Some(3));
+    let records: serde_json::Value = serde_json::from_slice(&details.stdout).unwrap();
+    assert_eq!(records["version"], 2);
+    assert_eq!(records["counts"], report["counts"]);
+    assert_eq!(
+        records["records"],
+        serde_json::json!({
+            "blocked":[
+                {"inventory":2,"reason":"shared","source":{"grant":2}},
+                {"inventory":3,"reason":"indirect","source":{"grant":4}},
+                {"inventory":4,"reason":"mismatch","source":{"grant":5}},
+                {"inventory":5,"reason":"missing","source":null}
+            ],
+            "grant_only":[{"grant":6}]
+        })
+    );
+    let locations = run(&["app", "ownership", "custom", "--show-records"]);
+    assert_eq!(locations.status.code(), Some(3));
+    assert!(text(&locations.stdout).contains("Absent from inventory | grant 6"));
+    assert!(text(&locations.stdout).contains("Inventory 5 | no grant"));
+    for result in [&out, &screen, &details, &locations] {
         for private in [
             "@",
             "tenant",
@@ -7954,8 +7978,20 @@ fn ownership_compares_both_directions_without_reporting_people_or_projecting_cos
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["reconciled"], true);
     assert_eq!(report["counts"]["matched"]["direct_scim"]["direct"], 1);
+    let mut resolved = override_args.clone();
+    resolved.push("--show-records");
+    let result = run(&resolved);
+    assert!(result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["records"],
+        serde_json::json!({"blocked":[], "grant_only":[]})
+    );
     *override_args.last_mut().unwrap() = "2025-12-31";
     assert_eq!(run(&override_args).status.code(), Some(1));
+    override_args.push("--show-records");
+    let invalid = run(&override_args);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
     assert_eq!(run(&args).status.code(), Some(3));
 }
 

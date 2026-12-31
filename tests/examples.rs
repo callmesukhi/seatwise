@@ -1129,7 +1129,7 @@ fn nested_directory_grants_require_consistent_effective_membership_on_every_path
     use seatwise::UserEmail;
     use seatwise::apps::{
         evidence::Owner,
-        grants::{GrantKind, Grants},
+        grants::{Blocker, GrantKind, GrantRecord, Grants},
     };
 
     let roles = b"as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
@@ -1172,10 +1172,38 @@ fn nested_directory_grants_require_consistent_effective_membership_on_every_path
     let inventory = b"email,license,authority_id,directory_user_id\n\
         pat@example.com,pro,dir,u3\n\
         kim@example.com,pro,second,u1\n";
-    let counts = app.compare(scope, &inventory[..], &policy, day).unwrap();
+    let (counts, records) = app
+        .compare_records(scope, &inventory[..], &policy, day)
+        .unwrap();
     assert_eq!(counts.grant_only, 1);
     assert!(counts.blocked.is_empty());
     assert!(!counts.reconciled());
+    assert_eq!(
+        records.grant_only,
+        [GrantRecord::Directory {
+            assignment: 2,
+            membership: 2
+        }]
+    );
+    let changed = b"email,license,authority_id,directory_user_id,note\n\
+        lee@example.com,pro,dir,u1,\"two\nlines\"\n\
+        pat@example.com,pro,dir,u3,\n\
+        kim@example.com,pro,second,wrong,\n";
+    let (_, records) = app
+        .compare_records(scope, &changed[..], &policy, day)
+        .unwrap();
+    assert!(records.grant_only.is_empty());
+    assert_eq!(records.blocked.len(), 2);
+    assert_eq!(records.blocked[0].reason, Blocker::Nested);
+    assert_eq!(records.blocked[1].inventory, 4);
+    assert_eq!(records.blocked[1].reason, Blocker::Mismatch);
+    assert_eq!(
+        records.blocked[1].source,
+        Some(GrantRecord::Directory {
+            assignment: 6,
+            membership: 8
+        })
+    );
     assert!(
         scope
             .evaluate(&inventory[..], &policy, day, Some(&app))

@@ -103,7 +103,50 @@ impl Ownership {
     }
 }
 
+/// First matching source for a scoped entitlement, counting the CSV header as record 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(untagged)]
+pub enum GrantRecord {
+    /// One row of the flat export.
+    Flat {
+        /// Record in the grants CSV.
+        grant: usize,
+    },
+    /// The two rows that produced an effective assignment.
+    Directory {
+        /// Record in the assignments CSV.
+        assignment: usize,
+        /// Record in the effective memberships CSV.
+        membership: usize,
+    },
+}
+
+/// A blocked inventory assignment and a starting point for investigating it.
+#[derive(Debug, Serialize)]
+pub struct BlockedRecord {
+    /// Record in the original inventory, counting the header as 1.
+    pub inventory: usize,
+    /// Primary explanation included in the aggregate counts.
+    pub reason: Blocker,
+    /// First matching source, absent for a missing grant. Check all related rows.
+    pub source: Option<GrantRecord>,
+}
+
+/// Discrepancy locations valid only for these exact input files, never for selection.
+#[derive(Debug, Default, Serialize)]
+pub struct OwnershipRecords {
+    /// Blocked assignments in inventory order.
+    pub blocked: Vec<BlockedRecord>,
+    /// First source per distinct assignment missing from the inventory, in source order.
+    pub grant_only: Vec<GrantRecord>,
+}
+
 type Route = Result<(Owner, GrantKind), Blocker>;
+
+struct Binding {
+    route: Route,
+    source: GrantRecord,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +189,9 @@ impl Row {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Assignment {
+    // Location is not part of the authority fingerprint.
+    #[serde(skip)]
+    record: usize,
     as_of: String,
     authority_id: String,
     grant_id: String,
@@ -207,7 +253,7 @@ pub struct Grants {
     pub(super) date: Date,
     application: String,
     workspace: String,
-    assignments: BTreeMap<Key, Route>,
+    assignments: BTreeMap<Key, Binding>,
     directory_ids: BTreeMap<Key, (String, String)>,
     checks: BTreeMap<Key, AccessCheck>,
     authorities: BTreeMap<String, [u8; 32]>,
@@ -250,7 +296,7 @@ impl Grants {
         let mut grants = BTreeMap::<GrantId, FlatGrant>::new();
         let mut selected = Vec::new();
         let stamp = date.to_string();
-        for row in input.deserialize::<Row>() {
+        for (index, row) in input.deserialize::<Row>().enumerate() {
             let mut row = row.map_err(|_| "invalid assignment dependency export")?;
             if row.as_of != stamp
                 || !valid_key(&row.application)
@@ -275,7 +321,12 @@ impl Grants {
                 *authority = None;
             }
             if row.application == application && row.workspace == workspace {
-                selected.push(((email, row.license.clone()), key.clone(), row.route()));
+                selected.push((
+                    (email, row.license.clone()),
+                    key.clone(),
+                    row.route(),
+                    index + 2,
+                ));
             }
             let scope = (row.application, row.workspace, row.license);
             grants
@@ -301,23 +352,24 @@ impl Grants {
         if authorities.is_empty() {
             return Err("empty assignment dependency export");
         }
-        let mut assignments = BTreeMap::new();
-        for (assignment, key, route) in selected {
+        let mut result = Self::empty(application, workspace, date);
+        for (assignment, key, route, grant) in selected {
             let route = if authorities[&key.0].is_none() {
                 Err(Blocker::Conflicting)
             } else {
                 grants[&key].blocker.map_or(route, Err)
             };
-            assignments
-                .entry(assignment)
-                .and_modify(|v| *v = Err(Blocker::Conflicting))
-                .or_insert(route);
+            result.bind(assignment, route, GrantRecord::Flat { grant });
         }
-        Ok(Self {
-            assignments,
-            authorities: records.finish(),
-            ..Self::empty(application, workspace, date)
-        })
+        result.authorities = records.finish();
+        Ok(result)
+    }
+
+    fn bind(&mut self, key: Key, route: Route, source: GrantRecord) {
+        self.assignments
+            .entry(key)
+            .and_modify(|binding| binding.route = Err(Blocker::Conflicting))
+            .or_insert(Binding { route, source });
     }
 
     /// Join directory grants to effective members. Both exports must cover the entire
@@ -366,8 +418,12 @@ impl Grants {
         let mut sources = BTreeMap::<_, Vec<Assignment>>::new();
         let mut owners = BTreeMap::new();
         let mut records = Records::default();
-        for assignment in csv::Reader::from_reader(assignments).deserialize::<Assignment>() {
-            let a = assignment.map_err(|_| "invalid directory assignment export")?;
+        for (index, assignment) in csv::Reader::from_reader(assignments)
+            .deserialize::<Assignment>()
+            .enumerate()
+        {
+            let mut a = assignment.map_err(|_| "invalid directory assignment export")?;
+            a.record = index + 2;
             records.record(&a.authority_id, &a)?;
             if a.as_of != stamp
                 || !valid_id(&a.authority_id)
@@ -409,7 +465,10 @@ impl Grants {
         let mut seen = BTreeSet::new();
         let mut users = BTreeMap::new();
         let mut principals = BTreeMap::new();
-        for membership in csv::Reader::from_reader(memberships).deserialize::<Membership>() {
+        for (index, membership) in csv::Reader::from_reader(memberships)
+            .deserialize::<Membership>()
+            .enumerate()
+        {
             let mut m = membership.map_err(|_| "invalid directory membership export")?;
             let grant = grant_key(&m.authority_id, &m.grant_id);
             let email = UserEmail::parse(&m.email).map_err(|_| "invalid directory principal")?;
@@ -459,11 +518,14 @@ impl Grants {
                 result
                     .directory_ids
                     .insert(entitlement.clone(), identity.clone());
-                result
-                    .assignments
-                    .entry(entitlement)
-                    .and_modify(|v| *v = Err(Blocker::Conflicting))
-                    .or_insert(route);
+                result.bind(
+                    entitlement,
+                    route,
+                    GrantRecord::Directory {
+                        assignment: a.record,
+                        membership: index + 2,
+                    },
+                );
             }
         }
         if sources.is_empty() || seen.len() != sources.len() {
@@ -498,11 +560,28 @@ impl Grants {
         policy: &Policy,
         date: Date,
     ) -> Result<Ownership, &'static str> {
-        let (rows, grant_only) =
+        self.compare_records(scope, inventory, policy, date)
+            .map(|(counts, _)| counts)
+    }
+
+    /// Compare both directions and locate unresolved assignments without disclosing
+    /// identities. Record numbers are local to each unmodified CSV, not physical lines.
+    pub fn compare_records(
+        &self,
+        scope: Scope<'_>,
+        inventory: impl Read,
+        policy: &Policy,
+        date: Date,
+    ) -> Result<(Ownership, OwnershipRecords), &'static str> {
+        let (rows, inventory) =
             evidence::inspect(inventory, policy, date, Some(scope), Some(self))?;
+        let mut records = OwnershipRecords {
+            grant_only: self.grant_only(&inventory).collect(),
+            ..OwnershipRecords::default()
+        };
         let mut summary = Ownership {
             inventory: rows.len(),
-            grant_only,
+            grant_only: records.grant_only.len(),
             ..Ownership::default()
         };
         for row in rows {
@@ -516,28 +595,42 @@ impl Grants {
                         .or_default() += 1;
                 }
                 _ => {
-                    *summary.blocked.entry(self.blocker(&row)).or_default() += 1;
+                    let (reason, source) = self.blocked_source((row.email, row.license));
+                    *summary.blocked.entry(reason).or_default() += 1;
+                    records.blocked.push(BlockedRecord {
+                        inventory: row.record,
+                        reason,
+                        source,
+                    });
                 }
             }
         }
-        Ok(summary)
+        records.grant_only.sort_unstable();
+        Ok((summary, records))
     }
 
-    pub(super) fn grant_only(&self, inventory: &BTreeSet<Key>) -> usize {
+    pub(super) fn grant_only(
+        &self,
+        inventory: &BTreeSet<Key>,
+    ) -> impl Iterator<Item = GrantRecord> {
         self.assignments
-            .keys()
-            .filter(|key| !inventory.contains(*key))
-            .count()
+            .iter()
+            .filter(move |(key, _)| !inventory.contains(*key))
+            .map(|(_, binding)| binding.source)
     }
 
     pub(super) fn blocker(&self, row: &Finding) -> Blocker {
-        match self
-            .assignments
-            .get(&(row.email.clone(), row.license.clone()))
-        {
-            None => Blocker::Missing,
-            Some(Err(why)) => *why,
-            Some(Ok(_)) => Blocker::Mismatch,
+        self.blocked_source((row.email.clone(), row.license.clone()))
+            .0
+    }
+
+    fn blocked_source(&self, key: Key) -> (Blocker, Option<GrantRecord>) {
+        match self.assignments.get(&key) {
+            None => (Blocker::Missing, None),
+            Some(binding) => (
+                binding.route.err().unwrap_or(Blocker::Mismatch),
+                Some(binding.source),
+            ),
         }
     }
 
@@ -612,7 +705,6 @@ impl Grants {
     pub fn resolve(&self, email: &UserEmail, license: &str) -> Option<(Owner, GrantKind)> {
         self.assignments
             .get(&(email.clone(), license.to_owned()))
-            .copied()
-            .and_then(Result::ok)
+            .and_then(|binding| binding.route.ok())
     }
 }

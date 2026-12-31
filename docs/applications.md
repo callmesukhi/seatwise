@@ -187,6 +187,12 @@ Run `seatwise app ownership sales` (home option **20**) before auditing a mapped
 
 The `assignment_ownership` v1 report counts every inventory assignment, including protected and active people. `counts.matched` groups confirmed routes by owner and grant kind. `counts.blocked` counts one primary reason per remaining assignment: `missing`, `shared`, `nested`, `indirect`, `conflicting` or `mismatch` (declared owner or directory identity). `counts.grant_only` counts distinct email/license pairs in the selected application and workspace that are absent from the inventory. Neither output includes people, grant IDs or directory IDs.
 
+To locate a discrepancy, use `seatwise app ownership sales --show-records` or opt in at the home prompt. Add `--json` for v2: the same counts plus `records.blocked` (inventory record, reason and first matching source or `null`) and `records.grant_only` (first source per missing inventory assignment). A source is a `grant` record in a flat export or an `assignment` and `membership` pair in separate exports. Matched rows are omitted.
+
+Count the CSV header as record 1; embedded newlines in quoted fields do not start a record. Use only the exact files compared. A reference is a starting point, not a list of every duplicate, dependency or parent group. Check all related rows before correcting the exports. Keep references private and rerun after any edit. They are not worklist selections.
+
+Exit codes with or without record numbers:
+
 - **0:** all assignments matched. This does not confirm that the export is complete or that changes are safe.
 - **3:** ownership needs review. A blocked route prevents proposals for that assignment. Any grant-only assignment stops the entire subscription audit and pricing, even with a positive access-loss assessment. Reconcile the source exports and rerun. Do not filter away other applications to obtain a match.
 - **1:** invalid input, such as mismatched dates or missing files.
@@ -235,6 +241,7 @@ seatwise app add zoom --name meetings --owner hybrid --recommended --coverage-da
   --assignments roles.csv --memberships effective.csv --group-links links.csv \
   --csv meetings.csv --as-of 2026-12-20
 seatwise app ownership meetings --json  # expected exit 3: one nested grant, one direct match
+seatwise app ownership meetings --show-records  # inventory 2, assignment 2, membership 2
 seatwise audit --all --only meetings
 ```
 

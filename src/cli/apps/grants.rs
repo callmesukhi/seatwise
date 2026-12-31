@@ -9,8 +9,40 @@ use jiff::civil::Date;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{Profile, ROOT, Result, parse_date, path, profile_keys};
-use crate::apps::grants::{Authorities, Grants, Source};
+use super::{Profile, ROOT, Result, Terminal, parse_date, path, profile_keys};
+use crate::apps::grants::{Authorities, GrantRecord, Grants, OwnershipRecords, Source};
+
+pub(super) fn show_records(ui: &mut Terminal<'_>, records: &OwnershipRecords) -> Result<()> {
+    let location = |source: GrantRecord| match source {
+        GrantRecord::Flat { grant } => format!("grant {grant}"),
+        GrantRecord::Directory {
+            assignment,
+            membership,
+        } => {
+            format!("assignment {assignment}, membership {membership}")
+        }
+    };
+    writeln!(
+        ui.out,
+        "CSV records (header = 1). First matching source only; check all related rows."
+    )?;
+    for row in &records.blocked {
+        let source = row
+            .source
+            .map(location)
+            .unwrap_or_else(|| "no grant".to_owned());
+        writeln!(
+            ui.out,
+            "  Inventory {} | {source} | {}",
+            row.inventory,
+            row.reason.reason()
+        )?;
+    }
+    for &source in &records.grant_only {
+        writeln!(ui.out, "  Absent from inventory | {}", location(source))?;
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 pub(super) struct Exports {
