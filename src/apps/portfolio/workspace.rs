@@ -7,8 +7,8 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Agreement, BySubscription, CheckBlocker, Details, EvaluationError, Figma, FollowUps, History,
-    InputStatus, Mapped, MappedChecks, Portfolio, PortfolioOwnership, Review, Schedule,
+    Agreement, Baselines, BySubscription, CheckBlocker, Details, EvaluationError, Figma, FollowUps,
+    History, InputStatus, Mapped, MappedChecks, Portfolio, PortfolioOwnership, Review, Schedule,
     ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
@@ -161,7 +161,7 @@ pub struct ScheduledAudit {
 enum Run<'a> {
     Audit,
     Scheduled(Option<Date>, &'a mut MappedChecks),
-    Preview(BTreeMap<&'a str, &'a [usize]>),
+    Preview(BTreeMap<&'a str, &'a [usize]>, Option<&'a mut Baselines>),
     Review(Details<'a>, Option<&'a mut BTreeMap<String, String>>),
 }
 
@@ -607,13 +607,22 @@ impl<'a> Workspace<'a> {
         today: Date,
         selections: &[(&str, &[usize])],
     ) -> Result<Portfolio, String> {
+        self.preview_with_baselines(today, selections, None)
+    }
+
+    pub(super) fn preview_with_baselines(
+        &self,
+        today: Date,
+        selections: &[(&str, &[usize])],
+        baselines: Option<&mut Baselines>,
+    ) -> Result<Portfolio, String> {
         let mut selected = BTreeMap::new();
         for &(key, records) in selections {
             if !self.profiles.contains_key(key) || selected.insert(key, records).is_some() {
                 return Err("select each known profile at most once".into());
             }
         }
-        self.evaluate(today, Run::Preview(selected))
+        self.evaluate(today, Run::Preview(selected, baselines))
     }
 
     fn file(&self, path: &Path) -> Result<&'a [u8], &'static str> {
@@ -722,7 +731,7 @@ impl<'a> Workspace<'a> {
         let window = match run {
             Run::Audit | Run::Review(_, None) => InventoryWindow::Historical,
             Run::Scheduled(expected, _) => InventoryWindow::Fresh { expected },
-            Run::Preview(_) | Run::Review(_, Some(_)) => InventoryWindow::Fresh { expected: None },
+            Run::Preview(..) | Run::Review(_, Some(_)) => InventoryWindow::Fresh { expected: None },
         };
         let mut inventories = Inventories::new();
         for (key, (p, _)) in &self.profiles {
@@ -746,7 +755,9 @@ impl<'a> Workspace<'a> {
         let (selected, details, mut ids, checks) = match run {
             Run::Audit => (None, None, None, None),
             Run::Scheduled(_, checks) => (None, None, None, Some(checks)),
-            Run::Preview(records) => (Some(records), None, None, None),
+            Run::Preview(records, baselines) => {
+                (Some(records), baselines.map(Details::Baselines), None, None)
+            }
             Run::Review(rows, ids) => (None, Some(rows), ids, None),
         };
         let mut mapped = Vec::new();

@@ -8,7 +8,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Portfolio, Workspace};
+use super::{Baseline, Baselines, Portfolio, Workspace};
 use crate::apps::{
     evidence::{Action, Owner},
     valid_key,
@@ -161,6 +161,20 @@ pub struct DecisionReview {
     pub sheet: DecisionSheet,
 }
 
+/// A private, accepted-only forecast and original assignments for later
+/// comparison. Not a CLI archive, worklist, approval or execution result.
+pub struct DecisionCapture {
+    /// Forecast for the complete portfolio, holding all other assignments unchanged.
+    pub portfolio: Portfolio,
+    /// All assignments in each selected profile, including protected users.
+    /// Keys are local profile names. Never includes Figma.
+    pub baselines: BTreeMap<String, Baseline>,
+    /// Lowercase SHA-256 of the exact original proposal audit.
+    pub audit_sha256: String,
+    /// Lowercase SHA-256 of the exact response, not a reserialized sheet.
+    pub sheet_sha256: String,
+}
+
 impl Workspace<'_> {
     /// Create a CLI-compatible audit and pending decisions for every mapped
     /// profile. Requires fresh inventories and at least one proposal. Figma
@@ -194,6 +208,61 @@ impl Workspace<'_> {
         audit_json: &[u8],
         sheet: &DecisionSheet,
         include_access_loss: bool,
+    ) -> Result<Portfolio, String> {
+        self.decision_scenario(today, audit_json, sheet, include_access_loss, None)
+    }
+
+    /// Recheck the entire audit and a separately pinned full response, then
+    /// capture the assignments used to price accepted changes. Requires at
+    /// least one acceptance and stable IDs throughout each selected inventory.
+    /// Figma stays unchanged. Acknowledge access loss only after separate review.
+    /// The host must protect these baselines and bind any external worklist.
+    pub fn capture_decisions(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        response: &[u8],
+        expected_sha256: &str,
+        include_access_loss: bool,
+    ) -> Result<DecisionCapture, String> {
+        let sheet = DecisionSheet::parse_pinned(response, expected_sha256)?;
+        let mut by_scope = Baselines::new();
+        let portfolio = self.decision_scenario(
+            today,
+            audit_json,
+            &sheet,
+            include_access_loss,
+            Some(&mut by_scope),
+        )?;
+        if by_scope.is_empty() {
+            return Err("no accepted proposals to capture".into());
+        }
+        let mut baselines = BTreeMap::new();
+        for (key, scope) in self.profiles() {
+            if let Some(baseline) =
+                by_scope.remove(&(scope.application.into(), scope.workspace.into()))
+            {
+                baselines.insert(key.to_owned(), baseline);
+            }
+        }
+        if !by_scope.is_empty() {
+            return Err("missing profile for captured assignments".into());
+        }
+        Ok(DecisionCapture {
+            portfolio,
+            baselines,
+            audit_sha256: sheet.audit_sha256().into(),
+            sheet_sha256: expected_sha256.to_ascii_lowercase(),
+        })
+    }
+
+    fn decision_scenario(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        sheet: &DecisionSheet,
+        include_access_loss: bool,
+        baselines: Option<&mut Baselines>,
     ) -> Result<Portfolio, String> {
         #[derive(Deserialize)]
         struct Stamp {
@@ -239,7 +308,7 @@ impl Workspace<'_> {
             .iter()
             .map(|(&key, records)| (key, records.as_slice()))
             .collect();
-        self.preview(today, &selections)
+        self.preview_with_baselines(today, &selections, baselines)
     }
 }
 

@@ -15,6 +15,16 @@ fn workspace<'a>(files: &[(&'a str, &'a str)]) -> Result<Workspace<'a>, String> 
     Workspace::from_files(files.iter().map(|&(name, text)| (name, text.as_bytes())))
 }
 
+fn digest(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let mut hex = String::new();
+    for byte in Sha256::digest(bytes) {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
 #[test]
 fn offline_reviewers_record_only_explicit_decisions_against_the_named_assignment() {
     use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
@@ -825,6 +835,86 @@ fn offline_mixed_decisions_require_mapped_cases_and_bind_even_a_quiet_figma_prof
 }
 
 #[test]
+fn offline_capture_matches_the_pinned_selection_and_keeps_protected_assignments() {
+    use seatwise::apps::portfolio::decisions::Decision;
+    use seatwise::apps::verification::{Coverage, Status};
+
+    let day = jiff::civil::date(2026, 12, 20);
+    let profile = "version=1\napplication='custom'\nworkspace='east'\n\
+        csv='team.csv'\nas_of='2026-12-20'\npolicy.licenses.pro.inactive='unassign'";
+    let roster = "user_id,email,license,assigned_on,protected,last_active\n\
+        u1,lee@example.com,pro,2020-01-01,false,2021-01-01\n\
+        u2,jo@example.com,pro,2020-01-01,false,2021-01-01\n\
+        u3,kim@example.com,pro,2020-01-01,true,2021-01-01\n";
+    let mut files = [
+        ("seatwise.d/sales.toml", profile),
+        ("team.csv", roster),
+        (
+            "seatwise.d/design.toml",
+            "version=1\napplication='figma'\nworkspace='design'\n\
+            config='policy.toml'\ncsv='people.csv'\nas_of='2026-12-20'",
+        ),
+        ("policy.toml", EXAMPLE_CONFIG),
+        ("people.csv", SAMPLE_PEOPLE),
+    ];
+    let saved = workspace(&files).unwrap();
+    let mut request = saved.decision_template_holding_figma(day).unwrap();
+    let audit = &request.audit_json;
+    let pending = request.sheet.to_json().unwrap();
+    assert!(
+        saved
+            .capture_decisions(day, audit, &pending, &digest(&pending), false)
+            .is_err()
+    );
+    request
+        .sheet
+        .record("sales", 3, Decision::Accepted, Some("case-1"))
+        .unwrap();
+    let mut reply = request.sheet.to_json().unwrap();
+    let pin = digest(&reply);
+    reply.push(b'\n');
+    assert!(
+        saved
+            .capture_decisions(day, audit, &reply, &pin, false)
+            .is_err()
+    );
+    let pin = digest(&reply);
+    let result = saved
+        .capture_decisions(day, audit, &reply, &pin.to_ascii_uppercase(), false)
+        .unwrap();
+    assert_eq!(result.audit_sha256, digest(audit));
+    assert_eq!(result.sheet_sha256, pin);
+    assert_eq!(
+        result.portfolio.totals,
+        saved.preview(day, &[("sales", &[3])]).unwrap().totals
+    );
+    assert_eq!(result.baselines.len(), 1);
+    let baseline = &result.baselines["sales"];
+    assert_eq!(baseline.scope().workspace, "east");
+    assert_eq!(baseline.assignments(), 3);
+    assert_eq!(baseline.selection().into_keys().collect::<Vec<_>>(), [3]);
+    let observed =
+        b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,east,,2026-12-20,u1,lee@example.com,pro,true,true,false\n\
+        custom,east,,2026-12-20,u2,jo@example.com,pro,false,true,false\n\
+        custom,east,,2026-12-20,u3,kim@example.com,pro,false,true,false\n";
+    let statuses = baseline
+        .compare(&observed[..], day, Coverage::WholeInventory)
+        .unwrap();
+    assert_eq!(statuses[&2], Status::Matches);
+    assert_eq!(statuses[&3], Status::Matches);
+    assert_eq!(statuses[&4], Status::Differs);
+    let changed = format!("{EXAMPLE_CONFIG}\n");
+    files[3].1 = &changed;
+    assert!(
+        workspace(&files)
+            .unwrap()
+            .capture_decisions(day, audit, &reply, &pin, false)
+            .is_err()
+    );
+}
+
+#[test]
 fn offline_decisions_bind_unchanged_profiles_and_recheck_freshness_and_limits() {
     use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
     let day = jiff::civil::date(2026, 12, 20);
@@ -868,6 +958,14 @@ fn offline_decisions_bind_unchanged_profiles_and_recheck_freshness_and_limits() 
         .preview_decisions(next, original, &reply, false)
         .unwrap();
     assert_eq!((preview.totals.changes, preview.totals.keeps), (1, 3));
+    // A forecast doesn't need stable user IDs, but a verification baseline does.
+    let bytes = reply.to_json().unwrap();
+    let pin = digest(&bytes);
+    assert!(
+        saved
+            .capture_decisions(next, original, &bytes, &pin, false)
+            .is_err()
+    );
     assert!(
         saved
             .preview_decisions(next.tomorrow().unwrap(), original, &reply, false)
@@ -4168,8 +4266,6 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 fn middleware_simulations_compare_all_effects_against_the_exact_selection() {
     use seatwise::apps::{middleware::compare_dry_run, verification::Status};
     use serde_json::json;
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
 
     let day = jiff::civil::date(2026, 12, 20);
     let request = json!({
@@ -4181,13 +4277,6 @@ fn middleware_simulations_compare_all_effects_against_the_exact_selection() {
             {"record":7,"user_id":"u2","grant_id":"g2","license":"extra","action":"remove_addon","target":null}
         ]
     }).to_string();
-    let digest = |text: &str| {
-        let mut hex = String::new();
-        for byte in Sha256::digest(text.as_bytes()) {
-            write!(hex, "{byte:02x}").unwrap();
-        }
-        hex
-    };
     let mut response = json!({
         "kind":"middleware_dry_run","version":1,"complete":true,
         "application":"custom","workspace":"ops","account":"orgA","authority_id":"workflow",

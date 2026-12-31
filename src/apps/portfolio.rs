@@ -42,6 +42,7 @@ use super::{
     },
     evidence::{self, Finding, Outcome, Policy},
     grants::Grants,
+    verification::Baseline,
 };
 use crate::report::{self, Impact, Report};
 pub use totals::{Combined, Costs, Growth, Prepaid, Totals};
@@ -154,10 +155,12 @@ pub fn audit(mapped: &[Mapped<'_>], people: &[Figma<'_>]) -> Result<Portfolio, &
 }
 
 type BySubscription<T> = BTreeMap<(String, String), Vec<T>>;
+type Baselines = BTreeMap<(String, String), Baseline>;
 
 enum Details<'a> {
     Proposals(&'a mut BySubscription<Proposal>),
     FollowUps(&'a mut BySubscription<FollowUp>),
+    Baselines(&'a mut Baselines),
 }
 
 fn evaluate(
@@ -191,6 +194,11 @@ fn evaluate(
                 }
                 Details::FollowUps(book) => {
                     book.insert(scope, rows.iter().filter_map(FollowUp::mapped).collect());
+                }
+                Details::Baselines(book) => {
+                    if m.selected.is_some_and(|records| !records.is_empty()) {
+                        book.insert(scope, Baseline::capture(rows, m.scope)?);
+                    }
                 }
             }
         }
@@ -242,6 +250,9 @@ fn evaluate(
                                 scope,
                                 rows.filter_map(|(n, r)| FollowUp::figma(*n, r)).collect(),
                             );
+                        }
+                        Details::Baselines(_) => {
+                            return Err(at("Figma requires separate approvals"));
                         }
                     }
                 }

@@ -8348,10 +8348,22 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
         saved.decision_template(day).unwrap().audit_json,
         audit_bytes
     );
-    let response = seatwise::apps::portfolio::decisions::DecisionSheet::parse(
-        &fs::read(dir.0.join("external.json")).unwrap(),
-    )
-    .unwrap();
+    let reply = fs::read(dir.0.join("external.json")).unwrap();
+    let response = seatwise::apps::portfolio::decisions::DecisionSheet::parse(&reply).unwrap();
+    assert!(
+        saved
+            .capture_decisions(day, &audit_bytes, &reply, &pin, false)
+            .is_err()
+    );
+    let capture = saved
+        .capture_decisions(day, &audit_bytes, &reply, &pin, true)
+        .unwrap();
+    let archive: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("loss-before.json")).unwrap()).unwrap();
+    assert_eq!(
+        archive["profiles"]["training"]["baseline"],
+        serde_json::json!(capture.baselines["training"])
+    );
     assert!(
         saved
             .preview_decisions(day, &audit_bytes, &response, false)
@@ -10540,6 +10552,40 @@ fn decision_snapshot_rejects_a_different_valid_bundle_and_drift_outside_the_sele
     assert!(!text(&original).contains("case-42") && !text(&original).contains('@'));
 
     let day = snapshot["captured_on"].as_str().unwrap();
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/agreements/suite.toml",
+            "seatwise.d/east.toml",
+            "seatwise.d/west.toml",
+            "east.csv",
+            "west.csv",
+        ],
+    );
+    let workspace = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let result = workspace
+        .capture_decisions(
+            day.parse().unwrap(),
+            &read("audit.json"),
+            &read("reply.json"),
+            &pin,
+            false,
+        )
+        .unwrap();
+    assert_eq!(result.baselines.len(), 1);
+    assert_eq!(
+        json!(result.baselines["east"]),
+        snapshot["profiles"]["east"]["baseline"]
+    );
+    let preview = review(&[&decisions[..], &["--preview", "--json"]].concat());
+    assert!(preview.status.success(), "{}", text(&preview.stderr));
+    let forecast: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(json!(result.portfolio.totals), forecast["totals"]);
+    assert_eq!(result.audit_sha256, binding["audit_sha256"]);
+    assert_eq!(result.sheet_sha256, binding["sheet_sha256"]);
     let observed = dir.0.join("observed");
     fs::create_dir(&observed).unwrap();
     fs::write(observed.join("east.csv"), format!(
