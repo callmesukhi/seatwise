@@ -12,7 +12,7 @@ use crate::apps::{
     evidence::{self, Policy},
     grants::Grants,
     portfolio::{Mapped, evaluate_mapped},
-    reports::{self, workspace::Editions},
+    reports::{self, microsoft_licenses},
     usage, workspace_sku,
 };
 
@@ -39,12 +39,69 @@ pub struct AgreementMember<'a> {
     pub selected: Option<&'a [usize]>,
 }
 
+// Native SKU imports can distinguish editions, not separate orders for one SKU.
+// https://knowledge.workspace.google.com/admin/billing/how-licensing-works
+// https://learn.microsoft.com/graph/api/resources/subscribedsku
+#[derive(Default)]
+struct Editions {
+    skus: BTreeSet<&'static str>,
+    mapped_only: bool,
+    date: Option<Date>,
+    ids: BTreeSet<String>,
+    emails: BTreeSet<crate::UserEmail>,
+}
+
+impl Editions {
+    fn need_imports(application: &str) -> &'static str {
+        if application == "microsoft-365" {
+            "multiple Microsoft 365 editions require microsoft-licenses imports"
+        } else {
+            "multiple Workspace editions require native Licensing and Directory imports"
+        }
+    }
+
+    fn check_inventory(
+        &mut self,
+        application: &str,
+        date: Date,
+        inventory: &evidence::Evaluated,
+    ) -> Result<(), &'static str> {
+        // The CLI can read one inventory before registering the next profile.
+        let format = match application {
+            "microsoft-365" => NativeReport::MicrosoftLicenses,
+            "google-workspace" => NativeReport::GoogleWorkspace,
+            _ => return Err("unexpected application for edition reconciliation"),
+        };
+        if inventory.native != Some(format) {
+            if self.skus.len() > 1 {
+                return Err(Self::need_imports(application));
+            }
+            self.mapped_only = true;
+            return Ok(());
+        };
+        if self.date.replace(date).is_some_and(|prior| prior != date) {
+            return Err("editions require the same UTC inventory date");
+        }
+        for row in &inventory.rows {
+            let id = row.user_id.as_ref().ok_or("missing directory user ID")?;
+            if !self.ids.insert(id.clone()) || !self.emails.insert(row.email.clone()) {
+                return Err(if format == NativeReport::MicrosoftLicenses {
+                    "overlapping Microsoft 365 editions; review Entra user IDs and principal names separately before consolidating"
+                } else {
+                    "overlapping Workspace editions; reconcile Directory IDs and primary emails"
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SubscriptionIndex {
     workspaces: BTreeSet<(String, String)>,
     accounts: BTreeSet<(String, String)>,
     inventories: BTreeSet<(String, [u8; 32])>,
-    editions: BTreeMap<String, Editions>,
+    editions: BTreeMap<(String, String), Editions>,
 }
 
 impl SubscriptionIndex {
@@ -54,19 +111,27 @@ impl SubscriptionIndex {
         policy: Option<&Policy>,
         contract: Option<&Contract>,
     ) -> Result<(), &'static str> {
-        let edition = policy.filter(|p| {
-            scope.application == "google-workspace"
-                && matches!(
+        let edition = policy.filter(|p| match scope.application {
+            "microsoft-365" => {
+                contract.is_none()
+                    && matches!(
+                        reports::requirements(scope, p),
+                        Ok((NativeReport::MicrosoftLicenses, _))
+                    )
+            }
+            "google-workspace" => {
+                matches!(
                     reports::requirements(scope, p),
                     Ok((NativeReport::GoogleWorkspace, _))
-                )
-                && contract.is_none_or(|c| {
+                ) && contract.is_none_or(|c| {
                     c.meters.is_empty()
                         && c.tiers.len() == 1
                         && c.tiers.get(&p.plan).is_some_and(|tier| {
                             !tier.unlimited && !tier.access_loss_releases_license
                         })
                 })
+            }
+            _ => false,
         });
         self.include(scope, edition.map(|p| p.plan.as_str()))
     }
@@ -88,17 +153,25 @@ impl SubscriptionIndex {
             return Ok(());
         };
         let first = self.accounts.insert(key(account.to_ascii_lowercase()));
-        let sku = plan
-            .filter(|_| scope.application == "google-workspace" && usage::google_customer(account))
-            .and_then(workspace_sku);
+        let sku = match scope.application {
+            "google-workspace" if usage::google_customer(account) => plan.and_then(workspace_sku),
+            "microsoft-365" if crate::user::lowercase_uuid(account) => {
+                plan.and_then(microsoft_licenses::sku).map(|(_, id)| id)
+            }
+            _ => None,
+        };
         if let Some(sku) = sku {
             // A case variant is a collision, not proof of the same customer.
+            let exact = key(account.to_owned());
             let editions = if first {
-                self.editions.entry(account.to_owned()).or_default()
+                self.editions.entry(exact).or_default()
             } else {
-                self.editions.get_mut(account).ok_or(DUPLICATE)?
+                self.editions.get_mut(&exact).ok_or(DUPLICATE)?
             };
-            if !editions.include(sku)? {
+            if editions.mapped_only {
+                return Err(Editions::need_imports(scope.application));
+            }
+            if !editions.skus.insert(sku) {
                 return Err(DUPLICATE);
             }
         } else if !first {
@@ -126,9 +199,10 @@ impl SubscriptionIndex {
         date: Date,
         evaluated: &evidence::Evaluated,
     ) -> Result<(), &'static str> {
-        if scope.application == "google-workspace" {
-            if let Some(editions) = scope.account.and_then(|id| self.editions.get_mut(id)) {
-                editions.check_inventory(date, evaluated)?;
+        if let Some(account) = scope.account {
+            let key = (scope.application.to_owned(), account.to_owned());
+            if let Some(editions) = self.editions.get_mut(&key) {
+                editions.check_inventory(scope.application, date, evaluated)?;
             }
         }
         Ok(())

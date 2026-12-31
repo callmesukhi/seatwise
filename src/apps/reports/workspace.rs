@@ -6,64 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::civil::Date;
 use serde::Deserialize;
 
-use super::{MARKERS, NativeReport, Policy, Result, Scope, Usage, column, evidence};
+use super::{MARKERS, Policy, Result, Scope, Usage, column, evidence};
 use crate::{
     UserEmail,
     apps::{WORKSPACE_SIGNALS, usage, workspace_sku},
 };
-
-// https://knowledge.workspace.google.com/admin/billing/how-licensing-works
-// Google allows several editions per customer. Only consolidate disjoint rosters.
-#[derive(Default)]
-pub(in crate::apps) struct Editions {
-    skus: BTreeSet<&'static str>,
-    mapped_only: bool,
-    date: Option<Date>,
-    ids: BTreeSet<String>,
-    emails: BTreeSet<UserEmail>,
-}
-
-impl Editions {
-    const NEED_IMPORTS: &str =
-        "multiple Workspace editions require native Licensing and Directory imports";
-
-    pub(in crate::apps) fn include(&mut self, sku: &'static str) -> Result<bool> {
-        // The CLI can read one inventory before registering the next profile.
-        if self.mapped_only {
-            return Err(Self::NEED_IMPORTS);
-        }
-        Ok(self.skus.insert(sku))
-    }
-
-    pub(in crate::apps) fn check_inventory(
-        &mut self,
-        date: Date,
-        inventory: &evidence::Evaluated,
-    ) -> Result<()> {
-        if inventory.native != Some(NativeReport::GoogleWorkspace) {
-            if self.skus.len() > 1 {
-                return Err(Self::NEED_IMPORTS);
-            }
-            self.mapped_only = true;
-            return Ok(());
-        }
-        if self.date.replace(date).is_some_and(|prior| prior != date) {
-            return Err("Workspace editions require the same UTC inventory date");
-        }
-        for row in &inventory.rows {
-            let id = row
-                .user_id
-                .as_ref()
-                .ok_or("missing Workspace Directory ID")?;
-            if !self.ids.insert(id.clone()) || !self.emails.insert(row.email.clone()) {
-                return Err(
-                    "overlapping Workspace editions; reconcile Directory IDs and primary emails",
-                );
-            }
-        }
-        Ok(())
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

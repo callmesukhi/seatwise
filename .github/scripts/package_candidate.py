@@ -647,7 +647,8 @@ def check_evidence(directory, run):
 
     tenant = "10000000-0000-0000-0000-000000000001"
     run("app", "add", "microsoft-365", "--name", "productivity", "--plan", "spe-e3",
-        "--account", tenant, "--recommended", "--coverage-days", "120")
+        "--account", tenant, "--recommended", "--coverage-days", "120",
+        "--csv", "reconciled.csv", "--as-of", "2026-12-20")
     complete_roster("productivity", "microsoft-licenses", "suite-users.csv",
                     (directory / "examples/microsoft-365.roster.csv").read_text(encoding="ascii"))
     report = "examples/microsoft-365.licenses.json"
@@ -667,6 +668,23 @@ def check_evidence(directory, run):
             or "disabled Entra account" not in audit or "unpriced" not in audit
             or any(v in audit for v in ("@", tenant, "20000000-", "30000000-", "2026-09-01"))):
         raise SystemExit("Unexpected Microsoft 365 assignment counts, reviews or disclosure")
+
+    run("app", "add", "microsoft-365", "--name", "enterprise", "--plan", "spe-e5",
+        "--account", tenant, "--recommended", "--coverage-days", "120",
+        "--csv", "enterprise.csv", "--as-of", "2026-12-20")
+    for source, target in [("suite-users.csv", "e5.csv"), (report, "e5.json")]:
+        data = (directory / source).read_text(encoding="ascii")
+        data = data.replace("SPE_E3", "SPE_E5").replace("05e9a617-0261-4cee-bb44-138d3ef5d965",
+                                                        "06ebc4ee-1bb5-47dd-8120-11324bc54e06")
+        data = data.replace("20000000-", "22000000-").replace("@example.com", "@example.org")
+        (directory / target).write_text(data, encoding="ascii")
+    run("app", "import", "enterprise", "--format", "microsoft-licenses", "--roster", "e5.csv",
+        "--as-of", "2026-12-20", "--period", "120", "--report", "e5.json", "--out", "enterprise.csv")
+    run("audit", "--all", "--only", "productivity,enterprise", "--export", "suites.json")
+    combined = json.loads((directory / "suites.json").read_bytes())["totals"]
+    if ([combined[k] for k in ("audited", "reviews", "keeps", "changes", "without_estimate")]
+            != [10, 6, 4, 0, 2] or combined["currencies"]):
+        raise SystemExit("Unexpected combined Microsoft 365 assignment counts or pricing")
 
     example = guide.split("### Slack Fair Billing\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "slack", "--name", "chat", "--plan", "pro-fair", "--account", "T77",

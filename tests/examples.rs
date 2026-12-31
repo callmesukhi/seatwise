@@ -3494,6 +3494,117 @@ fn microsoft_suite_counts_people_not_paths_and_keeps_work_outside_graph() {
 }
 
 #[test]
+fn microsoft_suite_consolidates_only_distinct_same_day_native_editions() {
+    use seatwise::apps::{NativeReport, SourceKind};
+    let day = jiff::civil::date(2026, 12, 20);
+    let profile = "version=1\napplication='microsoft-365'\nworkspace='east'\n\
+        account='10000000-0000-0000-0000-000000000001'\ncsv='east.csv'\nas_of='2026-12-20'\n\
+        [policy]\nplan='spe-e3'\ncoverage_days=120\nlicenses.seat.inactive='review'\n\
+        signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']";
+    let west = profile.replace("east", "west").replace("spe-e3", "spe-e5");
+    let east_key = "seatwise.d/east.toml";
+    let west_key = "seatwise.d/west.toml";
+    let settings = workspace(&[(east_key, profile), (west_key, &west)]).unwrap();
+    let import = |key, roster: &str, report: &str| {
+        let bytes = settings
+            .import_report(
+                key,
+                SourceKind::Native(NativeReport::MicrosoftLicenses),
+                roster.as_bytes(),
+                report.as_bytes(),
+                day,
+                120,
+            )
+            .unwrap();
+        String::from_utf8(bytes).unwrap()
+    };
+    let east_csv = import("east", SUITE_ROSTER, SUITE_REPORT);
+    let distinct = |text: &str| {
+        suite_edition(text, "spe-e5")
+            .replace("20000000-", "22000000-")
+            .replace("@example.com", "@example.org")
+    };
+    let roster = distinct(SUITE_ROSTER);
+    let west_csv = import("west", &roster, &distinct(SUITE_REPORT));
+    let inputs = [
+        (east_key, profile),
+        (west_key, &west),
+        ("east.csv", &east_csv),
+        ("west.csv", &west_csv),
+    ];
+    let both = workspace(&inputs).unwrap();
+    let totals = both.audit(day).unwrap().totals;
+    assert_eq!(
+        (totals.audited, totals.reviews, totals.keeps, totals.changes),
+        (10, 6, 4, 0)
+    );
+    assert_eq!(totals.without_estimate, 2);
+    assert!(
+        both.billing_scope()
+            .unwrap()
+            .iter()
+            .all(|s| s.currency.is_none())
+    );
+    assert_eq!(both.renewals(day, None).unwrap().missing.len(), 2);
+    assert!(both.check_scheduled(day, None, None).unwrap().ready());
+    let scheduled = both.scheduled(day).unwrap();
+    assert!(scheduled.needs_attention && !scheduled.summary_json.contains(&b'@'));
+    for conflict in [
+        west_csv.replace(
+            "22000000-0000-0000-0000-000000000005",
+            "20000000-0000-0000-0000-000000000005",
+        ),
+        west_csv.replace("lou@example.org", "LOU@example.com"),
+    ] {
+        let mut files = inputs;
+        files[3].1 = &conflict;
+        let invalid = workspace(&files).unwrap();
+        let error = invalid.audit(day).unwrap_err();
+        assert!(error.contains("overlapping Microsoft 365") && !error.contains('@'));
+        assert!(!invalid.check_scheduled(day, None, None).unwrap().ready());
+        assert!(invalid.scheduled(day).is_err());
+    }
+    let older = west.replace("2026-12-20", "2026-12-19");
+    let older_csv = west_csv.replace("2026-12-20", "2026-12-19");
+    for (a, b, csv, reason) in [
+        (
+            SUITE_ROSTER,
+            west.as_str(),
+            west_csv.as_str(),
+            "microsoft-licenses",
+        ),
+        (&east_csv, &west, &roster, "microsoft-licenses"),
+        (&east_csv, &older, &older_csv, "same UTC"),
+    ] {
+        let invalid = workspace(&[
+            (east_key, profile),
+            (west_key, b),
+            ("east.csv", a),
+            ("west.csv", csv),
+        ])
+        .unwrap();
+        assert!(invalid.audit(day).unwrap_err().contains(reason));
+    }
+    for invalid in [
+        west.replace("spe-e5", "spe-e3"),
+        west.replace("spe-e5", "unknown"),
+        west.replace("workspace='west'", "workspace='east'"),
+    ] {
+        for pair in [
+            [(east_key, profile), (west_key, invalid.as_str())],
+            [(east_key, invalid.as_str()), (west_key, profile)],
+        ] {
+            assert!(
+                workspace(&pair)
+                    .err()
+                    .unwrap()
+                    .contains("duplicate subscription")
+            );
+        }
+    }
+}
+
+#[test]
 fn microsoft_suite_requires_complete_counts_and_distinct_assignment_evidence() {
     use seatwise::apps::{
         collector::Scope,

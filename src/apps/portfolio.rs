@@ -142,8 +142,9 @@ pub struct Portfolio {
 /// Include all known assignment authorities and dependencies before selecting records.
 /// The caller must verify completeness, export dates and account identity. No missing
 /// subscription or authority can be discovered from data that never mentions it.
-/// To include several Google Workspace editions for one customer, supply
-/// separate native imports from the same UTC day with disjoint IDs and emails.
+/// To include distinct Google Workspace editions or Microsoft 365 E3 and E5
+/// under one account, supply separate native imports from the same UTC day
+/// with disjoint directory IDs and emails, including protected assignments.
 ///
 /// Explicit selections count toward [`PORTFOLIO_LIMIT`] and each policy's own
 /// limit. `None` still models all proposals for that subscription regardless of
