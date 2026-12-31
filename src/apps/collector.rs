@@ -388,7 +388,21 @@ impl Scope<'_> {
         date: Date,
         grants: Option<&Grants>,
     ) -> Result<Vec<Finding>> {
-        Ok(evidence::evaluate_for(inventory, policy, date, Some(*self), grants)?.rows)
+        Ok(self
+            .evaluate_inventory(inventory, policy, date, grants)?
+            .rows)
+    }
+
+    /// Like [`Self::evaluate`], retaining product-level counts that cannot be
+    /// inferred from the number of assignments alone.
+    pub fn evaluate_inventory(
+        &self,
+        inventory: impl Read,
+        policy: &Policy,
+        date: Date,
+        grants: Option<&Grants>,
+    ) -> Result<evidence::Evaluated> {
+        evidence::evaluate_for(inventory, policy, date, Some(*self), grants)
     }
 
     /// Produce a private collector CSV with blank dates and one row per trusted assignment.

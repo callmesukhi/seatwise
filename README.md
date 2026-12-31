@@ -16,6 +16,7 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | Evidence path | Applications |
 |---|---|
 | Native People CSV, optional supplemental activity | Figma |
+| [Named users, overlapping product profiles and API allocations](docs/applications.md#adobe-creative-cloud) | Adobe Creative Cloud Pro for teams and Enterprise named-user bundles (review only) |
 | Mapped inventory with optional read-only API enrichment | GitLab.com, [Miro Enterprise](docs/applications.md#miro-enterprise) |
 | Mapped paid roles, offline billing flags and optional access logs | [Slack self-service Fair Billing](docs/applications.md#slack-fair-billing) (review only). Other Slack profiles retain custom rules. |
 | Mapped core seats, independent non-call use and optional [daily call stats](docs/applications.md#gong-daily-call-activity) | [Gong Foundation](docs/applications.md#gong-foundation-seats) (review only). Other Gong profiles use operator-defined rules. |
@@ -58,7 +59,7 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | Claude |
-| Operator-supplied named-seat evidence and rules | 15 CSV templates and custom applications |
+| Operator-supplied named-seat evidence and rules | 14 CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

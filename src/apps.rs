@@ -58,7 +58,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 49;
+pub const CATALOG_VERSION: u32 = 50;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -212,6 +212,7 @@ impl Application {
             | "mailchimp"
             | "docusign"
             | "jetbrains"
+            | "adobe-creative-cloud"
             | "salesloft"
             | "linkedin-sales-navigator" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
@@ -248,6 +249,9 @@ impl Application {
                 Err("Docker product assignments cannot establish billed organization seats")
             }
             "jetbrains" => Err("JetBrains assigned licenses do not establish billed subscriptions"),
+            "adobe-creative-cloud" => Err(
+                "Creative Cloud profile allocations do not establish contract or renewal savings",
+            ),
             "salesloft" => {
                 Err("reconcile Salesloft package commitments and available invitations separately")
             }
@@ -358,6 +362,11 @@ impl Application {
                 Conditional,
                 "Enterprise SCIM and reporting are separate from tiered membership. Verify company defaults and who controls the license. Never remove app access to change tiers.",
                 "https://developers.mural.co/",
+            ),
+            "adobe-creative-cloud" if plan == "enterprise-named" => (
+                Conditional,
+                "Entra ID Sync uses SCIM for users and groups. Verify product profiles separately. Removing sync scope can disable access beyond this product.",
+                "https://helpx.adobe.com/business/enterprise/identity-sso/integrate-with-microsoft-entra/add-microsoft-entra-id-sync.html",
             ),
             "miro" => (
                 match plan {
@@ -791,13 +800,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.lucidchart.com/",
         "Check diagram authorship and shared documents.",
     ),
-    template(
-        DESIGN,
-        "adobe-creative-cloud",
-        "Adobe Creative Cloud",
-        "https://www.adobe.com/creativecloud.html",
-        "Check every licensed app and cloud asset ownership.",
-    ),
+    Application {
+        id: "adobe-creative-cloud",
+        category: DESIGN,
+        name: "Adobe Creative Cloud",
+        collection: Collection::Mapped,
+        activity: "Map work across the licensed desktop apps and cloud services. Activation, sign-in and assignment reports do not establish use. Content Logs miss offline work.",
+        actions: "Review only. Reconcile one named-user bundle. Check overlapping profile entitlements, integration dependencies, storage and asset ownership before any manual change.",
+        source: "https://helpx.adobe.com/business/enterprise/licensing/licensing-overview/product-profiles-and-license-assignment.html",
+        signals: &["last_desktop_work", "last_cloud_work"],
+    },
     Application {
         id: "salesloft",
         category: SALES,

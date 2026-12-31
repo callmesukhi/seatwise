@@ -673,7 +673,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v49 contains 60 named products and `custom`. **15 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v50 contains 60 named products and `custom`. **14 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -719,6 +719,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 
 | Key | Source or limitation |
 |---|---|
+| `adobe-creative-cloud` | [Named users](#adobe-creative-cloud) and separate license consumption. Check offline desktop work as well as cloud activity. |
 | `airtable` | [Paid collaborators](#airtable-paid-collaborators) across every permission surface or organization-wide Editor seats. Opening a base does not establish paid work. |
 | `cursor` | [Paid team seats](#cursor-team-seats), daily activity and independent paid work. Neither request counts nor an active day establish the need for a paid tier. |
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
@@ -1854,6 +1855,37 @@ seatwise audit --app calls foundation.csv --as-of 2026-12-20 --show follow-ups
 Expect five assignments and two keeps. Only record 3 is inactive by policy. Records 5 and 6 need application-seat and coverage checks respectively. There are no proposals or savings estimates: bundled renewal allowances and later purchases can have different costs.
 
 An unseated Collaborator retains limited access. Removing the IdP app assignment instead [deactivates the account and stops data capture](https://help.gong.io/docs/set-up-team-member-provisioning). Check the [highest-priority provisioning assignment](https://help.gong.io/docs/manage-provisioning-assignments), recording obligations and all workspaces. Automatic updates can affect everyone on the assignment.
+
+### Adobe Creative Cloud
+
+Review one [Creative Cloud Pro for teams](https://www.adobe.com/creativecloud/business/teams/plans.html) product (`teams-pro`) or one [Enterprise named-user](https://helpx.adobe.com/business/enterprise/licensing/licensing-types/named-user-licensing.html) suite (`enterprise-named`). Don't combine products or include shared devices, single apps, trials, invitations or unassigned accounts. Other plans allow `keep` only. There is no live reader, pricing or change workflow.
+
+```sh
+seatwise app add adobe-creative-cloud --name studio --plan enterprise-named --account org42 --workspace suite42 --recommended --coverage-days 120
+seatwise app roster studio --out creative.csv
+```
+
+Use a stable organization label for `account` and a distinct local product key for `--workspace` (`product_key` on every row). In guided setup the workspace defaults to the profile key. Verify the organization, product, assigned and purchased quantities in [Admin Console](https://experienceleague.adobe.com/en/docs/support-resources/adobe-support-tools-guide/adobe-admin-console/admin-console-overview). Map one row per active named user, with a stable non-email ID. Include protected users in `active_seats`, the independently counted number of people. Map privileged and contract owners to `admin`. Protect admins, `service` users and all integration owners.
+
+- **Enterprise:** List each [product profile](https://helpx.adobe.com/business/enterprise/licensing/licensing-overview/product-profiles-and-license-assignment.html) granting this product once per person. Use distinct lowercase local keys joined by `+`. Direct and group paths into the same profile count once. Two profiles can consume two licenses and enable different services. Count API credential allocations separately from the Users tab; never include credentials or their identifiers.
+- **Teams:** Set `product_profiles` to `teams` for every user. This case covers one allocation per person and zero API allocations only.
+
+Repeat the independent totals on every row. User allocations plus `api_allocations` must match `used_licenses`. Resolve over-allocation or incomplete counts before auditing. A current assignment report, activation or sign-in is not evidence of creative work.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,product_key,member_status,member_role,integration_owner,active_seats,product_profiles,api_allocations,used_licenses,purchased_seats,activity_through,last_desktop_work,last_cloud_work
+ari@example.com,seat,2025-01-01,true,org42,u71,2026-12-20,enterprise-named,suite42,active,admin,true,5,design,1,7,9,2026-12-20,,
+ren@example.com,seat,2025-01-01,false,org42,u72,2026-12-20,enterprise-named,suite42,active,user,false,5,design,1,7,9,2026-12-20,2026-09-01,2026-09-02
+kit@example.com,seat,2025-01-01,false,org42,u73,2026-12-20,enterprise-named,suite42,active,user,false,5,design+video,1,7,9,2026-12-20,2026-12-18,2026-12-17
+sol@example.com,seat,2025-01-01,false,org42,u74,2026-12-20,enterprise-named,suite42,active,user,false,5,video,1,7,9,2026-12-20,2026-12-19,2026-09-02
+tay@example.com,seat,2025-01-01,false,org42,u75,2026-12-20,enterprise-named,suite42,active,user,false,5,design,1,7,9,2026-12-18,2026-09-01,2026-09-02
+```
+
+Supply verified UTC work dates across the entire bundle, either here or via `signals-v1`. Leave uncertain dates blank. [Content Logs](https://helpx.adobe.com/business/enterprise/reports-logs/content-logs.html) cover cloud assets for the past 90 days, not offline editing or the whole 120-day example. Use separately retained evidence for longer windows. `activity_through` is the last day covered for **both** sources. Never include filenames or asset contents.
+
+`seatwise audit --app studio creative.csv --as-of 2026-12-20 --show follow-ups` reconciles five users, six user allocations and one API allocation against seven used of nine purchased. Only record 3 is inactive. Check overlapping profiles on record 4 and incomplete coverage on record 6. The single-profile console and Rust `Scope::evaluate_inventory` expose the allocation totals. Portfolio assignments and mapped continuity pins reflect named-user rows, not profile paths or API allocations.
+
+Before any separate administrative decision, check cloud assets, storage, all services and the upstream owner. [Entra ID Sync](https://helpx.adobe.com/business/enterprise/identity-sso/integrate-with-microsoft-entra/add-microsoft-entra-id-sync.html) can manage users and groups independently of the product profiles. Never disable a directory identity to reclaim one license.
 
 ### LinkedIn Sales Navigator
 

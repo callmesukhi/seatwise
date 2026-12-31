@@ -36,6 +36,7 @@ The Mailchimp Standard example must count five direct users, flag one inactive A
 The Salesloft Advanced example must reject a mixed package and distinguish one inactive seller from login-only and onboarding reviews. Confirm no changes or pricing.
 The Gong Foundation sample must count five core seats, exclude two free Collaborators and reject inconsistent company totals. Only one review is inactive; separate application seats and incomplete coverage require investigation.
 The Slack Fair Billing example must reject a billing-eligible exclusion. Expect four eligible members across five paid roles, two reviews, one inactive finding and no savings estimate.
+The Creative Cloud Enterprise example must reconcile five named users to seven used licenses, identify an overlapping profile and reject a missing API allocation.
 The Sales Navigator Advanced Plus example must reject a revoked license, reconcile five active assignments and distinguish one inactive holder from onboarding and coverage reviews without disclosing seat identifiers.
 The Docusign eSignature example must retain the Admin and Viewer, distinguish one inactive Sender from two other reviews and omit send counts from the joined roster.
 The GitHub Enterprise Cloud example must reconcile four assignments across two organizations, including a protected owner and a paid collaborator, without copying logins or repository names. Only one of the two reviews should count as inactive.

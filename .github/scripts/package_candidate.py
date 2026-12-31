@@ -615,6 +615,20 @@ def check_evidence(directory, run):
     (directory / "mixed-sales.csv").write_text(sellers.replace("advanced", "premier", 1), encoding="ascii")
     run("audit", "--app", "salesloft", "mixed-sales.csv", "--as-of", "2026-12-20", expected=1)
 
+    example = guide.split("### Adobe Creative Cloud\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "adobe-creative-cloud", "--name", "studio", "--plan", "enterprise-named",
+        "--account", "org42", "--workspace", "suite42", "--recommended", "--coverage-days", "120")
+    creative = example.split("```csv\n", 1)[1].split("```", 1)[0]
+    complete_roster("studio", "mapped", "creative.csv", creative)
+    audit = run("audit", "--app", "studio", "creative.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 5 | proposals: 0 | reviews: 3 | keeps: 2" not in audit
+            or "allocations: 6 user + 1 API = 7 used of 9 purchased" not in audit
+            or "Inactive: 1 |" not in audit or "overlapping Creative Cloud" not in audit or "unpriced" not in audit
+            or any(value in audit for value in ("@", "u72", "org42", "design+video", "2026-09-02"))):
+        raise SystemExit("Unexpected Creative Cloud allocations, reviews or disclosure")
+    (directory / "incomplete.csv").write_text(creative.replace(",1,7,9,", ",0,7,9,"), encoding="ascii")
+    run("audit", "--app", "studio", "incomplete.csv", "--as-of", "2026-12-20", expected=1)
+
     example = guide.split("### Slack Fair Billing\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "slack", "--name", "chat", "--plan", "pro-fair", "--account", "T77",
         "--recommended", "--coverage-days", "120")

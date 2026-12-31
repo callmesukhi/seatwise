@@ -2,9 +2,14 @@
 
 use jiff::civil::Date;
 
-use super::{Application, contracts::Contract, evidence::Observation};
+use super::{
+    Application,
+    contracts::Contract,
+    evidence::{CreativeCloud, Observation},
+};
 use crate::audit::recent;
 
+pub(super) const ADOBE: &[&str] = &["teams-pro", "enterprise-named"];
 pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
 pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
 pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
@@ -38,6 +43,7 @@ pub(super) const CALENDLY: &[&str] = &[
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Membership {
+    Adobe,
     AirtableWorkspace,
     AirtableOrganization,
     Linear,
@@ -79,6 +85,7 @@ impl Membership {
 
     pub(super) fn for_plan(application: &str, plan: &str) -> Option<Self> {
         match (application, plan) {
+            ("adobe-creative-cloud", _) if ADOBE.contains(&plan) => Some(Self::Adobe),
             ("slack", _) if SLACK_FAIR.contains(&plan) => Some(Self::Slack),
             ("gong", "foundation") => Some(Self::Gong),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
@@ -107,6 +114,20 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Adobe => &[
+                "snapshot_date",
+                "product_scope",
+                "product_key",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "active_seats",
+                "product_profiles",
+                "api_allocations",
+                "used_licenses",
+                "purchased_seats",
+                "activity_through",
+            ],
             Self::Slack => &[
                 "snapshot_date",
                 "product_scope",
@@ -327,7 +348,12 @@ impl Membership {
                 "last_scheduling_work",
                 "a recent invitee booking alone does not confirm host activity",
             ),
-            Self::Linear | Self::Github | Self::Gong | Self::Mailchimp | Self::Navigator => {
+            Self::Adobe
+            | Self::Linear
+            | Self::Github
+            | Self::Gong
+            | Self::Mailchimp
+            | Self::Navigator => {
                 return None;
             }
         };
@@ -389,6 +415,7 @@ fn postman_privileged(roles: &str, plan: &str) -> Result<bool, &'static str> {
 #[derive(Default)]
 pub(super) struct Population {
     expected: Option<(usize, usize)>,
+    pub(super) creative_cloud: Option<CreativeCloud>,
     owners: usize,
     admins: usize,
     guests: usize,
@@ -401,6 +428,70 @@ pub(super) struct Population {
 }
 
 impl Population {
+    fn adobe<'a>(
+        &mut self,
+        plan: &str,
+        as_of: Date,
+        get: impl Fn(&str) -> &'a str,
+    ) -> Result<(usize, Option<&'static str>), &'static str> {
+        if get("product_scope") != plan
+            || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+        {
+            return Err("confirm one Creative Cloud bundle and the UTC snapshot date");
+        }
+        let api_allocations = get("api_allocations")
+            .parse()
+            .map_err(|_| "count Adobe API allocations separately from named users")?;
+        let used_licenses = get("used_licenses")
+            .parse()
+            .map_err(|_| "confirm Used licenses for this Creative Cloud product")?;
+        let purchased_seats = get("purchased_seats")
+            .parse()
+            .map_err(|_| "confirm purchased Creative Cloud licenses for this product")?;
+        let counts = self.creative_cloud.get_or_insert(CreativeCloud {
+            named_allocations: 0,
+            api_allocations,
+            used_licenses,
+            purchased_seats,
+        });
+        if counts.api_allocations != api_allocations
+            || counts.purchased_seats != purchased_seats
+            || used_licenses > purchased_seats
+        {
+            return Err("reconcile Creative Cloud API allocations and purchased capacity");
+        }
+        // Several paths into one profile consume one license, but two distinct
+        // profiles granting the same product can consume two for one person.
+        let allocations = if plan == "teams-pro" {
+            if get("product_profiles") != "teams" || api_allocations != 0 {
+                return Err("use teams and zero API allocations for Creative Cloud Pro for teams");
+            }
+            1
+        } else {
+            let mut profiles = std::collections::BTreeSet::new();
+            for key in get("product_profiles").split('+') {
+                if key == "teams" || !super::valid_key(key) || !profiles.insert(key) {
+                    return Err(
+                        "list distinct Creative Cloud product profile keys once, joined by +",
+                    );
+                }
+            }
+            profiles.len()
+        };
+        counts.named_allocations = counts
+            .named_allocations
+            .checked_add(allocations)
+            .ok_or("too many Creative Cloud profile allocations")?;
+        let review = if allocations > 1 {
+            Some("check overlapping Creative Cloud product profiles and their enabled services")
+        } else if super::evidence::date(get("activity_through"), as_of) != Some(as_of) {
+            Some("verify Creative Cloud desktop and cloud coverage through the inventory date")
+        } else {
+            None
+        };
+        Ok((used_licenses, review))
+    }
+
     pub(super) fn record<'a>(
         &mut self,
         product: Membership,
@@ -425,7 +516,8 @@ impl Population {
         }
         if matches!(
             product,
-            Membership::Mailchimp
+            Membership::Adobe
+                | Membership::Mailchimp
                 | Membership::Docusign
                 | Membership::Gong
                 | Membership::Slack
@@ -439,6 +531,11 @@ impl Population {
         }
         let mut review = None;
         let other = match product {
+            Membership::Adobe => {
+                let (used, reason) = self.adobe(plan, as_of, &get)?;
+                review = reason;
+                used
+            }
             Membership::Slack => {
                 if get("product_scope") != plan
                     || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
@@ -835,13 +932,17 @@ impl Population {
                 );
             }
             (
-                Membership::Salesloft
+                Membership::Adobe
+                | Membership::Salesloft
                 | Membership::Jetbrains
                 | Membership::Navigator
                 | Membership::Gong,
                 "user",
             ) => false,
-            (Membership::Gong, "admin" | "service") => true,
+            (Membership::Adobe | Membership::Gong, "admin" | "service") => true,
+            (Membership::Adobe, _) => {
+                return Err("map Creative Cloud roles to user, admin or service");
+            }
             (Membership::Gong, _) => return Err("map Gong roles to user, admin or service"),
             (Membership::Navigator, "admin" | "reporting") => true,
             (Membership::Navigator, _) => {
@@ -950,6 +1051,15 @@ impl Population {
             );
         }
         match product {
+            Membership::Adobe => {
+                let counts = self.creative_cloud.ok_or("missing Creative Cloud totals")?;
+                if counts.named_allocations.checked_add(counts.api_allocations) != Some(other) {
+                    return Err(
+                        "Creative Cloud user allocations plus API allocations must match Used licenses",
+                    );
+                }
+                Ok(None)
+            }
             Membership::Slack => {
                 if self.owners != 1 || self.billable != other {
                     return Err(

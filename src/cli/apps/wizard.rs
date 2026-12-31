@@ -216,6 +216,8 @@ pub(super) fn configure(
             "Verified Intercom workspace app ID (required, not the contract ID):"
         } else if app.id == "mailchimp" && capabilities.preset.is_some() {
             "Verified Mailchimp Marketing account ID (required, not an audience ID):"
+        } else if app.id == "adobe-creative-cloud" && capabilities.preset.is_some() {
+            "Verified Adobe organization label (required, not a product profile):"
         } else if app.id == "salesloft" && capabilities.preset.is_some() {
             "Verified Salesloft team ID (required, not a buyer account or CRM ID):"
         } else if app.id == "linkedin-sales-navigator" && capabilities.preset.is_some() {

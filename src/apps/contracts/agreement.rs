@@ -9,7 +9,7 @@ use super::{Commitment, Contract, Projection, Renewal, RenewalSplit, valid_key};
 use crate::apps::{
     Dependent, NativeReport,
     collector::Scope,
-    evidence::{self, Finding, Policy},
+    evidence::{self, Policy},
     grants::Grants,
     portfolio::{Mapped, evaluate_mapped},
     reports::{self, workspace::Editions},
@@ -114,10 +114,10 @@ impl SubscriptionIndex {
         policy: &Policy,
         date: Date,
         grants: Option<&Grants>,
-    ) -> Result<Vec<Finding>, &'static str> {
-        let evaluated = evidence::evaluate_for(inventory, policy, date, Some(scope), grants)?;
+    ) -> Result<evidence::Evaluated, &'static str> {
+        let evaluated = scope.evaluate_inventory(inventory, policy, date, grants)?;
         self.check_editions(scope, date, &evaluated)?;
-        Ok(evaluated.rows)
+        Ok(evaluated)
     }
 
     pub(in crate::apps) fn check_editions(

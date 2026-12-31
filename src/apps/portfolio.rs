@@ -319,7 +319,8 @@ pub(super) fn evaluate_mapped<T>(
     for m in mapped {
         let mut rows = index
             .evaluate(m.scope, m.inventory, m.policy, m.as_of, m.grants)
-            .map_err(|e| EvaluationError::at(m.scope, e))?;
+            .map_err(|e| EvaluationError::at(m.scope, e))?
+            .rows;
         for link in m.required_by {
             link.validate_base(m.scope, m.policy)?;
             let addon = inputs

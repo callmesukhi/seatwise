@@ -2742,6 +2742,7 @@ pub(super) fn renewals(
 
 struct Evaluation {
     rows: Vec<Finding>,
+    creative_cloud: Option<evidence::CreativeCloud>,
     grants: Option<apps::grants::Grants>,
     id: String,
     usage: Option<Vec<u8>>,
@@ -2916,10 +2917,13 @@ fn evaluate_bytes(
     } else {
         grants
     };
-    let mut rows =
-        coverage
-            .subscriptions
-            .evaluate(profile.scope(), bytes, policy, date, grants.as_ref())?;
+    let evidence::Evaluated {
+        mut rows,
+        creative_cloud,
+        ..
+    } = coverage
+        .subscriptions
+        .evaluate(profile.scope(), bytes, policy, date, grants.as_ref())?;
     for (key, link) in &profile.required_by {
         let addon = load(key)?;
         let policy = profile.dependent_policy(link, &addon)?;
@@ -2951,6 +2955,7 @@ fn evaluate_bytes(
         .map_err(|_| "cannot read metered usage statement")?;
     Ok(Evaluation {
         rows,
+        creative_cloud,
         grants,
         id: digest.finish(usage.as_deref(), bytes),
         usage,
@@ -2972,6 +2977,7 @@ pub(super) fn audit(
     let summary = summarize(profile, date, &evaluation)?;
     let Evaluation {
         rows,
+        creative_cloud,
         id: review_id,
         ..
     } = evaluation;
@@ -2983,6 +2989,17 @@ pub(super) fn audit(
         summary.audited,
         decision_counts(summary.changes, summary.reviews, summary.keeps)
     )?;
+    if let Some(counts) = creative_cloud {
+        writeln!(
+            ui.out,
+            "Creative Cloud: {} named users | allocations: {} user + {} API = {} used of {} purchased",
+            rows.len(),
+            counts.named_allocations,
+            counts.api_allocations,
+            counts.used_licenses,
+            counts.purchased_seats,
+        )?;
+    }
     if rows.first().is_some_and(|r| r.billing_eligible.is_some()) {
         let eligible = rows
             .iter()

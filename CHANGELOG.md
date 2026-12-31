@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v50 adds [Creative Cloud named-user reconciliation](docs/applications.md#adobe-creative-cloud). Replace generic Adobe pricing and change rules with a counted `teams-pro` or `enterprise-named` roster. Regenerate detailed reviews. Rust callers can use `Scope::evaluate_inventory` for allocation counts alongside individual findings.
 - Catalog v49 adds opt-in [Slack Fair Billing](docs/applications.md#slack-fair-billing) reviews for `pro-fair` and `business-plus-fair`. `slack-billing` checks periodic eligibility, not activity or invoice amounts. Existing `pro` and `business-plus` profiles retain custom rules. Regenerate detailed reviews after upgrading.
 - Catalog v48 adds [Gong Foundation](docs/applications.md#gong-foundation-seats) reviews. If you already use `plan = "foundation"`, replace custom pricing and change rules with the counted company roster and both activity dates. Other Gong plans retain custom mappings. Regenerate detailed reviews after upgrading.
 - [Offline Rust hosts](CONTRIBUTING.md#use-the-audit-library) can replay pinned CLI snapshots with `apps::verification::Snapshot::parse_pinned`, prepare private templates and compare independent observations without the original workspace. Manual, middleware and decision-bound archives retain their existing receipt formats.

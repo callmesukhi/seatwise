@@ -510,9 +510,27 @@ pub fn evaluate_with_grants(
     grants.scope().evaluate(reader, policy, as_of, Some(grants))
 }
 
-pub(super) struct Evaluated {
+/// Reconciled Creative Cloud license consumption for one named-user product.
+/// The number of people reviewed can be smaller than `named_allocations`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CreativeCloud {
+    /// One per Teams user, or one per distinct Enterprise user and product profile.
+    pub named_allocations: usize,
+    /// Used licenses attributed to API credentials, not user accounts.
+    pub api_allocations: usize,
+    /// Independently reported product total, including API allocations.
+    pub used_licenses: usize,
+    /// Independently confirmed purchased quantity, not a savings estimate.
+    pub purchased_seats: usize,
+}
+
+/// A validated mapped roster and any separate license counts for that product.
+pub struct Evaluated {
+    /// Private assignment findings in original CSV order.
     pub rows: Vec<Finding>,
-    pub native: Option<super::NativeReport>,
+    /// Present only for a reconciled Creative Cloud named-user bundle.
+    pub creative_cloud: Option<CreativeCloud>,
+    pub(super) native: Option<super::NativeReport>,
 }
 
 pub(super) fn evaluate_for(
@@ -704,6 +722,11 @@ pub(super) fn inspect(
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
         if account.is_some_and(|account| get("account") != account) {
             return Err("inventory account does not match the configured account");
+        }
+        if membership == Some(super::membership::Membership::Adobe)
+            && profile.is_some_and(|scope| get("product_key") != scope.workspace)
+        {
+            return Err("bind the Creative Cloud product key to the configured workspace");
         }
         if let Some((profile, stamp)) = &binding {
             if get("seatwise_app") != profile.application || get("seatwise_as_of") != stamp {
@@ -1318,6 +1341,7 @@ pub(super) fn inspect(
     Ok((
         Evaluated {
             rows: result,
+            creative_cloud: population.creative_cloud,
             native,
         },
         grants,

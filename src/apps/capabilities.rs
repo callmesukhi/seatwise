@@ -164,6 +164,7 @@ impl Application {
                 | "mailchimp"
                 | "docusign"
                 | "jetbrains"
+                | "adobe-creative-cloud"
                 | "salesloft"
                 | "linkedin-sales-navigator",
                 _,
@@ -429,6 +430,7 @@ impl Application {
             "github" => super::membership::GITHUB,
             "intercom" => super::membership::INTERCOM,
             "jetbrains" => super::membership::JETBRAINS,
+            "adobe-creative-cloud" => super::membership::ADOBE,
             "mailchimp" => super::membership::MAILCHIMP,
             "salesloft" => super::membership::SALESLOFT,
             "linkedin-sales-navigator" => super::membership::NAVIGATOR,
@@ -657,6 +659,14 @@ impl Application {
                 Some(
                     "Owner or Admin: map Account & billing > Settings > Users. Verify direct user work separately. No contact lists, agency connections or API keys.",
                 ),
+            ),
+            Collection::Mapped if membership == Some(Membership::Adobe) => (
+                Unsupported,
+                Some(if plan == "teams-pro" {
+                    "Admin Console: verify the Creative Cloud Pro for teams product and all assigned users. Map dated desktop and cloud work separately. No live reader."
+                } else {
+                    "Admin Console: verify one named-user bundle across all product profiles, including API credential allocations. Map independent work, not peak assignment reports. No live reader."
+                }),
             ),
             Collection::Mapped if membership == Some(Membership::Salesloft) => (
                 Unsupported,
@@ -948,6 +958,9 @@ impl Application {
                 ),
                 "linkedin-sales-navigator" if membership.is_some() => Some(
                     "seat: activated Sales Navigator licenses on one contract. Exclude TeamLink and unlicensed admins. Protect licensed full and sub admins. No pricing or changes.",
+                ),
+                "adobe-creative-cloud" if membership.is_some() => Some(
+                    "seat: one row per active named user. Protect admins, services and integration owners. Reconcile Used licenses independently of users. No pricing or changes.",
                 ),
                 "salesloft" if membership.is_some() => Some(
                     "seat: count active paid users of one package, including unregistered users. Protect Admin, custom roles, services and integration owners. No pricing or changes.",

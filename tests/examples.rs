@@ -3216,6 +3216,125 @@ fn navigator_checks_activated_contract_seats_without_treating_permissions_as_usa
 }
 
 #[test]
+fn creative_cloud_counts_profile_allocations_separately_from_people_and_activity() {
+    use seatwise::apps::{
+        collector::Scope,
+        evidence::{Action, Classification, CreativeCloud, Outcome},
+        find,
+    };
+    let app = find("adobe-creative-cloud").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "suite42",
+        account: Some("org42"),
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let mut policy = app.recommended_policy_for("enterprise-named").unwrap();
+    policy.coverage_days = Some(120);
+    let roster = "email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,product_key,member_status,member_role,integration_owner,active_seats,product_profiles,api_allocations,used_licenses,purchased_seats,activity_through\n\
+        ari@example.com,seat,2025-01-01,true,org42,u71,2026-12-20,enterprise-named,suite42,active,admin,false,3,video,1,5,6,2026-12-20\n\
+        ren@example.com,seat,2025-01-01,false,org42,u72,2026-12-20,enterprise-named,suite42,active,user,false,3,video,1,5,6,2026-12-20\n\
+        kit@example.com,seat,2025-01-01,false,org42,u73,2026-12-20,enterprise-named,suite42,active,user,false,3,video+design,1,5,6,2026-12-20\n";
+    let template = String::from_utf8(
+        scope
+            .template(&policy, roster.as_bytes(), day, 120)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!template.contains("video") && !template.contains("allocations"));
+    let audit = |roster: &str, desktop: &str, cloud: &str| {
+        let report = template.replace(",seat,,", &format!(",seat,{desktop},{cloud}"));
+        let joined = scope.import(&policy, roster.as_bytes(), report.as_bytes(), day, 120)?;
+        scope.evaluate_inventory(joined.as_slice(), &policy, day, None)
+    };
+    let old = "2026-09-01";
+    let new = "2026-12-19";
+    let result = audit(roster, old, old).unwrap();
+    assert_eq!(
+        result.creative_cloud,
+        Some(CreativeCloud {
+            named_allocations: 4,
+            api_allocations: 1,
+            used_licenses: 5,
+            purchased_seats: 6,
+        })
+    );
+    assert_eq!(result.rows[0].outcome, Outcome::Keep);
+    assert_eq!(result.rows[1].classification, Classification::Inactive);
+    assert_eq!(result.rows[1].outcome, Outcome::Review);
+    assert!(result.rows[2].reason.contains("overlapping"));
+    assert_eq!(
+        result.rows[2].classification,
+        Classification::InsufficientEvidence
+    );
+    for (desktop, cloud) in [(new, old), (old, new)] {
+        let rows = audit(roster, desktop, cloud).unwrap().rows;
+        assert_eq!(rows[1].outcome, Outcome::Keep);
+        assert_eq!(rows[2].outcome, Outcome::Review);
+    }
+    for rows in [
+        audit(roster, "", old).unwrap().rows,
+        audit(&roster.replace(",6,2026-12-20", ",6,2026-12-19"), old, old)
+            .unwrap()
+            .rows,
+    ] {
+        assert_eq!(rows[1].classification, Classification::InsufficientEvidence);
+    }
+    for bad in [
+        roster.replace("video+design", "video+video"),
+        roster.replace("video+design", "video+"),
+        roster.replace("video+design", "teams"),
+        roster.replace(",1,5,6,", ",0,5,6,"),
+        roster.replace(",1,5,6,", ",1,5,4,"),
+        roster.replacen(",1,5,6,", ",1,5,7,", 1),
+        roster.replacen(",1,5,6,", ",1,4,6,", 1),
+        roster.replace(",1,5,6,", &format!(",{0},{0},{0},", usize::MAX)),
+        roster.replace(",3,video", ",2,video"),
+        roster.replace(",u71,", ",u72,"),
+        roster.replace("suite42", "suite43"),
+        roster.replacen("enterprise-named", "teams-pro", 1),
+        roster.replace("2026-12-20,enterprise", "2026-12-19,enterprise"),
+        roster.replace(",user,false", ",service,false"),
+        roster.replace(",user,false", ",user,true"),
+        roster.replace(",true,org42", ",false,org42"),
+    ] {
+        assert!(
+            scope.evaluate(bad.as_bytes(), &policy, day, None).is_err(),
+            "{bad}"
+        );
+    }
+    let teams = roster
+        .replace("enterprise-named", "teams-pro")
+        .replace("video+design", "teams")
+        .replace("video", "teams");
+    let pro = app.recommended_policy_for("teams-pro").unwrap();
+    assert!(scope.evaluate(teams.as_bytes(), &pro, day, None).is_err());
+    let teams = teams.replace(",1,5,6,", ",0,3,6,");
+    let totals = scope
+        .evaluate_inventory(teams.as_bytes(), &pro, day, None)
+        .unwrap()
+        .creative_cloud
+        .unwrap();
+    assert_eq!((totals.named_allocations, totals.api_allocations), (3, 0));
+    assert!(
+        scope
+            .evaluate(
+                teams.replace(",teams,", ",video,").as_bytes(),
+                &pro,
+                day,
+                None
+            )
+            .is_err()
+    );
+    for plan in ["teams-pro", "enterprise-named", "unknown", "shared-device"] {
+        policy.plan = plan.into();
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Unassign;
+        assert!(scope.validate_policy(&policy).is_err());
+        assert!(app.capabilities(plan).pricing_models.is_empty());
+    }
+}
+
+#[test]
 fn salesloft_reconciles_paid_package_assignments_separately_from_registration_and_login() {
     use seatwise::apps::{
         SourceKind,
