@@ -190,8 +190,29 @@ impl Application {
         match self.collection {
             Collection::GongDaily => policy.signals.len() > 1,
             Collection::MiroMembers => policy.signals.iter().any(|s| s == "last_miro_activity"),
+            Collection::ZoomHosts => policy
+                .signals
+                .iter()
+                .any(|s| s == super::usage::zoom::HOSTS.signal),
             _ => self.has_reader(),
         }
+    }
+
+    /// Zoom's host-report preset uses positive intervals instead of dated meetings.
+    /// Set verified coverage and use [`super::collector::Scope::evaluate`] with a numeric
+    /// account number. The generic unscoped evaluator is for exact dates only.
+    pub fn host_period_policy(&self, plan: &str) -> Result<Policy, &'static str> {
+        if self.collection != Collection::ZoomHosts
+            || self.capabilities(plan).activity_api != Support::Conditional
+        {
+            return Err("host periods require a Zoom Pro, Business or Enterprise profile");
+        }
+        let mut p = self.recommended_policy_for(plan)?;
+        p.signals = vec![
+            "last_active".into(),
+            super::usage::zoom::HOSTS.signal.into(),
+        ];
+        Ok(p)
     }
 
     /// Return the local capabilities for a declared plan key.
@@ -208,7 +229,7 @@ impl Application {
             "box" => super::BOX_PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
-            "zoom" => &["business", "education", "enterprise"],
+            "zoom" => &["basic", "pro", "business", "education", "enterprise"],
             "salesforce" => &[
                 "professional",
                 "enterprise",
@@ -228,6 +249,16 @@ impl Application {
                 Some("Enterprise Activity Logs, supplemental only; internal OAuth app"),
             ),
             Collection::Directory => (Conditional, Some("admin.directory.user.readonly")),
+            Collection::ZoomHosts => (
+                match plan {
+                    "pro" | "business" | "enterprise" => Conditional,
+                    "basic" => Unsupported,
+                    _ => Unknown,
+                },
+                Some(
+                    "Zoom account-level OAuth admin in UTC: user:read:user:admin and report:read:list_users:admin; numeric account number, licensed roster, 120 completed days",
+                ),
+            ),
             Collection::MiroMembers => (
                 match plan {
                     "enterprise" | "enterprise-flp" => Conditional,
@@ -365,6 +396,9 @@ impl Application {
                 "github-copilot" | "microsoft-365-copilot" => {
                     Some("copilot: review removal of the add-on only")
                 }
+                "zoom" if activity_api == Conditional => Some(
+                    "licensed -> basic: last_active, last_paid_feature and last_hosted (use --host-periods for last_host_period_end instead)",
+                ),
                 "zoom" => Some(
                     "licensed -> basic: require last_active, last_hosted and last_paid_feature",
                 ),

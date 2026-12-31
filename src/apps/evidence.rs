@@ -358,9 +358,11 @@ pub struct Observation {
     pub kind: SignalKind,
     /// Effective inactivity threshold for this column.
     pub window_days: u32,
-    /// Valid UTC activity date, if available.
+    /// Inclusive lower bound when a report only identifies a period of activity.
+    pub period_start: Option<Date>,
+    /// UTC activity date, or the inclusive upper bound if `period_start` is present.
     pub last: Option<Date>,
-    /// Whether the date is within the window, or `None` without a valid date.
+    /// `None` for missing evidence or an interval crossing the cutoff.
     pub recent: Option<bool>,
 }
 
@@ -382,7 +384,7 @@ pub struct Finding {
     pub classification: Classification,
     /// Destination for an explicit downgrade.
     pub target: Option<String>,
-    /// Most recent qualifying activity.
+    /// Most recent qualifying activity when an exact date can be established.
     pub last_active: Option<Date>,
     /// Most recent premium activity if requested.
     pub premium: Option<Date>,
@@ -511,6 +513,7 @@ pub(super) fn evaluate_for(
     let mut report_period = None;
     let required_days = policy.required_days();
     let account = profile.and_then(|p| p.account);
+    let interval = profile.and_then(|p| p.activity_interval(policy));
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
@@ -592,12 +595,21 @@ pub(super) fn evaluate_for(
         let observe = |column: &String, kind| {
             let last = date(get(column), as_of);
             let window_days = policy.window_for(column);
+            let period_start = interval
+                .filter(|i| column == i.signal)
+                .and_then(|i| i.start(last?));
+            let recent = last
+                .map(|day| recent(day, as_of, window_days))
+                .filter(|&within| {
+                    period_start.is_none_or(|day| recent(day, as_of, window_days) == within)
+                });
             Observation {
                 column: column.clone(),
                 kind,
                 window_days,
+                period_start,
                 last,
-                recent: last.map(|day| recent(day, as_of, window_days)),
+                recent,
             }
         };
         let mut observations: Vec<_> = policy
@@ -666,6 +678,16 @@ pub(super) fn evaluate_for(
                 }
             }
             ("false", Some(_), None, _) => (Outcome::Review, "no rule for this license"),
+            ("false", Some(_), _, None)
+                if observations
+                    .iter()
+                    .any(|s| s.period_start.is_some() && s.recent.is_none()) =>
+            {
+                (
+                    Outcome::Review,
+                    "reported activity period crosses the inactivity cutoff",
+                )
+            }
             ("false", Some(_), _, None) => (Outcome::Review, "missing, invalid or future activity"),
             ("false", None, ..) => (
                 Outcome::Review,
@@ -682,6 +704,18 @@ pub(super) fn evaluate_for(
                 .or_insert(0usize) += 1;
         }
         observations.extend(premium_signal);
+        if let Some(interval) = interval {
+            interval.check_dates(as_of, assigned, &observations)?;
+        }
+        // An upper bound is not a dated event, even when its recency is certain.
+        let last_active = last_active.filter(|&latest| {
+            interval.is_none()
+                || observations.iter().any(|s| {
+                    s.kind != SignalKind::Premium
+                        && s.period_start.is_none()
+                        && s.last == Some(latest)
+                })
+        });
         result.push(Finding {
             record: i + 2,
             email,

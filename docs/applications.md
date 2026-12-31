@@ -210,7 +210,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v16 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v17 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -227,6 +227,7 @@ Run `seatwise app check PROFILE --json` before preparing an export. In `applicat
 For imports, `periods.one_of` lists accepted `--period` values; `periods.range` gives inclusive limits. **An accepted report may still be too short to show inactivity.** Check each source's `history.kind`:
 
 - `bounded_events`: Only dates inside the report count. `window_days` applies to the supplied signal. `first_stale_period` is the shortest accepted period that can contain an event at least that old. A null value means no supported period can do so. `maximum_days` is the import limit or fixed reader period, not a guarantee of complete data.
+- `positive_intervals`: The named `signal` marks the end of an `interval_days` range containing activity, not the event date. Count intervals back from the inventory day over `period_days`. If the range crosses the cutoff, recency is unknown.
 - `last_seen`: A snapshot can contain an older date than the requested interval. Check actual coverage independently.
 - `operator_defined`: For mapped CSVs and external collectors, confirm how the dates were derived.
 
@@ -240,7 +241,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
 | `outreach` | [User CSV and activity](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities). Supply `last_outreach_activity` from dated events; the admin summary alone is insufficient. |
 | `zoominfo` | No verified native usage adapter. Supply your own authoritative `last_active` dates or leave blank for review. |
-| `zoom` | [Active Host reports](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) span at most one month. Combine periods and normalize `last_hosted`. Check paid-feature requirements separately. |
+| `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
 | `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
@@ -512,7 +513,7 @@ seatwise app logout office
 
 Use **Check a roster offline without a token** or `--check-only` instead of `--out` before login. This checks the inventory date, mapped headers, account and stable identity relationships. It reports the number of assignments missing independent activity, not names or dates. Missing activity values remain unknown. It neither opens the credential store nor writes a file. A live fetch repeats these checks before reading the token. Neither operation establishes that the roster is complete, grants are safe or the evidence covers the policy window.
 
-Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the normal required columns and `last_active`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
+Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the normal required columns and `last_active`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
 
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
 - Slack: `--account T... --plan pro` or `business-plus`, workspace user token with the broad `admin` scope. Use offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
@@ -525,6 +526,31 @@ GitLab's `last_gitlab_activity` takes `last_activity_on` or a later UTC `last_lo
 The Microsoft 365 Copilot reader needs `Reports.Read.All` plus `User.Read` and `User.ReadBasic.All` for delegated work/school access (with appropriate directory and reporting roles), or `Organization.Read.All` and `User.Read.All` alongside `Reports.Read.All` for application access. It reads directory-wide IDs and principal names, not just licensed users. If this is inappropriate, use a separate offline profile without `--account`. The reader rejects redirects and requires an exact refresh date, a report of at most 64 MiB and complete identity coverage. Only trusted roster fields and the activity date plus binding markers are written.
 
 No matching activity leaves the field blank, never proof of inactivity. Readers require an independent signal alongside the API column. Inconsistent tenant or identity, rate limiting, malformed responses or exceeding the 100-page limit fail without saving a partial roster. Audits recheck account, stable ID format and consistency, required protection and independent signal columns, and the exact `seatwise_app,seatwise_as_of,<API signal>` suffix. These are consistency checks, not proof of authenticity. Use a mapped export if the endpoint isn't available. No reader changes licenses.
+
+### Zoom host reports
+
+Keep using `--recommended` alone for mapped `last_hosted` dates. To use the experimental [Zoom v2 active and inactive host reports](https://developers.zoom.us/docs/api/meetings/#tag/reports/GET/report/users), choose the host-period option in guided setup or add `--host-periods`. Start with a single Pro, Business or Enterprise subscription and replace the example account **number**, not the OAuth account ID. This example is offline:
+
+```sh
+seatwise app add zoom --plan pro --account 12345 --recommended --host-periods --coverage-days 120
+seatwise app check zoom --json
+seatwise app fetch zoom --roster hosts.csv --as-of YYYY-MM-DD --check-only
+```
+
+Use **yesterday UTC** for the inventory date. Confirm reports are complete through that day and use the shortest verified continuous coverage across the signals (at most 120 days). Example `hosts.csv`:
+
+```csv
+account,user_id,email,license,protected,assigned_on,last_active,last_paid_feature
+12345,aaaaaaaaaaaaaaaaaaaaa1,lee@example.com,licensed,false,2025-01-01,2025-11-01,
+```
+
+Include every paid host exactly once with a 22-character URL-safe Zoom user ID, matching email and `licensed` assignment. Confirm current licenses and protect administrators, service accounts, add-ons and exceptions independently. The reports do not establish roles or feature dependencies. Supply actual activity and paid-feature dates since assignment, not buffered login timestamps. Blank paid-feature evidence means **no downgrade**. Use separate mapped evidence for mixed subscriptions, other entitlement types or uncertain report coverage.
+
+For an explicitly authorized read, use `app login zoom` with an [account-level OAuth](https://developers.zoom.us/docs/api/using-zoom-apis/) admin token with `user:read:user:admin` and `report:read:list_users:admin`. Use `app fetch` as above with `--out enriched.csv` instead of `--check-only`. The reader checks the account number and UTC/GMT caller timezone via [GET /users/me](https://developers.zoom.us/docs/api/users/#tag/users/GET/users/{userId}), protects the caller and rejects a returned duplicate-plan list. Confirm the reporting timezone is also UTC. The only other requests are account-wide `GET /report/users`, active and inactive for five consecutive 24-day ranges, at most 100 report pages total. No roster identifiers are sent. Missing paid users, mismatched identities, types or dates, inconsistent totals and overlapping active/inactive results stop the read.
+
+`last_host_period_end` is the last day of the newest range with a positive meeting count. No positive range or a range starting before assignment leaves it blank. In a Zoom profile, this column always uses the same intervals, even for local CSVs. The oldest period ends 96 days before the inventory date, so choose a hosting window of 30-96 days. At a 90-day cutoff, a range spanning ages 72-95 days needs review. Detailed JSON gives `period_start`, `period_end` and `last: null`; `recent` is null for a range crossing the cutoff. The aggregate `last_active` is blank unless an exact latest date is known.
+
+Recent hosting alone does not prove paid-feature use. The only suggested change is a **manual** `licensed` to `basic` transition. Confirm [Meetings Basic permissions](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0064911), the 40-minute limit, dependent webinars, recordings and scheduled meetings. Unassigned users cannot host. Never substitute unlinking, deactivation or deletion.
 
 ### Miro Enterprise
 

@@ -5,6 +5,7 @@
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 39 are unverified CSV templates, not integrations.
+- Catalog v17 adds optional [Zoom host reports](docs/applications.md#zoom-host-reports). `--host-periods` uses dated ranges, not invented meeting dates. A range crossing the inactivity cutoff needs review. Existing `last_hosted` profiles stay offline. Regenerate detailed audits and manual worklists after upgrading.
 - Catalog v16 distinguishes accepted reporting periods from periods that can [show inactivity](docs/applications.md#choose-a-source-for-a-saved-profile). `app check`, native imports and reader preflight warn about event cutoffs. Saved Gong reader dates must fall inside the same 120-day range as the original read.
 - Catalog v15 adds [Salesforce User SOQL CSVs](docs/applications.md#salesforce-base-licenses). Compare active base licenses with a trusted roster. The native path requires independent usage and allows investigation, not changes. Existing mapped rules remain available for separate evidence.
 - Catalog v14 adds [GitHub Copilot organization activity CSVs](docs/applications.md#github-copilot-organization-activity). The importer and seats reader enforce the 90-day retention limit on `last_copilot_activity`. Recheck longer windows and regenerate detailed audits before selection.

@@ -37,6 +37,8 @@ pub enum EvidenceDate {
     PeriodEnd,
     /// A completed UTC day, never today.
     CompletedDay,
+    /// The last complete UTC day, immediately before today.
+    Yesterday,
     /// Today's UTC inventory only.
     Today,
 }
@@ -50,6 +52,17 @@ pub enum ActivityHistory {
     OperatorDefined,
     /// A latest known date can predate a requested reporting interval.
     LastSeen,
+    /// Only an inclusive interval containing activity is known, not the event date.
+    PositiveIntervals {
+        /// The aggregate signal. Other dates remain independent observations.
+        signal: &'static str,
+        /// Effective cutoff for this signal.
+        window_days: u32,
+        /// Number of completed days covered by the reader.
+        period_days: u32,
+        /// Width of each reporting interval, counting back from the inventory day.
+        interval_days: u32,
+    },
     /// Only events within an inclusive reporting interval can supply a date.
     BoundedEvents {
         /// Effective inactivity cutoff for the supplied signal, not the independent roster.
@@ -114,6 +127,7 @@ impl Adapter<'_> {
     pub(crate) fn evidence_date(&self) -> EvidenceDate {
         match self {
             Self::Gong(_) => EvidenceDate::CompletedDay,
+            Self::Zoom(_) => EvidenceDate::Yesterday,
             Self::MicrosoftCopilot(_) => EvidenceDate::Refresh,
             _ => EvidenceDate::Today,
         }
@@ -156,6 +170,14 @@ impl Scope<'_> {
         self.validate_policy(policy)?;
         let columns = collector::activity_columns(policy);
         let mut sources = Vec::new();
+        let interval = self
+            .activity_interval(policy)
+            .map(|i| ActivityHistory::PositiveIntervals {
+                signal: i.signal,
+                window_days: policy.window_for(i.signal),
+                period_days: i.period_days,
+                interval_days: i.interval_days,
+            });
         let needs_id = policy
             .licenses
             .values()
@@ -199,7 +221,7 @@ impl Scope<'_> {
             None,
             None,
             EvidenceDate::Export,
-            ActivityHistory::OperatorDefined,
+            interval.unwrap_or(ActivityHistory::OperatorDefined),
         );
         if let Ok(signals) = collector::signals(policy) {
             add(
@@ -212,7 +234,7 @@ impl Scope<'_> {
                     maximum: None,
                 }),
                 EvidenceDate::Export,
-                ActivityHistory::OperatorDefined,
+                interval.unwrap_or(ActivityHistory::OperatorDefined),
             );
         }
         if let Ok((format, periods)) = reports::requirements(*self, policy) {
@@ -249,15 +271,16 @@ impl Scope<'_> {
                 SourceKind::Api,
                 vec![reader.signal()],
                 true,
-                None,
+                matches!(reader, Adapter::Zoom(_)).then_some("licensed"),
                 None,
                 reader.evidence_date(),
-                match reader.event_period() {
-                    Some(days) => ActivityHistory::events(
+                match (interval, reader.event_period()) {
+                    (Some(history), _) => history,
+                    (_, Some(days)) => ActivityHistory::events(
                         policy.window_for(reader.signal()),
                         &Periods::OneOf(vec![days]),
                     ),
-                    None => ActivityHistory::LastSeen,
+                    (_, None) => ActivityHistory::LastSeen,
                 },
             );
         }

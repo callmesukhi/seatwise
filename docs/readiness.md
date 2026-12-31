@@ -26,6 +26,8 @@ For GitLab.com, compare the full top-level group's billable membership with the 
 
 For [Miro](applications.md#miro-enterprise), check active organization membership across pages. Confirm API license keys and UTC assignment dates, missing activity, custom admin roles and guests. Test the keep-only Enterprise policy separately from confirmed flexible licensing. A recommendation for Free Restricted must never become Free, deactivation or a change to group membership.
 
+For [Zoom](applications.md#zoom-host-reports), check account-level OAuth `me` resolution, UTC boundaries, reporting lag and paging against the admin reports. Include solo meetings, alternative hosts, a reassigned license, an administrator, a duplicate subscription and an unassigned account. Confirm every paid host appears once per interval. Verify that an empty history, a period spanning the cutoff or missing paid-feature use cannot create a downgrade. Check Basic eligibility and dependent add-ons separately.
+
 For [Gong](applications.md#gong-daily-call-activity), compare daily activity with the company time zone, including a daylight saving transition. Check a listener, a reviewer, a user who only received feedback, an omitted user and an incomplete reporting day. Confirm that neither roster IDs nor emails are in requests and that the only endpoint is the daily Stats query. Check coaching and non-call usage separately.
 
 For Claude, confirm the actual contract and whether the Team Premium to Standard transition is available. Do not infer it from an Enterprise seat name. For bundled services and separate add-ons, test a recently used service and a retained add-on. Neither base should be counted as reclaimable, even if the add-on has its own proposal.

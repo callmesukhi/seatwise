@@ -44,7 +44,17 @@ pub(super) fn configure(
             "Use this manual policy with the exact suggested license keys and columns?",
             false,
         )?;
-    let mut p = if recommended {
+    let zoom = app.collection == crate::apps::Collection::ZoomHosts;
+    let host_periods = zoom
+        && recommended
+        && capabilities.activity_api == Support::Conditional
+        && ui.confirm(
+            "Use Zoom host reports (24-day intervals) instead of exact hosting dates? Requires a numeric account number, 30-96 hosting days and at most 120 days of coverage.",
+            false,
+        )?;
+    let mut p = if host_periods {
+        app.host_period_policy(&plan)?
+    } else if recommended {
         app.recommended_policy_for(&plan)?
     } else {
         Policy {
@@ -55,6 +65,12 @@ pub(super) fn configure(
     p.owner = choose_owner(ui, p.owner)?;
     if recommended {
         writeln!(ui.out, "Required activity dates: {}", p.signals.join(", "))?;
+        if zoom {
+            writeln!(
+                ui.out,
+                "Supply last_paid_feature independently for every licensed user."
+            )?;
+        }
         p.coverage_days = Some(number(
             ui,
             "Verified days covered by all signals",
@@ -98,14 +114,19 @@ pub(super) fn configure(
         }
         p.max_changes = number(ui, "Maximum records per worklist", Some(25), 1..=500)? as usize;
     }
-    if capabilities.activity_api == Support::Conditional {
+    if capabilities.activity_api == Support::Conditional && (!zoom || app.reader_configured(&p)) {
         let account = ui.prompt(if app.collection == crate::apps::Collection::GongDaily {
             "Gong API company label us-<digits> (Enter for offline only):"
+        } else if zoom {
+            "Numeric Zoom account number for host periods:"
         } else if app.collection == crate::apps::Collection::CopilotSeats {
             "GitHub organization login for the activity CSV or optional API (Enter for mapped CSV only):"
         } else {
             "Vendor account ID for optional activity reads (Enter for offline only):"
         })?;
+        if zoom && account.is_empty() {
+            return Err("host reports require a Zoom account number".into());
+        }
         if !account.is_empty() {
             if matches!(
                 app.collection,
@@ -121,7 +142,7 @@ pub(super) fn configure(
             Adapter::for_policy(app.id, &account, &p)?;
             profile.account = Some(account);
         }
-    } else if !app.has_reader() {
+    } else if !app.has_reader() || zoom {
         let account = ui.prompt(if app.id == "chatgpt-enterprise" {
             "Workspace account_id (required for native user reports, Enter to skip):"
         } else if app.id == "notion" {

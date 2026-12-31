@@ -42,10 +42,12 @@ pub enum Collection {
     GongDaily,
     /// Miro Enterprise active organization membership and last activity.
     MiroMembers,
+    /// Zoom active and inactive host reports for completed date ranges.
+    ZoomHosts,
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 16;
+pub const CATALOG_VERSION: u32 = 17;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -322,10 +324,10 @@ pub const CATALOG: &[Application] = &[
         id: "zoom",
         category: COMMUNICATION,
         name: "Zoom",
-        collection: Collection::Mapped,
-        activity: "Mapped CSV. Combine Active Host reports (Usage reports permission; one month per report) with a complete license inventory.",
-        actions: "Manual only. Check paid features, recordings and scheduled meetings before a Basic downgrade.",
-        source: "https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073",
+        collection: Collection::ZoomHosts,
+        activity: "Mapped hosting dates or optional Zoom v2 host reports. The last positive 24-day period end is an upper bound, not a meeting date. Confirm paid features separately.",
+        actions: "Manual only. Verify Meetings Basic permission, the 40-minute limit, add-ons, recordings and scheduled meetings. Unassigned is not Basic.",
+        source: "https://developers.zoom.us/docs/api/meetings/#tag/reports/GET/report/users",
         signals: &["last_hosted"],
     },
     Application {

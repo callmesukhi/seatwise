@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -107,6 +107,19 @@ def check_evidence(directory, run):
                 "--as-of", datetime.now(timezone.utc).date().isoformat())
     if "activity on 1." not in check or "@" in check or "987654321" in check:
         raise SystemExit("Unexpected offline roster check or identity disclosure")
+
+    run("app", "add", "zoom", "--plan", "pro", "--account", "12345",
+        "--recommended", "--host-periods", "--coverage-days", "120")
+    (directory / "hosts.csv").write_text(
+        "account,user_id,email,license,protected,assigned_on,last_active,last_paid_feature\n"
+        "12345,aaaaaaaaaaaaaaaaaaaaa1,lee@example.com,licensed,false,2025-01-01,2025-11-01,\n",
+        encoding="ascii"
+    )
+    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+    check = run("app", "fetch", "zoom", "--roster", "hosts.csv", "--check-only",
+                "--as-of", yesterday.isoformat())
+    if "activity on 1." not in check or "@" in check or "12345" in check:
+        raise SystemExit("Unexpected Zoom preflight result or identity disclosure")
 
     run("app", "add", "box", "--plan", "business", "--account", "12345",
         "--recommended", "--coverage-days", "120")

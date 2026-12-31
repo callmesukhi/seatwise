@@ -15,6 +15,7 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 |---|---|
 | Native People CSV, optional supplemental activity | Figma |
 | Mapped inventory with optional read-only API enrichment | Google Workspace, Slack, GitLab.com, [Gong daily call stats](docs/applications.md#gong-daily-call-activity), [Miro Enterprise](docs/applications.md#miro-enterprise) |
+| Mapped dates or optional [host report intervals](docs/applications.md#zoom-host-reports) plus independent paid-feature evidence | Zoom Pro, Business and Enterprise for the reader |
 | Offline [organization activity report](docs/applications.md#github-copilot-organization-activity) or optional seats API | GitHub Copilot Business and Enterprise (90-day retention) |
 | Mapped roster with offline Graph CSV import | Microsoft 365, Microsoft Teams |
 | Offline Graph CSV import or optional read-only Graph enrichment | Microsoft 365 Copilot (licensed add-on only) |
@@ -23,7 +24,7 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 | Offline [directory user export](docs/applications.md#atlassian-cloud-directory) plus independent activity | Jira Cloud and Confluence Cloud (one product and site at a time) |
 | Offline [User Details report](docs/applications.md#box-managed-accounts) plus independent activity | Box Business and above (managed users, review only) |
 | Offline [active User query](docs/applications.md#salesforce-base-licenses) plus independent activity | Salesforce base licenses (review only) |
-| Mapped CSV with product-specific guidance | Outreach, Zoom, GitHub Enterprise Cloud, Claude |
+| Mapped CSV with product-specific guidance | Outreach, GitHub Enterprise Cloud, Claude |
 | Operator-supplied evidence; native capabilities unverified | ZoomInfo, 39 named CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.

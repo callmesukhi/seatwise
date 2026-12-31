@@ -100,7 +100,7 @@ pub enum AppCommand {
         /// Trusted inventory including stable user_id values.
         #[arg(long)]
         roster: PathBuf,
-        /// UTC inventory date (today, a completed day for Gong, or the Microsoft Copilot refresh date).
+        /// UTC inventory date (today, yesterday for Zoom, a completed day for Gong, or the Microsoft Copilot refresh date).
         #[arg(long,value_parser=parse_date)]
         as_of: Date,
         /// Check the roster offline. No credential access, vendor request or output file.
@@ -236,6 +236,9 @@ pub struct AddProfile {
     /// Use the catalog's suggested manual rules and exact normalized headers.
     #[arg(long, conflicts_with = "signal", requires = "coverage_days")]
     recommended: bool,
+    /// Use Zoom's optional host-report periods instead of exact hosting dates.
+    #[arg(long, requires_all = ["recommended", "account"])]
+    host_periods: bool,
     /// Shortest verified coverage of all configured activity signals, in days.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     coverage_days: Option<u32>,
@@ -481,6 +484,7 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
         EvidenceDate::Refresh => "report refresh date",
         EvidenceDate::PeriodEnd => "inclusive period end",
         EvidenceDate::CompletedDay => "completed day ending the report",
+        EvidenceDate::Yesterday => "yesterday (last completed day)",
         EvidenceDate::Today => "today",
     };
     writeln!(ui.out, "{label} | UTC {date}")?;
@@ -525,6 +529,15 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
         ActivityHistory::LastSeen => writeln!(
             ui.out,
             "  Last-seen dates may predate the report period. Verify actual coverage."
+        )?,
+        ActivityHistory::PositiveIntervals {
+            signal,
+            window_days,
+            period_days,
+            interval_days,
+        } => writeln!(
+            ui.out,
+            "  {signal}: {period_days} days in {interval_days}-day periods. A positive period is not an exact date. Periods crossing the {window_days}-day cutoff require review."
         )?,
         ActivityHistory::BoundedEvents {
             window_days,
@@ -801,6 +814,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 days,
                 signal_days,
                 recommended,
+                host_periods,
                 coverage_days,
             } = options.as_ref();
             let key = name.as_deref().unwrap_or(application);
@@ -827,7 +841,9 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 return Err("--config is only for Figma".into());
             }
             let app = apps::find(application).ok_or("unknown application")?;
-            let mut policy = if *recommended {
+            let mut policy = if *host_periods {
+                app.host_period_policy(plan.as_deref().unwrap_or("unknown"))?
+            } else if *recommended {
                 app.recommended_policy_for(plan.as_deref().unwrap_or("unknown"))?
             } else {
                 Policy {
@@ -1594,10 +1610,15 @@ fn audit_record(row: &Finding, emails: bool) -> serde_json::Value {
         .observations
         .iter()
         .map(|s| {
-            json!({
+            let mut observation = json!({
                 "column": s.column, "kind": s.kind, "window_days": s.window_days,
                 "last": s.last.map(|day| day.to_string()), "recent": s.recent
-            })
+            });
+            if let Some(start) = s.period_start {
+                observation["period_start"] = json!(start.to_string());
+                observation["period_end"] = observation["last"].take();
+            }
+            observation
         })
         .collect();
     record
@@ -1841,10 +1862,17 @@ fn display_rows(ui: &mut Terminal<'_>, rows: &[Finding], group: Show) -> Result<
         }
         writeln!(ui.out, "\n    {}", row.reason)?;
         for signal in &row.observations {
-            let state = match (signal.last, signal.recent) {
-                (Some(day), Some(true)) => format!("{day}, recent"),
-                (Some(day), Some(false)) => format!("{day}, outside window"),
-                _ => "unknown".to_owned(),
+            let state = if let Some(day) = signal.last {
+                let period = signal
+                    .period_start
+                    .map_or_else(|| day.to_string(), |start| format!("{start} to {day}"));
+                match signal.recent {
+                    Some(true) => format!("{period}, recent"),
+                    Some(false) => format!("{period}, outside window"),
+                    None => format!("{period}, crosses cutoff"),
+                }
+            } else {
+                "unknown".to_owned()
             };
             writeln!(
                 ui.out,

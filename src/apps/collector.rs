@@ -116,6 +116,12 @@ impl Scope<'_> {
     pub fn validate_policy(&self, policy: &Policy) -> Result<()> {
         let app = self.validate()?;
         policy.validate()?;
+        if self.activity_interval(policy).is_some() {
+            let account = self
+                .account
+                .ok_or("host reports require a Zoom account number")?;
+            super::usage::Adapter::for_policy(app.id, account, policy)?;
+        }
         let manual = app
             .manual_policy(&policy.plan)
             .ok_or("use the Figma People workflow instead")?;

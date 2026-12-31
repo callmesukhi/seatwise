@@ -16,6 +16,50 @@ use crate::{UserEmail, http};
 
 mod gong;
 mod miro;
+pub(super) mod zoom;
+
+#[derive(Clone, Copy)]
+pub(super) struct ActivityInterval {
+    pub signal: &'static str,
+    pub interval_days: u32,
+    pub period_days: u32,
+}
+
+impl ActivityInterval {
+    pub(super) fn start(self, end: Date) -> Option<Date> {
+        end.checked_sub(jiff::Span::new().days(self.interval_days - 1))
+            .ok()
+    }
+
+    pub(super) fn check_dates(
+        self,
+        as_of: Date,
+        assigned: Option<Date>,
+        signals: &[evidence::Observation],
+    ) -> Result<()> {
+        for signal in signals {
+            let Some(day) = signal.last else { continue };
+            if signal.column == self.signal {
+                if !crate::audit::recent(day, as_of, self.period_days)
+                    || (as_of - day).get_days() % self.interval_days as i32 != 0
+                    || assigned.is_none_or(|start| self.start(day).is_none_or(|d| d < start))
+                {
+                    return Err("activity requires a complete reporting interval after assignment");
+                }
+            } else if assigned.is_some_and(|start| day < start) {
+                return Err("roster activity predates assignment; leave uncertain dates blank");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl super::collector::Scope<'_> {
+    pub(super) fn activity_interval(&self, policy: &Policy) -> Option<ActivityInterval> {
+        (self.application == "zoom" && policy.columns().any(|s| s == zoom::HOSTS.signal))
+            .then_some(zoom::HOSTS)
+    }
+}
 
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "incomplete or inconsistent application response";
@@ -29,6 +73,7 @@ pub(crate) enum Adapter<'a> {
     Gitlab(&'a str),
     Gong(&'a str),
     Miro(&'a str),
+    Zoom(&'a str),
 }
 
 #[derive(Default)]
@@ -485,6 +530,10 @@ impl<'a> Adapter<'a> {
             Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
             Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
+            Collection::ZoomHosts if numeric_id(account) => {
+                zoom::validate_policy(p)?;
+                Self::Zoom(account)
+            }
             Collection::GongDaily => {
                 if !gong::valid_account(account)
                     || p.window_for("last_gong_activity") > gong::MAX_DAYS
@@ -539,6 +588,7 @@ impl<'a> Adapter<'a> {
             Self::Gitlab(_) => "last_gitlab_activity",
             Self::Gong(_) => "last_gong_activity",
             Self::Miro(_) => "last_miro_activity",
+            Self::Zoom(_) => zoom::HOSTS.signal,
             Self::Copilot(_) | Self::MicrosoftCopilot(_) => "last_copilot_activity",
         }
     }
@@ -558,6 +608,7 @@ impl<'a> Adapter<'a> {
             Self::Gitlab(_) => "gitlab",
             Self::Gong(_) => "gong",
             Self::Miro(_) => "miro",
+            Self::Zoom(_) => "zoom",
             Self::Copilot(_) => "github-copilot",
             Self::MicrosoftCopilot(_) => "microsoft-365-copilot",
         }
@@ -571,7 +622,11 @@ impl<'a> Adapter<'a> {
         let ids = super::collector::identities(rows)?;
         if matches!(
             self,
-            Self::Gitlab(_) | Self::MicrosoftCopilot(_) | Self::Copilot(_) | Self::Miro(_)
+            Self::Gitlab(_)
+                | Self::MicrosoftCopilot(_)
+                | Self::Copilot(_)
+                | Self::Miro(_)
+                | Self::Zoom(_)
         ) && ids.len() != rows.len()
         {
             return Err("expected one billed assignment per user");
@@ -581,6 +636,7 @@ impl<'a> Adapter<'a> {
                 Self::MicrosoftCopilot(_) => ObjectId::try_from(id.to_owned())?.as_str() == id,
                 Self::Gitlab(_) | Self::Copilot(_) | Self::Miro(_) => numeric_id(id),
                 Self::Gong(_) => gong::valid_id(id),
+                Self::Zoom(_) => zoom::valid_id(id),
                 Self::Slack(_) | Self::Google(_) => id.bytes().all(|b| b.is_ascii_alphanumeric()),
             };
             if !valid {
@@ -589,6 +645,9 @@ impl<'a> Adapter<'a> {
         }
         if matches!(self, Self::Miro(_)) && rows.iter().any(|r| !miro::valid_license(&r.license)) {
             return Err("use exact Miro API license keys with hyphens, or use a mapped CSV");
+        }
+        if matches!(self, Self::Zoom(_)) && rows.iter().any(|r| r.license != "licensed") {
+            return Err("Zoom host reports require one licensed assignment per paid host");
         }
         Ok(())
     }
@@ -622,6 +681,11 @@ impl<'a> Adapter<'a> {
         }) {
             return Err("activity outside the reader's reporting period; fetch again");
         }
+        if matches!(self, Self::Zoom(_)) {
+            for name in policy.columns().chain([&policy.assigned]) {
+                column(headers, name)?;
+            }
+        }
         self.check_identities(rows)
     }
 
@@ -639,6 +703,7 @@ impl<'a> Adapter<'a> {
         let account = match self {
             Self::Google(a)
             | Self::Miro(a)
+            | Self::Zoom(a)
             | Self::Gong(a)
             | Self::Slack(a)
             | Self::Copilot(a)
@@ -657,7 +722,18 @@ impl<'a> Adapter<'a> {
         self.check_identities(&original)?;
         let mut ids = BTreeMap::new();
         let mut missing_activity = 0;
-        for person in original {
+        for (row, person) in csv.records().zip(original) {
+            let row = row.map_err(|_| "invalid roster")?;
+            if &row[tenant] != account {
+                return Err("roster account does not match the reader");
+            }
+            if matches!(self, Self::Zoom(_)) {
+                zoom::HOSTS.check_dates(
+                    as_of,
+                    evidence::date(&row[assigned], as_of),
+                    &person.observations,
+                )?;
+            }
             if person
                 .observations
                 .iter()
@@ -666,12 +742,6 @@ impl<'a> Adapter<'a> {
                 missing_activity += 1;
             }
             ids.insert(person.user_id.ok_or("missing user ID")?, person.email);
-        }
-        for row in csv.records() {
-            let row = row.map_err(|_| "invalid roster")?;
-            if &row[tenant] != account {
-                return Err("roster account does not match the reader");
-            }
             records.push(row);
         }
         Ok(Roster {
@@ -731,6 +801,7 @@ impl Roster<'_> {
         let users = match adapter {
             Adapter::Google(a) => google(agent, &auth, a, as_of)?,
             Adapter::Slack(a) => slack(agent, &auth, a, as_of)?,
+            Adapter::Zoom(a) => zoom::fetch(agent, &auth, a, as_of, &ids)?,
             Adapter::Miro(a) => {
                 let roster = records
                     .iter()
@@ -774,9 +845,13 @@ impl Roster<'_> {
             }
             let date = usage
                 .and_then(|u| u.last)
-                .filter(|&day| {
-                    !matches!(adapter, Adapter::Copilot(_))
-                        || evidence::date(&row[assigned], as_of).is_some_and(|start| start <= day)
+                .filter(|&day| match adapter {
+                    Adapter::Copilot(_) => {
+                        evidence::date(&row[assigned], as_of).is_some_and(|start| start <= day)
+                    }
+                    Adapter::Zoom(_) => evidence::date(&row[assigned], as_of)
+                        .is_some_and(|start| zoom::HOSTS.start(day).is_some_and(|d| d >= start)),
+                    _ => true,
                 })
                 .map(|d| d.to_string())
                 .unwrap_or_default();

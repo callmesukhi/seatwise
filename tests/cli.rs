@@ -1180,6 +1180,181 @@ fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_co
 }
 
 #[test]
+fn zoom_host_periods_are_explicit_account_bound_and_checked_before_credential_access() {
+    let dir = Workspace::new("zoom-hosts");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |plan, account, days| {
+        run(&[
+            "app",
+            "add",
+            "zoom",
+            "--plan",
+            plan,
+            "--account",
+            account,
+            "--recommended",
+            "--host-periods",
+            "--days",
+            days,
+            "--coverage-days",
+            "120",
+        ])
+    };
+    for (plan, account, days) in [
+        ("basic", "12345", "90"),
+        ("unknown", "12345", "90"),
+        ("pro", "012345", "90"),
+        ("business", "12345", "97"),
+    ] {
+        assert!(!add(plan, account, days).status.success());
+    }
+    assert!(add("business", "12345", "90").status.success());
+    let check = run(&["app", "check", "zoom", "--json"]);
+    assert!(check.status.success() && !text(&check.stdout).contains("12345"));
+    let report: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let reader = report["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "api")
+        .unwrap();
+    assert_eq!(reader["date"], "yesterday");
+    assert_eq!(reader["license"], "licensed");
+    assert_eq!(
+        reader["supplied"],
+        serde_json::json!(["last_host_period_end"])
+    );
+    assert_eq!(
+        reader["roster_activity"],
+        serde_json::json!(["last_active", "last_paid_feature"])
+    );
+    assert_eq!(
+        reader["history"],
+        serde_json::json!({
+            "kind":"positive_intervals","signal":"last_host_period_end","window_days":90,"period_days":120,"interval_days":24
+        })
+    );
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let yesterday = today.yesterday().unwrap();
+    let fetch = |date: jiff::civil::Date| {
+        run(&[
+            "app",
+            "fetch",
+            "zoom",
+            "--roster",
+            "hosts.csv",
+            "--as-of",
+            &date.to_string(),
+            "--check-only",
+        ])
+    };
+    assert!(text(&fetch(today).stderr).contains("yesterday"));
+    assert!(text(&fetch(yesterday.yesterday().unwrap()).stderr).contains("yesterday"));
+    let roster = "account,user_id,email,license,protected,assigned_on,last_active,last_paid_feature\n\
+        12345,aaaaaaaaaaaaaaaaaaaaa1,lee@example.com,licensed,false,2022-01-01,2023-01-01,\n";
+    let path = dir.0.join("hosts.csv");
+    for bad in [
+        roster.replace("12345", "12346"),
+        roster.replace("aaaaaaaaaaaaaaaaaaaaa1", "short"),
+        roster.replace(",licensed,", ",basic,"),
+        roster.replace("2023-01-01", "2021-12-31"),
+        roster.replace("last_paid_feature", "last_hosted"),
+    ] {
+        fs::write(&path, bad).unwrap();
+        let result = fetch(yesterday);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty() && !text(&result.stderr).contains('@'));
+    }
+    fs::write(path, roster).unwrap();
+    let result = fetch(yesterday);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let screen = text(&result.stdout);
+    assert!(screen.contains("activity on 1.") && screen.contains("No credential read"));
+    assert!(!screen.contains('@') && !screen.contains("12345"));
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "zoom",
+            "--plan",
+            "business",
+            "--name",
+            "offline",
+            "--account",
+            "local",
+            "--recommended",
+            "--coverage-days",
+            "180",
+            "--signal-days",
+            "last_hosted=150",
+        ])
+        .status
+        .success()
+    );
+    let offline = run(&["app", "check", "offline"]);
+    assert!(
+        offline.status.success() && text(&offline.stdout).contains("No live reader configured")
+    );
+}
+
+#[test]
+fn zoom_keeps_interval_bounds_out_of_exact_dates_and_reviews_uncertain_recency() {
+    let dir = Workspace::new("zoom-recency");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "zoom",
+            "--plan",
+            "pro",
+            "--account",
+            "12345",
+            "--recommended",
+            "--host-periods",
+            "--coverage-days",
+            "120",
+        ])
+        .status
+        .success()
+    );
+    let csv = "account,user_id,email,license,protected,assigned_on,last_active,last_paid_feature,seatwise_app,seatwise_as_of,last_host_period_end\n\
+        12345,aaaaaaaaaaaaaaaaaaaaa1,lee@example.com,licensed,false,2025-01-01,2026-04-10,2025-12-01,zoom,2026-04-30,2026-02-17\n\
+        12345,aaaaaaaaaaaaaaaaaaaaa2,cal@example.com,licensed,false,2025-01-01,2025-12-01,2025-12-01,zoom,2026-04-30,2026-01-24\n\
+        12345,aaaaaaaaaaaaaaaaaaaaa3,jo@example.com,licensed,false,2025-01-01,2025-12-01,,zoom,2026-04-30,2026-04-30\n";
+    fs::write(dir.0.join("enriched.csv"), csv).unwrap();
+    let audit = run(&[
+        "audit",
+        "--app",
+        "zoom",
+        "enriched.csv",
+        "--as-of",
+        "2026-04-30",
+        "--export",
+        "audit.json",
+        "--report-details",
+        "records",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    assert!(text(&audit.stdout).contains("proposals: 1 | reviews: 2 | keeps: 0"));
+    assert!(!text(&audit.stdout).contains("2026-02-17"));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("audit.json")).unwrap()).unwrap();
+    let records = &saved["records"];
+    let uncertain = &records[0]["activity"][1];
+    assert_eq!(uncertain["period_start"], "2026-01-25");
+    assert_eq!(uncertain["period_end"], "2026-02-17");
+    assert!(uncertain["last"].is_null() && uncertain["recent"].is_null());
+    assert_eq!(records[0]["classification"], "insufficient_evidence");
+    assert_eq!(records[1]["classification"], "inactive");
+    assert!(records[1]["last_active"].is_null());
+    assert_eq!(records[1]["activity"][1]["recent"], false);
+    assert_eq!(records[2]["reason"], "missing or invalid premium evidence");
+}
+
+#[test]
 fn gong_reader_needs_corroboration_and_a_completed_day_before_reading_credentials() {
     let dir = Workspace::new("gong");
     let run = |args: &[&str]| run_in(&dir.0, args);
