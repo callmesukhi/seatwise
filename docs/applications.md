@@ -139,7 +139,9 @@ seatwise review --app sales --from reviewed.json --record 2,8 --export queue.jso
 
 In the terminal home, choose **Review recommendations**, enter a mapped profile and save a new private `.json` audit. With fresh evidence you can list proposals by record number without showing emails, select a subset, preview the updated costs and save a manual worklist. Press Enter to cancel selection or skip the worklist. The original audit remains on disk. During profile setup, optional prompts cover grant evidence, handoff limits, volume bands, forecast additions, minimum spend and prepaid proration.
 
-For several mapped profiles, compare selections before saving a worklist:
+For several mapped profiles, choose **14 Review proposals across profiles**. Enter the profile keys in review order, separated by commas. The menu lists mapped profiles with today's or yesterday's UTC inventory date or a configured inbox. Inboxes must contain a fresh delivery. Save one new detailed audit, then choose proposal numbers for each profile. Enter skips a profile. Declining access loss skips the entire selection for that profile. Review the costs by currency before naming a new worklist bundle. Enter at the final prompt keeps only the private audit. Seatwise rechecks selected inputs before the preview and again before saving. Neither file includes emails.
+
+The equivalent scripted workflow is:
 
 ```sh
 seatwise audit --all --report-details records --export detailed.json

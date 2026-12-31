@@ -44,7 +44,7 @@ For subscriptions with [bundles and add-ons](docs/applications.md#bundles-and-ad
 
 Model [shared seat minimums and caps](docs/applications.md#shared-seat-commitments) across tiers of one subscription. For prepaid agreements, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods. Keep these charges separate from projected savings and [reconcile paid invoices](docs/applications.md#reconcile-paid-invoices) independently.
 
-The [sample renewal forecast](docs/applications.md#contracts-and-deadlines) shows why the breakdown matters. Of the USD 378 annual opportunity, USD 270 comes from dropping unused capacity without changing anyone's license. The two proposed downgrades account for the other USD 108. Use [`review --preview`](docs/applications.md#manual-handoff-and-ownership) to compare selected changes across subscriptions before saving instructions.
+The [sample renewal forecast](docs/applications.md#contracts-and-deadlines) shows why the breakdown matters. Of the USD 378 annual opportunity, USD 270 comes from dropping unused capacity without changing anyone's license. The two proposed downgrades account for the other USD 108. Choose **Review proposals across profiles** or use [`review --preview`](docs/applications.md#manual-handoff-and-ownership) to compare selected changes across subscriptions before saving instructions.
 
 ## Quick start
 

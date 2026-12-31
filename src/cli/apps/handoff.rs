@@ -21,6 +21,8 @@ use crate::cli::export_source;
 use crate::cli::managed::{hex_digest, read_artifact};
 use crate::people::{fresh_export, today};
 
+const PORTFOLIO_LIMIT: usize = 500;
+
 /// Review selected proposals without connecting to an application.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("destination").args(["preview", "export"])))]
@@ -114,6 +116,15 @@ fn instructions(owner: Owner) -> Result<&'static str> {
     })
 }
 
+fn read_review(path: &Path) -> Result<Value> {
+    serde_json::from_slice(&read_artifact(path, "reviewed report", 64)?)
+        .map_err(|_| "cannot read the reviewed application report".into())
+}
+
+fn bundle(worklists: BTreeMap<&str, Value>) -> Value {
+    json!({"version":1, "kind":"manual_portfolio_review_only", "worklists":worklists})
+}
+
 pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()> {
     if let (Some(key), None, None) = (&options.app, &options.from, &options.export) {
         return super::audit_profile(ui, key.clone(), None);
@@ -122,14 +133,27 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         .from
         .as_deref()
         .ok_or("select a detailed audit with --from")?;
-    let saved: Value = serde_json::from_slice(&read_artifact(path, "reviewed report", 64)?)
-        .map_err(|_| "cannot read the reviewed application report")?;
+    let saved = read_review(path)?;
     let portfolio = saved["kind"] == "portfolio"
         && saved["version"]
             .as_u64()
             .is_some_and(|v| (1..=u64::from(super::portfolio::VERSION)).contains(&v));
     let mut coverage = Coverage::default();
     let mut scenarios = BTreeMap::new();
+    let mut selected = |key: &str, previous: &Value, records: &[usize]| {
+        prepare(
+            ui,
+            Some(options),
+            key,
+            previous,
+            Selection {
+                records,
+                emails: options.emails,
+                include_access_loss: options.include_access_loss,
+            },
+            &mut coverage,
+        )
+    };
     let (work, count) = if let Some(key) = options.app.as_deref() {
         if options.record.is_empty() {
             return Err("select at least one proposal with --record".into());
@@ -139,11 +163,11 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         } else {
             &saved
         };
-        let (work, scenario) = prepare(ui, options, key, previous, &options.record, &mut coverage)?;
+        let (work, scenario) = selected(key, previous, &options.record)?;
         scenarios.insert(key, scenario);
         (work, options.record.len())
     } else {
-        if !portfolio || options.select.is_empty() || options.select.len() > 500 {
+        if !portfolio || options.select.is_empty() || options.select.len() > PORTFOLIO_LIMIT {
             return Err("select 1-500 profile:record entries from a detailed portfolio".into());
         }
         let mut choices = BTreeMap::<_, Vec<usize>>::new();
@@ -157,14 +181,11 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         let mut worklists = BTreeMap::new();
         for (key, records) in choices {
             let entry = &saved["reports"][key];
-            let (work, scenario) = prepare(ui, options, key, entry, &records, &mut coverage)?;
+            let (work, scenario) = selected(key, entry, &records)?;
             worklists.insert(key, work);
             scenarios.insert(key, scenario);
         }
-        (
-            json!({"version":1, "kind":"manual_portfolio_review_only", "worklists":worklists}),
-            options.select.len(),
-        )
+        (bundle(worklists), options.select.len())
     };
     if options.preview {
         return portfolio::preview(ui, &scenarios, options.json);
@@ -181,32 +202,38 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
     Ok(())
 }
 
-fn prepare(
+fn current_entry(
     ui: &mut Terminal<'_>,
-    options: &Handoff,
+    options: Option<&Handoff>,
     key: &str,
     previous: &Value,
-    records: &[usize],
     coverage: &mut Coverage,
-) -> Result<(Value, portfolio::Scenario)> {
+) -> Result<(Profile, Date, Evaluation)> {
     let profile = load(key)?;
-    let (csv, date, inbox) = source(Some(&profile), options.csv.as_deref(), options.as_of, None)?;
-    if options.json && csv.is_none() && inbox.is_none() {
+    let (csv, date, inbox) = source(
+        Some(&profile),
+        options.and_then(|o| o.csv.as_deref()),
+        options.and_then(|o| o.as_of),
+        None,
+    )?;
+    if options.is_none_or(|o| o.json) && csv.is_none() && inbox.is_none() {
         return Err("save a dated inventory or inbox, or supply --csv and --as-of".into());
     }
     let (path, date) = export_source(ui, csv, date, inbox)?;
-    let mut evaluation = reviewed(&profile, &path, date, previous, coverage)?;
-    let (work, summary) = worklist(
-        key,
-        &profile,
-        date,
-        &mut evaluation,
-        Selection {
-            records,
-            emails: options.emails,
-            include_access_loss: options.include_access_loss,
-        },
-    )?;
+    let evaluation = reviewed(&profile, &path, date, previous, coverage)?;
+    Ok((profile, date, evaluation))
+}
+
+fn prepare(
+    ui: &mut Terminal<'_>,
+    options: Option<&Handoff>,
+    key: &str,
+    previous: &Value,
+    selection: Selection<'_>,
+    coverage: &mut Coverage,
+) -> Result<(Value, portfolio::Scenario)> {
+    let (profile, date, mut evaluation) = current_entry(ui, options, key, previous, coverage)?;
+    let (work, summary) = worklist(key, &profile, date, &mut evaluation, selection)?;
     Ok((work, portfolio::Scenario::new(summary, &evaluation.rows)))
 }
 
@@ -356,8 +383,7 @@ pub(super) fn guided(
     )? {
         return Ok(());
     }
-    let saved: Value = serde_json::from_slice(&read_artifact(report, "reviewed report", 64)?)
-        .map_err(|_| "cannot read the reviewed application report")?;
+    let saved = read_review(report)?;
     let profile = load(key)?;
     let mut evaluation = reviewed(&profile, &path, date, &saved, &mut Coverage::default())?;
     let limit = profile
@@ -395,6 +421,148 @@ pub(super) fn guided(
     Ok(())
 }
 
+fn choose_profiles(
+    ui: &mut Terminal<'_>,
+    profiles: Vec<(String, Profile)>,
+    now: Date,
+) -> Result<Vec<String>> {
+    let mut available = Vec::new();
+    for (key, profile) in profiles {
+        let (_, date, inbox) = source(Some(&profile), None, None, None)?;
+        if profile.policy.is_some()
+            && (inbox.is_some() || date.is_some_and(|d| fresh_export(d, now)))
+        {
+            available.push(key);
+        }
+    }
+    if available.is_empty() {
+        writeln!(
+            ui.out,
+            "Save today's or yesterday's UTC inventory or an inbox for a mapped profile first. Figma uses separate approvals."
+        )?;
+        return Ok(Vec::new());
+    }
+    writeln!(
+        ui.out,
+        "Mapped profiles with recent UTC dates or inboxes: {}",
+        available.join(", ")
+    )?;
+    loop {
+        let answer = ui.prompt("Profile keys to audit, separated by commas (Enter to cancel):")?;
+        if answer.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut seen = BTreeSet::new();
+        let keys: Vec<_> = answer.split(',').map(|s| s.trim().to_owned()).collect();
+        if keys
+            .iter()
+            .all(|key| available.contains(key) && seen.insert(key))
+        {
+            return Ok(keys);
+        }
+        writeln!(
+            ui.out,
+            "Choose distinct listed profiles. Figma uses separate approvals."
+        )?;
+    }
+}
+
+pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
+    let keys = choose_profiles(ui, super::profiles()?, today())?;
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let path = ui.prompt("New private portfolio audit without emails (.json, Enter to cancel):")?;
+    if path.is_empty() {
+        return Ok(());
+    }
+    let report = Path::new(&path);
+    let code = portfolio::run(
+        ui,
+        &keys,
+        false,
+        None,
+        Some(report),
+        super::ReportDetails::Records,
+    )?;
+    if code != ExitCode::SUCCESS {
+        return Err("portfolio audit did not complete".into());
+    }
+    writeln!(
+        ui.out,
+        "Private audit saved. Enter skips a profile. Select at most {PORTFOLIO_LIMIT} proposals in total."
+    )?;
+    let saved = read_review(report)?;
+    let mut coverage = Coverage::default();
+    let mut remaining = PORTFOLIO_LIMIT;
+    let mut choices = BTreeMap::new();
+    for key in &keys {
+        if remaining == 0 {
+            writeln!(
+                ui.out,
+                "Selection limit reached. No further profiles selected."
+            )?;
+            break;
+        }
+        ui.step(&format!("Review {key}"))?;
+        let (profile, _, evaluation) =
+            current_entry(ui, None, key, &saved["reports"][key], &mut coverage)?;
+        let limit = profile
+            .policy
+            .as_ref()
+            .ok_or("expected a mapped profile")?
+            .max_changes;
+        if let Some((records, include_access_loss)) =
+            select(ui, &evaluation.rows, limit.min(remaining))?
+        {
+            remaining -= records.len();
+            choices.insert(key.as_str(), (records, include_access_loss));
+        }
+    }
+    if choices.is_empty() {
+        writeln!(ui.out, "No proposals selected. No worklist saved.")?;
+        return Ok(());
+    }
+    // An earlier profile may have changed while the operator reviewed later ones.
+    let mut coverage = Coverage::default();
+    let mut scenarios = BTreeMap::new();
+    let mut worklists = BTreeMap::new();
+    for (key, (records, include_access_loss)) in choices {
+        let (work, scenario) = prepare(
+            ui,
+            None,
+            key,
+            &saved["reports"][key],
+            Selection {
+                records: &records,
+                emails: false,
+                include_access_loss,
+            },
+            &mut coverage,
+        )?;
+        worklists.insert(key, work);
+        scenarios.insert(key, scenario);
+    }
+    portfolio::preview(ui, &scenarios, false)?;
+    let dest = ui.prompt("New private worklist bundle without emails (.json, Enter to cancel):")?;
+    if dest.is_empty() {
+        return Ok(());
+    }
+    if read_review(report)? != saved {
+        return Err("portfolio changed during selection; audit again".into());
+    }
+    let mut coverage = Coverage::default();
+    for &key in worklists.keys() {
+        current_entry(ui, None, key, &saved["reports"][key], &mut coverage)?;
+    }
+    export_json(Path::new(&dest), &bundle(worklists))?;
+    writeln!(
+        ui.out,
+        "Worklist bundle saved. No changes authorized or applied."
+    )?;
+    Ok(())
+}
+
 fn select(
     ui: &mut Terminal<'_>,
     rows: &[Finding],
@@ -421,7 +589,7 @@ fn select(
     }
     loop {
         let answer = ui.prompt(&format!(
-            "Proposal numbers, separated by commas (maximum {limit}, Enter to cancel):"
+            "Proposal numbers, separated by commas (maximum {limit}, Enter to skip):"
         ))?;
         if answer.is_empty() {
             return Ok(None);
@@ -446,7 +614,7 @@ fn select(
                 false,
             )?
         {
-            writeln!(ui.out, "Selection cancelled. No worklist created.")?;
+            writeln!(ui.out, "Selection cancelled for this profile.")?;
             return Ok(None);
         }
         return Ok(Some((records.into_iter().collect(), risk)));
@@ -583,6 +751,36 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
 mod tests {
     use super::*;
     use crate::apps::evidence::access_review_fixture;
+
+    #[test]
+    fn guided_portfolio_offers_only_recent_mapped_profiles_and_inboxes() {
+        let sample =
+            || toml::from_str::<Profile>(include_str!("../../../examples/custom.toml")).unwrap();
+        let mut inbox = sample();
+        inbox.csv = None;
+        inbox.as_of = None;
+        inbox.inbox = Some("delivery".into());
+        let mut old = sample();
+        old.as_of = Some("2026-12-19".into());
+        let profiles = vec![
+            ("training".into(), sample()),
+            ("sales".into(), inbox),
+            ("old".into(), old),
+            ("design".into(), toml::from_str("version=1\napplication='figma'\nworkspace='east'\nconfig='seatwise.toml'\ninbox='delivery'").unwrap()),
+        ];
+        let mut input = &b"old\ndesign\nsales, sales\ntraining, sales\n"[..];
+        let mut out = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut input),
+            out: &mut out,
+            color: false,
+        };
+        let keys = choose_profiles(&mut ui, profiles, jiff::civil::date(2026, 12, 21)).unwrap();
+        assert_eq!(keys, ["training", "sales"]);
+        let screen = String::from_utf8(out).unwrap();
+        assert_eq!(screen.matches("Choose distinct").count(), 3);
+        assert!(!screen.contains("old") && !screen.contains("design"));
+    }
 
     #[test]
     fn guided_selection_rejects_duplicates_and_defaults_to_no_access_loss() {
