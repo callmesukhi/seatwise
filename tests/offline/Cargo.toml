@@ -13,3 +13,7 @@ seatwise = { path = "../..", default-features = false }
 [[bin]]
 name = "offline-consumer"
 path = "../../examples/workspace.rs"
+
+[[test]]
+name = "snapshot"
+path = "../../tests/snapshot.rs"

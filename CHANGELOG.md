@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Offline Rust hosts](CONTRIBUTING.md#use-the-audit-library) can replay pinned CLI snapshots with `apps::verification::Snapshot::parse_pinned`, prepare private templates and compare independent observations without the original workspace. Manual, middleware and decision-bound archives retain their existing receipt formats.
 - Catalog v47 adds [LinkedIn Sales Navigator](docs/applications.md#linkedin-sales-navigator) license reconciliation. Replace generic rules and pricing with a confirmed Advanced or Advanced Plus roster, map dated work separately and regenerate detailed reviews. `navigator-licenses` checks inventory only.
 - [Bind a manual snapshot to external decisions](docs/applications.md#bind-a-snapshot-to-external-decisions) with the proposal audit, returned sheet and separately retained digest. Opt-in v2 snapshots and v5 comparison receipts retain both review digests without reviewer references. Ordinary snapshots are unchanged. Rust hosts can use `Workspace::capture_decisions` for the same selected baselines and complete forecast without CLI worklist files.
 - [WinGet drafts](docs/releasing.md#prepare-package-manager-drafts-offline) now use the community repository's three-file 1.28 format. Validate the version directory instead of a singleton YAML file. No package was submitted.

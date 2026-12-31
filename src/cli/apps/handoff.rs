@@ -25,6 +25,7 @@ use super::{
 use crate::apps::evidence::{Finding, Outcome, Owner, retain_proposals};
 use crate::apps::middleware;
 use crate::apps::portfolio::{PORTFOLIO_LIMIT, Proposal};
+use crate::apps::verification::snapshot::{Receipts, verification_entries};
 use crate::apps::verification::{self, Status};
 use crate::cli::export_source;
 use crate::cli::managed::{hex_digest, read_artifact};
@@ -1106,57 +1107,42 @@ fn check_directory(dir: &Path, expected: &BTreeSet<String>) -> Result<()> {
     Ok(())
 }
 
-fn verification_entries<'a>(
-    app: Option<&'a str>,
-    saved: &'a Value,
-) -> Result<BTreeMap<&'a str, &'a Value>> {
-    let bundle = saved["kind"] == "manual_portfolio_review_only";
-    if bundle
-        && (!matches!(saved["version"].as_u64(), Some(1 | 2))
-            || !saved["worklists"].as_object().is_some_and(|entries| {
-                entries.values().all(|work| {
-                    work["version"] == saved["version"] && work["kind"] == "manual_review_only"
-                })
-            }))
-    {
-        return Err("invalid or mixed manual bundle versions".into());
-    }
-    if let Some(key) = app {
-        if !crate::apps::valid_key(key) {
-            return Err("invalid profile key".into());
-        }
-        let work = if bundle {
-            &saved["worklists"][key]
-        } else {
-            saved
-        };
-        return Ok(BTreeMap::from([(key, work)]));
-    }
-    let entries = saved["worklists"]
-        .as_object()
-        .filter(|entries| bundle && !entries.is_empty() && entries.len() <= PORTFOLIO_LIMIT)
-        .ok_or("expected a nonempty manual portfolio bundle")?;
-    let mut count = 0;
-    for (key, work) in entries {
-        if !crate::apps::valid_key(key) {
-            return Err("invalid bundle profile key".into());
-        }
-        count += work["items"].as_array().ok_or("missing selection")?.len();
-        if count > PORTFOLIO_LIMIT {
-            return Err("bundle exceeds the portfolio handoff limit".into());
-        }
-    }
-    Ok(entries
-        .iter()
-        .map(|(key, work)| (key.as_str(), work))
-        .collect())
-}
-
 pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<ExitCode> {
     let original = read_artifact(&options.worklist, "manual worklist", 64)?;
+    let now = today();
+    let extent = if options.whole_inventory {
+        verification::Coverage::WholeInventory
+    } else {
+        verification::Coverage::Selection
+    };
+    if let Some(path) = &options.snapshot {
+        let snapshot = verification::Snapshot::parse_pinned(
+            &read_artifact(path, "assignment snapshot", 64)?,
+            options
+                .snapshot_sha256
+                .as_deref()
+                .ok_or("missing snapshot SHA-256")?,
+            &original,
+            options.app.as_deref(),
+            options.as_of,
+            now,
+        )?;
+        if options.all {
+            options.check_observations(
+                &snapshot
+                    .profiles()
+                    .map(|key| format!("{key}.csv"))
+                    .collect(),
+            )?;
+        }
+        if options.template {
+            return options.save_templates(ui, &snapshot.templates(extent)?);
+        }
+        let result = snapshot.compare_with(extent, |key| options.observations(key))?;
+        return options.save_comparison(ui, result);
+    }
     let saved: Value = serde_json::from_slice(&original).map_err(|_| "invalid manual worklist")?;
     let digest = hex_digest(Sha256::digest(&original));
-    let now = today();
     if !fresh_export(options.as_of, now) {
         return Err("observations or dry runs must be from today or yesterday UTC".into());
     }
@@ -1210,158 +1196,108 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
         });
     }
     let entries = verification_entries(options.app.as_deref(), &saved)?;
-    let mut frozen = snapshot::read(options, &digest, &entries)?;
     let mut coverage = Coverage::default();
+    let before = options.before.as_deref().ok_or("missing original roster")?;
     if options.all {
         let expected = entries.keys().map(|key| format!("{key}.csv")).collect();
-        if let Some(before) = &options.before {
-            check_directory(before, &expected).map_err(|e| format!("original rosters: {e}"))?;
-            coverage.originals = entries
-                .keys()
-                .map(|&key| (key.to_owned(), options.input(before, key)))
-                .collect();
-        }
-        if let Some(observed) = &options.observed {
-            check_directory(observed, &expected).map_err(|e| format!("observations: {e}"))?;
-        }
+        check_directory(before, &expected).map_err(|e| format!("original rosters: {e}"))?;
+        coverage.originals = entries
+            .keys()
+            .map(|&key| (key.to_owned(), options.input(before, key)))
+            .collect();
+        options.check_observations(&expected)?;
     }
     let mut templates = BTreeMap::new();
-    let mut receipts = BTreeMap::new();
-    let mut matched = 0;
-    let mut pending = 0;
-    let extent = if options.whole_inventory {
-        verification::Coverage::WholeInventory
-    } else {
-        verification::Coverage::Selection
-    };
-    let decisions = frozen.as_mut().and_then(|a| a.decisions.take());
-    let version = if decisions.is_some() {
-        5
-    } else if frozen.as_ref().is_some_and(|a| a.dry_run_sha256.is_some()) {
-        4
-    } else if frozen.is_some() {
-        3
-    } else if options.whole_inventory {
-        2
-    } else {
-        1
-    };
+    let mut receipts = Receipts::new(options.as_of, extent, &digest, None);
     for (key, work) in entries {
-        let entry = match &mut frozen {
-            Some(snapshot) => snapshot
-                .profiles
-                .remove(key)
-                .ok_or("missing snapshot profile")?,
-            None => {
-                let before = options.before.as_deref().ok_or("missing original roster")?;
-                snapshot::Entry::rebuild(
-                    key,
-                    work,
-                    &mut coverage,
-                    options.as_of,
-                    Some(&options.input(before, key)),
-                )
-                .map_err(|e| format!("profile {key}: {e}"))?
-            }
-        };
+        let entry = snapshot::Entry::rebuild(
+            key,
+            work,
+            &mut coverage,
+            options.as_of,
+            Some(&options.input(before, key)),
+        )
+        .map_err(|e| format!("profile {key}: {e}"))?;
         if options.template {
             let csv = entry
                 .baseline
                 .template(options.as_of, extent)
                 .map_err(|e| format!("profile {key}: {e}"))?;
             templates.insert(key, csv);
-            continue;
+        } else {
+            receipts.add(key, &entry, &options.observations(key)?)?;
         }
-        let path = options
-            .observed
-            .as_deref()
-            .ok_or("missing observation path")?;
-        let observed = fs::read(options.input(path, key))
-            .map_err(|_| format!("profile {key}: cannot open effective-access CSV"))?;
-        let results = entry
-            .baseline
-            .compare(observed.as_slice(), options.as_of, extent)
-            .map_err(|e| format!("profile {key}: {e}"))?;
-        let pass = results.values().filter(|s| **s == Status::Matches).count();
-        let review = results.len() - pass;
-        matched += pass;
-        pending += review;
-        let mut receipt = json!({
-            "version":version, "kind":"manual_evidence_comparison", "profile":key, "review_id":entry.review_id,
-            "worklist_sha256":digest,
-            "observations_sha256":hex_digest(Sha256::digest(observed)),
-            "inventory_date":entry.inventory_date, "observed_date":options.as_of.to_string(),
-            "matched":pass, "needs_review":review, "records":results
-        });
-        options.describe_coverage(&mut receipt);
-        if let Some(pin) = frozen.as_ref().and_then(|a| a.dry_run_sha256.as_ref()) {
-            receipt["dry_run_sha256"] = json!(pin);
-        }
-        if let Some(binding) = &decisions {
-            receipt["decisions"] = json!(binding);
-        }
-        if options.whole_inventory {
-            receipt["selected_records"] =
-                json!(entry.baseline.selection().into_keys().collect::<Vec<_>>());
-        }
-        receipts.insert(key, receipt);
-    }
-    if frozen.is_some() {
-        writeln!(
-            ui.out,
-            "Using the saved assignment snapshot, not current policy or ownership."
-        )?;
     }
     if options.template {
-        save_templates(options, &templates)?;
+        options.save_templates(ui, &templates)
+    } else {
+        options.save_comparison(ui, receipts.finish(options.all)?)
+    }
+}
+
+impl Verify {
+    fn describe_source(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        if self.snapshot.is_some() {
+            writeln!(
+                ui.out,
+                "Using the saved assignment snapshot, not current policy or ownership."
+            )?;
+        }
+        Ok(())
+    }
+
+    fn save_templates(
+        &self,
+        ui: &mut Terminal<'_>,
+        templates: &BTreeMap<&str, Vec<u8>>,
+    ) -> Result<ExitCode> {
+        self.describe_source(ui)?;
+        save_templates(self, templates)?;
         writeln!(
             ui.out,
             "Private templates saved: {}. Fill email, assigned, access_active and admin from independent evidence. No comparison performed.",
             templates.len()
         )?;
-        return Ok(ExitCode::SUCCESS);
+        Ok(ExitCode::SUCCESS)
     }
-    let receipt = if options.all {
-        let mut bundle = json!({
-            "version":version, "kind":"manual_portfolio_comparison", "worklist_sha256":digest,
-            "observed_date":options.as_of.to_string(), "matched":matched, "needs_review":pending,
-            "profiles":receipts,
-        });
-        options.describe_coverage(&mut bundle);
-        if let Some(binding) = decisions {
-            bundle["decisions"] = json!(binding);
+
+    fn save_comparison(
+        &self,
+        ui: &mut Terminal<'_>,
+        result: verification::Comparison,
+    ) -> Result<ExitCode> {
+        let matched = result.matched;
+        let pending = result.needs_review;
+        self.describe_source(ui)?;
+        export_json(&self.export, &result.receipt)?;
+        if self.whole_inventory {
+            writeln!(
+                ui.out,
+                "All original assignment records, including unselected users:"
+            )?;
         }
-        bundle
-    } else {
-        receipts.into_values().next().ok_or("missing comparison")?
-    };
-    export_json(&options.export, &receipt)?;
-    if options.whole_inventory {
         writeln!(
             ui.out,
-            "All original assignment records, including unselected users:"
+            "{matched} matched | {pending} need review. Evidence comparison only, not proof of execution or savings."
         )?;
+        Ok(if pending == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(3)
+        })
     }
-    writeln!(
-        ui.out,
-        "{matched} matched | {pending} need review. Evidence comparison only, not proof of execution or savings."
-    )?;
-    Ok(if pending == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(3)
-    })
-}
 
-impl Verify {
-    fn describe_coverage(&self, receipt: &mut Value) {
-        if let Some(pin) = &self.snapshot_sha256 {
-            receipt["snapshot_sha256"] = json!(pin.to_ascii_lowercase());
-            receipt["coverage"] = json!("selection");
+    fn check_observations(&self, expected: &BTreeSet<String>) -> Result<()> {
+        if let Some(observed) = &self.observed {
+            check_directory(observed, expected).map_err(|e| format!("observations: {e}"))?;
         }
-        if self.whole_inventory {
-            receipt["coverage"] = json!("whole_inventory");
-        }
+        Ok(())
+    }
+
+    fn observations(&self, key: &str) -> std::result::Result<Vec<u8>, String> {
+        let path = self.observed.as_deref().ok_or("missing observation path")?;
+        fs::read(self.input(path, key))
+            .map_err(|_| format!("profile {key}: cannot open effective-access CSV"))
     }
 
     fn input(&self, path: &Path, key: &str) -> PathBuf {

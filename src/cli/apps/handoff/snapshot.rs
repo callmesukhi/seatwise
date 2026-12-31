@@ -6,22 +6,17 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use jiff::civil::Date;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, Evaluation, Profile, Result, Terminal, Verify, decisions, fresh_export, hex_digest,
-    parse_date, read_artifact, rebuild_entry, source, today, verification_entries,
-    write_private_file,
+    Coverage, Evaluation, Profile, Result, Terminal, decisions, fresh_export, hex_digest,
+    read_artifact, rebuild_entry, source, today, verification_entries, write_private_file,
 };
-use crate::apps::contracts::agreement::SubscriptionIndex;
 use crate::apps::middleware;
 use crate::apps::verification::Baseline;
-
-const KIND: &str = "manual_assignment_snapshot";
-const MIDDLEWARE: &str = "middleware_assignment_snapshot";
-const MISMATCH: &str = "snapshot does not match the original worklist, scope or dates";
+pub(super) use crate::apps::verification::snapshot::Entry;
+use crate::apps::verification::snapshot::{DecisionBinding, encode, parse_worklist};
 
 /// Capture a private comparison baseline before independently approved manual work.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -115,36 +110,6 @@ impl DecisionInputs {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct DecisionBinding {
-    pub(super) audit_sha256: String,
-    pub(super) sheet_sha256: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Archive {
-    kind: String,
-    version: u8,
-    captured_on: String,
-    worklist_sha256: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) dry_run_sha256: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) decisions: Option<DecisionBinding>,
-    all: bool,
-    pub(super) profiles: BTreeMap<String, Entry>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Entry {
-    pub(super) review_id: String,
-    pub(super) inventory_date: String,
-    pub(super) baseline: Baseline,
-}
-
 impl Entry {
     pub(super) fn rebuild(
         key: &str,
@@ -163,67 +128,6 @@ impl Entry {
             inventory_date: date.to_string(),
             baseline: Baseline::capture(&evaluation.rows, profile.scope())?,
         })
-    }
-
-    fn check(&self, key: &str, work: &Value, captured: Date) -> Result<()> {
-        let scope = self.baseline.scope();
-        let middleware = work["kind"] == middleware::REVIEW;
-        let scenario = if middleware {
-            work
-        } else {
-            &work["selected_scenario"]
-        };
-        let items = work["items"].as_array().ok_or(MISMATCH)?;
-        let selected = self.baseline.selection();
-        if work["profile"] != key
-            || work["review_id"] != self.review_id
-            || scenario["application"] != scope.application
-            || scenario["workspace"] != scope.workspace
-            || scenario["as_of"] != self.inventory_date
-            || !fresh_export(parse_date(&self.inventory_date)?, captured)
-            || items.len() != selected.len()
-        {
-            return Err(MISMATCH.into());
-        }
-        if middleware {
-            if work["version"] != 1
-                || work["account"].as_str().is_none()
-                || work["account"].as_str() != scope.account
-            {
-                return Err(MISMATCH.into());
-            }
-        } else if work["kind"] != "manual_review_only"
-            || scenario["audited"] != self.baseline.assignments()
-            || scenario["changes"] != selected.len()
-        {
-            return Err(MISMATCH.into());
-        }
-        for (item, (record, (license, action, target))) in items.iter().zip(selected) {
-            let operation = match (middleware, work["version"].as_u64()) {
-                (true, Some(1)) => {
-                    if action.access_risk()
-                        || !self
-                            .baseline
-                            .owns_record(item["user_id"].as_str().ok_or(MISMATCH)?, record)
-                    {
-                        return Err(MISMATCH.into());
-                    }
-                    &item["action"]
-                }
-                (false, Some(1)) => &item["outcome"]["propose"],
-                (false, Some(2)) => &item["action"],
-                _ => return Err(MISMATCH.into()),
-            };
-            if item["record"] != record
-                || item["license"] != license
-                || operation != action.key()
-                || item["target"] != serde_json::json!(target)
-                || (!middleware && item["access_loss_review"] != action.access_risk())
-            {
-                return Err(MISMATCH.into());
-            }
-        }
-        Ok(())
     }
 }
 
@@ -246,13 +150,7 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
         return Err("choose a new private .json file for the snapshot".into());
     }
     let bytes = read_artifact(&options.worklist, "manual worklist", 64)?;
-    let saved: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid manual worklist")?;
-    if serde_json::to_vec_pretty(&saved)? != bytes
-        || (saved["kind"] == "manual_portfolio_review_only"
-            && saved.as_object().is_none_or(|bundle| bundle.len() != 3))
-    {
-        return Err("use the exact original manual worklist from review".into());
-    }
+    let saved = parse_worklist(&bytes)?;
     let now = today();
     let middleware = saved["kind"] == middleware::REVIEW;
     let review = &options.review;
@@ -307,23 +205,16 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
             );
         }
     };
-    for (key, work) in entries {
-        profiles.get(key).ok_or(MISMATCH)?.check(key, work, now)?;
-    }
-    let archive = Archive {
-        kind: if middleware { MIDDLEWARE } else { KIND }.into(),
-        version: if decisions.is_some() { 2 } else { 1 },
-        captured_on: now.to_string(),
-        worklist_sha256: hex_digest(Sha256::digest(&bytes)),
+    let worklist_sha256 = hex_digest(Sha256::digest(&bytes));
+    let output = encode(
+        &entries,
+        profiles,
+        now,
+        options.all,
+        worklist_sha256.clone(),
         dry_run_sha256,
         decisions,
-        all: options.all,
-        profiles,
-    };
-    let output = serde_json::to_vec(&archive)?;
-    if output.len() > 64 * 1024 * 1024 {
-        return Err("assignment snapshot exceeds 64 MiB".into());
-    }
+    )?;
     write_private_file(&options.export, "assignment snapshot", |mut file| {
         file.write_all(&output)?;
         file.sync_all()?;
@@ -332,77 +223,9 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
     writeln!(
         ui.out,
         "Private snapshot saved for {} profile(s), including unselected users. No changes authorized or applied.\nWorklist SHA-256: {}\nKeep this digest separately. Snapshot SHA-256: {}",
-        archive.profiles.len(),
-        archive.worklist_sha256,
+        entries.len(),
+        worklist_sha256,
         hex_digest(Sha256::digest(output))
     )?;
     Ok(())
-}
-
-pub(super) fn read(
-    options: &Verify,
-    worklist_sha256: &str,
-    entries: &BTreeMap<&str, &Value>,
-) -> Result<Option<Archive>> {
-    let Some(path) = &options.snapshot else {
-        return Ok(None);
-    };
-    let bytes = read_artifact(path, "assignment snapshot", 64)?;
-    let pin = options
-        .snapshot_sha256
-        .as_deref()
-        .ok_or("missing snapshot SHA-256")?;
-    if !hex_digest(Sha256::digest(&bytes)).eq_ignore_ascii_case(pin) {
-        return Err("snapshot differs from the expected SHA-256".into());
-    }
-    let archive: Archive =
-        serde_json::from_slice(&bytes).map_err(|_| "invalid assignment snapshot")?;
-    let captured = parse_date(&archive.captured_on)?;
-    let middleware = entries
-        .values()
-        .any(|work| work["kind"] == middleware::REVIEW);
-    let valid_pin = |pin: &str| {
-        pin.len() == 64
-            && pin
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    };
-    let valid_binding = match (
-        archive.version,
-        archive.dry_run_sha256.as_deref(),
-        &archive.decisions,
-    ) {
-        (1, Some(pin), None) => {
-            middleware && !options.all && archive.kind == MIDDLEWARE && valid_pin(pin)
-        }
-        (1, None, None) => !middleware && archive.kind == KIND,
-        (2, None, Some(review)) => {
-            !middleware
-                && options.all
-                && archive.kind == KIND
-                && entries.values().all(|entry| entry["version"] == 2)
-                && valid_pin(&review.audit_sha256)
-                && valid_pin(&review.sheet_sha256)
-        }
-        _ => false,
-    };
-    if !valid_binding
-        || archive.worklist_sha256 != worklist_sha256
-        || archive.all != options.all
-        || captured > options.as_of
-        || !archive
-            .profiles
-            .keys()
-            .map(String::as_str)
-            .eq(entries.keys().copied())
-        || serde_json::to_vec(&archive)? != bytes
-    {
-        return Err(MISMATCH.into());
-    }
-    let mut index = SubscriptionIndex::default();
-    for (key, entry) in &archive.profiles {
-        index.include(entry.baseline.scope(), None)?;
-        entry.check(key, entries[key.as_str()], captured)?;
-    }
-    Ok(Some(archive))
 }

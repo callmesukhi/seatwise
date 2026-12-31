@@ -59,6 +59,7 @@ jobs:
           mkdir -p target/offline
           cp tests/offline/Cargo.toml Cargo.lock target/offline/
           cargo run --offline --manifest-path target/offline/Cargo.toml --target-dir target
+          cargo test --frozen --manifest-path target/offline/Cargo.toml --target-dir target --test snapshot
           deps=$(cargo tree --manifest-path target/offline/Cargo.toml --color never --frozen --target all --edges normal,build --prefix none --format '{p}')
           if grep -E '^(clap|dialoguer|console|keyring|rawzip|ureq|native-tls|zeroize) ' <<< "$deps"; then
             echo "CLI dependencies found in the offline engine" >&2

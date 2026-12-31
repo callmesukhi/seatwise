@@ -14,6 +14,9 @@ use super::grants::valid_user_id;
 use super::valid_key;
 use crate::UserEmail;
 
+pub(crate) mod snapshot;
+pub use snapshot::{Comparison, Snapshot};
+
 /// Which original records to include in a template or outcome comparison.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Coverage {
@@ -163,8 +166,7 @@ impl Baseline {
         self.users.values().map(|m| m.assignments.len()).sum()
     }
 
-    #[cfg(feature = "cli")]
-    pub(crate) fn owns_record(&self, user_id: &str, record: usize) -> bool {
+    fn owns_record(&self, user_id: &str, record: usize) -> bool {
         self.users
             .get(user_id)
             .is_some_and(|member| member.assignments.iter().any(|a| a.record == record))

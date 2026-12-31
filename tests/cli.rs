@@ -7814,6 +7814,23 @@ fn middleware_snapshot_requires_pinned_exact_effects_and_preserves_the_original_
     assert_eq!(receipt["records"], json!({"2":"matches","3":"differs"}));
     assert_eq!(receipt["selected_records"], json!([2]));
     assert!(!receipt.to_string().contains("app-"));
+    use seatwise::apps::verification::{Coverage, Snapshot};
+    let replay = Snapshot::parse_pinned(
+        &bytes,
+        &sha256(&bytes),
+        &fs::read(dir.0.join("review.json")).unwrap(),
+        Some("ops"),
+        today,
+        today,
+    )
+    .unwrap();
+    let whole = Coverage::WholeInventory;
+    assert_eq!(replay.templates(whole).unwrap()["ops"], blank.as_bytes());
+    let csv = fs::read(dir.0.join("observed.csv")).unwrap();
+    let result = replay
+        .compare(&[("ops", csv.as_slice())].into(), whole)
+        .unwrap();
+    assert_eq!(result.receipt, receipt);
 }
 
 #[test]
@@ -10626,6 +10643,25 @@ fn decision_snapshot_rejects_a_different_valid_bundle_and_drift_outside_the_sele
     let compared = verify(&original);
     assert!(compared.status.success(), "{}", text(&compared.stderr));
     let receipt: Value = serde_json::from_slice(&read("receipt.json")).unwrap();
+    use seatwise::apps::verification::{Coverage, Snapshot};
+    let date = day.parse().unwrap();
+    let replay = Snapshot::parse_pinned(
+        &original,
+        &sha256(&original),
+        &read("accepted.json"),
+        None,
+        date,
+        date,
+    )
+    .unwrap();
+    let csv = read("observed/east.csv");
+    let result = replay
+        .compare(&[("east", csv.as_slice())].into(), Coverage::Selection)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec_pretty(&result.receipt).unwrap(),
+        read("receipt.json")
+    );
     for result in [&receipt, &receipt["profiles"]["east"]] {
         assert_eq!(result["version"], 5);
         assert_eq!(result["decisions"], binding);
