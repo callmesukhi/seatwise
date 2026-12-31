@@ -2,6 +2,7 @@
 //! a private [`Workspace::review`] or [`Workspace::follow_ups`]. Estimates are
 //! never approval or proof of payment.
 
+mod applications;
 pub mod decisions;
 pub(crate) mod document;
 mod follow_ups;
@@ -14,6 +15,7 @@ mod readiness;
 mod totals;
 mod workspace;
 
+pub use applications::{ApplicationOverview, ApplicationSummary};
 pub use follow_ups::{FollowUp, FollowUps, UnresolvedActivity};
 pub(crate) use history::ScheduleGuard;
 pub use history::{CostChange, History, ScopeChange, Trend};

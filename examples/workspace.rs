@@ -205,6 +205,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (_, totals) = history.runs().next().ok_or("missing scheduled report")?;
     assert_eq!(*totals, report.totals);
     assert_eq!((report.totals.audited, report.totals.changes), (17, 5));
+    let overview = report.by_application()?;
+    let historical = history.by_application(today)?;
+    assert_eq!(overview.applications["figma"].without_estimate, 1);
+    assert_eq!(
+        overview.applications["custom"].currencies,
+        historical.applications["custom"].currencies
+    );
     let follow_ups = workspace.follow_ups(today)?;
     assert_eq!(follow_ups.portfolio.totals, report.totals);
     assert_eq!(follow_ups.cases["design"].len(), 4);

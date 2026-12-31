@@ -6,6 +6,8 @@ Start offline. A valid configuration, successful login or matching group name do
 
 Before replacing a collector or assignment connector, [replay a frozen snapshot](applications.md#compare-connector-outputs). Check reordered rows, a changed date on a protected assignment and a changed grant on an unrelated subscription. Review differences privately; equal totals alone are insufficient.
 
+For [Microsoft 365 E3/E5 activity](applications.md#join-microsoft-365-service-activity), compare the two CSVs against one verified license snapshot. Reordering should match. A changed protected user's date should count once when the service date is blank in the roster, but a contradiction with a known roster date should stop the comparison.
+
 Try [inventory delivery](applications.md#deliver-an-inventory) with an incorrect account, a missing activity column and a second delivery for the same day. None should replace an earlier export. Check both the source and delivered file for appropriate access restrictions.
 
 Run [the scheduled input check](applications.md#check-all-scheduled-audit-inputs) before writing a report. Leave one inbox empty and one saved inventory stale. Check that both are identified and no paths or assignments appear. Restore current evidence and compare `scheduled_attention` with `audit --all --scheduled --export NEW.json`. A finding should not block a ready audit.
@@ -35,6 +37,8 @@ Run `decide` outside the workspace. Check the sender's digest, stop after one ca
 For [separate teams](applications.md#review-separate-subscriptions-privately), check that each sheet contains only the named profile. Swap two responses, omit a proposal, then repeat a profile. None should produce a combined sheet. Collect just one team's response and confirm the other team's assignments stay on the shared invoice unchanged.
 
 For [shared agreements](applications.md#shared-commercial-agreements), verify every application/workspace against the invoice. Try an incomplete selection, a different inventory date and a spending floor above the proposed total. Check that the first two withhold pricing and the last one limits savings. Compare the complete forecast with a selection holding one profile unchanged. Confirm one renewal reminder set and one invoice, never an additional invoice for a member.
+
+For the [application overview](applications.md#compare-applications), check each currency separately. Product subtotals plus cross-application costs should equal the original portfolio total. Remove one member of a shared invoice with `--only`: the remaining assignments should still be counted without any estimate for that invoice.
 
 For [pooled commitments](applications.md#quantity-commitments-across-subscriptions), cross-check all four billable quantities against the contract. Try a selection that needs a top-up above the shared cap. The affected agreement must keep its findings but lose its estimate. Confirm historical totals survive an edit to the commitment while a detailed review made before the edit cannot be used.
 

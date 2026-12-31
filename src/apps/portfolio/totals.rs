@@ -38,6 +38,42 @@ pub struct Costs {
     pub growth: Option<Growth>,
 }
 
+impl Costs {
+    pub(super) fn include_stock(&mut self, bill: &Projection) {
+        if bill.inventory.values().any(|s| s.purchased.is_some()) {
+            self.prepaid.get_or_insert_default().include(bill);
+        }
+    }
+
+    pub(super) fn standalone(&mut self, bill: &Projection) {
+        self.subscriptions += 1;
+        self.current_monthly_cents += i128::from(bill.current_monthly_cents);
+        self.next_month_savings_cents += i128::from(bill.next_month_savings_cents);
+        self.renewal_annual_savings_cents += i128::from(bill.renewal_annual_savings_cents);
+        if let Some(split) = bill.renewal_split {
+            let sum = self.renewal_split.get_or_insert_default();
+            sum.without_changes_cents += i128::from(split.without_changes_cents);
+            sum.from_changes_cents += i128::from(split.from_changes_cents);
+        }
+        self.include_stock(bill);
+        if let Some(avoidance) = bill.cost_avoidance_monthly_cents {
+            let growth = self.growth.get_or_insert_default();
+            growth.subscriptions += 1;
+            growth.cost_avoidance_monthly_cents += i128::from(avoidance);
+        }
+    }
+
+    pub(super) fn shared(&mut self, estimate: &Estimate, members: usize) {
+        self.subscriptions += members;
+        self.current_monthly_cents += estimate.current_monthly_cents;
+        self.next_month_savings_cents += estimate.next_month_savings_cents;
+        self.renewal_annual_savings_cents += estimate.renewal_annual_savings_cents;
+        let sum = self.renewal_split.get_or_insert_default();
+        sum.without_changes_cents += estimate.renewal_split.without_changes_cents;
+        sum.from_changes_cents += estimate.renewal_split.from_changes_cents;
+    }
+}
+
 /// Extra purchases that might be avoided under the declared demand.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -275,24 +311,11 @@ pub(crate) fn totals<'a>(
                 return Err(INVALID);
             }
             check_inventory(s, b)?;
-            let c = total.currencies.entry(b.currency.clone()).or_default();
-            c.subscriptions += 1;
-            c.current_monthly_cents += i128::from(b.current_monthly_cents);
-            c.next_month_savings_cents += i128::from(b.next_month_savings_cents);
-            c.renewal_annual_savings_cents += i128::from(b.renewal_annual_savings_cents);
-            if let Some(split) = b.renewal_split {
-                let sum = c.renewal_split.get_or_insert_default();
-                sum.without_changes_cents += i128::from(split.without_changes_cents);
-                sum.from_changes_cents += i128::from(split.from_changes_cents);
-            }
-            if b.inventory.values().any(|stock| stock.purchased.is_some()) {
-                c.prepaid.get_or_insert_default().include(b);
-            }
-            if let Some(avoidance) = b.cost_avoidance_monthly_cents {
-                let growth = c.growth.get_or_insert_default();
-                growth.subscriptions += 1;
-                growth.cost_avoidance_monthly_cents += i128::from(avoidance);
-            }
+            total
+                .currencies
+                .entry(b.currency.clone())
+                .or_default()
+                .standalone(b);
         } else {
             total.without_estimate += 1;
         }
@@ -316,18 +339,9 @@ pub(crate) fn totals<'a>(
         };
         if let Some(b) = &billing {
             let c = total.currencies.entry(terms.currency.clone()).or_default();
-            c.subscriptions += members.len();
-            c.current_monthly_cents += b.current_monthly_cents;
-            c.next_month_savings_cents += b.next_month_savings_cents;
-            c.renewal_annual_savings_cents += b.renewal_annual_savings_cents;
-            let sum = c.renewal_split.get_or_insert_default();
-            sum.without_changes_cents += b.renewal_split.without_changes_cents;
-            sum.from_changes_cents += b.renewal_split.from_changes_cents;
+            c.shared(b, members.len());
             for (_, component, _) in &members {
-                let bill = component.ok_or(INVALID)?;
-                if bill.inventory.values().any(|s| s.purchased.is_some()) {
-                    c.prepaid.get_or_insert_default().include(bill);
-                }
+                c.include_stock(component.ok_or(INVALID)?);
             }
         } else {
             total.without_estimate += members.len();

@@ -70,6 +70,26 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// Options for the offline portfolio report.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct PortfolioReport {
+    /// Use the configured portfolio, not a standalone People export.
+    #[arg(long, required = true)]
+    pub all: bool,
+    /// Restrict the report to these profile keys.
+    #[arg(long, value_delimiter = ',')]
+    pub only: Vec<String>,
+    /// Group assignments by application, keeping multi-application invoices separate.
+    #[arg(long)]
+    pub by_application: bool,
+    /// Print the application overview as aggregate JSON without local names.
+    #[arg(long, requires = "by_application")]
+    pub json: bool,
+    /// Save a new .html, .csv or .json summary. With --by-application, use .json only.
+    #[arg(long)]
+    pub export: Option<PathBuf>,
+}
+
 /// Subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
@@ -132,17 +152,7 @@ pub enum Command {
         scheduled: bool,
     },
     /// Summarize the portfolio offline without saving any personal records.
-    Report {
-        /// Use the configured portfolio, not a standalone People export.
-        #[arg(long, required = true)]
-        all: bool,
-        /// Restrict the report to these profile keys.
-        #[arg(long, value_delimiter = ',')]
-        only: Vec<String>,
-        /// Save a new aggregate-only .html dashboard, .csv table or .json summary.
-        #[arg(long)]
-        export: Option<PathBuf>,
-    },
+    Report(PortfolioReport),
     /// Audit a named application, or a standalone Figma People CSV, without changing seats.
     #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app","all"]).multiple(true)),
               group(clap::ArgGroup::new("dated").args(["as_of","inbox","app","all"]).multiple(true)),
@@ -373,7 +383,7 @@ impl Command {
             Command::Verify(_) => "verify",
             Command::Contracts { .. } => "contracts",
             Command::Renewals { .. } => "renewals",
-            Command::Report { .. } => "report",
+            Command::Report(_) => "report",
             Command::Audit { .. } => "audit",
             Command::Monthly(_) => "monthly",
             Command::Activity(_) => "activity",
@@ -535,9 +545,19 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             install::run(ui, upgrade_from.as_deref(), rollback_to.as_deref())
         }
         Command::App(menu) => return apps::run(ui, &cli.config, menu),
-        Command::Report { all, only, export } => {
+        Command::Report(PortfolioReport {
+            all,
+            only,
+            by_application,
+            json,
+            export,
+        }) => {
             if !all || cli.config != Path::new(DEFAULT_FILE_NAME) {
                 return Err("report --all uses each profile's own configuration".into());
+            }
+            if *by_application {
+                apps::portfolio::applications(ui, only, export.as_deref(), *json)?;
+                return Ok(ExitCode::SUCCESS);
             }
             return apps::portfolio::run(
                 ui,

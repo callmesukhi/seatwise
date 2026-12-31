@@ -74,11 +74,14 @@ seatwise app check --all
 seatwise audit --app sales --export reviewed.json --report-details records
 seatwise audit --all --show follow-ups
 seatwise audit --all --export portfolio.json
+seatwise report --all --by-application
 seatwise report --all --export overview.html
 seatwise renewals --within 90
 seatwise renewals --export renewals.ics
 seatwise renewals --scheduled --export deadlines.json
 ```
+
+Choose **33** or run [`report --all --by-application`](docs/applications.md#compare-applications) to combine workspaces by product. It keeps currencies separate and shows shared invoices without guessing each product's share.
 
 Compare [plan capabilities](docs/applications.md#compare-plans-before-setup) offline with `app plans KEY`, or enter `?` at the setup subscription prompt. The commands after the catalog search assume a configured `sales` profile and saved inputs. Before collecting data, use [`seatwise app check sales`](docs/applications.md#choose-a-source-for-a-saved-profile) to see which fields, activity dates and reporting periods fit that profile. `seatwise app roster sales --out roster.csv` creates an empty mapped CSV with those headers. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
 

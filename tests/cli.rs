@@ -10312,6 +10312,154 @@ tiers.standard = { monthly_cents = 3000 }
 }
 
 #[test]
+fn application_overview_keeps_cross_product_invoices_out_of_product_costs() {
+    let dir = shared_agreement("overview");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let args = ["report", "--all", "--by-application", "--json"];
+    let mut save = args.to_vec();
+    save.extend(["--export", "overview.json"]);
+    let result = run(&save);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let path = dir.0.join("overview.json");
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(
+        data,
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    );
+    for private in ["@", "suite", "\"east\"", "\"west\"", "profile", "workspace"] {
+        assert!(!text(&result.stdout).contains(private), "{private}");
+    }
+    assert_eq!(data["kind"], "application_overview");
+    assert_eq!(data["version"], 1);
+    assert_eq!(data["without_estimate"], 0);
+    assert_eq!(data["cross_application"], data["currencies"]);
+    assert_eq!(data["currencies"]["USD"]["current_monthly_cents"], 9500);
+    assert_eq!(
+        data["currencies"]["USD"]["renewal_annual_savings_cents"],
+        26400
+    );
+    let apps = &data["applications"];
+    assert_eq!(apps["custom"]["prepaid"]["reclaimable"], 1);
+    assert_eq!(apps["custom"]["prepaid"]["additional_needed"], 1);
+    assert!(apps["gong"]["prepaid"].is_null());
+    for key in ["custom", "gong"] {
+        assert_eq!(apps[key]["currencies"], serde_json::json!({}));
+        assert_eq!(apps[key]["priced_across_applications"], 1);
+        assert_eq!(apps[key]["without_estimate"], 0);
+    }
+    let mut selected = args.to_vec();
+    selected.extend(["--only", "east"]);
+    let partial: serde_json::Value = serde_json::from_slice(&run(&selected).stdout).unwrap();
+    assert_eq!(partial["applications"]["custom"]["changes"], 1);
+    assert_eq!(partial["applications"]["custom"]["without_estimate"], 1);
+    assert_eq!(
+        partial["applications"]["custom"]["priced_across_applications"],
+        0
+    );
+    assert_eq!(partial["currencies"], serde_json::json!({}));
+    assert_eq!(partial["cross_application"], serde_json::json!({}));
+    assert!(partial["applications"]["custom"]["prepaid"].is_null());
+    assert!(!run(&["app", "history", "overview.json"]).status.success());
+    for invalid in [
+        &["report", "--all", "--json"][..],
+        &["report", "--by-application", "--json"],
+        &[
+            "report",
+            "--all",
+            "--by-application",
+            "--directory",
+            "users.csv",
+        ],
+        &[
+            "report",
+            "--all",
+            "--by-application",
+            "--export",
+            "invalid.csv",
+        ],
+        &[
+            "report",
+            "--all",
+            "--by-application",
+            "--export",
+            "invalid.html",
+        ],
+    ] {
+        let result = run(invalid);
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{invalid:?}"
+        );
+    }
+    assert!(!dir.0.join("invalid.html").exists() && !dir.0.join("invalid.csv").exists());
+    assert!(!run(&save).status.success());
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    fs::remove_file(dir.0.join("west.csv")).unwrap();
+    let result = run(&[
+        "report",
+        "--all",
+        "--by-application",
+        "--export",
+        "blocked.json",
+    ]);
+    assert!(!result.status.success() && result.stdout.is_empty());
+    assert!(!dir.0.join("blocked.json").exists());
+}
+
+#[test]
+fn application_overview_groups_workspaces_without_converting_currencies_or_netting_stock() {
+    let dir = mapped_workspace("grouped");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    for (key, code) in [("north", "CAD"), ("south", "USD")] {
+        let profile = include_str!("../examples/custom.toml")
+            .replace("sample", key)
+            .replace("USD", code)
+            .replace("2026-12-20", "2026-12-21");
+        fs::write(dir.0.join(format!("seatwise.d/{key}.toml")), profile).unwrap();
+        let roster = include_str!("../examples/licenses.sample.csv")
+            .replace("@example.com", &format!("@{key}.example.com"));
+        fs::write(dir.0.join(format!("examples/licenses.{key}.csv")), roster).unwrap();
+    }
+    let out = run(&["report", "--all", "--by-application", "--json"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let app = &data["applications"]["custom"];
+    assert_eq!(app["subscriptions"], 3);
+    assert_eq!(app["assigned"], 15);
+    assert_eq!(app["oldest_inventory"], "2026-12-20");
+    assert_eq!(app["newest_inventory"], "2026-12-21");
+    assert_eq!(app["currencies"], data["currencies"]);
+    assert_eq!(app["currencies"]["USD"]["current_monthly_cents"], 21800);
+    assert_eq!(app["currencies"]["CAD"]["next_month_savings_cents"], -450);
+    assert_eq!(app["prepaid"]["reclaimable"], 6);
+    assert_eq!(app["prepaid"]["additional_needed"], 3);
+    assert_eq!(app["prepaid"]["spares_used"], 3);
+    let screen = run(&["report", "--all", "--by-application"]);
+    let display = text(&screen.stdout);
+    assert!(display.contains("custom | subscriptions: 3 | inventory 2026-12-20 to 2026-12-21"));
+    assert!(!display.contains("training") && !display.contains('@'));
+    for file in ["app.html", "portfolio.json"] {
+        assert!(run(&["report", "--all", "--export", file]).status.success());
+    }
+    assert!(
+        run(&[
+            "app",
+            "history",
+            "portfolio.json",
+            "--dashboard",
+            "old.html"
+        ])
+        .status
+        .success()
+    );
+    let page = fs::read_to_string(dir.0.join("app.html")).unwrap();
+    assert!(page.contains("Subscriptions grouped by application"));
+    assert!(page.contains("CAD 378.00<br>USD 756.00"));
+    assert_eq!(page, fs::read_to_string(dir.0.join("old.html")).unwrap());
+}
+
+#[test]
 fn shared_agreement_prices_each_scenario_once_and_binds_review_and_history() {
     let dir = shared_agreement("shared-billing");
     let run = |args: &[&str]| run_in(&dir.0, args);

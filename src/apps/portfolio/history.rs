@@ -252,6 +252,17 @@ impl History {
         self.series.iter().map(|(&date, p)| (date, &p.totals))
     }
 
+    /// Group one saved run using only its recorded subscription and pricing evidence.
+    pub fn by_application(
+        &self,
+        date: Date,
+    ) -> Result<super::ApplicationOverview<'_>, &'static str> {
+        self.series
+            .get(&date)
+            .ok_or("no portfolio for that run date")?
+            .by_application()
+    }
+
     /// Compare consecutive supplied runs, oldest pair first. No interpolation,
     /// currency conversion or attribution to specific people or actions.
     pub fn trends(&self) -> impl Iterator<Item = Trend> {

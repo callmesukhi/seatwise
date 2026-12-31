@@ -6,6 +6,64 @@ use std::path::Path;
 use super::{Document, Portfolio, Prepaid, Result, TREND_NOTE, Trend, decimal, trend_lines};
 use crate::cli::write_private_file;
 
+fn application_table<Level>(out: &mut impl Write, p: &Document<Level>) -> Result<()> {
+    let overview = p.by_application()?;
+    if overview.applications.len() == p.reports.len() {
+        return Ok(());
+    }
+    write!(
+        out,
+        "<div class=\"scroll\" role=\"region\" aria-label=\"Applications\" tabindex=\"0\">\
+        <table><caption>Subscriptions grouped by application</caption><thead><tr>"
+    )?;
+    for label in [
+        "Application",
+        "Subscriptions",
+        "Assigned",
+        "Proposals",
+        "Reviews",
+        "Prepaid reclaimable",
+        "Without estimates",
+        "Priced across applications",
+        "Potential annual renewal savings",
+    ] {
+        write!(out, "<th scope=\"col\">{label}</th>")?;
+    }
+    write!(out, "</tr></thead><tbody>")?;
+    for (key, a) in overview.applications {
+        let stock = a
+            .prepaid
+            .map_or_else(|| "N/A".into(), |s| s.reclaimable.to_string());
+        let costs = a
+            .currencies
+            .iter()
+            .map(|(currency, c)| format!("{currency} {}", decimal(c.renewal_annual_savings_cents)))
+            .collect::<Vec<_>>();
+        let renewal = if costs.is_empty() {
+            "N/A".into()
+        } else {
+            costs.join("<br>")
+        };
+        write!(
+            out,
+            "<tr><th scope=\"row\">{key}</th><td>{}</td><td>{}</td><td>{}</td><td>{}</td>\
+            <td>{stock}</td><td>{}</td><td>{}</td><td>{renewal}</td></tr>",
+            a.subscriptions,
+            a.assigned,
+            a.changes,
+            a.reviews,
+            a.without_estimate,
+            a.priced_across_applications
+        )?;
+    }
+    write!(
+        out,
+        "</tbody></table></div><p>Assigned includes excluded guests. Reclaimable capacity covers priced prepaid stock only. \
+        Costs shared across applications appear in portfolio totals, not in the application estimates.</p>"
+    )?;
+    Ok(())
+}
+
 pub(super) fn dashboard<'a, Level: 'a>(
     path: &Path,
     series: impl IntoIterator<Item = &'a Document<Level>>,
@@ -134,6 +192,7 @@ pub(super) fn dashboard<'a, Level: 'a>(
                     )?;
                 }
             }
+            application_table(&mut out, p)?;
             write!(
                 out,
                 "<div class=\"scroll\" role=\"region\" aria-label=\"Subscriptions\" tabindex=\"0\">\

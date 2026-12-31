@@ -24,8 +24,8 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     portfolio::{
-        Costs, History, InputStatus, MappedChecks, PortfolioOwnership, Prepaid, Proposal,
-        ScheduleGuard, Totals, Trend,
+        ApplicationOverview, Costs, History, InputStatus, MappedChecks, PortfolioOwnership,
+        Prepaid, Proposal, ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -316,18 +316,35 @@ fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
             )?;
         }
     }
-    for (currency, c) in &t.currencies {
+    display_currencies(ui, &t.currencies)?;
+    if t.without_estimate > 0 {
         writeln!(
             ui.out,
-            "{currency} ({} priced) | monthly {} | estimated next-month savings {} | potential annual renewal savings {}",
-            c.subscriptions,
-            decimal(c.current_monthly_cents),
-            decimal(c.next_month_savings_cents),
-            decimal(c.renewal_annual_savings_cents)
+            "{} subscriptions excluded from financial totals.",
+            t.without_estimate
         )?;
-        if let Some(split) = c.renewal_split {
-            super::display_renewal_split(ui, currency, split)?;
-        }
+    }
+    Ok(())
+}
+
+fn display_forecast(ui: &mut Terminal<'_>, currency: &str, c: &Costs) -> Result<()> {
+    writeln!(
+        ui.out,
+        "{currency} ({} priced) | monthly {} | estimated next-month savings {} | potential annual renewal savings {}",
+        c.subscriptions,
+        decimal(c.current_monthly_cents),
+        decimal(c.next_month_savings_cents),
+        decimal(c.renewal_annual_savings_cents)
+    )?;
+    if let Some(split) = c.renewal_split {
+        super::display_renewal_split(ui, currency, split)?;
+    }
+    Ok(())
+}
+
+fn display_currencies(ui: &mut Terminal<'_>, currencies: &BTreeMap<String, Costs>) -> Result<()> {
+    for (currency, c) in currencies {
+        display_forecast(ui, currency, c)?;
         if let Some(p) = &c.prepaid {
             writeln!(
                 ui.out,
@@ -349,13 +366,6 @@ fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
                 decimal(g.cost_avoidance_monthly_cents)
             )?;
         }
-    }
-    if t.without_estimate > 0 {
-        writeln!(
-            ui.out,
-            "{} subscriptions excluded from financial totals.",
-            t.without_estimate
-        )?;
     }
     Ok(())
 }
@@ -704,22 +714,19 @@ fn schedule_guard(
     Ok(history.guard(date, profiles.iter().map(|(_, p)| p.scope()), counts)?)
 }
 
-pub(in crate::cli) fn run(
-    ui: &mut Terminal<'_>,
+fn collect_portfolio(
     only: &[String],
     schedule: Option<ScheduleFiles<'_>>,
-    show: Option<Show>,
-    export: Option<&Path>,
+    date: Date,
     level: ReportDetails,
-) -> Result<ExitCode> {
-    let scheduled = schedule.is_some();
+    mut display: Option<(&mut Terminal<'_>, Option<Show>)>,
+) -> Result<Portfolio> {
     let window = match &schedule {
         Some(s) => InventoryWindow::Fresh {
             expected: s.expected_date,
         },
         None => InventoryWindow::Historical,
     };
-    let date = today();
     let entries = if only.is_empty() {
         profiles()?
     } else {
@@ -754,21 +761,19 @@ pub(in crate::cli) fn run(
         ..Coverage::default()
     };
     let mut reports = BTreeMap::new();
-    let mut output = Vec::new();
-    let mut screen = Terminal {
-        out: &mut output,
-        input: None,
-        color: ui.color,
-    };
     for (key, p) in entries {
-        writeln!(screen.out, "\n{key} / {}", p.application)?;
+        if let Some((screen, _)) = &mut display {
+            writeln!(screen.out, "\n{key} / {}", p.application)?;
+        }
         let inventory =
             Inventory::read(&p, date, window).map_err(|(_, e)| format!("profile {key}: {e}"))?;
         let entry = collect(
             (&key, &p),
             &mut coverage,
             &inventory,
-            show.map(|group| (&mut screen, group)),
+            display
+                .as_mut()
+                .and_then(|(screen, show)| show.map(|group| (&mut **screen, group))),
             level,
         )
         .map_err(|e| format!("profile {key}: {e}"))?;
@@ -776,32 +781,150 @@ pub(in crate::cli) fn run(
         if guard.as_ref().is_some_and(|g| g.count_mismatch(s)) {
             return Err(format!("profile {key}: inventory counts changed; verify the complete roster before scheduling").into());
         }
-        writeln!(
-            screen.out,
-            "{} | {} audited | {}",
-            s.as_of,
-            s.audited,
-            decision_counts(s.changes, s.reviews, s.keeps)
-        )?;
-        super::display_estimate(&mut screen, s)?;
-        if s.activity_gaps {
-            writeln!(screen.out, "Incomplete activity coverage.")?;
-        }
-        if let Some(deadline) = entry.due_notice(date)? {
-            writeln!(screen.out, "Renewal notice due by {deadline}.")?;
+        if let Some((screen, _)) = &mut display {
+            writeln!(
+                screen.out,
+                "{} | {} audited | {}",
+                s.as_of,
+                s.audited,
+                decision_counts(s.changes, s.reviews, s.keeps)
+            )?;
+            super::display_estimate(screen, s)?;
+            if s.activity_gaps {
+                writeln!(screen.out, "Incomplete activity coverage.")?;
+            }
+            if let Some(deadline) = entry.due_notice(date)? {
+                writeln!(screen.out, "Renewal notice due by {deadline}.")?;
+            }
         }
         reports.insert(key, entry);
     }
     coverage.mapped.validate().map_err(|(_, message)| message)?;
     let (version, totals) = consolidate(reports.values().map(|entry| &entry.summary))?;
-    let portfolio = Portfolio {
+    Ok(Portfolio {
         version,
         kind: "portfolio".into(),
         run_date: date.to_string(),
         detail_level: level,
         totals,
         reports,
+    })
+}
+
+pub(in crate::cli) fn applications(
+    ui: &mut Terminal<'_>,
+    only: &[String],
+    export: Option<&Path>,
+    json: bool,
+) -> Result<()> {
+    #[derive(Serialize)]
+    struct Report<'a> {
+        kind: &'static str,
+        version: u8,
+        run_date: &'a str,
+        #[serde(flatten)]
+        overview: ApplicationOverview<'a>,
+    }
+    let p = collect_portfolio(only, None, today(), ReportDetails::Summary, None)?;
+    let report = Report {
+        kind: "application_overview",
+        version: 1,
+        run_date: &p.run_date,
+        overview: p.by_application()?,
     };
+    if let Some(path) = export {
+        super::write_json(path, &report, Some(SUMMARY_LIMIT_MIB))?;
+    }
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
+    }
+    let overview = report.overview;
+    writeln!(
+        ui.out,
+        "{} UTC | applications: {} | subscriptions: {} | without estimates: {}",
+        p.run_date,
+        overview.applications.len(),
+        p.reports.len(),
+        overview.without_estimate
+    )?;
+    writeln!(
+        ui.out,
+        "Portfolio: {} audited | {} | {} excluded | {} quarantined",
+        p.totals.audited,
+        decision_counts(p.totals.changes, p.totals.reviews, p.totals.keeps),
+        p.totals.excluded,
+        p.totals.quarantined
+    )?;
+    display_currencies(ui, overview.currencies)?;
+    for (key, a) in overview.applications {
+        write!(
+            ui.out,
+            "\n{key} | subscriptions: {} | inventory {}",
+            a.subscriptions, a.oldest_inventory
+        )?;
+        if a.oldest_inventory != a.newest_inventory {
+            write!(ui.out, " to {}", a.newest_inventory)?;
+        }
+        writeln!(
+            ui.out,
+            "\n  {} assigned | {} audited | {} | {} excluded | {} quarantined",
+            a.assigned,
+            a.audited,
+            decision_counts(a.changes, a.reviews, a.keeps),
+            a.excluded,
+            a.quarantined
+        )?;
+        if a.activity_gaps > 0 || a.without_estimate > 0 || a.priced_across_applications > 0 {
+            writeln!(
+                ui.out,
+                "  Subscriptions: {} with activity gaps | {} without estimates | {} priced across applications",
+                a.activity_gaps, a.without_estimate, a.priced_across_applications
+            )?;
+        }
+        if let Some(stock) = a.prepaid {
+            writeln!(
+                ui.out,
+                "  Prepaid: {} unused now | {} reclaimable | {} spares used | {} extra needed",
+                stock.unused_now, stock.reclaimable, stock.spares_used, stock.additional_needed
+            )?;
+        }
+        for (code, c) in a.currencies {
+            write!(ui.out, "  ")?;
+            display_forecast(ui, &code, &c)?;
+        }
+    }
+    if !overview.cross_application.is_empty() {
+        writeln!(
+            ui.out,
+            "\nCross-application invoices (already in portfolio totals):"
+        )?;
+        display_currencies(ui, &overview.cross_application)?;
+    }
+    writeln!(
+        ui.out,
+        "Assignments are not unique people. Estimates are not realized savings. No licenses changed."
+    )?;
+    Ok(())
+}
+
+pub(in crate::cli) fn run(
+    ui: &mut Terminal<'_>,
+    only: &[String],
+    schedule: Option<ScheduleFiles<'_>>,
+    show: Option<Show>,
+    export: Option<&Path>,
+    level: ReportDetails,
+) -> Result<ExitCode> {
+    let scheduled = schedule.is_some();
+    let mut output = Vec::new();
+    let mut screen = Terminal {
+        out: &mut output,
+        input: None,
+        color: ui.color,
+    };
+    let date = today();
+    let portfolio = collect_portfolio(only, schedule, date, level, Some((&mut screen, show)))?;
     let attention = scheduled && portfolio.needs_attention(date)?;
     if let Some(path) = export {
         if level == ReportDetails::Summary && !scheduled {

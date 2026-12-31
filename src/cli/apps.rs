@@ -2161,6 +2161,9 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         match choice.as_str() {
             "" => return Ok(()),
             "32" => super::demo::run(ui, false)?,
+            "33" => {
+                portfolio::applications(ui, &[], None, false)?;
+            }
             "+" | "1" => {
                 if let Some(app) = discovery::application(ui)? {
                     if connect(ui, config, app)? {

@@ -15,6 +15,7 @@ const COMMON: &[(&str, &str)] = &[
     ("13", "Prepare, import or fetch activity evidence"),
     ("2", "Audit one profile"),
     ("3", "Audit all applications"),
+    ("33", "Compare licenses and costs by application"),
     ("4", "Review recommendations"),
     ("23", "Investigate manual reviews without emails"),
     ("5", "View contract terms"),

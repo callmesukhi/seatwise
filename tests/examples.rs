@@ -696,6 +696,12 @@ fn counts_include_excluded_guests_and_quarantines_even_with_unchanged_audited_se
         .add(&saved.scheduled(day).unwrap().summary_json)
         .unwrap();
     let audited = saved.audit(day).unwrap().totals.audited;
+    let original = reference.by_application(day).unwrap();
+    let design = &original.applications["figma"];
+    assert_eq!(
+        (design.assigned, design.audited, design.excluded),
+        (12, audited, 12 - audited)
+    );
     for roster in [
         SAMPLE_PEOPLE
             .lines()
@@ -705,7 +711,15 @@ fn counts_include_excluded_guests_and_quarantines_even_with_unchanged_audited_se
         format!("{}\nshort,row\n", SAMPLE_PEOPLE.trim_end()),
     ] {
         let now = workspace(&[profile, config, ("roster.csv", &roster)]).unwrap();
-        assert_eq!(now.audit(day).unwrap().totals.audited, audited);
+        let report = now.audit(day).unwrap();
+        assert_eq!(report.totals.audited, audited);
+        let applications = report.by_application().unwrap();
+        let design = &applications.applications["figma"];
+        if roster.contains("short,row") {
+            assert_eq!((design.assigned, design.quarantined), (12, 1));
+        } else {
+            assert_eq!((design.assigned, design.excluded), (audited, 0));
+        }
         let status = now.check_scheduled_counts(day, None, &reference).unwrap();
         assert_eq!(status.profiles["design"], InputStatus::CountMismatch);
         assert!(now.scheduled_with_counts(day, None, &reference).is_err());
@@ -1282,6 +1296,21 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
     assert!(change.currencies["USD"].is_none());
     let all = saved.audit(later).unwrap();
     assert_eq!(all.totals.currencies["USD"].next_month_savings_cents, 2000);
+    let overview = all.by_application().unwrap();
+    assert!(overview.cross_application.is_empty());
+    let app = &overview.applications["custom"];
+    assert_eq!((app.assigned, app.changes, app.subscriptions), (2, 2, 2));
+    assert_eq!(app.currencies, all.totals.currencies);
+    assert_eq!(app.currencies["USD"].current_monthly_cents, 3300);
+    let missing = history.by_application(next).unwrap();
+    let app = &missing.applications["custom"];
+    assert_eq!(
+        (app.oldest_inventory, app.newest_inventory),
+        ("2026-12-20", "2026-12-21")
+    );
+    assert_eq!(app.without_estimate, 2);
+    assert!(app.currencies.is_empty());
+    assert!(history.by_application(later).is_err());
     let historical = saved.review(later).unwrap();
     assert_eq!(historical.proposals["first"][0].record(), 2);
     assert_eq!(historical.proposals["second"][0].record(), 2);
@@ -1293,6 +1322,10 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
     assert!(saved.scheduled(later).is_err());
     let selection = saved.preview(day, &[("first", &[2])]).unwrap();
     assert_eq!((selection.totals.changes, selection.totals.keeps), (1, 1));
+    let selected = selection.by_application().unwrap();
+    let app = &selected.applications["custom"];
+    assert_eq!((app.changes, app.keeps), (1, 1));
+    assert_eq!(app.currencies["USD"].next_month_savings_cents, 1500);
     let usd = &selection.totals.currencies["USD"];
     assert_eq!(
         (usd.current_monthly_cents, usd.next_month_savings_cents),
@@ -1694,7 +1727,7 @@ fn offline_portfolio_reprices_selected_assignments_without_losing_reviews_or_sto
         config: &config,
         selected: None,
     };
-    let full = portfolio::audit(&[mapped], &[design]).unwrap();
+    let mut full = portfolio::audit(&[mapped], &[design]).unwrap();
     let summary = &full.subscriptions[0];
     assert_eq!(
         (
@@ -1733,6 +1766,15 @@ fn offline_portfolio_reprices_selected_assignments_without_losing_reviews_or_sto
     for private in ["@", "tenant-123", "Avery", "2026-05-04", "2026-04-01"] {
         assert!(!json.contains(private));
     }
+    let overview = full.by_application().unwrap();
+    let custom = &overview.applications["custom"];
+    let figma = &overview.applications["figma"];
+    assert_eq!(custom.currencies["USD"].current_monthly_cents, 10900);
+    assert_eq!(figma.currencies["USD"].current_monthly_cents, 22600);
+    assert_eq!(custom.prepaid.unwrap().purchased, 7);
+    assert_eq!(figma.prepaid.unwrap().purchased, 12);
+    full.totals.without_estimate = 2;
+    assert!(full.by_application().is_err());
     let select = |custom: &[usize], figma: &[usize]| {
         portfolio::audit(
             &[Mapped {
@@ -1820,6 +1862,10 @@ fn offline_forecasts_distinguish_invalid_terms_from_incomplete_billing_evidence(
     };
     let report = portfolio::audit(&[metered], &[]).unwrap();
     let eur = &report.totals.currencies["EUR"];
+    assert_eq!(
+        report.by_application().unwrap().applications["custom"].currencies["EUR"],
+        *eur
+    );
     assert_eq!(
         (eur.current_monthly_cents, eur.next_month_savings_cents),
         (1640, 1500)

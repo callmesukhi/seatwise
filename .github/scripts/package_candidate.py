@@ -705,6 +705,11 @@ def check_evidence(directory, run):
     if ([combined[k] for k in ("audited", "reviews", "keeps", "changes", "without_estimate")]
             != [10, 6, 4, 0, 2] or combined["currencies"]):
         raise SystemExit("Unexpected combined Microsoft 365 assignment counts or pricing")
+    summary = run("report", "--all", "--only", "productivity,enterprise", "--by-application", "--json")
+    suite = json.loads(summary)["applications"]["microsoft-365"]
+    if ([suite[k] for k in ("subscriptions", "assigned", "reviews", "without_estimate")] != [2, 10, 6, 2]
+            or suite["currencies"] or any(k in summary for k in ("productivity", "enterprise", tenant, "@"))):
+        raise SystemExit("Unexpected application overview or disclosure of Microsoft profile details")
 
     example = guide.split("### Slack Fair Billing\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "slack", "--name", "chat", "--plan", "pro-fair", "--account", "T77",
@@ -1320,6 +1325,10 @@ def check_agreement(directory, run):
             or usd["renewal_split"] != {"without_changes_cents": 24000, "from_changes_cents": 12000}
             or b"@" in data):
         raise SystemExit("Unexpected shared pricing or partial selection")
+    grouped = json.loads(run("report", "--all", "--only", "east,west", "--by-application", "--json"))
+    if (set(grouped["applications"]) != {"custom"} or grouped["cross_application"]
+            or grouped["applications"]["custom"]["currencies"] != {"USD": usd}):
+        raise SystemExit("Shared invoice did not reconcile to one application")
     run("app", "history", "joint-summary.json", "--dashboard", "joint.html")
     if b"Agreement suite" not in (directory / "joint.html").read_bytes():
         raise SystemExit("Historical report lost its agreement")

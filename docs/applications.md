@@ -2588,6 +2588,24 @@ The CLI and [offline Rust library](../CONTRIBUTING.md#use-the-audit-library) exc
 
 For [one-shot scheduling](reports.md#schedule-an-offline-audit) use a new summary filename every run. All inputs must be from today or yesterday UTC. No network calls, prompts, writes to vendors or automatic handoffs. Exit 3 means proposals, reviews, evidence gaps, withheld estimates or a notice deadline needing attention. Missing inputs, duplicate coverage or a stale scheduled export fail the batch without a partial report. Use `app history` with one aggregate report per UTC run date and the same set of subscriptions. It displays counts and financial projections in date order, not realized savings.
 
+### Compare applications
+
+Choose **33** or run the following from a configured workspace:
+
+```sh
+seatwise report --all --by-application
+seatwise report --all --by-application --json
+seatwise report --all --only east,west --by-application --export applications.json
+```
+
+Each catalog key has one row, even when it covers several subscriptions, editions or currencies. All `custom` profiles share one row; use `--only` to select related profiles. Check the oldest and newest inventory dates before comparing results. **Assigned** counts accepted assignments, including excluded Figma guests. It is neither the number of distinct people nor the number of paid licenses. Quarantined rows are separate. A proposal is not necessarily a freed seat.
+
+For example, two workspaces sharing a USD 95 monthly invoice contribute USD 95 **once**, after fees and minimums. If both use the same application, the application gets that estimate. If one uses Gong and the other is custom, neither gets an invented share. The estimate appears in `cross_application` and is already included in the portfolio's `currencies`. Selecting only one member leaves its decisions visible but its price unknown. A missing price is not zero.
+
+In `application_overview` JSON v1, `activity_gaps` counts subscriptions with incomplete coverage, not people. Each entry in `applications` separates its own `currencies` (amounts in hundredths), the subscription count `priced_across_applications` and `without_estimate`. Its `prepaid` inventory includes finite stock on priced shared invoices, even when the price cannot be divided. Do not add those counts to currency-level stock. The ordinary HTML report and historical dashboards also show a grouped table when an application has multiple subscriptions.
+
+`--json` prints the overview. `--export` in this mode accepts only a new private `.json` file. Neither output names people, workspaces, profiles or agreements. Keep commercial terms and small counts private. Use the regular `report --all --export portfolio.json` for history and scheduled scope checks; the grouped file cannot establish which subscriptions were present.
+
 ### Compare portfolio runs
 
 Use **8** at home or supply private summary files in any order:
