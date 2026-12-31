@@ -23,7 +23,7 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     portfolio::{
-        History, Prepaid, Proposal, Totals,
+        Costs, History, Prepaid, Proposal, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -683,7 +683,7 @@ pub(in crate::cli) fn run(
     if let Some(path) = export {
         if level == ReportDetails::Summary && !scheduled {
             match path.extension().and_then(|s| s.to_str()) {
-                Some("html") => executive::dashboard(path, [&portfolio])?,
+                Some("html") => executive::dashboard(path, [&portfolio], &[])?,
                 Some("csv") => executive::table(path, &portfolio)?,
                 Some("json") => super::write_json(path, &portfolio, Some(SUMMARY_LIMIT_MIB))?,
                 _ => return Err("use .json, .html or .csv for aggregate portfolio reports".into()),
@@ -704,10 +704,60 @@ pub(in crate::cli) fn run(
     })
 }
 
+#[derive(Serialize)]
+struct HistoryRun<'a> {
+    run_date: String,
+    subscriptions: usize,
+    audited: usize,
+    proposals: usize,
+    reviews: usize,
+    keeps: usize,
+    excluded: usize,
+    quarantined: usize,
+    without_estimate: usize,
+    currencies: &'a BTreeMap<String, Costs>,
+}
+
+#[derive(Serialize)]
+struct HistoryReport<'a> {
+    kind: &'static str,
+    version: u8,
+    runs: Vec<HistoryRun<'a>>,
+    trends: &'a [Trend],
+}
+
+fn trend_lines(trend: &Trend) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{} to {} UTC | audited {:+} | proposals {:+} | reviews {:+}",
+        trend.from, trend.to, trend.audited_delta, trend.proposals_delta, trend.reviews_delta
+    )];
+    if trend.unchanged_dates != 0 || trend.older_dates != 0 {
+        lines.push(format!(
+            "Inventory dates: {} unchanged, {} moved backwards.",
+            trend.unchanged_dates, trend.older_dates
+        ));
+    }
+    for (code, change) in &trend.currencies {
+        lines.push(match change {
+            None => format!("{code}: not comparable; priced subscriptions changed."),
+            Some(c) => format!(
+                "{code} ({} priced) | monthly cost change {} | change in next-month savings estimate {} | change in annual renewal opportunity {}",
+                c.subscriptions, decimal(c.current_monthly_cents), decimal(c.next_month_savings_cents),
+                decimal(c.renewal_annual_savings_cents)
+            ),
+        });
+    }
+    lines
+}
+
+const TREND_NOTE: &str =
+    "Differences between runs (later minus earlier). Estimates, not realized savings.";
+
 pub(super) fn history(
     ui: &mut Terminal<'_>,
     files: &[PathBuf],
     dashboard: Option<&Path>,
+    json: bool,
 ) -> Result<()> {
     let mut history = History::new(today());
     for path in files {
@@ -717,11 +767,47 @@ pub(super) fn history(
             SUMMARY_LIMIT_MIB,
         )?)?;
     }
+    let trends: Vec<_> = history.trends().collect();
     if let Some(path) = dashboard {
-        executive::dashboard(path, history.series.values().rev())?;
+        executive::dashboard(path, history.series.values().rev(), &trends)?;
+    }
+    if json {
+        let runs = history
+            .series
+            .values()
+            .map(|p| {
+                let t = &p.totals;
+                HistoryRun {
+                    run_date: p.run_date.clone(),
+                    subscriptions: p.reports.len(),
+                    audited: t.audited,
+                    proposals: t.changes,
+                    reviews: t.reviews,
+                    keeps: t.keeps,
+                    excluded: t.excluded,
+                    quarantined: t.quarantined,
+                    without_estimate: t.without_estimate,
+                    currencies: &t.currencies,
+                }
+            })
+            .collect();
+        let report = HistoryReport {
+            kind: "portfolio_history",
+            version: 1,
+            runs,
+            trends: &trends,
+        };
+        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
     }
     for p in history.series.values() {
         display(ui, p)?;
+    }
+    if !trends.is_empty() {
+        writeln!(ui.out, "{TREND_NOTE}")?;
+        for line in trends.iter().flat_map(trend_lines) {
+            writeln!(ui.out, "{line}")?;
+        }
     }
     Ok(())
 }

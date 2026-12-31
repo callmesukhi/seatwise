@@ -11230,6 +11230,89 @@ fn shared_group_blocks_even_a_scoped_audit_and_changed_grants_invalidate_portfol
 }
 
 #[test]
+fn portfolio_history_compares_saved_forecasts_without_exposing_subscription_details() {
+    let dir = shared_agreement("portfolio-trends");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let export = |name| {
+        let output = run(&["report", "--all", "--export", name]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    };
+    export("earlier.json");
+    let earlier = dir.0.join("earlier.json");
+    let mut first: serde_json::Value =
+        serde_json::from_slice(&fs::read(&earlier).unwrap()).unwrap();
+    let day: jiff::civil::Date = first["run_date"].as_str().unwrap().parse().unwrap();
+    let yesterday = day.yesterday().unwrap().to_string();
+    first["run_date"] = yesterday.clone().into();
+    for entry in first["reports"].as_object_mut().unwrap().values_mut() {
+        entry["summary"]["as_of"] = yesterday.clone().into();
+    }
+    fs::write(&earlier, first.to_string()).unwrap();
+    let terms = dir.0.join("seatwise.d/agreements/suite.toml");
+    fs::write(
+        &terms,
+        fs::read_to_string(&terms)
+            .unwrap()
+            .replace("fixed_monthly_cents = 500", "fixed_monthly_cents = 600"),
+    )
+    .unwrap();
+    let roster = dir.0.join("west.csv");
+    fs::write(
+        &roster,
+        fs::read_to_string(&roster)
+            .unwrap()
+            .replace("2020-02-02", ""),
+    )
+    .unwrap();
+    export("later.json");
+    let screen = run(&[
+        "app",
+        "history",
+        "later.json",
+        "earlier.json",
+        "--dashboard",
+        "compare.html",
+    ]);
+    assert!(screen.status.success(), "{}", text(&screen.stderr));
+    let dashboard = fs::read_to_string(dir.0.join("compare.html")).unwrap();
+    for line in [
+        "audited +0 | proposals -1 | reviews +1",
+        "USD (2 priced) | monthly cost change 1.00",
+    ] {
+        assert!(text(&screen.stdout).contains(line) && dashboard.contains(line));
+    }
+    let result = run(&["app", "history", "--json", "later.json", "earlier.json"]);
+    assert!(result.status.success() && result.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["kind"], "portfolio_history");
+    assert_eq!(report["runs"][0]["run_date"], yesterday);
+    let interval = &report["trends"][0];
+    assert_eq!(interval["to"], day.to_string());
+    assert_eq!(interval["currencies"]["USD"]["current_monthly_cents"], 100);
+    assert_eq!(interval["reviews_delta"], 1);
+    for private in [
+        "suite",
+        "west",
+        "east",
+        "custom",
+        "agreement",
+        "@",
+        "2020-02",
+    ] {
+        assert!(!text(&result.stdout).contains(private));
+    }
+    let invalid = run(&[
+        "app",
+        "history",
+        "--json",
+        "later.json",
+        "earlier.json",
+        "later.json",
+    ]);
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+}
+
+#[test]
 fn executive_exports_and_history_remain_local_and_aggregate_only() {
     let dir = mapped_workspace("executive");
     let run = |args: &[&str]| run_in(&dir.0, args);

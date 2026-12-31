@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
+use serde::Serialize;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{
@@ -170,6 +171,15 @@ impl History {
         self.series.iter().map(|(&date, p)| (date, &p.totals))
     }
 
+    /// Compare consecutive supplied runs, oldest pair first. No interpolation,
+    /// currency conversion or attribution to specific people or actions.
+    pub fn trends(&self) -> impl Iterator<Item = Trend> {
+        let runs = self.series.values();
+        runs.clone()
+            .zip(runs.skip(1))
+            .map(|(a, b)| Trend::between(a, b))
+    }
+
     /// Saved local keys and aggregate estimates for one run, or `None` if absent.
     /// Use application and workspace together across runs: local keys can change.
     pub fn subscriptions(&self, date: Date) -> Option<impl Iterator<Item = (&str, &Summary)>> {
@@ -180,5 +190,113 @@ impl History {
                 .iter()
                 .map(|(key, e)| (key.as_str(), &e.summary)),
         )
+    }
+}
+
+/// Later minus earlier, for two saved reports with identical subscription scope.
+/// A different policy, roster or contract can change an estimate without any
+/// change in access or actual expenditure.
+#[derive(Debug, Serialize)]
+pub struct Trend {
+    /// Earlier UTC run date.
+    pub from: String,
+    /// Later UTC run date.
+    pub to: String,
+    /// Difference in audited assignments, not unique people.
+    pub audited_delta: i128,
+    /// Difference in proposed movements, not completed changes.
+    pub proposals_delta: i128,
+    /// Difference in assignments needing review.
+    pub reviews_delta: i128,
+    /// Subscriptions with the same inventory date on both runs.
+    pub unchanged_dates: usize,
+    /// Subscriptions with an earlier inventory date on the later run.
+    pub older_dates: usize,
+    /// One entry per currency priced on either run. `None` means that the
+    /// application/workspace pairs priced in this currency changed.
+    pub currencies: BTreeMap<String, Option<CostChange>>,
+}
+
+/// Differences between two forecasts in hundredths of one currency.
+/// A positive spend delta means higher cost. These are not realized savings.
+#[derive(Debug, Serialize)]
+pub struct CostChange {
+    /// Number of subscriptions priced on both runs.
+    pub subscriptions: usize,
+    /// Change in current monthly cost, including shared charges once.
+    pub current_monthly_cents: i128,
+    /// Change in next month's estimated reduction.
+    pub next_month_savings_cents: i128,
+    /// Change in the annual renewal opportunity.
+    pub renewal_annual_savings_cents: i128,
+}
+
+impl Document<String> {
+    fn priced_currency<'a>(&'a self, summary: &'a Summary) -> Option<&'a str> {
+        if let Some(share) = &summary.agreement {
+            let group = &self.totals.agreements[&share.terms.id];
+            group.billing.as_ref()?;
+            return Some(&group.currency);
+        }
+        Some(&summary.billing.as_ref()?.currency)
+    }
+}
+
+impl Trend {
+    fn between(a: &Document<String>, b: &Document<String>) -> Self {
+        let mut unchanged_dates = 0;
+        let mut older_dates = 0;
+        let mut currencies = BTreeMap::new();
+        let before: BTreeMap<_, _> = a
+            .reports
+            .values()
+            .map(|entry| {
+                let s = &entry.summary;
+                ((&s.application, &s.workspace), s)
+            })
+            .collect();
+        // History::add guarantees identical scopes. Counts alone miss a swap
+        // between a priced subscription and one without an estimate.
+        for entry in b.reports.values() {
+            let new = &entry.summary;
+            let old = before[&(&new.application, &new.workspace)];
+            unchanged_dates += usize::from(new.as_of == old.as_of);
+            older_dates += usize::from(new.as_of < old.as_of);
+            let previous = a.priced_currency(old);
+            let current = b.priced_currency(new);
+            if previous != current {
+                for code in previous.into_iter().chain(current) {
+                    currencies.insert(code.to_owned(), None);
+                }
+            }
+        }
+        for (code, current) in &b.totals.currencies {
+            if currencies.contains_key(code) {
+                continue;
+            }
+            let previous = &a.totals.currencies[code];
+            currencies.insert(
+                code.clone(),
+                Some(CostChange {
+                    subscriptions: current.subscriptions,
+                    current_monthly_cents: current.current_monthly_cents
+                        - previous.current_monthly_cents,
+                    next_month_savings_cents: current.next_month_savings_cents
+                        - previous.next_month_savings_cents,
+                    renewal_annual_savings_cents: current.renewal_annual_savings_cents
+                        - previous.renewal_annual_savings_cents,
+                }),
+            );
+        }
+        Self {
+            from: a.run_date.clone(),
+            to: b.run_date.clone(),
+            audited_delta: b.totals.audited as i128 - a.totals.audited as i128,
+            proposals_delta: b.totals.changes as i128 - a.totals.changes as i128,
+            reviews_delta: b.totals.reviews as i128 - a.totals.reviews as i128,
+            unchanged_dates,
+            older_dates,
+            currencies,
+        }
     }
 }

@@ -1042,6 +1042,21 @@ def check_agreement(directory, run):
     if b"Pooled billable seats: 9 now" not in (directory / "pooled.html").read_bytes():
         raise SystemExit("Historical report lost the pooled commitment")
 
+    # Model yesterday's synthetic invoice before adding today's pooled minimum.
+    prior = json.loads(data)
+    prior["run_date"] = str(datetime.fromisoformat(prior["run_date"]).date() - timedelta(days=1))
+    for entry in prior["reports"].values():
+        entry["summary"]["as_of"] = prior["run_date"]
+    (directory / "prior.json").write_text(json.dumps(prior), encoding="ascii")
+    result = run("app", "history", "pooled.json", "prior.json", "--json")
+    trends = json.loads(result)
+    if (trends["kind"] != "portfolio_history" or trends["version"] != 1
+            or trends["trends"][0]["currencies"]["USD"] != {
+                "subscriptions": 2, "current_monthly_cents": 0, "next_month_savings_cents": 0,
+                "renewal_annual_savings_cents": -12000}
+            or any(key in result for key in ("east", "west", "suite", "@"))):
+        raise SystemExit("Incorrect shared forecast difference or unexpected subscription detail")
+
 
 def check_peaks(directory, run):
     with (directory / "seatwise.d/demo.toml").open("a", encoding="utf-8") as profile:

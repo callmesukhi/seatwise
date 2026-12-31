@@ -3,12 +3,13 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::{Document, Portfolio, Prepaid, Result, decimal};
+use super::{Document, Portfolio, Prepaid, Result, TREND_NOTE, Trend, decimal, trend_lines};
 use crate::cli::write_private_file;
 
 pub(super) fn dashboard<'a, Level: 'a>(
     path: &Path,
     series: impl IntoIterator<Item = &'a Document<Level>>,
+    trends: &[Trend],
 ) -> Result<()> {
     if !path.extension().is_some_and(|s| s == "html") {
         return Err("choose a new .html dashboard path".into());
@@ -21,6 +22,22 @@ pub(super) fn dashboard<'a, Level: 'a>(
             <h1>License overview</h1><p>Estimates assume all proposed changes. Negative savings are cost increases. \
             Renewal opportunities include existing unused capacity. Do not add these estimates or treat them as realized savings.</p>"
         )?;
+        if !trends.is_empty() {
+            write!(
+                out,
+                "<section><h2>Changes since prior runs</h2><p>{TREND_NOTE}</p>"
+            )?;
+            for trend in trends.iter().rev() {
+                for (i, line) in trend_lines(trend).iter().enumerate() {
+                    if i == 0 {
+                        write!(out, "<h3>{line}</h3>")?;
+                    } else {
+                        write!(out, "<p>{line}</p>")?;
+                    }
+                }
+            }
+            write!(out, "</section>")?;
+        }
         for p in series {
             let t = &p.totals;
             write!(out, "<section><h2>Audit on {} UTC</h2><dl>", p.run_date)?;

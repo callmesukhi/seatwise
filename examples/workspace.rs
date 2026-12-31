@@ -36,8 +36,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let today = "2026-12-20".parse()?;
     let scheduled = workspace.scheduled(today)?;
     assert!(scheduled.needs_attention);
-    let mut history = History::new(today);
+    let next_day = today.tomorrow()?;
+    let mut history = History::new(next_day);
     history.add(&scheduled.summary_json)?;
+    history.add(&workspace.scheduled(next_day)?.summary_json)?;
+    let trend = history.trends().next().ok_or("missing comparison")?;
+    assert_eq!((trend.unchanged_dates, trend.proposals_delta), (2, 0));
     let review = workspace.review(today)?;
     let report = review.portfolio;
     let (_, totals) = history.runs().next().ok_or("missing scheduled report")?;

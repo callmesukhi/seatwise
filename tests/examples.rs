@@ -244,6 +244,63 @@ fn scheduled_summaries_require_fresh_inputs_and_include_the_notice_boundary() {
 }
 
 #[test]
+fn history_compares_exact_priced_scopes_per_currency_not_counts_or_local_names() {
+    use seatwise::apps::portfolio::History;
+    let day = jiff::civil::date(2026, 12, 20);
+    let next = day.tomorrow().unwrap();
+    let profile = |key, currency: &str, price| {
+        let mut profile = format!(
+            "version=1\napplication='custom'\nworkspace='{key}'\n\
+            csv='{key}.csv'\nas_of='{day}'\npolicy.licenses.pro.inactive='unassign'\n"
+        );
+        if !currency.is_empty() {
+            profile.push_str(&format!(
+                "[contract]\ncurrency='{currency}'\nmodel='per_assignment'\n\
+                tiers.pro.monthly_cents={price}"
+            ));
+        }
+        profile
+    };
+    let snapshot = |date, east: &str, west: &str, cost, name| {
+        let files = [
+            ("seatwise.d/east.toml", profile("east", east, 1500)),
+            ("seatwise.d/west.toml", profile("west", west, 700)),
+            (name, profile("north", "EUR", cost)),
+            ("east.csv", "email,license,assigned_on,protected,last_active\nlee@example.com,pro,2020-01-01,false,2021-01-01\n".to_owned()),
+            ("west.csv", "email,license,assigned_on,protected,last_active\njo@example.com,pro,2020-01-01,false,2021-01-01\n".to_owned()),
+            ("north.csv", "email,license,assigned_on,protected,last_active\nkim@example.com,pro,2020-01-01,false,2021-01-01\n".to_owned()),
+        ];
+        Workspace::from_files(files.iter().map(|(name, bytes)| (*name, bytes.as_bytes())))
+            .unwrap()
+            .scheduled(date)
+            .unwrap()
+            .summary_json
+    };
+    let start = snapshot(day, "USD", "", 1200, "seatwise.d/north.toml");
+    let mut history = History::new(next);
+    history
+        .add(&snapshot(next, "", "USD", 900, "seatwise.d/renamed.toml"))
+        .unwrap();
+    assert!(history.trends().next().is_none());
+    history.add(&start).unwrap();
+    let trend = history.trends().next().unwrap();
+    assert_eq!((trend.unchanged_dates, trend.older_dates), (3, 0));
+    assert!(trend.currencies["USD"].is_none());
+    let euro = trend.currencies["EUR"].as_ref().unwrap();
+    assert_eq!(euro.current_monthly_cents, -300);
+    assert_eq!(euro.next_month_savings_cents, -300);
+    assert_eq!(euro.renewal_annual_savings_cents, -3600);
+
+    let mut changed = History::new(next);
+    changed.add(&start).unwrap();
+    changed
+        .add(&snapshot(next, "CAD", "", 900, "seatwise.d/north.toml"))
+        .unwrap();
+    let trend = changed.trends().next().unwrap();
+    assert!(trend.currencies["USD"].is_none() && trend.currencies["CAD"].is_none());
+}
+
+#[test]
 fn offline_mixed_decisions_require_mapped_cases_and_bind_even_a_quiet_figma_profile() {
     let day = jiff::civil::date(2026, 12, 20);
     let mapped = (
@@ -442,11 +499,27 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
     .unwrap();
     let later = jiff::civil::date(2027, 1, 1);
     let run = saved.scheduled(day).unwrap();
-    let mut history = seatwise::apps::portfolio::History::new(day);
+    let next = day.tomorrow().unwrap();
+    let mut history = seatwise::apps::portfolio::History::new(next);
     history.add(&run.summary_json).unwrap();
     let (_, totals) = history.runs().next().unwrap();
     assert_eq!(totals.currencies["USD"].current_monthly_cents, 3300);
     assert_eq!(totals.agreements["suite"].subscriptions, 2);
+    let newer = west.replace("2026-12-20", "2026-12-21");
+    let mismatched = workspace(&[
+        profiles[0],
+        ("seatwise.d/second.toml", &newer),
+        profiles[2],
+        ("east.csv", roster),
+        ("west.csv", &other),
+    ])
+    .unwrap()
+    .scheduled(next)
+    .unwrap();
+    history.add(&mismatched.summary_json).unwrap();
+    let change = history.trends().next().unwrap();
+    assert_eq!(change.unchanged_dates, 1);
+    assert!(change.currencies["USD"].is_none());
     let all = saved.audit(later).unwrap();
     assert_eq!(all.totals.currencies["USD"].next_month_savings_cents, 2000);
     let historical = saved.review(later).unwrap();

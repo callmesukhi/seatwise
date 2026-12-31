@@ -51,6 +51,9 @@ pub enum AppCommand {
         /// New private HTML dashboard with one section per run date.
         #[arg(long)]
         dashboard: Option<PathBuf>,
+        /// Print aggregate runs and differences without profile or agreement names.
+        #[arg(long)]
+        json: bool,
     },
     /// Browse supported applications, optionally filtering by product name.
     Catalog {
@@ -1269,9 +1272,11 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         load(key).map_err(|_| "cannot load application profile; check `seatwise app list`")
     };
     match &menu.command {
-        Some(AppCommand::History { files, dashboard }) => {
-            portfolio::history(ui, files, dashboard.as_deref())
-        }
+        Some(AppCommand::History {
+            files,
+            dashboard,
+            json,
+        }) => portfolio::history(ui, files, dashboard.as_deref(), *json),
         Some(AppCommand::Check { profile, json, .. }) => match profile {
             Some(key) => check(ui, key, *json),
             None if config != Path::new(crate::config::DEFAULT_FILE_NAME) => {
@@ -1647,7 +1652,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     }
                     files.push(path.into());
                 }
-                portfolio::history(ui, &files, None)?;
+                portfolio::history(ui, &files, None, false)?;
             }
             "9" => {
                 let key = ui.prompt("Profile key:")?;

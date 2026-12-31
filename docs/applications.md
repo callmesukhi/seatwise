@@ -1975,6 +1975,21 @@ The CLI and [offline Rust library](../CONTRIBUTING.md#use-the-audit-library) exc
 
 For [one-shot scheduling](reports.md#schedule-an-offline-audit) use a new summary filename every run. All inputs must be from today or yesterday UTC. No network calls, prompts, writes to vendors or automatic handoffs. Exit 3 means proposals, reviews, evidence gaps, withheld estimates or a notice deadline needing attention. Missing inputs, duplicate coverage or a stale scheduled export fail the batch without a partial report. Use `app history` with one aggregate report per UTC run date and the same set of subscriptions. It displays counts and financial projections in date order, not realized savings.
 
+### Compare portfolio runs
+
+Use **8** at home or supply private summary files in any order:
+
+```sh
+seatwise app history earlier.json later.json --dashboard comparison.html
+seatwise app history earlier.json later.json --json
+```
+
+Each comparison subtracts the earlier run from the next supplied run. Missing days aren't filled in. Check how many inventory dates stayed the same or went backwards before interpreting the differences. A policy edit alone can change proposal counts. A fee increase can raise the monthly forecast even if no assignments changed.
+
+For each currency, Seatwise compares costs only if the **same application/workspace pairs** were priced both times. Changing a local profile name is fine. Replacing one priced subscription with another, switching currency or losing a shared estimate makes the affected currency totals incomparable, even if the priced count hasn't changed. Other currencies still compare. Each shared invoice counts once.
+
+`--json` prints `portfolio_history` v1 with chronological `runs` and `trends`, without profile names, agreement identifiers or individual records. A single run has an empty `trends` array. Amounts are in hundredths of the currency. In `trends[].currencies`, `null` means coverage changed, not zero. For example, an annual opportunity moving from USD 360 to USD 240 yields `renewal_annual_savings_cents: -12000`. That's a smaller forecast, not money spent or saved. Use [confirmed invoices](#reconcile-paid-invoices) for realized savings. Keep comparisons private and retain the original summaries for future comparisons.
+
 ### Check all scheduled audit inputs
 
 Before enabling a scheduled portfolio audit, choose **28** at home or run these commands in the same private working directory as the job:
