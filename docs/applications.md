@@ -92,7 +92,25 @@ requires = "suite"
 
 For an included service, add its last-use date to the suite row, **not** a separately priced assignment. Only list services lost in the proposed transition. Recent mail or drive use protects the suite even when editor use is old. A missing, invalid or future service date blocks a proposal. Supply these additional columns on the roster for native imports and API enrichment, or in the external collector template.
 
-For a separately licensed add-on, include **both** assignments, with the same `user_id` and email. If any add-on requires a base, every assignment in the inventory needs a stable ID. A missing base or conflicting identity rejects the inventory. The base stays assigned and priced even if the add-on is proposed for removal. Verify the add-on removal independently and audit an updated roster before reconsidering the base. A `keep` rule on an add-on also protects its base. Chains, cycles, dependent downgrade destinations and dependencies across profiles aren't supported. These rules cannot discover omitted assignments.
+For a separately licensed add-on in the same inventory, include **both** assignments, with the same `user_id` and email. If any add-on requires a base, every assignment in the inventory needs a stable ID. A missing base or conflicting identity rejects the inventory. The base stays assigned and priced even if the add-on is proposed for removal. Verify the add-on removal independently and audit an updated roster before reconsidering the base. A `keep` rule on an add-on also protects its base. Chains, cycles and dependent downgrade destinations aren't supported. These rules cannot discover omitted assignments.
+
+### Protect a base in another profile
+
+If the add-on has its own roster, **link it from the base profile**. For example, after the [Gemini import](#gemini-in-workspace), save `usage.csv` and its export date on the `gemini` profile using `seatwise app edit gemini` option **1**. Create a separate `google-workspace` profile with the same `account = "C123"` and a rule for the `suite` license. In the base profile's editor, choose **15**, then enter `gemini`, `expanded` and `suite`. Or add this table to the base profile:
+
+```toml
+[required_by.gemini]
+application = "gemini"
+workspace = "gemini"
+license = "expanded"
+base = "suite"
+```
+
+Here `gemini` in the table heading is the local profile key. The application and workspace pin the expected subscription. Use only for **distinct mapped products with the same account and stable ID namespace**. Both complete inventories must include `account`, `user_id` and matching emails. Supply all base assignments, not just those with add-ons. The separate roster must contain only the specified add-on, with a `keep`, `review` or `remove_addon` rule. Don't also put this add-on in the base inventory or include its price twice.
+
+`app check` validates the linked settings without reading the inventories. Even `audit --app` and `audit --all --only` load the linked profile's saved CSV or fresh inbox delivery for the **same UTC export date**. A missing file, empty roster, unmatched assignment or conflicting identity stops the audit. A proposed change to a required base becomes a review, not a projected saving. The add-on's own findings and costs appear only when audited separately or included in the portfolio.
+
+Keep the original linked profile and inventory for verification. A changed link, profile or add-on CSV invalidates a base review or worklist. This protects declared dependencies only, not unreported assignments. After independently verifying the last add-on was removed or the requirement ended, unlink it with option **15** and re-audit. An empty file never clears protection.
 
 ### Manual handoff and ownership
 
@@ -413,7 +431,7 @@ seatwise app import gemini --format gemini --roster paid.csv --report events.jso
 seatwise audit --app gemini usage.csv --as-of 2026-12-20
 ```
 
-Seatwise keeps Lee's assignment, flags Jo for inactivity review and leaves Kim's missing date unknown. It doesn't propose any changes. Only the latest matching individual [feature event](https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gemini-in-workspace-apps) supplies `last_gemini_activity`. Both ID and email must agree. Unrelated Workspace users add no assignments. Missing pages, duplicate events, ambiguous actors, agent actions and impersonation block import. A completely empty report cannot establish customer identity; use mapped evidence with unknown dates instead.
+Seatwise keeps Lee's assignment, flags Jo for inactivity review and leaves Kim's missing date unknown. It doesn't propose any changes. Only the latest matching individual [feature event](https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gemini-in-workspace-apps) supplies `last_gemini_activity`. Both ID and email must agree. Unrelated Workspace users add no assignments. Unfinished pagination, duplicate events, ambiguous actors, agent actions and impersonation block import. A completely empty report cannot establish customer identity; use mapped evidence with unknown dates instead.
 
 Use up to 180 completed UTC days starting no earlier than 2025-06-20. Check that data has arrived before declaring coverage. The [Admin console usage summary](https://knowledge.workspace.google.com/admin/generative-ai/review-gemini-usage-in-your-organization) can lag by several days. Neither its 28-day totals nor the legacy Directory last-use column establishes a reliable last event. Even recent Gemini use doesn't establish that someone needs the paid add-on.
 

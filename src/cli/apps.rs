@@ -514,7 +514,7 @@ fn write_roster(ui: &mut Terminal<'_>, source: &apps::Source<'_>, out: &Path) ->
     if !source.roster.contains(&"user_id") {
         writeln!(
             ui.out,
-            "Add a stable user_id column if you will verify manual changes."
+            "Add a stable user_id column for linked add-ons or manual verification."
         )?;
     }
     Ok(())
@@ -629,6 +629,9 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
 fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     let profile = load(key)?;
     let app = profile.validate()?;
+    for (name, link) in &profile.required_by {
+        profile.dependent_policy(link, &load(name)?)?;
+    }
     let config = profile.config.as_deref().map(load_config).transpose()?;
     let plan = profile
         .policy
@@ -673,6 +676,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             "capabilities":app.capabilities(plan), "provisioning":vendor,
             "sources":sources, "window_days":windows, "coverage_days":policy.and_then(|p| p.coverage_days),
             "owner":policy.map(|p| p.owner), "rules":policy.map(|p| p.licenses.len()),
+            "linked_addons":profile.required_by.len(),
         });
         writeln!(ui.out, "{report}")?;
         return Ok(());
@@ -695,6 +699,13 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             None => "declaration only (no independent grant export)",
         };
         writeln!(ui.out, "Ownership evidence: {source}")?;
+        for (name, link) in &profile.required_by {
+            writeln!(
+                ui.out,
+                "  {} required by {name} / {}. Audit both inventories for the same UTC date with matching user_id and email.",
+                link.base, link.license
+            )?;
+        }
         if p.licenses.values().any(|r| r.inactive.access_risk())
             && (profile.access_checks.is_none() || p.coverage_days.is_none())
         {
@@ -1006,6 +1017,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                         _ => grants.clone().map(GrantSource::Flat),
                     },
                     usage: None,
+                    required_by: Default::default(),
                     access_checks: access_checks.clone(),
                 },
             )
@@ -1414,6 +1426,7 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
         grants: None,
         access_checks: None,
         usage: None,
+        required_by: Default::default(),
     }
 }
 
@@ -1833,9 +1846,31 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<Evaluat
     } else {
         grants
     };
-    let rows = profile
+    let mut rows = profile
         .scope()
         .evaluate(bytes, policy, date, grants.as_ref())?;
+    for (key, link) in &profile.required_by {
+        let addon = load(key)?;
+        let policy = profile.dependent_policy(link, &addon)?;
+        let (csv, stamp, inbox) = source(Some(&addon), None, None, None)?;
+        let (path, stamp) = match (csv, stamp, inbox) {
+            (Some(path), Some(day), None) => (path.to_owned(), day),
+            (None, None, Some(dir)) => super::activity::pickup(dir, crate::people::today())?,
+            _ => return Err("save a dated add-on inventory or inbox first".into()),
+        };
+        if stamp != date {
+            return Err(
+                format!("linked profile {key} requires the same UTC inventory date").into(),
+            );
+        }
+        let input = fs::read(path).map_err(|_| "cannot read linked add-on inventory")?;
+        let assignments = addon
+            .scope()
+            .evaluate(input.as_slice(), policy, date, None)?;
+        evidence::protect_base(&mut rows, link, &assignments)?;
+        digest.update(Sha256::digest(serde_json::to_vec(&addon)?));
+        digest.update(Sha256::digest(&input));
+    }
     let usage = profile
         .usage
         .as_deref()

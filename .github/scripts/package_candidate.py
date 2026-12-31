@@ -187,7 +187,7 @@ def check_evidence(directory, run):
 
     example = guide.split("### Gemini in Workspace\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "gemini", "--plan", "business-standard", "--account", "C123",
-        "--recommended", "--coverage-days", "120")
+        "--recommended", "--coverage-days", "120", "--csv", "gemini.csv", "--as-of", "2026-12-20")
     complete_roster("gemini", "gemini", "gemini-paid.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
     (directory / "events.json").write_text(example.split("```jsonl\n", 1)[1].split("```", 1)[0], encoding="ascii")
     run("app", "import", "gemini", "--format", "gemini", "--roster", "gemini-paid.csv",
@@ -198,6 +198,27 @@ def check_evidence(directory, run):
     if (dates != ["2026-12-19", "2026-09-01", ""] or "proposals: 0 | reviews: 2 | keeps: 1" not in audit
             or "Inactive: 1 |" not in audit or "@" in audit or "C123" in audit):
         raise SystemExit("Unexpected Gemini activity dates, reviews or disclosure")
+
+    link = guide.split("### Protect a base in another profile\n", 1)[1].split("```toml\n", 1)[1]
+    (directory / "seatwise.d/suite.toml").write_text(
+        'version=1\napplication="google-workspace"\nworkspace="main"\naccount="C123"\n'
+        'csv="suite.csv"\nas_of="2026-12-20"\n[policy]\nsignals=["last_login","last_active"]\n'
+        'licenses.suite.inactive="unassign"\n'
+        + link.split("```", 1)[0], encoding="ascii"
+    )
+    check = json.loads(run("app", "check", "suite", "--json"))
+    if check["linked_addons"] != 1:
+        raise SystemExit("Missing linked add-on in offline settings check")
+    complete_roster("suite", "mapped", "suite.csv",
+        "account,user_id,email,license,assigned_on,protected,last_login,last_active\n"
+        "C123,101,lee@example.com,suite,2025-01-01,false,2026-01-01,2026-01-02\n"
+        "C123,102,jo@example.com,suite,2025-01-01,false,2026-01-01,2026-01-02\n"
+        "C123,103,kim@example.com,suite,2025-01-01,false,2026-01-01,2026-01-02\n"
+        "C123,104,sam@example.com,suite,2025-01-01,false,2026-01-01,2026-01-02\n"
+    )
+    audit = run("audit", "--all", "--only", "suite")
+    if "proposals: 1 | reviews: 3 | keeps: 0" not in audit or "@" in audit or "C123" in audit:
+        raise SystemExit("Linked Gemini assignments did not protect Workspace licenses")
 
     example = guide.split("### Outreach unlocked seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "outreach", "--account", "team-1", "--recommended", "--coverage-days", "120")

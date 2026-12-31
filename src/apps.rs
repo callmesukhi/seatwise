@@ -1,5 +1,6 @@
 //! Application capabilities are distinct from upstream identity providers.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -827,6 +828,15 @@ pub(crate) fn valid_key(value: &str) -> bool {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct Dependent {
+    pub application: String,
+    pub workspace: String,
+    pub license: String,
+    pub base: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
     pub version: u8,
     pub application: String,
@@ -841,12 +851,45 @@ pub(crate) struct Profile {
     pub access_checks: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_by: BTreeMap<String, Dependent>,
     pub policy: Option<evidence::Policy>,
     pub contract: Option<contracts::Contract>,
     pub renewal: Option<contracts::Renewal>,
 }
 
 impl Profile {
+    pub(crate) fn dependent_policy<'a>(
+        &self,
+        link: &Dependent,
+        addon: &'a Profile,
+    ) -> Result<&'a evidence::Policy, &'static str> {
+        if addon.application != link.application
+            || addon.workspace != link.workspace
+            || self.account.is_none()
+            || self.account != addon.account
+            || !addon.required_by.is_empty()
+            || (addon.csv.is_none() && addon.inbox.is_none())
+        {
+            return Err(
+                "expected the linked add-on workspace, same account, saved inventory and no chained links",
+            );
+        }
+        let policy = addon.policy.as_ref().ok_or("expected a mapped add-on")?;
+        if !policy.licenses.get(&link.license).is_some_and(|r| {
+            r.requires.is_none()
+                && matches!(
+                    r.inactive,
+                    evidence::Action::Keep
+                        | evidence::Action::Review
+                        | evidence::Action::RemoveAddon
+                )
+        }) {
+            return Err("linked add-on needs a keep, review or remove_addon rule without requires");
+        }
+        Ok(policy)
+    }
+
     pub(crate) fn scope(&self) -> collector::Scope<'_> {
         collector::Scope {
             application: &self.application,
@@ -880,10 +923,30 @@ impl Profile {
             return Err("access checks require independent assignment evidence");
         }
         match (app.id, &self.config, &self.policy) {
-            ("figma", Some(_), None) if self.contract.is_none() && self.grants.is_none() => {}
+            ("figma", Some(_), None)
+                if self.contract.is_none()
+                    && self.grants.is_none()
+                    && self.required_by.is_empty() => {}
             ("figma", _, _) => return Err("a Figma profile requires only a Figma policy file"),
             (_, None, Some(policy)) => {
                 self.scope().validate_policy(policy)?;
+                for (key, link) in &self.required_by {
+                    if self.account.is_none()
+                        || !valid_key(key)
+                        || !valid_key(&link.workspace)
+                        || !valid_key(&link.license)
+                        || link.application == self.application
+                        || link.application == "figma"
+                        || find(&link.application).is_none()
+                        || !policy.licenses.get(&link.base).is_some_and(|r| {
+                            r.requires.is_none() && r.inactive != evidence::Action::RemoveAddon
+                        })
+                    {
+                        return Err(
+                            "required_by needs a bound account, distinct mapped application, profile, workspace, add-on and independent base rule",
+                        );
+                    }
+                }
                 if let Some(contract) = &self.contract {
                     contract.validate()?;
                     if !app.can_price(&policy.plan)

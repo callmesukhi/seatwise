@@ -3873,6 +3873,173 @@ fn a_dependent_addon_keeps_its_base_out_of_worklists_and_savings() {
 }
 
 #[test]
+fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
+    let dir = mapped_workspace("linked");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let profile = dir.0.join("seatwise.d/training.toml");
+    let base = format!(
+        "version=1\napplication='microsoft-365'\nworkspace='suite'\naccount='tenant-1'\n\
+         csv='suite.csv'\nas_of='{today}'\n[policy.licenses]\n\
+         pro={{inactive='downgrade',target='basic'}}\nbasic={{inactive='keep'}}\n\
+         [contract]\nmodel='per_assignment'\ncurrency='USD'\n\
+         tiers.pro={{monthly_cents=3000}}\ntiers.basic={{monthly_cents=1000}}\n\
+         [required_by.assistant]\napplication='microsoft-365-copilot'\nworkspace='ai'\n\
+         license='copilot'\nbase='pro'\n"
+    );
+    fs::write(&profile, &base).unwrap();
+    let linked = dir.0.join("seatwise.d/assistant.toml");
+    let addon = format!(
+        "version=1\napplication='microsoft-365-copilot'\nworkspace='ai'\naccount='tenant-1'\n\
+         csv='extra.csv'\nas_of='{today}'\n[policy.licenses]\ncopilot={{inactive='remove_addon'}}\n"
+    );
+    fs::write(&linked, &addon).unwrap();
+    let header = "account,user_id,email,license,protected,assigned_on,last_active\n";
+    let seats = format!(
+        "{header}tenant-1,u1,lee@example.com,pro,false,2020-01-01,2021-01-01\n\
+        tenant-1,u2,jo@example.com,pro,false,2020-01-01,2021-01-01\n"
+    );
+    fs::write(dir.0.join("suite.csv"), &seats).unwrap();
+    let extra =
+        format!("{header}tenant-1,u1,LEE@example.com,copilot,false,2020-01-01,2021-01-01\n");
+    let path = dir.0.join("extra.csv");
+    let audit = || {
+        run(&[
+            "audit",
+            "--all",
+            "--only",
+            "training",
+            "--report-details",
+            "records",
+            "--export",
+            "linked.json",
+        ])
+    };
+    assert!(!audit().status.success());
+    for invalid in [
+        extra.replace("u1", "u2"),
+        extra.replace("LEE@", "missing@"),
+        extra.replace("copilot", "different"),
+        extra.replace("tenant-1", "tenant-2"),
+        extra.replace("u1", ""),
+        header.to_owned(),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        let bad = audit();
+        assert!(!bad.status.success() && !text(&bad.stderr).contains('@'));
+        assert!(!dir.0.join("linked.json").exists());
+    }
+    fs::write(&path, &extra).unwrap();
+    for invalid in [
+        addon.replace("tenant-1", "tenant-2"),
+        addon.replace("'ai'", "'other'"),
+        addon.replace(&today.to_string(), "2020-01-01"),
+        addon.replace("microsoft-365-copilot", "custom"),
+    ] {
+        fs::write(&linked, invalid).unwrap();
+        assert!(!audit().status.success());
+    }
+    fs::write(&linked, &addon).unwrap();
+    let start = run(&["app", "roster", "training", "--out", "starter.csv"]);
+    assert!(start.status.success(), "{}", text(&start.stderr));
+    assert!(
+        fs::read_to_string(dir.0.join("starter.csv"))
+            .unwrap()
+            .contains("user_id")
+    );
+    let result = audit();
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let data = fs::read_to_string(dir.0.join("linked.json")).unwrap();
+    assert!(!data.contains('@') && !data.contains("tenant-1"));
+    let report: serde_json::Value = serde_json::from_str(&data).unwrap();
+    let entry = &report["reports"]["training"];
+    assert_eq!(report["totals"]["audited"], 2);
+    assert_eq!(entry["summary"]["changes"], 1);
+    assert_eq!(
+        entry["summary"]["billing"]["next_month_savings_cents"],
+        2000
+    );
+    assert!(
+        entry["records"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("linked add-on")
+    );
+    assert!(entry["records"][0]["target"].is_null());
+    let review = |record: &str| {
+        run(&[
+            "review",
+            "--app",
+            "training",
+            "--from",
+            "linked.json",
+            "--record",
+            record,
+            "--preview",
+        ])
+    };
+    assert!(!review("2").status.success());
+    let allowed = review("3");
+    assert!(allowed.status.success(), "{}", text(&allowed.stderr));
+    let work = run(&[
+        "review",
+        "--app",
+        "training",
+        "--from",
+        "linked.json",
+        "--record",
+        "3",
+        "--export",
+        "queue.json",
+    ]);
+    assert!(work.status.success(), "{}", text(&work.stderr));
+    let verify = || {
+        run(&[
+            "verify",
+            "--app",
+            "training",
+            "--before",
+            "suite.csv",
+            "--worklist",
+            "queue.json",
+            "--as-of",
+            &today.to_string(),
+            "--template",
+            "--export",
+            "observations.csv",
+        ])
+    };
+    fs::write(&path, extra.replace("2021-01-01", "2021-01-02")).unwrap();
+    let drift = review("3");
+    assert!(!drift.status.success() && text(&drift.stderr).contains("review mismatch"));
+    let mismatch = verify();
+    assert!(
+        !mismatch.status.success() && text(&mismatch.stderr).contains("worklist does not match")
+    );
+    assert!(!dir.0.join("observations.csv").exists());
+    fs::write(&path, &extra).unwrap();
+    let restored = verify();
+    assert!(restored.status.success(), "{}", text(&restored.stderr));
+    let scheduled = run(&[
+        "audit",
+        "--app",
+        "training",
+        "--scheduled",
+        "--export",
+        "daily.json",
+    ]);
+    assert_eq!(
+        scheduled.status.code(),
+        Some(3),
+        "{}",
+        text(&scheduled.stderr)
+    );
+    assert!(text(&scheduled.stdout).contains("proposals: 1 | reviews: 1"));
+}
+
+#[test]
 fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     let dir = mapped_workspace("handoff");
     let today = jiff::tz::TimeZone::UTC

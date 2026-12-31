@@ -417,6 +417,41 @@ pub(super) fn date(value: &str, as_of: Date) -> Option<Date> {
         .filter(|d| *d > jiff::civil::date(1970, 1, 1) && *d <= as_of && d.to_string() == value)
 }
 
+// An add-on remains assigned until a later inventory confirms its removal.
+pub(crate) fn protect_base(
+    rows: &mut [Finding],
+    link: &super::Dependent,
+    addons: &[Finding],
+) -> Result<(), &'static str> {
+    super::collector::identities(rows)?;
+    super::collector::identities(addons)?;
+    let mut required = BTreeMap::new();
+    for addon in addons {
+        if addon.license != link.license {
+            return Err("linked inventory must contain only the specified add-on");
+        }
+        required.insert(&addon.email, &addon.user_id);
+    }
+    for row in rows.iter_mut().filter(|r| r.license == link.base) {
+        if let Some(id) = required.remove(&row.email) {
+            if id != &row.user_id {
+                return Err("linked add-on and base identities disagree");
+            }
+            if matches!(row.outcome, Outcome::Propose(_)) {
+                row.outcome = Outcome::Review;
+                row.classification = Classification::InsufficientEvidence;
+                row.reason =
+                    "linked add-on requires this base license; re-audit after verified removal";
+                row.target = None;
+            }
+        }
+    }
+    if !required.is_empty() {
+        return Err("incomplete roster: a linked add-on is missing its matching base assignment");
+    }
+    Ok(())
+}
+
 /// Evaluate a complete assignment inventory. Reject malformed or ambiguous identities
 /// rather than projecting savings from a partially imported file.
 ///

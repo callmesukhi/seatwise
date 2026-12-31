@@ -5,6 +5,7 @@
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 37 are unverified CSV templates, not integrations.
+- [Link separately inventoried add-ons](docs/applications.md#protect-a-base-in-another-profile) in the base profile with `required_by` or `app edit` option 15. Required seats stay assigned and priced, even in filtered audits. Preserve both original inventories for verification.
 - Catalog v21 adds offline [Gemini in Workspace](docs/applications.md#gemini-in-workspace) activity JSON. Replace former Gemini template policies with `keep` or `review` for `expanded` on eligible plans. Other plans allow only `keep` without pricing. Don't include base Workspace costs. Regenerate detailed audits and worklists after upgrading.
 - `app roster PROFILE --out roster.csv` and guided option 13 create a private header-only CSV for a [selected source](docs/applications.md#choose-a-source-for-a-saved-profile). Use `--source` for native reports, API readers or external collectors.
 - Activity before a mapped license's current assignment no longer supports a downgrade or inactivity finding. Detailed audits mark those observations with `recent: null`.

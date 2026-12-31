@@ -275,6 +275,42 @@ fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     Ok(())
 }
 
+fn edit_link(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
+    ui.step("Link a separately billed add-on only when both inventories share an account and stable user IDs.")?;
+    for (key, link) in &profile.required_by {
+        writeln!(ui.out, "  {key} / {} requires {}", link.license, link.base)?;
+    }
+    let key = ui.prompt("Add-on profile key to link or unlink (Enter to cancel):")?;
+    if key.is_empty() {
+        return Ok(());
+    }
+    if profile.required_by.contains_key(&key) {
+        if ui.confirm(
+            "Stop protecting the base? Confirm independently that the dependency has ended.",
+            false,
+        )? {
+            profile.required_by.remove(&key);
+        }
+        return Ok(());
+    }
+    let addon = super::load(&key)?;
+    writeln!(ui.out, "{} / {}", addon.application, addon.workspace)?;
+    let link = crate::apps::Dependent {
+        application: addon.application.clone(),
+        workspace: addon.workspace.clone(),
+        license: ui.prompt("Only license key on the add-on roster:")?,
+        base: ui.prompt("Required license key on this base roster:")?,
+    };
+    profile.dependent_policy(&link, &addon)?;
+    writeln!(
+        ui.out,
+        "Every {} assignment will protect its matching {}. Supply both complete inventories for the same UTC date.",
+        link.license, link.base
+    )?;
+    profile.required_by.insert(key, link);
+    Ok(())
+}
+
 fn edit_plan(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     let app = profile.validate()?;
     let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
@@ -483,6 +519,12 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             .is_some_and(|c| c.tiers.len() >= 2)
         {
             writeln!(ui.out, " 14  Set or clear a shared seat commitment")?;
+        }
+        if profile.account.is_some() && !policy.licenses.is_empty() {
+            writeln!(
+                ui.out,
+                " 15  Protect a base license required by another profile"
+            )?;
         }
     } else {
         writeln!(
@@ -725,6 +767,9 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             .is_some_and(|c| c.tiers.len() >= 2) =>
         {
             commitment(ui, profile.contract.as_mut().ok_or("missing pricing")?)?;
+        }
+        "15" if profile.account.is_some() && profile.policy.is_some() => {
+            edit_link(ui, &mut profile)?
         }
         _ => return Err("choose an available subscription setting".into()),
     }
