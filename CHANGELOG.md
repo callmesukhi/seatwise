@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Prepaid contracts now accept `unlimited = true` for verified free tiers. These assignments stay in the inventory without consuming purchased capacity or generating top-ups.
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 35 are unverified CSV templates, not integrations.
 - Catalog v23 adds the [Smartsheet Seat type report](docs/applications.md#smartsheet-paid-members). Replace former template rules with `keep` or `review` for paid Members on the current model. Include numeric `user_id` and the independent `assigned_members` count. Price only `member`. The `review` rule now accepts `premium_activity` to distinguish underuse from inactivity without forecasting savings or offering a downgrade.
 - Catalog v22 imports [Webex Suite](docs/applications.md#webex-suite) service access from Control Hub by site and email. Replace former Webex template rules with `keep`, or `review` on `suite` with both catalog signals. Recreate detailed audits and worklists.

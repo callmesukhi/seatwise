@@ -100,6 +100,9 @@ impl Commitment {
                 .tiers
                 .get(name)
                 .ok_or("unknown shared commitment tier")?;
+            if tier.unlimited {
+                return Err("unlimited free seats cannot count toward a shared commitment");
+            }
             // A top-up must not reduce a prepaid bill by replacing a larger fee.
             if self.shortfall_monthly_cents > tier.lowest_rate() {
                 return Err("shortfall price exceeds a participating tier's lowest marginal rate");
@@ -224,7 +227,10 @@ pub struct Tier {
     /// Additional customer-forecast demand, separate from current assignments.
     #[serde(default)]
     pub planned_additions: u32,
-    /// Required only for prepaid quantities.
+    /// Free entitlement with no purchased stock in a prepaid subscription.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlimited: bool,
+    /// Required only for finite prepaid quantities.
     pub purchased: Option<u32>,
     /// Minimum billable quantity at renewal or per assignment.
     #[serde(default)]
@@ -339,6 +345,19 @@ impl Contract {
             return Err("use normalized meter keys and positive block sizes");
         }
         for (name, tier) in &self.tiers {
+            if tier.unlimited
+                && (self.model != BillingModel::Prepaid
+                    || tier.monthly_cents != 0
+                    || tier.purchased.is_some()
+                    || tier.minimum != 0
+                    || tier.maximum.is_some()
+                    || tier.planned_additions != 0
+                    || tier.access_loss_releases_license)
+            {
+                return Err(
+                    "unlimited requires a free prepaid tier without stock, limits, growth or release terms",
+                );
+            }
             let mut start = 0;
             let mut price = tier.monthly_cents;
             for band in &tier.bands {
@@ -350,12 +369,13 @@ impl Contract {
             }
             let bound = tier.purchased.unwrap_or(tier.minimum);
             if !valid_key(name)
-                || (self.model == BillingModel::Prepaid) != tier.purchased.is_some()
+                || (self.model == BillingModel::Prepaid && !tier.unlimited)
+                    != tier.purchased.is_some()
                 || tier.minimum > bound
                 || tier.maximum.is_some_and(|max| bound > max)
             {
                 return Err(
-                    "check tier keys, minimum, maximum and purchased (required only for prepaid)",
+                    "check tier keys, minimum, maximum and purchased (required only for finite prepaid tiers)",
                 );
             }
         }

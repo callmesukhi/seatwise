@@ -95,7 +95,7 @@ impl TrueUp {
                 contract
                     .tiers
                     .get(key)
-                    .is_none_or(|t| t.maximum.is_some_and(|max| rate.opening > max))
+                    .is_none_or(|t| t.unlimited || t.maximum.is_some_and(|max| rate.opening > max))
             })
         {
             return Err(

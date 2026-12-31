@@ -848,7 +848,9 @@ The notice deadline determines which subscriptions match, including overdue noti
 
 Profiles without terms appear on screen only. No calendar is created if no dates match. Scheduled checks require JSON so a missing contract cannot disappear from the results.
 
-For Figma use [native billing](reports.md#estimate-billing-impact). For mapped applications see [the example](../examples/custom.toml). Each subscription has its own `[contract]`, currency and `tiers`, including zero-cost tiers. Supply negotiated monthly equivalents in hundredths, a per-tier `minimum` commitment and optional `maximum` allocation. Enter `purchased` for every prepaid tier and omit it for `per_assignment`. Apply `discount_bps` (100 basis points = 1%) to the total monthly seat amount before adding `fixed_monthly_cents`; rounding is to the nearest hundredth, ties up.
+For Figma use [native billing](reports.md#estimate-billing-impact). For mapped applications see [the example](../examples/custom.toml). Each subscription has its own `[contract]`, currency and `tiers`, including zero-cost tiers. Supply negotiated monthly equivalents in hundredths, a per-tier `minimum` commitment and optional `maximum` allocation. Enter `purchased` for every finite prepaid tier and omit it for `per_assignment`. Apply `discount_bps` (100 basis points = 1%) to the total monthly seat amount before adding `fixed_monthly_cents`; rounding is to the nearest hundredth, ties up.
+
+For a verified free, unlimited tier in a prepaid subscription, use `tiers.viewer = { monthly_cents = 0, unlimited = true }` or confirm unlimited stock when entering a zero rate. These assignments still appear in inventory and verification but never consume prepaid capacity or require top-ups. Omit purchased quantities, limits, planned growth, release terms, shared commitments and true-ups for that tier. A zero price alone doesn't make a tier unlimited.
 
 The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. Renewal is a separate forecast, not an immediate refund.
 

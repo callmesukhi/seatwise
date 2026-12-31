@@ -5244,6 +5244,46 @@ fn renewal_proposals_can_cost_more_than_keeping_every_assignment() {
 }
 
 #[test]
+fn unlimited_free_destinations_preserve_assignments_without_prepaid_stock_or_topups() {
+    let dir = mapped_workspace("unlimited");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let terms = fs::read_to_string(&path).unwrap().replace(
+        "monthly_cents = 500, purchased = 2, maximum = 5",
+        "monthly_cents = 0, unlimited = true",
+    );
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    fs::write(&path, &terms).unwrap();
+    let result = run(&["report", "--all", "--export", "unlimited.json"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("unlimited.json")).unwrap()).unwrap();
+    let free = &report["reports"]["training"]["summary"]["billing"]["inventory"]["basic"];
+    assert_eq!(free["assigned"], 1);
+    assert_eq!(free["projected"], 3);
+    assert!(free["purchased"].is_null());
+    let costs = &report["totals"]["currencies"]["USD"];
+    assert_eq!(costs["prepaid"]["purchased"], 5);
+    assert_eq!(costs["prepaid"]["reclaimable"], 2);
+    assert_eq!(costs["prepaid"]["additional_needed"], 0);
+    assert_eq!(costs["next_month_savings_cents"], 0);
+    assert_eq!(costs["renewal_split"]["from_changes_cents"], 21600);
+    assert!(run(&["app", "history", "unlimited.json"]).status.success());
+    for invalid in [
+        terms.replace("unlimited = true", "unlimited = false"),
+        terms.replace("monthly_cents = 0,", "monthly_cents = 1,"),
+        terms.replace("unlimited = true", "unlimited = true, purchased = 0"),
+        terms.replace("unlimited = true", "unlimited = true, maximum = 5"),
+        format!("{terms}\n[contract.commitment]\ntiers=['pro','basic']\nmaximum=10\n"),
+        format!(
+            "{terms}\n[contract.true_up]\nstart='2025-01-01'\nfrequency='annual'\ntiers.basic={{opening=0,annual_cents=100}}\n"
+        ),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(!run(&["contracts", "list"]).status.success());
+    }
+}
+
+#[test]
 fn shared_commitments_price_each_scenario_without_creating_spare_licenses() {
     let dir = mapped_workspace("seat-commitment");
     let path = dir.0.join("seatwise.d/training.toml");

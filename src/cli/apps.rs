@@ -1493,6 +1493,10 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                 c.currency, c.model, c.discount_bps, c.fixed_monthly_cents
             )?;
             for (tier, t) in c.tiers {
+                if t.unlimited {
+                    writeln!(ui.out, "  {tier}: free and unlimited | no purchased stock")?;
+                    continue;
+                }
                 writeln!(
                     ui.out,
                     "  {tier}: {} cents/month | minimum {} | maximum {} | purchased {}",

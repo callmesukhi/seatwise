@@ -524,11 +524,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             ui.out,
             "  8  Adjust individual activity windows and coverage\n  9  Map roster and activity columns\n 10  Add or revise license rules\n 11  Update ownership, grant exports and impact checks\n 12  Change plan for this subscription\n 13  Replace vendor account and start a new workspace"
         )?;
-        if profile
-            .contract
-            .as_ref()
-            .is_some_and(|c| c.tiers.len() >= 2)
-        {
+        if profile.contract.as_ref().is_some_and(can_share_commitment) {
             writeln!(ui.out, " 14  Set or clear a shared seat commitment")?;
         }
         if profile.account.is_some() && !policy.licenses.is_empty() {
@@ -596,6 +592,9 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 .tiers
                 .get_mut(&tier)
                 .ok_or("unknown pricing tier")?;
+            if t.unlimited {
+                return Err("replace pricing to change an unlimited free tier".into());
+            }
             t.monthly_cents = number(
                 ui,
                 "Monthly rate in hundredths",
@@ -637,7 +636,9 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             };
             let mut tiers = BTreeMap::new();
             for (name, tier) in &contract.tiers {
-                if ui.confirm(&format!("Include {name} in peak billing?"), false)? {
+                if !tier.unlimited
+                    && ui.confirm(&format!("Include {name} in peak billing?"), false)?
+                {
                     tiers.insert(
                         name.clone(),
                         PeakRate {
@@ -772,11 +773,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "11" if profile.policy.is_some() => edit_authority(ui, &mut profile)?,
         "12" if profile.policy.is_some() => edit_plan(ui, &mut profile)?,
         "13" if profile.policy.is_some() => rebind(ui, key, &mut profile, &super::profiles()?)?,
-        "14" if profile
-            .contract
-            .as_ref()
-            .is_some_and(|c| c.tiers.len() >= 2) =>
-        {
+        "14" if profile.contract.as_ref().is_some_and(can_share_commitment) => {
             commitment(ui, profile.contract.as_mut().ok_or("missing pricing")?)?;
         }
         "15" if profile.account.is_some() && profile.policy.is_some() => {
@@ -936,18 +933,28 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
     for key in policy.licenses.keys() {
         ui.step(&format!("Terms / {key}"))?;
         let monthly_cents = number(ui, "Monthly unit price in hundredths", None, 0..=u32::MAX)?;
-        let purchased = if model == BillingModel::Prepaid {
+        let unlimited = model == BillingModel::Prepaid
+            && monthly_cents == 0
+            && ui.confirm(
+                "Is this a free unlimited tier with no purchased stock?",
+                false,
+            )?;
+        let purchased = if model == BillingModel::Prepaid && !unlimited {
             Some(number(ui, "Purchased", None, 0..=u32::MAX)?)
         } else {
             None
         };
-        let minimum = number(
-            ui,
-            "Minimum commitment",
-            Some(0),
-            0..=purchased.unwrap_or(u32::MAX),
-        )?;
-        let maximum = if ui.confirm("Is there an allocation cap?", false)? {
+        let minimum = if unlimited {
+            0
+        } else {
+            number(
+                ui,
+                "Minimum commitment",
+                Some(0),
+                0..=purchased.unwrap_or(u32::MAX),
+            )?
+        };
+        let maximum = if !unlimited && ui.confirm("Is there an allocation cap?", false)? {
             Some(number(
                 ui,
                 "Maximum seats",
@@ -961,6 +968,7 @@ fn pricing(ui: &mut Terminal<'_>, policy: &Policy) -> Result<Contract> {
             key.clone(),
             Tier {
                 monthly_cents,
+                unlimited,
                 bands: vec![],
                 planned_additions: 0,
                 purchased,
@@ -1033,6 +1041,9 @@ fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
         });
     }
     for (key, tier) in &mut contract.tiers {
+        if tier.unlimited {
+            continue;
+        }
         ui.step(&format!("Forecast and marginal rates / {key}"))?;
         tier.planned_additions = number(
             ui,
@@ -1064,12 +1075,21 @@ fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
             });
         }
     }
-    if contract.tiers.len() >= 2
+    if can_share_commitment(contract)
         && ui.confirm("Set a combined seat minimum or cap across tiers?", false)?
     {
         commitment(ui, contract)?;
     }
     Ok(())
+}
+
+fn can_share_commitment(contract: &Contract) -> bool {
+    contract
+        .tiers
+        .values()
+        .filter(|t| !t.unlimited)
+        .nth(1)
+        .is_some()
 }
 
 fn commitment(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
@@ -1078,8 +1098,9 @@ fn commitment(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
         "Pricing tiers: {}",
         contract
             .tiers
-            .keys()
-            .cloned()
+            .iter()
+            .filter(|(_, t)| !t.unlimited)
+            .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>()
             .join(", ")
     )?;
