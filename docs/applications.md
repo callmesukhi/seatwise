@@ -197,7 +197,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v14 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v15 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -226,7 +226,7 @@ For imports, `periods.one_of` lists accepted `--period` values; `periods.range` 
 | `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
 | `microsoft-365-copilot` | [Copilot usage detail](https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail). Track separately from the base subscription. |
-| `salesforce` | [Login history](https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5): filter successes, include API activity and check actual use. [Freezing](https://help.salesforce.com/s/articleView?id=users_freeze.htm&language=en_US&type=0) does not release a license. |
+| `salesforce` | [Active User SOQL export](#salesforce-base-licenses) for base licenses. For mapped [Login History](https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5), filter successes, include API activity and check actual use. [Freezing](https://help.salesforce.com/s/articleView?id=users_freeze.htm&language=en_US&type=0) does not release a license. |
 | `github` | [Enterprise dormancy](https://docs.github.com/en/enterprise-cloud@latest/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is a 30-day classification, not a last-use date. It can miss private Git operations, SSH, token and app access. Check actual usage separately. |
 | `github-copilot` | [Organization activity CSV](#github-copilot-organization-activity) or [organization seats API](https://docs.github.com/en/rest/copilot/copilot-user-management). Both need independent evidence. |
 | `gitlab` | [Billable group members](https://docs.gitlab.com/api/group_members/#list-all-billable-group-members) include subgroup and project access. Check every role: [Guest is normally billable on Premium, but not on Ultimate if it is the only role](https://docs.gitlab.com/subscriptions/manage_seats/). Verify custom permissions separately. |
@@ -327,6 +327,42 @@ acct:1,lee@example.com,Active,None,User,9 Jul 2026,User,19 Dec 2026
 The Jira import adds `last_jira=2026-07-09`, not the Confluence date. A Confluence profile uses `last_confluence` instead. All export IDs and normalized emails must be unique, and every roster user must match both. Extra directory users do not create assignments. Only `Active` users with `Org role=None` and exactly the app role `User` contribute dates. Accept English `D Mon YYYY`, `DD Mon YYYY` or ISO `YYYY-MM-DD`. `Never accessed`, ambiguous or future dates and other roles leave the signal blank.
 
 [Last seen](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag 24 hours and miss API, email and automation use. Supply an independent `last_active` for the same product and verify coverage. Only `keep` and guarded paid `user` app access reviews (`remove_access`) are supported. Check [all groups that grant access](https://support.atlassian.com/user-management/docs/remove-product-access-for-users/): removing app access can change several memberships. Do not suspend the organization account or assume a subscription reduction. Without rules the example needs review.
+
+### Salesforce base licenses
+
+Use this offline path to investigate active users, **not** to reclaim licenses. A [User](https://developer.salesforce.com/docs/platform/object-reference/references/standard-objects/object-user.html) has one [Profile](https://developer.salesforce.com/docs/platform/object-reference/references/standard-objects/object-profile.html), which determines the base [UserLicense](https://developer.salesforce.com/docs/platform/object-reference/references/standard-objects/object-userlicense.html). This is not a permission set, add-on or invoice report. `IsActive` describes login access, and `LastLoginDate` is the last successful login. Neither proves meaningful CRM activity.
+
+Confirm Enterprise, Unlimited, Performance, Developer or Professional with the Web Services API add-on. An authorized administrator with full visibility into all three objects can export this SOQL query as CSV outside Seatwise using [Salesforce CLI](https://developer.salesforce.com/docs/platform/salesforce-cli-reference/guide/cli_reference_data_query.html) and API v63.0 or later. Use a complete bulk export for large populations. Check the org, UTC export day, exact headers and row counts yourself: the query doesn't attest to scope or freshness.
+
+```sql
+SELECT Id, Email, IsActive, HasUserVerifiedEmail, Profile.UserLicenseId,
+       Profile.UserLicense.Status, LastLoginDate
+FROM User WHERE IsActive = true
+```
+
+Use [18-character IDs](https://developer.salesforce.com/docs/platform/object-reference/guide/field-types.html#id-field-type) with the original [case suffix](https://help.salesforce.com/s/articleView?id=000385585&language=en_US&type=1) and [organization and user prefixes](https://help.salesforce.com/s/articleView?id=000385203&language=en_US&type=1). Independently confirm the current assignment dates and map each UserLicense ID to one distinct normalized tier. Protect administrators, service users and integrations. Supply `last_active` from actual product use, not another copy of login data. For example, `roster.csv`:
+
+```csv
+account,user_id,salesforce_license_id,email,license,protected,assigned_on,last_active
+00D000000000001EAA,005000000000001AAA,100000000000001AAA,lee@example.com,salesforce,false,2025-01-01,2026-01-10
+00D000000000001EAA,00500000000000BAAQ,100000000000001AAA,jo@example.com,salesforce,false,2025-01-01,2026-12-19
+```
+
+Synthetic `users.csv`:
+
+```csv
+Id,Email,IsActive,HasUserVerifiedEmail,Profile.UserLicenseId,Profile.UserLicense.Status,LastLoginDate
+00500000000000BAAQ,jo@example.com,true,true,100000000000001AAA,Active,2026-04-01T01:00:00Z
+005000000000001AAA,lee@example.com,true,true,100000000000001AAA,Active,2026-04-02T01:00:00.000+0000
+```
+
+```sh
+seatwise app add salesforce --plan enterprise --account 00D000000000001EAA --recommended --coverage-days 90
+seatwise app import salesforce --format salesforce --roster roster.csv --report users.csv --as-of 2026-12-20 --period 90 --out crm.csv
+seatwise audit --app salesforce crm.csv --as-of 2026-12-20
+```
+
+Expect one inactive review, one keep and zero proposals. The preset reviews the `salesforce` tier; map other base tiers explicitly to `keep` or `review`. Actionable rules make the native source unavailable, including for saved imports. Raw mapped CSVs remain a separate operator-defined path. The license ID is checked and omitted from the joined file. Missing, unverified, malformed, pre-assignment or future logins supply no date. Only explicit UTC timestamps (`Z`, `+00:00`, `+0000`) are accepted. Enter actual continuous coverage, not the age of the oldest login.
 
 ### Box managed accounts
 

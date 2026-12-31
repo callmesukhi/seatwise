@@ -1919,6 +1919,151 @@ fn github_copilot_report_matches_current_logins_and_never_infers_expired_activit
 }
 
 #[test]
+fn salesforce_user_export_corroborates_base_licenses_and_only_flags_inactivity() {
+    let dir = Workspace::new("salesforce");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let roster = "account,user_id,salesforce_license_id,email,license,protected,assigned_on,last_active\n\
+        00D000000000001EAA,005000000000001AAA,100000000000001AAA,lee@example.com,salesforce,false,2025-01-01,2026-01-10\n\
+        00D000000000001EAA,00500000000000BAAQ,100000000000001AAA,jo@example.com,salesforce,false,2025-01-01,2026-12-19\n";
+    let users = "Id,Email,IsActive,HasUserVerifiedEmail,Profile.UserLicenseId,Profile.UserLicense.Status,LastLoginDate,Extra\n\
+        00500000000000BAAQ,jo@example.com,true,true,100000000000001AAA,Active,2026-04-01T01:00:00Z,private\n\
+        005000000000001AAA,LEE@example.com,true,true,100000000000001AAA,Active,2026-04-02T01:00:00.000+0000,private\n";
+    let output = dir.0.join("crm.csv");
+    let import = |roster: &str, report: &str| {
+        fs::write(dir.0.join("roster.csv"), roster).unwrap();
+        fs::write(dir.0.join("users.csv"), report).unwrap();
+        run(&[
+            "app",
+            "import",
+            "salesforce",
+            "--format",
+            "salesforce",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "users.csv",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "90",
+            "--out",
+            "crm.csv",
+        ])
+    };
+    let added = run(&[
+        "app",
+        "add",
+        "salesforce",
+        "--plan",
+        "enterprise",
+        "--account",
+        "00D000000000001EAA",
+        "--recommended",
+        "--coverage-days",
+        "90",
+        "--csv",
+        "crm.csv",
+        "--as-of",
+        "2026-12-20",
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let profile = dir.0.join("seatwise.d/salesforce.toml");
+    let config = fs::read_to_string(&profile).unwrap();
+    let guide = || {
+        let check = run(&["app", "check", "salesforce", "--json"]);
+        assert!(check.status.success(), "{}", text(&check.stderr));
+        assert!(!text(&check.stdout).contains("00D000000000001"));
+        let data: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+        data["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["kind"] == "native")
+            .cloned()
+    };
+    let native = guide().unwrap();
+    assert_eq!(native["format"], "salesforce");
+    assert!(
+        native["roster"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "salesforce_license_id")
+    );
+    assert_eq!(
+        native["roster_activity"],
+        serde_json::json!(["last_active"])
+    );
+    assert_eq!(native["supplied"], serde_json::json!(["last_login"]));
+    for bad in [
+        config.replace("enterprise", "unknown"),
+        config.replace("001EAA", "001AAA"),
+        config.replace("review", "unassign"),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert!(guide().is_none());
+        assert!(!import(roster, users).status.success() && !output.exists());
+    }
+    fs::write(&profile, &config).unwrap();
+    for bad in [
+        users.replace("LEE@", "alex@"),
+        users.replace("005000000000001AAA", "005000000000002AAA"),
+        users.replace("001AAA,Active", "002AAA,Active"),
+        users.replace("true,true", "false,true"),
+        users.replace(",Active,", ",Disabled,"),
+        users.replace("Profile.UserLicenseId", "ProfileId"),
+        users.lines().take(2).collect::<Vec<_>>().join("\n"),
+        format!("{users}{}\n", users.lines().last().unwrap()),
+    ] {
+        let result = import(roster, &bad);
+        assert!(!result.status.success() && !output.exists());
+        assert!(!text(&result.stderr).contains('@'));
+    }
+    for bad in [
+        roster.replace("001EAA", "002EAA"),
+        roster.replace("00BAAQ", "00BAAA"),
+        roster.replace("last_active", "other"),
+        roster.replace("salesforce_license_id", "other"),
+        roster.replacen(",salesforce,", ",other,", 1),
+    ] {
+        assert!(!import(&bad, users).status.success() && !output.exists());
+    }
+    for unclear in [
+        users.replace("true,true", "true,false"),
+        users.replace("2026-04-02", "2024-01-01"),
+        users.replace("2026-04-02", "2026-12-21"),
+        users.replace("2026-04-02T01:00:00.000+0000", ""),
+        users.replace("+0000", ""),
+    ] {
+        assert!(import(roster, &unclear).status.success());
+        assert!(
+            fs::read_to_string(&output)
+                .unwrap()
+                .lines()
+                .nth(1)
+                .unwrap()
+                .ends_with("90,")
+        );
+        fs::remove_file(&output).unwrap();
+    }
+    let imported = import(roster, users);
+    assert!(imported.status.success(), "{}", text(&imported.stderr));
+    let rows = fs::read_to_string(&output).unwrap();
+    assert!(!rows.contains("private") && !rows.contains("100000000000001AAA"));
+    assert!(rows.lines().nth(1).unwrap().ends_with("90,2026-04-02"));
+    let audit = run(&["audit", "--app", "salesforce"]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let summary = text(&audit.stdout);
+    assert!(
+        summary.contains("proposals: 0 | reviews: 1 | keeps: 1"),
+        "{summary}"
+    );
+    assert!(summary.contains("Inactive: 1 |") && !summary.contains('@'));
+    fs::write(&profile, config.replace("review", "unassign")).unwrap();
+    assert!(!run(&["audit", "--app", "salesforce"]).status.success());
+}
+
+#[test]
 fn box_user_details_keep_inactive_accounts_billable_and_never_offer_a_handoff() {
     let dir = Workspace::new("box");
     let run = |args: &[&str]| run_in(&dir.0, args);

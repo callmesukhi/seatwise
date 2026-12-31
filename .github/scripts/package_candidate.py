@@ -147,6 +147,20 @@ def check_evidence(directory, run):
     if "proposals: 1 | reviews: 1 | keeps: 0" not in audit or "@" in audit:
         raise SystemExit("Unexpected GitHub Copilot evidence or disclosure")
 
+    guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
+    example = guide.split("### Salesforce base licenses\n", 1)[1].split("\n### ", 1)[0]
+    roster, users = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    (directory / "crm-seats.csv").write_text(roster, encoding="ascii")
+    (directory / "crm-users.csv").write_text(users, encoding="ascii")
+    run("app", "add", "salesforce", "--plan", "enterprise", "--account", "00D000000000001EAA",
+        "--recommended", "--coverage-days", "90")
+    run("app", "import", "salesforce", "--format", "salesforce", "--roster", "crm-seats.csv",
+        "--report", "crm-users.csv", "--as-of", "2026-12-20", "--period", "90", "--out", "crm.csv")
+    audit = run("audit", "--app", "salesforce", "crm.csv", "--as-of", "2026-12-20")
+    if ("proposals: 0 | reviews: 1 | keeps: 1" not in audit
+            or "Inactive: 1 |" not in audit or "@" in audit):
+        raise SystemExit("Unexpected Salesforce review or disclosure")
+
     (directory / "roster.csv").write_text(
         "user_id,email,license,assigned_on,protected\n"
         "u1,lee@example.com,pro,2025-01-01,false\n"
@@ -236,7 +250,7 @@ def check_evidence(directory, run):
             raise SystemExit(f"Unexpected decisions or disclosure for {app}")
     if os.name != "nt":
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
-                     "deadlines.json", "portfolio.json", "box.csv", "copilot.csv"):
+                     "deadlines.json", "portfolio.json", "box.csv", "copilot.csv", "crm.csv"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 

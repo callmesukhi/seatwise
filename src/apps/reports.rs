@@ -16,6 +16,7 @@ mod box_users;
 mod chatgpt;
 mod github_copilot;
 mod notion;
+mod salesforce;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -43,6 +44,8 @@ pub enum NativeReport {
     /// GitHub Copilot organization activity, not the usage metrics export.
     #[serde(rename = "github-copilot")]
     GithubCopilot,
+    /// Active Salesforce base licenses from a User SOQL query.
+    Salesforce,
 }
 
 pub(super) struct Usage {
@@ -202,6 +205,13 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
                 maximum: Some(7 * 365),
             }
         }
+        NativeReport::Salesforce => {
+            salesforce::requirements(scope, policy)?;
+            Periods::Range {
+                minimum,
+                maximum: None,
+            }
+        }
         NativeReport::Chatgpt | NativeReport::Atlassian => Periods::Range {
             minimum,
             maximum: None,
@@ -262,12 +272,14 @@ impl NativeReport {
             Self::Atlassian => "atlassian",
             Self::Box => "box",
             Self::GithubCopilot => "github-copilot",
+            Self::Salesforce => "salesforce",
         }
     }
 
     pub(super) fn input_only(self) -> &'static [&'static str] {
         match self {
             Self::GithubCopilot => &["github_login", "pending_cancellation"],
+            Self::Salesforce => &["salesforce_license_id"],
             _ => &[],
         }
     }
@@ -275,15 +287,18 @@ impl NativeReport {
     pub(super) fn activity(self, policy: &Policy) -> &[String] {
         match self {
             Self::Graph => &policy.signals,
-            Self::Chatgpt | Self::Notion | Self::Atlassian | Self::Box | Self::GithubCopilot => {
-                &policy.signals[..1]
-            }
+            Self::Chatgpt
+            | Self::Notion
+            | Self::Atlassian
+            | Self::Box
+            | Self::GithubCopilot
+            | Self::Salesforce => &policy.signals[..1],
         }
     }
 
     pub(super) fn license(self) -> Option<&'static str> {
         match self {
-            Self::Graph => None,
+            Self::Graph | Self::Salesforce => None,
             Self::Chatgpt => Some("chatgpt"),
             Self::Notion => Some("member"),
             Self::Atlassian => Some("user"),
@@ -305,6 +320,12 @@ impl NativeReport {
     ) -> Result<&'a [String]> {
         if self.needs_id(scope) {
             let ids = identities(people)?;
+            if self == Self::Salesforce {
+                column(fields, "last_active")?;
+                if ids.len() != people.len() || !ids.keys().all(|id| salesforce::user_id(id)) {
+                    return Err("expected one base license per 18-character Salesforce user ID");
+                }
+            }
             if let Some(license) = self.license() {
                 column(fields, "last_active")?;
                 if self == Self::Notion && !ids.keys().all(|id| notion::valid_id(id)) {
@@ -357,6 +378,7 @@ impl NativeReport {
             Self::Graph => graph::parse(scope.application, report, date, period)?,
             Self::Box => box_users::parse(report, date)?,
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
+            Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Chatgpt => chatgpt::parse(
                 report,
                 scope.account.ok_or("missing workspace account")?,
@@ -378,7 +400,7 @@ impl NativeReport {
         };
         if matches!(
             self,
-            Self::Chatgpt | Self::Notion | Self::Box | Self::GithubCopilot
+            Self::Chatgpt | Self::Notion | Self::Box | Self::GithubCopilot | Self::Salesforce
         ) && users.len() != people.len()
         {
             return Err("roster must match all workspace members in the report");
@@ -414,6 +436,7 @@ impl NativeReport {
                     | Self::Notion
                     | Self::Atlassian
                     | Self::Box
+                    | Self::Salesforce
                     | Self::GithubCopilot => stable == id,
                 });
                 if !matches {

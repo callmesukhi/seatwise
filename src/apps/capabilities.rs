@@ -287,6 +287,12 @@ impl Application {
                     "Business or above: admin or authorized co-admin, unfiltered managed User Details export with group admin permissions",
                 ),
             ),
+            Collection::Mapped if self.id == "salesforce" => (
+                Unsupported,
+                Some(
+                    "Offline SOQL export, API v63.0 or later: full User, Profile and UserLicense visibility; Professional requires API access add-on",
+                ),
+            ),
             Collection::Mapped if self.id == "notion" => (
                 Unsupported,
                 Some(
@@ -310,6 +316,7 @@ impl Application {
             }
             "notion" if plan == "enterprise" => Some(NativeReport::Notion),
             "box" if plan_keys.contains(&plan) => Some(NativeReport::Box),
+            "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
@@ -328,7 +335,13 @@ impl Application {
                 Supported
             } else if matches!(
                 self.id,
-                "chatgpt-enterprise" | "notion" | "jira" | "confluence" | "box" | "github-copilot"
+                "chatgpt-enterprise"
+                    | "notion"
+                    | "jira"
+                    | "confluence"
+                    | "box"
+                    | "github-copilot"
+                    | "salesforce"
             ) && plan == "unknown"
             {
                 Unknown
@@ -342,6 +355,9 @@ impl Application {
             preset: match self.id {
                 "box" if native_format.is_some() => Some(
                     "managed: review inactivity only; deactivation does not release a paid seat",
+                ),
+                "salesforce" if native_format.is_some() => Some(
+                    "salesforce: review inactivity only, using successful login and independent activity",
                 ),
                 "miro" if plan == "enterprise-flp" => Some(
                     "full or collaborate -> free-restricted: require last_miro_activity and last_active",
@@ -386,6 +402,11 @@ impl Application {
                 policy
                     .licenses
                     .insert("managed".into(), Rule::new(Action::Review));
+            }
+            "salesforce" => {
+                policy
+                    .licenses
+                    .insert("salesforce".into(), Rule::new(Action::Review));
             }
             "miro" => {
                 let manual = capabilities.manual_policy.ok_or("missing Miro policy")?;

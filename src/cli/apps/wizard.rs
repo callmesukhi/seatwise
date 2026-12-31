@@ -128,6 +128,8 @@ pub(super) fn configure(
             "Lowercase workspace UUID (required for native user reports, Enter to skip):"
         } else if app.id == "box" {
             "Numeric Box enterprise ID (required for User Details, Enter to skip):"
+        } else if app.id == "salesforce" {
+            "18-character Salesforce organization ID (required for SOQL imports, Enter to skip):"
         } else if matches!(app.id, "jira" | "confluence") {
             "Exact site label from the Cloud app access column (Enter to skip):"
         } else {
@@ -135,7 +137,7 @@ pub(super) fn configure(
         })?;
         if !account.is_empty() {
             profile.account = Some(account);
-            if matches!(app.id, "notion" | "box")
+            if matches!(app.id, "notion" | "box" | "salesforce")
                 && p.signals == app.signals
                 && capabilities.native_format.is_some()
                 && !profile
@@ -146,6 +148,8 @@ pub(super) fn configure(
             {
                 return Err(if app.id == "box" {
                     "Box reports require a numeric enterprise ID"
+                } else if app.id == "salesforce" {
+                    "Salesforce reports require an 18-character organization ID"
                 } else {
                     "Notion reports require a lowercase workspace UUID and at most 365 days of page activity"
                 }.into());

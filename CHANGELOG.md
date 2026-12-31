@@ -5,6 +5,7 @@
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 39 are unverified CSV templates, not integrations.
+- Catalog v15 adds [Salesforce User SOQL CSVs](docs/applications.md#salesforce-base-licenses). Compare active base licenses with a trusted roster. The native path requires independent usage and allows investigation, not changes. Existing mapped rules remain available for separate evidence.
 - Catalog v14 adds [GitHub Copilot organization activity CSVs](docs/applications.md#github-copilot-organization-activity). The importer and seats reader enforce the 90-day retention limit on `last_copilot_activity`. Recheck longer windows and regenerate detailed audits before selection.
 - `verify --all` or `*` in the guided verification menu compares a whole manual worklist bundle with independent entitlement exports and writes a single private receipt. Invalid inputs produce no partial result.
 - Catalog v13 adds offline [Box managed account](docs/applications.md#box-managed-accounts) activity imports. Replace older Box template rules with `keep` or `review` for `managed`. No license changes are offered: inactive managed users are still billed.

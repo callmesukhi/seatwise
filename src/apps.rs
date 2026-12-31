@@ -45,7 +45,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 14;
+pub const CATALOG_VERSION: u32 = 15;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -378,9 +378,9 @@ pub const CATALOG: &[Application] = &[
         category: SALES,
         name: "Salesforce",
         collection: Collection::Mapped,
-        activity: "Mapped CSV. Login History includes API logins and failed attempts. Normalize successful logins and corroborate with actual use.",
-        actions: "Manual only. Freezing does not free a license. Review record ownership, integrations and reassignment before deactivation.",
-        source: "https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5",
+        activity: "Active User SOQL CSV or mapped evidence. LastLoginDate is a successful login, not proof of product use. Corroborate with independent activity.",
+        actions: "SOQL imports are review only. Freezing does not free a license. Check record ownership, integrations and reassignment separately.",
+        source: "https://developer.salesforce.com/docs/platform/object-reference/references/standard-objects/object-user.html",
         signals: &["last_login", "last_active"],
     },
     Application {

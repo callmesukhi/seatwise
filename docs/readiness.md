@@ -12,6 +12,8 @@ For [Notion](applications.md#notion-member-activity), confirm UTC report generat
 
 For [Box](applications.md#box-managed-accounts), confirm the exact exported header names and UTC date representation. Include an inactive managed user, a group admin and a user who views files without a recent login. Check that every paid account remains assigned and no review can become a handoff.
 
+For [Salesforce](applications.md#salesforce-base-licenses), reconcile active User counts by base license, verify the organization and check the relationship headers and timestamp format. Include a profile change, duplicate email, unverified email and recent CRM use despite an old login. Confirm the native path never offers a handoff or assumes all active accounts are paid.
+
 For [GitHub Copilot](applications.md#github-copilot-organization-activity), compare the organization activity export against the full billed roster, including pending cancellations. Check renamed logins, older assignments, missing IDE telemetry and the 90-day boundary. Authentication alone must not supply activity or release a seat.
 
 Exercise [manual outcome comparison](applications.md#compare-the-outcome-of-manual-work) on synthetic data before relying on a worklist. Omit the old tier, then the new one. Simulate a changed ID, disabled access, another entitlement lost and an administrator role change. None may produce a matching receipt. Reconcile against the original roster, not a later export with reordered rows.
