@@ -270,6 +270,8 @@ pub enum ImportFormat {
     GithubCopilot,
     /// GitHub.com Enterprise licenses CSV. Activity comes from the roster.
     GithubLicenses,
+    /// LinkedIn Admin Center Sales Navigator licenses CSV. Activity comes from the roster.
+    NavigatorLicenses,
     /// Redacted JetBrains Account v1 named licenses JSON with independent IDE work.
     JetbrainsLicenses,
     /// Intercom v2.19 redacted teammate list and successful login pages.
@@ -316,6 +318,7 @@ impl ImportFormat {
             Self::Box => Some(NativeReport::Box),
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::GithubLicenses => Some(NativeReport::GithubLicenses),
+            Self::NavigatorLicenses => Some(NativeReport::NavigatorLicenses),
             Self::JetbrainsLicenses => Some(NativeReport::JetbrainsLicenses),
             Self::Intercom => Some(NativeReport::Intercom),
             Self::Docusign => Some(NativeReport::Docusign),
@@ -868,6 +871,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks license inventory only. Supply activity separately, not a dormant flag."
         )?;
+    } else if app.id == "linkedin-sales-navigator" {
+        writeln!(
+            ui.out,
+            "Import checks license inventory only. Supply dated Sales Navigator work, not Days Active."
+        )?;
     } else if app.id == "intercom" {
         writeln!(
             ui.out,
@@ -989,6 +997,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Box => ImportFormat::Box,
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
+        NativeReport::NavigatorLicenses => ImportFormat::NavigatorLicenses,
         NativeReport::JetbrainsLicenses => ImportFormat::JetbrainsLicenses,
         NativeReport::Intercom => ImportFormat::Intercom,
         NativeReport::Docusign => ImportFormat::Docusign,
@@ -1123,6 +1132,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::GithubLicenses) => {
             "GitHub.com Enterprise license inventory (--format github-licenses, independent activity required)"
+        }
+        SourceKind::Native(NativeReport::NavigatorLicenses) => {
+            "LinkedIn Admin Center license inventory (--format navigator-licenses, independent Sales Navigator work required)"
         }
         SourceKind::Native(NativeReport::JetbrainsLicenses) => {
             "JetBrains Account assigned licenses (--format jetbrains-licenses, independent IDE work required)"
@@ -1444,6 +1456,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "github" => {
                     "GitHub license CSV needs cloud-personal or cloud-managed, the enterprise slug and independent last_enterprise_activity."
+                }
+                "linkedin-sales-navigator" => {
+                    "Sales Navigator requires Advanced or Advanced Plus, the numeric contract ID and independent last_navigator_work."
                 }
                 "jetbrains" => {
                     "Named licenses require idea-ultimate, a numeric customer code and independent last_ide_work. Use app jetbrains-usage for License Vault instead."
@@ -2295,7 +2310,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     };
     show_source(ui, source)?;
     let roster = ui
-        .prompt(if format == Some(ImportFormat::GithubLicenses) {
+        .prompt(if format == Some(ImportFormat::NavigatorLicenses) {
+            "Trusted roster CSV with activated Seat IDs, permissions and independent Sales Navigator work:"
+        } else if format == Some(ImportFormat::GithubLicenses) {
             "Trusted roster CSV with verified logins, IDs and independent activity:"
         } else {
             "Trusted roster CSV without the supplied activity columns:"
@@ -2305,6 +2322,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         let prompt = match format {
             ImportFormat::GithubLicenses => {
                 "GitHub.com Enterprise license CSV (verify enterprise and date separately):"
+            }
+            ImportFormat::NavigatorLicenses => {
+                "Five-column LinkedIn Admin Center CSV (verify contract and date separately, not Usage Reporting):"
             }
             ImportFormat::JetbrainsLicenses => {
                 "Redacted JetBrains Account assigned license pages JSON (never activation codes or keys):"

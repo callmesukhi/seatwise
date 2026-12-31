@@ -615,6 +615,25 @@ def check_evidence(directory, run):
     (directory / "mixed-sales.csv").write_text(sellers.replace("advanced", "premier", 1), encoding="ascii")
     run("audit", "--app", "salesloft", "mixed-sales.csv", "--as-of", "2026-12-20", expected=1)
 
+    example = guide.split("### LinkedIn Sales Navigator\n", 1)[1].split("\n### ", 1)[0]
+    seats, licenses = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    run("app", "add", "linkedin-sales-navigator", "--name", "sellers", "--plan", "advanced-plus",
+        "--account", "57201", "--recommended", "--coverage-days", "120")
+    complete_roster("sellers", "navigator-licenses", "navigator.csv", seats)
+    check = ("app", "import", "sellers", "--format", "navigator-licenses", "--roster", "navigator.csv",
+             "--report", "admin.csv", "--as-of", "2026-12-20", "--period", "120", "--out", "checked-sales.csv")
+    (directory / "admin.csv").write_text(licenses.replace(",active,", ",inactive,", 1), encoding="ascii")
+    run(*check, expected=1)
+    if (directory / "checked-sales.csv").exists():
+        raise SystemExit("Revoked Sales Navigator license accepted")
+    (directory / "admin.csv").write_text(licenses, encoding="ascii")
+    run(*check)
+    audit = run("audit", "--app", "sellers", "checked-sales.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 5 | proposals: 0 | reviews: 3 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "onboarding" not in audit or "coverage through" not in audit
+            or "unpriced" not in audit or any(key in audit for key in ("@", "57201", "S12", "2026-09-02"))):
+        raise SystemExit("Unexpected Sales Navigator population, work or disclosure")
+
     example = guide.split("### Mailchimp Marketing seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "mailchimp", "--plan", "standard", "--account", "sample123",
         "--recommended", "--coverage-days", "120")

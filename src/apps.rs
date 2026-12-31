@@ -58,7 +58,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 46;
+pub const CATALOG_VERSION: u32 = 47;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -199,8 +199,19 @@ impl Application {
             "mural" if plan == mural::TIERED => &[Prepaid],
             "mural" => &[],
             "github" if self.plan_keys().contains(&plan) => &[],
-            "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor"
-            | "intercom" | "mailchimp" | "docusign" | "jetbrains" | "salesloft" => &[],
+            "docker"
+            | "clickup"
+            | "monday"
+            | "asana"
+            | "postman"
+            | "airtable"
+            | "cursor"
+            | "intercom"
+            | "mailchimp"
+            | "docusign"
+            | "jetbrains"
+            | "salesloft"
+            | "linkedin-sales-navigator" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -232,6 +243,9 @@ impl Application {
             "salesloft" => {
                 Err("reconcile Salesloft package commitments and available invitations separately")
             }
+            "linkedin-sales-navigator" => Err(
+                "Sales Navigator license assignments do not establish renewal or reassignment terms",
+            ),
             "clickup" => Err(
                 "ClickUp guest demand can require open paid seats; reconcile billing separately",
             ),
@@ -354,6 +368,11 @@ impl Application {
                 Conditional,
                 "Okta SCIM can deactivate users. Verify entitlement, assignment rules and ownership separately. A username edit can replace the account.",
                 "https://help.salesloft.com/s/article/Auto-User-Provisioning-Integration-with-Okta",
+            ),
+            "linkedin-sales-navigator" if membership::NAVIGATOR.contains(&plan) => (
+                Documented,
+                "SCIM-managed licenses belong to the tagged IdP, not Admin Center. Check Okta, Entra or OneLogin assignments. Admin permissions remain separate.",
+                "https://www.linkedin.com/help/sales-navigator/answer/a1657264",
             ),
             "zoominfo" => (
                 Conditional,
@@ -788,13 +807,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.apollo.io/",
         "Review sequences and credit commitments separately.",
     ),
-    template(
-        SALES,
-        "linkedin-sales-navigator",
-        "LinkedIn Sales Navigator",
-        "https://business.linkedin.com/sales-solutions/sales-navigator",
-        "Check saved leads and CRM synchronization.",
-    ),
+    Application {
+        id: "linkedin-sales-navigator",
+        category: SALES,
+        name: "LinkedIn Sales Navigator",
+        collection: Collection::Mapped,
+        activity: "Use dated Sales Navigator work on the current contract. Days Active includes LinkedIn.com, and former license holders can still appear in usage reports.",
+        actions: "Review only. No License preserves the user but ends Sales Navigator access. Check monthly assignment limits, saved leads and CRM sync.",
+        source: "https://www.linkedin.com/help/sales-navigator/answer/a103027",
+        signals: &["last_navigator_work"],
+    },
     Application {
         id: "webex",
         category: COMMUNICATION,

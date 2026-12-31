@@ -25,6 +25,7 @@ mod github_copilot;
 mod github_licenses;
 mod intercom;
 mod jetbrains_licenses;
+mod navigator_licenses;
 mod notion;
 mod outreach;
 mod postman;
@@ -63,6 +64,9 @@ pub enum NativeReport {
     /// GitHub Enterprise Cloud license CSV, without activity dates.
     #[serde(rename = "github-licenses")]
     GithubLicenses,
+    /// LinkedIn Admin Center Sales Navigator licenses, without activity dates.
+    #[serde(rename = "navigator-licenses")]
+    NavigatorLicenses,
     /// Redacted JetBrains Account v1 assigned license pages for a single product.
     #[serde(rename = "jetbrains-licenses")]
     JetbrainsLicenses,
@@ -219,7 +223,9 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
     }
     let minimum = if matches!(
         format,
-        NativeReport::GithubLicenses | NativeReport::JetbrainsLicenses
+        NativeReport::GithubLicenses
+            | NativeReport::NavigatorLicenses
+            | NativeReport::JetbrainsLicenses
     ) {
         policy.required_days()
     } else {
@@ -369,6 +375,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         NativeReport::Chatgpt
         | NativeReport::Docusign
         | NativeReport::GithubLicenses
+        | NativeReport::NavigatorLicenses
         | NativeReport::JetbrainsLicenses
         | NativeReport::Airtable
         | NativeReport::Clickup
@@ -471,6 +478,7 @@ impl NativeReport {
             Self::Box => "box",
             Self::GithubCopilot => "github-copilot",
             Self::GithubLicenses => "github-licenses",
+            Self::NavigatorLicenses => "navigator-licenses",
             Self::JetbrainsLicenses => "jetbrains-licenses",
             Self::Intercom => "intercom",
             Self::Salesforce => "salesforce",
@@ -503,7 +511,7 @@ impl NativeReport {
 
     pub(super) fn activity(self, policy: &Policy) -> Vec<&str> {
         match self {
-            Self::GithubLicenses => return Vec::new(),
+            Self::GithubLicenses | Self::NavigatorLicenses => return Vec::new(),
             Self::Smartsheet => return super::SMARTSHEET_SIGNALS.to_vec(),
             Self::Docker => &policy.signals[..2],
             Self::Graph => &policy.signals,
@@ -544,6 +552,7 @@ impl NativeReport {
             Self::Outreach
             | Self::Docusign
             | Self::GithubLicenses
+            | Self::NavigatorLicenses
             | Self::JetbrainsLicenses
             | Self::Intercom
             | Self::Clickup
@@ -591,6 +600,7 @@ impl NativeReport {
                     Self::Outreach
                         | Self::Docusign
                         | Self::GithubLicenses
+                        | Self::NavigatorLicenses
                         | Self::JetbrainsLicenses
                         | Self::Intercom
                         | Self::Clickup
@@ -670,6 +680,7 @@ impl NativeReport {
             Self::Box => box_users::parse(report, date)?,
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::GithubLicenses => github_licenses::parse(report, roster, &people, &policy.plan)?,
+            Self::NavigatorLicenses => navigator_licenses::parse(report, roster)?,
             Self::JetbrainsLicenses => jetbrains_licenses::parse(
                 report,
                 roster,
@@ -776,6 +787,7 @@ impl NativeReport {
                 | Self::Box
                 | Self::GithubCopilot
                 | Self::GithubLicenses
+                | Self::NavigatorLicenses
                 | Self::JetbrainsLicenses
                 | Self::Intercom
                 | Self::Salesforce
@@ -838,6 +850,7 @@ impl NativeReport {
                     | Self::Webex
                     | Self::Smartsheet
                     | Self::GithubLicenses
+                    | Self::NavigatorLicenses
                     | Self::JetbrainsLicenses
                     | Self::Intercom
                     | Self::GithubCopilot => stable == id,

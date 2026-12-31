@@ -34,6 +34,7 @@ The Zendesk example must flag stale work despite recent API activity, count susp
 The Intercom example must exclude the Lite teammate, retain four Full assignments and identify two reviews, only one inactive, without prices or changes.
 The Mailchimp Standard example must count five direct users, flag one inactive Author and send the Viewer with missing evidence to review without exposing individual dates or estimating savings.
 The Salesloft Advanced example must reject a mixed package and distinguish one inactive seller from login-only and onboarding reviews. Confirm no changes or pricing.
+The Sales Navigator Advanced Plus example must reject a revoked license, reconcile five active assignments and distinguish one inactive holder from onboarding and coverage reviews without disclosing seat identifiers.
 The Docusign eSignature example must retain the Admin and Viewer, distinguish one inactive Sender from two other reviews and omit send counts from the joined roster.
 The GitHub Enterprise Cloud example must reconcile four assignments across two organizations, including a protected owner and a paid collaborator, without copying logins or repository names. Only one of the two reviews should count as inactive.
 The standalone JetBrains usage sample must count four All Products Pack sessions across three distinct allocations with a peak of two for 1,800 seconds and 16,200 allocation-seconds of use.

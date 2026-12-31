@@ -210,6 +210,8 @@ pub(super) fn configure(
             "Verified Mailchimp Marketing account ID (required, not an audience ID):"
         } else if app.id == "salesloft" && capabilities.preset.is_some() {
             "Verified Salesloft team ID (required, not a buyer account or CRM ID):"
+        } else if app.id == "linkedin-sales-navigator" && capabilities.preset.is_some() {
+            "Numeric Sales Navigator contract ID (required, not a Seat ID):"
         } else if app.id == "docusign" && capabilities.preset.is_some() {
             "Lowercase Docusign API account GUID (required, not the account number):"
         } else if app.id == "outreach" {

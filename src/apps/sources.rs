@@ -377,6 +377,7 @@ impl Scope<'_> {
                 | NativeReport::Box
                 | NativeReport::GithubCopilot
                 | NativeReport::GithubLicenses
+                | NativeReport::NavigatorLicenses
                 | NativeReport::JetbrainsLicenses
                 | NativeReport::GoogleWorkspace
                 | NativeReport::Outreach

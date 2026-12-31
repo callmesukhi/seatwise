@@ -2760,6 +2760,154 @@ fn docusign_reconciles_the_whole_account_and_reviews_only_senders() {
 }
 
 #[test]
+fn navigator_checks_activated_contract_seats_without_treating_permissions_as_usage() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("linkedin-sales-navigator").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "sales",
+        account: Some("57201"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let format = NativeReport::NavigatorLicenses;
+    let report = "invited_email_address,seat_id,sales_license_current_status,teamlink_extend_license_current_status,admin_permission\n\
+        lee@example.com,S3,active,inactive,\n\
+        ren@example.com,S2,Active,Inactive,\n\
+        KIM@example.com,S1,active,inactive,reporting\n";
+    for plan in ["advanced", "advanced-plus"] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        let sources = scope.sources(&policy).unwrap();
+        let native = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Native(format))
+            .unwrap();
+        assert!(native.supplied.is_empty());
+        assert_eq!(native.roster_activity, ["last_navigator_work"]);
+        let caps = app.capabilities(plan);
+        assert_eq!(caps.inventory, Support::Supported);
+        assert_eq!(caps.activity_import, Support::Unsupported);
+        assert_eq!(caps.activity_api, Support::Unsupported);
+        assert_eq!(caps.changes, Support::Unsupported);
+        assert!(caps.pricing_models.is_empty());
+        let roster = format!(
+            "email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,billing_owner,integration_owner,active_seats,purchased_seats,pending_invites,onboarded,activity_through,last_navigator_work\n\
+             kim@example.com,seat,2025-01-01,true,57201,S1,2026-12-20,{plan},active,reporting,false,false,3,4,0,true,2026-12-20,\n\
+             ren@example.com,seat,2025-01-01,false,57201,S2,2026-12-20,{plan},active,user,false,false,3,4,0,true,2026-12-20,2026-09-01\n\
+             lee@example.com,seat,2025-01-01,false,57201,S3,2026-12-20,{plan},active,user,false,false,3,4,0,false,,\n"
+        );
+        let import = |data: &str| {
+            format.import(
+                scope,
+                &policy,
+                roster.as_bytes(),
+                data.as_bytes(),
+                date,
+                120,
+            )
+        };
+        let joined = String::from_utf8(import(report).unwrap()).unwrap();
+        let audit = |data: &str| scope.evaluate(data.as_bytes(), &policy, date, None);
+        let rows = audit(&joined).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].classification, Classification::Inactive);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert!(rows[2].reason.contains("onboarding"));
+        let base = roster
+            .lines()
+            .map(|line| line.rsplit_once(',').unwrap().0)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let template =
+            String::from_utf8(scope.template(&policy, base.as_bytes(), date, 120).unwrap())
+                .unwrap();
+        let work = template.replace(
+            "S2,ren@example.com,seat,",
+            "S2,ren@example.com,seat,2026-09-01",
+        );
+        let collect =
+            |data: &str| scope.import(&policy, base.as_bytes(), data.as_bytes(), date, 120);
+        let collected = String::from_utf8(collect(&work).unwrap()).unwrap();
+        assert_eq!(
+            audit(&collected).unwrap()[1].classification,
+            Classification::Inactive
+        );
+        assert!(collect(&work.replace("57201", "57202")).is_err());
+        assert!(collect(&work.replace("last_navigator_work", "Days Active")).is_err());
+        assert_eq!(
+            audit(&joined.replace("2026-09-01", "2026-12-19")).unwrap()[1].outcome,
+            Outcome::Keep
+        );
+        for invalid in [
+            joined.replace("2026-09-01", ""),
+            joined.replace("2026-09-01", "2026-12-21"),
+            joined.replace("2026-09-01", "5"),
+            joined.replace("2026-09-01", "2024-12-31"),
+            joined.replace(",true,2026-12-20,", ",true,2026-12-19,"),
+        ] {
+            assert_eq!(
+                audit(&invalid).unwrap()[1].classification,
+                Classification::InsufficientEvidence
+            );
+        }
+        for bad in [
+            report.replace("S3,active", "S2,active"),
+            report.replace("S2,Active", "S2,Inactive"),
+            report.replace("S3,active,inactive", "S3,active,active"),
+            report.replace("reporting", "admin"),
+            report
+                .replace("ren@", "temp@")
+                .replace("lee@", "ren@")
+                .replace("temp@", "lee@"),
+            report.replace("admin_permission", "admin_permission,groups"),
+            report.lines().take(3).collect::<Vec<_>>().join("\n"),
+        ] {
+            assert!(import(&bad).is_err(), "{bad}");
+        }
+        for bad in [
+            roster.replace("true,57201", "false,57201"),
+            roster.replace(",user,", ",admin,"),
+            roster.replace(",user,false,false,", ",user,true,false,"),
+            roster.replace(",user,false,false,", ",user,false,true,"),
+            roster.replace(",active,", ",invited,"),
+            roster.replace(",seat,", ",teamlink,"),
+            roster.replace(",S2,", ",S-2,"),
+            roster.replace(",3,4,0,", ",4,4,0,"),
+            roster.replace(",3,4,0,", ",3,2,0,"),
+            roster.replace(",3,4,0,", ",3,4,1,"),
+            roster.replacen(",3,4,0,", ",3,5,0,", 1),
+            roster.replace("S2,2026-12-20", "S2,2026-12-19"),
+            roster.replacen(plan, "teamlink", 1),
+            roster.replace("57201", "57202"),
+            roster.replace(",S2,", ",S3,"),
+        ] {
+            assert!(audit(&bad).is_err(), "{bad}");
+        }
+        assert!(
+            Scope {
+                account: Some("company"),
+                ..scope
+            }
+            .validate_policy(&policy)
+            .is_err()
+        );
+        policy.signals[0] = "days_active".into();
+        assert!(scope.validate_policy(&policy).is_err());
+        policy.signals[0] = "last_navigator_work".into();
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Unassign;
+        assert!(scope.validate_policy(&policy).is_err());
+        policy.plan = "unknown".into();
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Review;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+}
+
+#[test]
 fn salesloft_reconciles_paid_package_assignments_separately_from_registration_and_login() {
     use seatwise::apps::{
         SourceKind,

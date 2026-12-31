@@ -183,6 +183,11 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Navigator
+                && !self.account.is_some_and(super::usage::numeric_id)
+            {
+                return Err("bind one numeric Sales Navigator contract ID with --account");
+            }
             if product == super::membership::Membership::Jetbrains
                 && (!self.account.is_some_and(super::usage::numeric_id)
                     || uses_reserved(&["jetbrains_license_id"]))

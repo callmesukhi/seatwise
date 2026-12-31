@@ -671,7 +671,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v46 contains 60 named products and `custom`. **16 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v47 contains 60 named products and `custom`. **15 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -679,7 +679,7 @@ In JSON, `capabilities` describes this build for the requested plan. `supported`
 
 Run `seatwise app plans slack` with an exact catalog key, or enter `?` at the subscription prompt when connecting or editing a mapped profile. Comparing plans does not select an edition, read accounts or create a profile. Press Enter afterward to keep the existing selection. `unknown` shows what is available without a declared edition. It's the only row if no plan keys are listed.
 
-Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Import** names the native report and **API** describes live activity collection. `github-licenses` checks inventory only: `activity_import` is unsupported and `app check --json` lists no supplied dates. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
+Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Import** names the native report and **API** describes live activity collection. `github-licenses` and `navigator-licenses` check inventory only: `activity_import` is unsupported and `app check --json` lists no supplied dates. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
 
 `seatwise app plans freshdesk --json` returns `application_plans` v1 with the catalog revision, application metadata and one `capabilities` and `provisioning` assessment per plan. `pricing_models` lists allowed billing bases (empty when disabled). A non-null `fixed_signals` lists mandatory date columns in order; other plans can still have source- or rule-specific restrictions. Use `app check PROFILE` for the eligible sources after setup.
 
@@ -724,6 +724,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
 | `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
 | `salesloft` | [Assigned package seats](#salesloft-package-seats), not available invitations. Separate human work from logins and automated sends. |
+| `linkedin-sales-navigator` | [Activated sales licenses](#linkedin-sales-navigator) on one contract. Admin Center checks assignments; Days Active can include LinkedIn.com. |
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
 | `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center and local Users API responses. A recent login can be token traffic. |
 | `freshdesk` | [Full-time support agents](#freshdesk-full-time-agents) with dated replies or notes and other verified work. Excludes occasional day passes. |
@@ -1777,6 +1778,46 @@ seatwise audit --app docusign checked.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 Expect two protected keeps and three reviews. Only record 3 is inactive. Record 4 has recent other work but no recent send. Record 5 has no verified send date. None releases a seat.
+
+### LinkedIn Sales Navigator
+
+Use one **Advanced** or **Advanced Plus** contract. Other plans allow `keep` only. An [Admin Center license](https://www.linkedin.com/help/sales-navigator/answer/a193618) and an [administrator permission](https://www.linkedin.com/help/sales-navigator/answer/a108077) are separate. A historical usage row, invitation, TeamLink Extend seat or admin-only account is not an activated sales license.
+
+```sh
+seatwise app add linkedin-sales-navigator --name sellers --plan advanced-plus --account 57201 --recommended --coverage-days 120
+seatwise app roster sellers --source navigator-licenses --out sellers.csv
+```
+
+Verify the numeric contract ID, edition (`advanced` or `advanced-plus`), inventory date and **all** activated sales seats against the current contract. Resolve pending invitations first. Repeat the independent activated and purchased counts on every row; do not substitute the monthly assignment limit. Use the exact alphanumeric **Seat ID** for `user_id` only after verifying its binding to the current holder and invited work address. Never substitute a lead, profile or employee ID. Protect licensed full admins (`admin`), sub admins (`reporting`), billing and integration owners. Admins without sales licenses stay outside this roster.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,billing_owner,integration_owner,active_seats,purchased_seats,pending_invites,onboarded,activity_through,last_navigator_work
+kim@example.com,seat,2025-01-01,true,57201,S11,2026-12-20,advanced-plus,active,reporting,false,true,5,8,0,true,2026-12-20,
+ren@example.com,seat,2025-01-01,false,57201,S12,2026-12-20,advanced-plus,active,user,false,false,5,8,0,true,2026-12-20,2026-09-02
+jo@example.com,seat,2025-01-01,false,57201,S13,2026-12-20,advanced-plus,active,user,false,false,5,8,0,true,2026-12-20,2026-12-18
+lee@example.com,seat,2025-01-01,false,57201,S14,2026-12-20,advanced-plus,active,user,false,false,5,8,0,false,,
+kit@example.com,seat,2025-01-01,false,57201,S15,2026-12-20,advanced-plus,active,user,false,false,5,8,0,true,2026-12-19,2026-09-03
+```
+
+Confirm onboarding and the last fully covered UTC date independently. [Usage Reporting](https://www.linkedin.com/help/sales-navigator/answer/a103027) starts at onboarding, can lag, expands longer periods to whole weeks and includes LinkedIn.com activity. Do not turn **Days Active**, searches, SSI, recipient responses or a zero total into a date. Use the latest verified, dated Sales Navigator work on this assignment, such as saving a lead or account. Leave uncertain dates blank. An authorized `signals-v1` collector can supply `last_navigator_work` instead of the roster. [Analytics Services integrations](https://learn.microsoft.com/en-us/linkedin/sales/analytics-services/) require approved SNAP partners; Seatwise does not connect to LinkedIn.
+
+For optional **inventory-only** corroboration, have a full admin prepare `licenses.csv` with only these [Admin Center fields](https://www.linkedin.com/help/sales-navigator/answer/a7762565). Keep all current Sales Navigator licensees, including protected users. This workflow requires an active sales license and inactive TeamLink Extend status on each row. Use an empty permission for ordinary users. Do not upload this file to LinkedIn. It contains no contract ID, edition, date or proof of activation; verify those separately.
+
+```csv
+invited_email_address,seat_id,sales_license_current_status,teamlink_extend_license_current_status,admin_permission
+jo@example.com,S13,active,inactive,
+kim@example.com,S11,active,inactive,reporting
+ren@example.com,S12,active,inactive,
+lee@example.com,S14,active,inactive,
+kit@example.com,S15,active,inactive,
+```
+
+```sh
+seatwise app import sellers --format navigator-licenses --roster sellers.csv --report licenses.csv --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app sellers checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+`--period` describes independent work coverage, not the license export. Record 3 is inactive by policy; records 5 and 6 need onboarding and freshness checks. Two seats are kept. There are no proposals or savings estimates. [Unassigning a license](https://www.linkedin.com/help/sales-navigator/answer/a156509) ends Sales Navigator access even though prior usage remains visible. It does not reverse the monthly assignment count. Check saved leads, CRM sync and [IdP tags](https://www.linkedin.com/help/sales-navigator/answer/a1657264): the connected IdP controls synced licenses, not administrator permissions.
 
 ### Salesloft package seats
 

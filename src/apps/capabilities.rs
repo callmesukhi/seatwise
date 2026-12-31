@@ -152,8 +152,20 @@ impl Application {
                 },
             ],
             (
-                "linear" | "calendly" | "clickup" | "monday" | "asana" | "postman" | "airtable"
-                | "cursor" | "intercom" | "mailchimp" | "docusign" | "jetbrains" | "salesloft",
+                "linear"
+                | "calendly"
+                | "clickup"
+                | "monday"
+                | "asana"
+                | "postman"
+                | "airtable"
+                | "cursor"
+                | "intercom"
+                | "mailchimp"
+                | "docusign"
+                | "jetbrains"
+                | "salesloft"
+                | "linkedin-sales-navigator",
                 _,
             ) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
@@ -410,6 +422,7 @@ impl Application {
             "jetbrains" => super::membership::JETBRAINS,
             "mailchimp" => super::membership::MAILCHIMP,
             "salesloft" => super::membership::SALESLOFT,
+            "linkedin-sales-navigator" => super::membership::NAVIGATOR,
             "docusign" => super::membership::DOCUSIGN,
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
@@ -636,6 +649,12 @@ impl Application {
                     "Team admin: map User Management by license, check Pending separately and confirm registration. Team Analytics needs full scope and export permission. No raw export or API reader.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Navigator) => (
+                Unsupported,
+                Some(
+                    "Full admin: verify active licenses with a minimized Admin Center CSV. Map work separately; Usage Reporting totals are not dates. Analytics API integrations require approved SNAP partners. No live reader.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Intercom) => (
                 Unsupported,
                 Some(
@@ -809,6 +828,9 @@ impl Application {
             "google-workspace" if plan_keys.contains(&plan) => Some(NativeReport::GoogleWorkspace),
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
             "github" if membership.is_some() => Some(NativeReport::GithubLicenses),
+            "linkedin-sales-navigator" if membership.is_some() => {
+                Some(NativeReport::NavigatorLicenses)
+            }
             "jetbrains" if membership.is_some() => Some(NativeReport::JetbrainsLicenses),
             "intercom" if membership.is_some() => Some(NativeReport::Intercom),
             "docusign" if membership.is_some() => Some(NativeReport::Docusign),
@@ -845,6 +867,7 @@ impl Application {
                     native_format,
                     Some(
                         NativeReport::GithubLicenses
+                            | NativeReport::NavigatorLicenses
                             | NativeReport::Intercom
                             | NativeReport::JetbrainsLicenses
                     )
@@ -853,7 +876,10 @@ impl Application {
             } else {
                 Manual
             },
-            activity_import: if native_format == Some(NativeReport::GithubLicenses) {
+            activity_import: if matches!(
+                native_format,
+                Some(NativeReport::GithubLicenses | NativeReport::NavigatorLicenses)
+            ) {
                 Unsupported
             } else if native_format.is_some() {
                 Supported
@@ -893,6 +919,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "linkedin-sales-navigator" if membership.is_some() => Some(
+                    "seat: activated Sales Navigator licenses on one contract. Exclude TeamLink and unlicensed admins. Protect licensed full and sub admins. No pricing or changes.",
+                ),
                 "salesloft" if membership.is_some() => Some(
                     "seat: count active paid users of one package, including unregistered users. Protect Admin, custom roles, services and integration owners. No pricing or changes.",
                 ),
@@ -1094,9 +1123,9 @@ impl Application {
                     .licenses
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
-            "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
-            | "postman" | "airtable" | "cursor" | "github" | "intercom" | "mailchimp"
-            | "docusign" | "jetbrains" | "salesloft" => {
+            id if matches!(id, "outreach" | "zoominfo")
+                || Membership::for_plan(id, plan).is_some() =>
+            {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

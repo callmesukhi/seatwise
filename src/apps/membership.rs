@@ -14,6 +14,7 @@ pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
 pub(super) const IDEA_PRODUCT: &str = "II";
 pub(super) const MAILCHIMP: &[&str] = &["free", "essentials", "standard", "premium"];
 pub(super) const SALESLOFT: &[&str] = &["advanced", "premier"];
+pub(super) const NAVIGATOR: &[&str] = &["advanced", "advanced-plus"];
 pub(super) const DOCUSIGN: &[&str] = &["standard", "business-pro"];
 pub(super) const ASANA: &[&str] = &[
     "personal",
@@ -48,6 +49,7 @@ pub(super) enum Membership {
     Jetbrains,
     Mailchimp,
     Salesloft,
+    Navigator,
     Monday,
     Asana,
     Postman,
@@ -76,6 +78,7 @@ impl Membership {
         match (application, plan) {
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
+            ("linkedin-sales-navigator", _) if NAVIGATOR.contains(&plan) => Some(Self::Navigator),
             (_, "free") => None,
             ("airtable", "team" | "business-self-serve") => Some(Self::AirtableWorkspace),
             ("airtable", "business-sales-led" | "enterprise-scale") => {
@@ -99,6 +102,19 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Navigator => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "billing_owner",
+                "integration_owner",
+                "active_seats",
+                "purchased_seats",
+                "pending_invites",
+                "onboarded",
+                "activity_through",
+            ],
             Self::Salesloft => &[
                 "snapshot_date",
                 "product_scope",
@@ -278,7 +294,7 @@ impl Membership {
                 "last_scheduling_work",
                 "a recent invitee booking alone does not confirm host activity",
             ),
-            Self::Linear | Self::Github | Self::Mailchimp => return None,
+            Self::Linear | Self::Github | Self::Mailchimp | Self::Navigator => return None,
         };
         signals
             .iter()
@@ -372,7 +388,10 @@ impl Population {
         }
         if matches!(
             product,
-            Membership::Mailchimp | Membership::Docusign | Membership::Salesloft
+            Membership::Mailchimp
+                | Membership::Docusign
+                | Membership::Salesloft
+                | Membership::Navigator
         ) && !matches!(
             (get("integration_owner"), protected),
             ("false", _) | ("true", "true")
@@ -381,6 +400,38 @@ impl Population {
         }
         let mut review = None;
         let other = match product {
+            Membership::Navigator => {
+                if !matches!(
+                    (get("billing_owner"), protected),
+                    ("false", _) | ("true", "true")
+                ) {
+                    return Err("confirm billing_owner and protect Sales Navigator billing owners");
+                }
+                let purchased = get("purchased_seats")
+                    .parse()
+                    .map_err(|_| "confirm purchased Sales Navigator seats for this contract")?;
+                if total > purchased
+                    || get("product_scope") != plan
+                    || get("pending_invites") != "0"
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !get("user_id").bytes().all(|b| b.is_ascii_alphanumeric())
+                {
+                    return Err(
+                        "verify Sales Navigator edition, snapshot, activated Seat IDs, purchased capacity and zero pending invitations",
+                    );
+                }
+                review = match get("onboarded") {
+                    "false" => Some("verify Sales Navigator onboarding before assessing use"),
+                    "true"
+                        if super::evidence::date(get("activity_through"), as_of) != Some(as_of) =>
+                    {
+                        Some("verify Sales Navigator activity coverage through the inventory date")
+                    }
+                    "true" => None,
+                    _ => return Err("confirm Sales Navigator onboarding independently"),
+                };
+                purchased
+            }
             Membership::Salesloft => {
                 if get("product_scope") != plan
                     || get("paid") != "true"
@@ -671,7 +722,13 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
-            (Membership::Salesloft | Membership::Jetbrains, "user") => false,
+            (Membership::Salesloft | Membership::Jetbrains | Membership::Navigator, "user") => {
+                false
+            }
+            (Membership::Navigator, "admin" | "reporting") => true,
+            (Membership::Navigator, _) => {
+                return Err("map Sales Navigator permissions to user, admin or reporting");
+            }
             (Membership::Salesloft, "admin" | "custom" | "service") => true,
             (Membership::Salesloft, _) => {
                 return Err("map Salesloft roles to user, admin, custom or service");
@@ -799,6 +856,7 @@ impl Population {
             Membership::AirtableWorkspace
             | Membership::AirtableOrganization
             | Membership::Intercom
+            | Membership::Navigator
             | Membership::Salesloft
             | Membership::Jetbrains
             | Membership::Postman => Ok(None),
