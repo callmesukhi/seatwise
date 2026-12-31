@@ -6,7 +6,6 @@ use super::{
     contracts::Contract,
     evidence::{Action, Policy},
 };
-use crate::config::BillingModel;
 
 pub(super) const PLANS: &[&str] = &["starter-seats", "professional-seats", "enterprise-seats"];
 pub(super) const FIELDS: [&str; 3] = ["hubspot_status", "super_admin", "view_only_ready"];
@@ -55,7 +54,7 @@ pub(super) fn validate_pricing(
     contract: &Contract,
 ) -> Result<(), &'static str> {
     let manual = app.manual_policy(plan).ok_or("missing HubSpot policy")?;
-    if !app.can_price(plan) || contract.model != BillingModel::Prepaid {
+    if !app.pricing_models(plan).contains(&contract.model) {
         return Err("use prepaid pricing only on a confirmed HubSpot seats-based plan");
     }
     if contract.tiers.keys().all(|name| name == "view-only") {

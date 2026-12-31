@@ -55,6 +55,66 @@ fn bounded_activity_discovery_distinguishes_importable_from_older_events() {
 }
 
 #[test]
+fn plan_comparison_distinguishes_provisioning_from_local_evidence_and_proposals() {
+    use seatwise::apps::{Availability, CATALOG, Support, evidence::Action, find};
+    use seatwise::config::BillingModel;
+
+    for app in CATALOG {
+        let mut keys = BTreeSet::new();
+        for row in app.plans() {
+            assert!(keys.insert(row.plan), "{}: {}", app.id, row.plan);
+            let c = row.capabilities;
+            if let Some(columns) = c.fixed_signals {
+                let policy = app.recommended_policy_for(row.plan).unwrap();
+                assert_eq!(policy.signals, columns);
+            }
+            if let Some(policy) = c.manual_policy {
+                let changes = policy
+                    .options
+                    .iter()
+                    .any(|option| !matches!(option.action, Action::Keep | Action::Review));
+                assert_eq!(
+                    c.changes,
+                    if changes {
+                        Support::Manual
+                    } else {
+                        Support::Unsupported
+                    }
+                );
+            } else {
+                assert_eq!(app.id, "figma");
+            }
+        }
+        assert!(keys.contains("unknown"));
+    }
+
+    let slack = find("slack").unwrap();
+    let pro = slack.plans().find(|p| p.plan == "pro").unwrap();
+    assert_eq!(pro.capabilities.activity_api, Support::Conditional);
+    assert!(matches!(pro.provisioning.status, Availability::Unsupported));
+    let enterprise = slack.plans().find(|p| p.plan == "enterprise").unwrap();
+    assert_eq!(enterprise.capabilities.activity_api, Support::Unsupported);
+    assert!(matches!(
+        enterprise.provisioning.status,
+        Availability::Documented
+    ));
+    assert_eq!(
+        find("onepassword")
+            .unwrap()
+            .capabilities("business")
+            .pricing_models,
+        &[BillingModel::PerAssignment]
+    );
+    assert!(
+        find("docker")
+            .unwrap()
+            .capabilities("business")
+            .pricing_models
+            .is_empty()
+    );
+}
+
+#[test]
 fn discovered_manual_rules_agree_with_the_public_policy_validator() {
     use seatwise::apps::{
         collector::Scope,

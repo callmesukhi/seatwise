@@ -1648,6 +1648,73 @@ fn miro_only_offers_restricted_downgrades_with_confirmed_flexible_licensing() {
 }
 
 #[test]
+fn compare_editions_offline_without_profiles_or_implied_vendor_support() {
+    let dir = Workspace::new("plan-comparison");
+    let plans = |key: &str| -> serde_json::Value {
+        let output = run_in(&dir.0, &["app", "plans", key, "--json"]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let comparison: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(comparison["kind"], "application_plans");
+        assert_eq!(comparison["version"], 1);
+        assert_eq!(comparison["application"]["id"], key);
+        comparison["plans"].clone()
+    };
+    let miro = plans("miro");
+    for plan in ["enterprise", "enterprise-flp", "business", "unknown"] {
+        let row = miro
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["plan"] == plan)
+            .unwrap();
+        let catalog = run_in(
+            &dir.0,
+            &["app", "catalog", "miro", "--plan", plan, "--json"],
+        );
+        let catalog: serde_json::Value = serde_json::from_slice(&catalog.stdout).unwrap();
+        let single = &catalog["applications"][0];
+        assert_eq!(row["capabilities"], single["capabilities"]);
+        assert_eq!(row["provisioning"], single["provisioning"]);
+        assert_eq!(
+            row["capabilities"]["changes"],
+            if plan == "enterprise-flp" {
+                "manual"
+            } else {
+                "unsupported"
+            }
+        );
+    }
+    let freshdesk = plans("freshdesk");
+    assert_eq!(
+        freshdesk[0]["capabilities"]["pricing_models"],
+        serde_json::json!(["prepaid"])
+    );
+    assert_eq!(
+        freshdesk[0]["capabilities"]["fixed_signals"],
+        serde_json::json!(["last_reply_or_note", "last_other_work"])
+    );
+    assert_eq!(
+        freshdesk[3]["capabilities"]["pricing_models"],
+        serde_json::json!([])
+    );
+    let custom = plans("custom");
+    assert_eq!(custom.as_array().unwrap().len(), 1);
+    assert_eq!(custom[0]["plan"], "unknown");
+    assert_eq!(custom[0]["provisioning"]["status"], "unknown");
+    let help = run_in(&dir.0, &["app", "plans", "docker"]);
+    let body = text(&help.stdout);
+    assert!(body.lines().any(|line| line.starts_with("business ")
+        && line.contains("docker")
+        && line.ends_with("Review only none")));
+    assert!(
+        !run_in(&dir.0, &["app", "plans", "Communication"])
+            .status
+            .success()
+    );
+    assert!(!dir.0.join("seatwise.d").exists());
+}
+
+#[test]
 fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
     let dir = Workspace::new("templates");
     let result = run_in(

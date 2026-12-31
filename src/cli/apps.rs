@@ -60,6 +60,14 @@ pub enum AppCommand {
         #[arg(long)]
         plan: Option<String>,
     },
+    /// Compare editions, evidence sources, provisioning and pricing offline.
+    Plans {
+        /// Exact application key from `app catalog`.
+        application: String,
+        /// Include the complete catalog assessment and sources for each plan.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check profile settings, plan prerequisites and reader eligibility offline.
     Check {
         /// Local profile key.
@@ -505,7 +513,7 @@ fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result
         if let Some(url) = access.source.filter(|url| *url != app.source) {
             writeln!(ui.out, "  {url}")?;
         }
-        if !app.signals.is_empty() {
+        if !app.signals.is_empty() && app.fixed_signals(plan).is_none() {
             writeln!(
                 ui.out,
                 "  Suggested date columns: {}",
@@ -513,6 +521,129 @@ fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result
             )?;
         }
     }
+    Ok(())
+}
+
+fn pricing_label(models: &[crate::config::BillingModel], both: &'static str) -> &'static str {
+    use crate::config::BillingModel::{PerAssignment, Prepaid};
+    match models {
+        [] => "none",
+        [Prepaid] => "prepaid",
+        [PerAssignment] => "per_assignment",
+        _ => both,
+    }
+}
+
+fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> Result<()> {
+    if json {
+        let plans = app.plans().collect::<Vec<_>>();
+        writeln!(
+            ui.out,
+            "{}",
+            json!({"kind":"application_plans", "version":1, "catalog_version":apps::CATALOG_VERSION,
+                   "application":app, "plans":plans})
+        )?;
+        return Ok(());
+    }
+    writeln!(ui.out, "{} / {}\n{}", app.name, app.id, app.activity)?;
+    if app.plan_keys().is_empty() {
+        writeln!(
+            ui.out,
+            "No edition keys listed. Showing the undeclared-plan fallback only."
+        )?;
+    }
+    let width = app
+        .plan_keys()
+        .iter()
+        .map(|key| key.len())
+        .max()
+        .unwrap_or(0)
+        .max("unknown".len());
+    writeln!(
+        ui.out,
+        "{:width$}  {:14} {:11} {:11} {:11} Pricing",
+        "Plan", "Import", "API", "Vendor", "Rules"
+    )?;
+    let mut notes = BTreeMap::<_, Vec<_>>::new();
+    let mut custom = false;
+    for row in app.plans() {
+        let c = row.capabilities;
+        let import = c.native_format.map_or_else(
+            || format!("{:?}", c.activity_import),
+            |f| f.key().to_owned(),
+        );
+        let rules = match c.manual_policy {
+            None if c.changes == apps::Support::Conditional => "Seat pilot",
+            None => "Seat review",
+            Some(policy) if policy.operator_defined => {
+                custom = true;
+                "Custom"
+            }
+            Some(_) if c.changes == apps::Support::Manual => "Manual",
+            Some(policy)
+                if policy
+                    .options
+                    .iter()
+                    .any(|o| o.action == evidence::Action::Review) =>
+            {
+                "Review only"
+            }
+            Some(_) => "Keep only",
+        };
+        writeln!(
+            ui.out,
+            "{:width$}  {:14} {:11} {:11} {:11} {}",
+            row.plan,
+            import,
+            format!("{:?}", c.activity_api),
+            format!("{:?}", row.provisioning.status),
+            rules,
+            pricing_label(c.pricing_models, "both")
+        )?;
+        notes
+            .entry(("Vendor", row.provisioning.note))
+            .or_default()
+            .push(row.plan);
+        if let Some(access) = c.read_access {
+            notes
+                .entry(("Evidence", access))
+                .or_default()
+                .push(row.plan);
+        }
+    }
+    writeln!(
+        ui.out,
+        "Import and API refer to native activity sources, not the inventory."
+    )?;
+    for ((topic, note), plans) in notes {
+        if plans.len() == app.plan_keys().len() + 1 {
+            writeln!(ui.out, "{topic}: {note}")?;
+        } else {
+            writeln!(ui.out, "{topic} ({}): {note}", plans.join(", "))?;
+        }
+    }
+    if app.collection != apps::Collection::People {
+        writeln!(
+            ui.out,
+            "Mapped CSV and signals-v1 are available. No automated changes."
+        )?;
+    }
+    if custom {
+        writeln!(
+            ui.out,
+            "Custom rules are operator-defined, not verified vendor actions."
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Pricing lists local models only (both = prepaid or per_assignment)."
+    )?;
+    writeln!(ui.out, "{}", app.actions)?;
+    writeln!(
+        ui.out,
+        "For prerequisites and rules: seatwise app catalog {} --plan PLAN",
+        app.id
+    )?;
     Ok(())
 }
 
@@ -525,6 +656,11 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
     )?;
     if !c.plan_keys.is_empty() {
         writeln!(ui.out, "  Known plan keys: {}", c.plan_keys.join(", "))?;
+    }
+    let pricing = pricing_label(c.pricing_models, "prepaid or per_assignment");
+    writeln!(ui.out, "  Local pricing models: {pricing}")?;
+    if let Some(columns) = c.fixed_signals {
+        writeln!(ui.out, "  Fixed activity columns: {}", columns.join(", "))?;
     }
     if let Some(format) = c.collector_format {
         writeln!(
@@ -1046,6 +1182,11 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             plan.as_deref().unwrap_or("unknown"),
             *json,
         ),
+        Some(AppCommand::Plans { application, json }) => {
+            let app = apps::find(application)
+                .ok_or("unknown application; use a key from `seatwise app catalog`")?;
+            compare_plans(ui, app, *json)
+        }
         Some(AppCommand::List) => list(ui, &profiles()?),
         Some(AppCommand::Add(options)) => {
             let AddProfile {
@@ -1576,6 +1717,7 @@ fn connect(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
     }
     let figma = id == "figma";
     if figma && !config.try_exists()? {
+        compare_plans(ui, app, false)?;
         setup::init(ui, config, false)?;
         if !config.try_exists()? {
             return Ok(());

@@ -103,9 +103,16 @@ def check_evidence(directory, run):
         with path.open("a", encoding="ascii", newline="") as f:
             csv.DictWriter(f, fieldnames=headers).writerows(rows)
 
+    plans = json.loads(run("app", "plans", "miro", "--json"))
+    editions = {row["plan"]: row["capabilities"] for row in plans["plans"]}
+    if (editions["enterprise"]["changes"] != "unsupported"
+            or editions["enterprise-flp"]["changes"] != "manual"):
+        raise SystemExit("Miro must require verified flexible licensing for downgrade proposals")
     run("app", "add", "miro", "--plan", "enterprise-flp", "--account", "987654321",
         "--recommended", "--coverage-days", "90")
     guide = run("app", "check", "miro", "--json")
+    if editions["enterprise-flp"] != json.loads(guide)["capabilities"]:
+        raise SystemExit("Profile capabilities differ from the advertised edition")
     reader, = (s for s in json.loads(guide)["sources"] if s["kind"] == "api")
     if ("987654321" in guide or reader["supplied"] != ["last_miro_activity"]
             or reader["roster_activity"] != ["last_active"]):

@@ -168,7 +168,9 @@ impl Scope<'_> {
         };
         let invalid_fixed_mapping = |reserved: &[&str]| {
             uses_reserved(reserved)
-                || policy.signals != app.signals
+                || app
+                    .fixed_signals(&policy.plan)
+                    .is_none_or(|columns| policy.signals != columns)
                 || policy
                     .licenses
                     .values()

@@ -11,17 +11,19 @@ use crate::apps::evidence::{Action, Owner, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
-fn fixed_signals(app: &Application, policy: &Policy) -> bool {
-    matches!(app.id, "freshdesk" | "zendesk" | "docker" | "onepassword")
-        && app.capabilities(&policy.plan).preset.is_some()
-}
-
 fn choose_plan(ui: &mut Terminal<'_>, app: &Application, current: &str) -> Result<String> {
-    let keys = app.capabilities("unknown").plan_keys;
+    let keys = app.plan_keys();
     if !keys.is_empty() {
         writeln!(ui.out, "Known plan keys: {}", keys.join(", "))?;
     }
-    let plan = ui.prompt(&format!("Subscription key [{current}]:"))?;
+    writeln!(ui.out, "Enter ? to compare plans without selecting one.")?;
+    let plan = loop {
+        let plan = ui.prompt(&format!("Subscription key [{current}]:"))?;
+        if plan != "?" {
+            break plan;
+        }
+        super::compare_plans(ui, app, false)?;
+    };
     let plan = if plan.is_empty() {
         current.to_owned()
     } else {
@@ -86,13 +88,9 @@ pub(super) fn configure(
             None,
             1..=u32::MAX,
         )?);
-    } else if fixed_signals(app, &p) {
-        p.signals = app.signals.iter().map(|s| s.to_string()).collect();
-        writeln!(
-            ui.out,
-            "Required activity dates: {}",
-            app.signals.join(", ")
-        )?;
+    } else if let Some(columns) = capabilities.fixed_signals {
+        p.signals = columns.iter().map(|s| s.to_string()).collect();
+        writeln!(ui.out, "Required activity dates: {}", columns.join(", "))?;
     } else {
         let signals = ui.prompt(&format!(
             "Last-use date columns, comma separated [{}]:",
@@ -550,7 +548,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         {
             writeln!(ui.out, "  6  Set or replace peak-seat true-up terms")?;
         }
-        if !policy.licenses.is_empty() && !fixed_signals(app, policy) {
+        if !policy.licenses.is_empty() && app.fixed_signals(&policy.plan).is_none() {
             writeln!(
                 ui.out,
                 "  7  Configure bundled services or add-on requirements"
@@ -752,7 +750,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 }
             }
         }
-        "7" if profile.policy.as_ref().is_some_and(|p| !fixed_signals(app, p)) => {
+        "7" if profile.policy.as_ref().is_some_and(|p| app.fixed_signals(&p.plan).is_none()) => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
             let key = ui.prompt("License key (Enter to cancel):")?;
             if key.is_empty() {
@@ -789,8 +787,8 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "9" if profile.policy.is_some() => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
             map_roster(ui, p)?;
-            if fixed_signals(app, p) {
-                writeln!(ui.out, "Required activity dates: {}", app.signals.join(", "))?;
+            if let Some(columns) = app.fixed_signals(&p.plan) {
+                writeln!(ui.out, "Required activity dates: {}", columns.join(", "))?;
             } else {
                 let names = ui.prompt(&format!(
                     "Ordinary activity columns, comma separated [{}]:",
@@ -968,7 +966,9 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &Application) -> Result<()>
             };
             rule.target = Some(target);
         }
-        if matches!(inactive, Action::Downgrade | Action::Review) && !fixed_signals(app, p) {
+        if matches!(inactive, Action::Downgrade | Action::Review)
+            && app.fixed_signals(&p.plan).is_none()
+        {
             let premium = ui.prompt("Last premium use date column (Enter to skip):")?;
             if !premium.is_empty() {
                 rule.premium_activity = Some(premium);
@@ -1003,30 +1003,29 @@ fn pricing(
     let business = app.id == "onepassword";
     let zendesk = app.id == "zendesk";
     let freshdesk = app.id == "freshdesk";
-    let model = if freshdesk {
+    if freshdesk {
         ui.step("Enter purchased full-time agent seats only. Exclude occasional day passes, service accounts and add-ons.")?;
-        BillingModel::Prepaid
     } else if zendesk {
         ui.step("Enter purchased agent seats, not just seats used. Suspended agents still occupy seats.")?;
-        BillingModel::Prepaid
     } else if hubspot {
         ui.step("HubSpot uses prepaid stock. Include contracted minimums. Releasing a seat does not lower the current bill.")?;
-        BillingModel::Prepaid
     } else if business {
         if !policy.licenses.contains_key("guest") || !policy.licenses.contains_key("member") {
             return Err("configure both 1Password member and guest rules before pricing".into());
         }
         ui.step("Standard 1Password Business: each member is charged. Enter the guest rate for guests beyond the 20 included. Use monthly equivalents, not prorated amounts.")?;
-        BillingModel::PerAssignment
-    } else {
-        match ui
+    }
+    let model = match app.pricing_models(&policy.plan) {
+        [] => return Err("no pricing for this application and plan".into()),
+        [model] => *model,
+        _ => match ui
             .prompt("Billing model (prepaid or per_assignment):")?
             .as_str()
         {
             "prepaid" => BillingModel::Prepaid,
             "per_assignment" => BillingModel::PerAssignment,
             _ => return Err("unknown billing model".into()),
-        }
+        },
     };
     let discount_bps = number(ui, "Discount in basis points", Some(0), 0..=10000)? as u16;
     let fixed_monthly_cents = if shared_currency.is_some() {
@@ -1491,7 +1490,8 @@ mod tests {
         let slack = "version=1\napplication='slack'\nworkspace='west'\naccount='T1'\n\
             [policy]\nplan='pro'\nsignals=['last_access','last_active']";
         assert!(edit(slack, "free\n").is_err());
-        assert!(edit(slack, "business-plus\n").is_ok());
+        assert!(edit(slack, "?\nbusiness-plus\n").is_ok());
+        assert_eq!(edit(slack, "?\n\n").unwrap().policy.unwrap().plan, "pro");
         let priced = include_str!("../../../examples/custom.toml");
         let updated = edit(priced, "enterprise\n\n").unwrap();
         assert!(updated.contract.is_none() && updated.renewal.is_none());

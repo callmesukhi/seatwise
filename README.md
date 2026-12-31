@@ -41,6 +41,7 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 
 ```sh
+seatwise app plans slack
 seatwise app catalog slack --plan business-plus
 seatwise app check sales
 seatwise audit --app sales --export reviewed.json --report-details records
@@ -51,7 +52,7 @@ seatwise renewals --export renewals.ics
 seatwise renewals --scheduled --export deadlines.json
 ```
 
-After the catalog search these commands assume a configured `sales` profile and saved inputs. Before collecting data, use [`seatwise app check sales`](docs/applications.md#choose-a-source-for-a-saved-profile) to see which fields, activity dates and reporting periods fit that profile. `seatwise app roster sales --out roster.csv` creates an empty mapped CSV with those headers. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
+Compare [plan capabilities](docs/applications.md#compare-plans-before-setup) offline with `app plans KEY`, or enter `?` at the setup subscription prompt. The commands after the catalog search assume a configured `sales` profile and saved inputs. Before collecting data, use [`seatwise app check sales`](docs/applications.md#choose-a-source-for-a-saved-profile) to see which fields, activity dates and reporting periods fit that profile. `seatwise app roster sales --out roster.csv` creates an empty mapped CSV with those headers. For a credential-free example, try the [five-assignment sample](docs/applications.md#first-mapped-audit).
 
 If your organization already collects usage separately, use [`app template` and `app import --format signals-v1`](docs/applications.md#external-activity-collectors) to match those dates to a trusted assignment roster.
 

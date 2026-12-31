@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 mod capabilities;
-pub use capabilities::{Capabilities, ManualOption, ManualPolicy, Support};
+pub use capabilities::{Capabilities, ManualOption, ManualPolicy, PlanAssessment, Support};
 pub mod collector;
 pub mod contracts;
 pub mod evidence;
@@ -50,7 +50,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 28;
+pub const CATALOG_VERSION: u32 = 29;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -159,15 +159,21 @@ const fn template(
 
 impl Application {
     pub(crate) fn can_price(&self, plan: &str) -> bool {
+        !self.pricing_models(plan).is_empty()
+    }
+
+    pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
+        use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
-            "docker" => false,
-            "gemini" => GEMINI_EXPANDED.contains(&plan),
-            "smartsheet" => SMARTSHEET_PLANS.contains(&plan),
-            "hubspot" => hubspot::PLANS.contains(&plan),
-            "onepassword" => plan == "business",
-            "freshdesk" => FRESHDESK_PLANS.contains(&plan),
-            "zendesk" => ZENDESK_PLANS.contains(&plan),
-            _ => true,
+            "docker" => &[],
+            "gemini" | "smartsheet" | "hubspot" | "onepassword" | "freshdesk" | "zendesk"
+                if !self.plan_keys().contains(&plan) =>
+            {
+                &[]
+            }
+            "onepassword" => &[PerAssignment],
+            "hubspot" | "freshdesk" | "zendesk" => &[Prepaid],
+            _ => &[Prepaid, PerAssignment],
         }
     }
 
@@ -182,12 +188,11 @@ impl Application {
                 Err("Docker product assignments cannot establish billed organization seats")
             }
             "hubspot" => hubspot::validate_pricing(self, plan, contract),
-            "onepassword" => onepassword::validate_pricing(plan, contract),
+            "onepassword" => onepassword::validate_pricing(self, plan, contract),
             "freshdesk" | "zendesk" => {
                 let freshdesk = self.id == "freshdesk";
                 let tier = if freshdesk { "full-time" } else { "agent" };
-                if !self.can_price(plan)
-                    || contract.model != crate::config::BillingModel::Prepaid
+                if !self.pricing_models(plan).contains(&contract.model)
                     || contract.tiers.len() != 1
                     || (freshdesk && !contract.meters.is_empty())
                     || contract

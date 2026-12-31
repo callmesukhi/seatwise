@@ -1,7 +1,6 @@
 //! Normalized 1Password Business membership metadata, never vault activity logs.
 
-use super::contracts::Contract;
-use crate::config::BillingModel;
+use super::{Application, contracts::Contract};
 
 pub(crate) const INCLUDED_GUESTS: u32 = 20;
 pub(super) const FIELDS: [&str; 3] = ["team_status", "member_count", "guest_count"];
@@ -63,9 +62,12 @@ impl Population {
     }
 }
 
-pub(super) fn validate_pricing(plan: &str, contract: &Contract) -> Result<(), &'static str> {
-    if plan != "business"
-        || contract.model != BillingModel::PerAssignment
+pub(super) fn validate_pricing(
+    app: &Application,
+    plan: &str,
+    contract: &Contract,
+) -> Result<(), &'static str> {
+    if !app.pricing_models(plan).contains(&contract.model)
         || contract.tiers.len() != 2
         || !contract
             .tiers

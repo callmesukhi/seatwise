@@ -3,7 +3,8 @@
 use serde::Serialize;
 
 use super::evidence::{Action, Policy, Rule};
-use super::{Application, Collection, NativeReport};
+use super::{Application, Collection, NativeReport, Provisioning};
+use crate::config::BillingModel;
 
 /// What this build can do, independently of the vendor's provisioning offer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -80,6 +81,12 @@ pub struct Capabilities {
     pub read_access: Option<&'static str>,
     /// Edition keys relevant to the current assessment, not all vendor plans.
     pub plan_keys: &'static [&'static str],
+    /// Supported local contract calculations, not a vendor's price list.
+    /// Empty if pricing is disabled for the declared plan.
+    pub pricing_models: &'static [BillingModel],
+    /// Exact required activity headers when the plan forbids other signals.
+    /// Absence does not waive source-specific evidence requirements.
+    pub fixed_signals: Option<&'static [&'static str]>,
     /// Local recommendation evaluation.
     pub audit: Support,
     /// Optional rule set in the normalized entitlement vocabulary.
@@ -88,6 +95,17 @@ pub struct Capabilities {
     pub manual_policy: Option<ManualPolicy>,
     /// Assignment modification. Manual means worklist only.
     pub changes: Support,
+}
+
+/// One offline comparison row. Vendor provisioning is not a Seatwise permission.
+#[derive(Debug, Serialize)]
+pub struct PlanAssessment {
+    /// A known plan key or `unknown` for an undeclared edition.
+    pub plan: &'static str,
+    /// Operations and inputs offered by this build.
+    pub capabilities: Capabilities,
+    /// Vendor guidance scoped to the operation described in the note.
+    pub provisioning: Provisioning,
 }
 
 impl Application {
@@ -328,16 +346,34 @@ impl Application {
         Ok(p)
     }
 
-    /// Return the local capabilities for a declared plan key.
-    pub fn capabilities(&self, plan: &str) -> Capabilities {
-        use Support::*;
-        let plan_keys: &[&str] = match self.id {
+    /// Compare every listed edition, followed by the no-plan fallback. Products
+    /// without researched edition keys expose only the fallback.
+    pub fn plans(&self) -> impl Iterator<Item = PlanAssessment> {
+        self.plan_keys()
+            .iter()
+            .copied()
+            .chain(["unknown"])
+            .map(|plan| PlanAssessment {
+                plan,
+                capabilities: self.capabilities(plan),
+                provisioning: self.provisioning(plan),
+            })
+    }
+
+    pub(crate) fn plan_keys(&self) -> &'static [&'static str] {
+        match self.id {
             "figma" => &["professional", "organization", "enterprise"],
             "slack" => &["free", "pro", "business-plus", "enterprise"],
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
-            "miro" => &["enterprise", "enterprise-flp"],
-            "chatgpt-enterprise" => &["enterprise", "edu"],
+            "miro" => &[
+                "free",
+                "starter",
+                "business",
+                "enterprise",
+                "enterprise-flp",
+            ],
+            "chatgpt-enterprise" => &["business", "enterprise", "edu"],
             "notion" => &["free", "plus", "business", "enterprise"],
             "box" => super::BOX_PLANS,
             "dropbox" => super::DROPBOX_TEAMS,
@@ -360,7 +396,19 @@ impl Application {
                 "developer",
             ],
             _ => &[],
-        };
+        }
+    }
+
+    pub(crate) fn fixed_signals(&self, plan: &str) -> Option<&'static [&'static str]> {
+        (matches!(self.id, "freshdesk" | "zendesk" | "docker" | "onepassword")
+            && self.plan_keys().contains(&plan))
+        .then_some(self.signals)
+    }
+
+    /// Return the local capabilities for a declared plan key.
+    pub fn capabilities(&self, plan: &str) -> Capabilities {
+        use Support::*;
+        let plan_keys = self.plan_keys();
         let (activity_api, read_access) = match self.collection {
             Collection::People => (
                 match plan {
@@ -558,9 +606,22 @@ impl Application {
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
         };
+        let manual_policy = self.manual_policy(plan);
+        let changes = match &manual_policy {
+            None if plan == "enterprise" => Conditional,
+            Some(policy)
+                if policy
+                    .options
+                    .iter()
+                    .all(|o| matches!(o.action, Action::Keep | Action::Review)) =>
+            {
+                Unsupported
+            }
+            _ => Manual,
+        };
         Capabilities {
             native_format,
-            manual_policy: self.manual_policy(plan),
+            manual_policy,
             collector_format: (self.collection != Collection::People)
                 .then_some(super::collector::FORMAT),
             inventory: if self.collection == Collection::People {
@@ -593,6 +654,8 @@ impl Application {
             activity_api,
             read_access,
             plan_keys,
+            pricing_models: self.pricing_models(plan),
+            fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
                 "docker" if plan_keys.contains(&plan) => Some(
@@ -651,26 +714,7 @@ impl Application {
                 ),
                 _ => None,
             },
-            changes: if matches!(
-                self.id,
-                "box"
-                    | "dropbox"
-                    | "zoominfo"
-                    | "gemini"
-                    | "webex"
-                    | "smartsheet"
-                    | "onepassword"
-                    | "freshdesk"
-                    | "zendesk"
-                    | "docker"
-            ) || (self.id == "hubspot" && !plan_keys.contains(&plan))
-            {
-                Unsupported
-            } else if self.collection == Collection::People && plan == "enterprise" {
-                Conditional
-            } else {
-                Manual
-            },
+            changes,
         }
     }
 
