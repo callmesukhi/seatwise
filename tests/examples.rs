@@ -4373,19 +4373,25 @@ fn creative_cloud_counts_profile_allocations_separately_from_people_and_activity
 
 fn canva_evidence() -> (&'static str, &'static str) {
     let section = include_str!("../docs/applications.md")
-        .split_once("### Canva Enterprise\n")
+        .split_once("### Canva Enterprise")
         .unwrap()
-        .1;
+        .1
+        .split_once("\n### ")
+        .unwrap()
+        .0;
     let example = |marker: &str| {
         section
             .split_once(marker)
+            .unwrap()
+            .1
+            .split_once('\n')
             .unwrap()
             .1
             .split_once("```")
             .unwrap()
             .0
     };
-    (example("```csv\n"), example("```json\n"))
+    (example("```csv"), example("```json"))
 }
 
 #[test]
