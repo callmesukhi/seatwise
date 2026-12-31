@@ -804,7 +804,36 @@ def check_manual_bundle(directory, run):
             or full["profiles"]["east"]["records"] != {"2": "matches", "3": "differs"}
             or "kept-" in output + str(full) or "@" in output):
         raise SystemExit("Whole-inventory comparison must flag a lost protected license privately")
+    snapshot = directory / "before.assignments.json"
+    scope = ("--all", "--worklist", "reviewed-bundle.json")
+    saved = run("snapshot", *scope, "--export", snapshot.name)
+    original = snapshot.read_bytes()
+    pin = hashlib.sha256(original).hexdigest()
+    if (pin not in saved or minimized_digest not in saved or "user-" in saved
+            or any(field in original for field in (b"@", b"last_login", b"2020-02", b"monthly_cents"))):
+        raise SystemExit("Missing snapshot binding or unexpected assignment disclosure")
+    replay = ("verify", *scope, "--snapshot", snapshot.name, "--as-of", today, "--whole-inventory")
+    profiles = directory / "seatwise.d"
+    saved_profiles = profiles.rename(directory / "saved profiles")
+    saved_rosters = before.rename(directory / "saved rosters")
+    try:
+        run(*replay, "--snapshot-sha256", "0" * 64, "--template", "--export", "refused", expected=1)
+        if (directory / "refused").exists():
+            raise SystemExit("Wrong snapshot pin produced private templates")
+        run(*replay, "--snapshot-sha256", pin, "--template", "--export", "archived templates")
+        run(*replay, "--snapshot-sha256", pin, "--observed", observed.name,
+            "--export", "archived.json", expected=3)
+    finally:
+        saved_rosters.rename(before)
+        saved_profiles.rename(profiles)
+    archived = json.loads((directory / "archived.json").read_bytes())
+    if (archived["version"] != 3 or archived["snapshot_sha256"] != pin
+            or archived["worklist_sha256"] != minimized_digest
+            or archived["matched"] != 3 or archived["needs_review"] != 1
+            or any(archived["profiles"][k]["records"] != v["records"] for k, v in full["profiles"].items())):
+        raise SystemExit("Pinned replay without profiles must retain every original comparison")
     for name in ("records.json", "worklist.json", "comparison.json", "whole.json",
+                 snapshot.name, "archived.json",
                  "proposals.json", "pending.json", "reviewed-bundle.json", "reviewed-sheet.json",
                  "east.decisions.json", "west.decisions.json", "partial-sheet.json",
                  "mixed.json", "minimized.json", "minimized-comparison.json"):

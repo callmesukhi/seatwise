@@ -28,6 +28,7 @@ const REVIEW: &[(&str, &str)] = &[
     ("24", "Prepare or check external review decisions"),
     ("26", "Prepare one team's sheet or combine team responses"),
     ("25", "Record pending decisions in a private copy"),
+    ("27", "Save or verify a pre-change assignment snapshot"),
     ("22", "Compare a middleware dry run"),
     ("15", "Prepare blank verification templates"),
     ("11", "Verify a manual worklist"),

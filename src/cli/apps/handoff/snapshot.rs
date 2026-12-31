@@ -1,0 +1,217 @@
+//! Preserve the effective-license comparison inputs, not the source CSV or credentials.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use clap::Args;
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::{
+    Coverage, Profile, Result, Terminal, Verify, fresh_export, hex_digest, parse_date,
+    read_artifact, rebuild_entry, source, today, verification_entries, write_private_file,
+};
+use crate::apps::contracts::agreement::SubscriptionIndex;
+use crate::apps::verification::Baseline;
+
+const KIND: &str = "manual_assignment_snapshot";
+const MISMATCH: &str = "snapshot does not match the original worklist, scope or dates";
+
+/// Capture a private comparison baseline before independently approved manual work.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[command(group(clap::ArgGroup::new("scope").required(true).args(["app", "all"])))]
+pub struct Snapshot {
+    /// One mapped profile with a saved dated inventory or inbox.
+    #[arg(long)]
+    pub(super) app: Option<String>,
+    /// Include every selected profile in the manual bundle.
+    #[arg(long)]
+    pub(super) all: bool,
+    /// Original manual worklist or bundle, not a provider plan.
+    #[arg(long)]
+    pub(super) worklist: PathBuf,
+    /// New private JSON with stable IDs and licenses for all users in scope.
+    #[arg(long)]
+    pub(super) export: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    kind: String,
+    version: u8,
+    captured_on: String,
+    worklist_sha256: String,
+    all: bool,
+    profiles: BTreeMap<String, Entry>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Entry {
+    pub(super) review_id: String,
+    pub(super) inventory_date: String,
+    pub(super) baseline: Baseline,
+}
+
+impl Entry {
+    pub(super) fn rebuild(
+        key: &str,
+        work: &Value,
+        coverage: &mut Coverage,
+        as_of: Date,
+        before: Option<&Path>,
+    ) -> Result<Self> {
+        let (profile, evaluation, date) = rebuild_entry(key, work, coverage, as_of, before)?;
+        Ok(Self {
+            review_id: evaluation.id,
+            inventory_date: date.to_string(),
+            baseline: Baseline::capture(&evaluation.rows, profile.scope())?,
+        })
+    }
+
+    fn check(&self, key: &str, work: &Value, captured: Date) -> Result<()> {
+        let scope = self.baseline.scope();
+        let scenario = &work["selected_scenario"];
+        let items = work["items"].as_array().ok_or(MISMATCH)?;
+        let selected = self.baseline.selection();
+        if work["kind"] != "manual_review_only"
+            || work["profile"] != key
+            || work["review_id"] != self.review_id
+            || scenario["application"] != scope.application
+            || scenario["workspace"] != scope.workspace
+            || scenario["as_of"] != self.inventory_date
+            || !fresh_export(parse_date(&self.inventory_date)?, captured)
+            || scenario["audited"] != self.baseline.assignments()
+            || scenario["changes"] != selected.len()
+            || items.len() != selected.len()
+        {
+            return Err(MISMATCH.into());
+        }
+        for (item, (record, (license, action, target))) in items.iter().zip(selected) {
+            let operation = match work["version"].as_u64() {
+                Some(1) => &item["outcome"]["propose"],
+                Some(2) => &item["action"],
+                _ => return Err(MISMATCH.into()),
+            };
+            if item["record"] != record
+                || item["license"] != license
+                || operation != action.key()
+                || item["target"] != serde_json::json!(target)
+                || item["access_loss_review"] != action.access_risk()
+            {
+                return Err(MISMATCH.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn current_roster(profile: &Profile, expected: Date, now: Date) -> Result<Vec<u8>> {
+    let (path, stamp) = match source(Some(profile), None, None, None)? {
+        (Some(csv), Some(stamp), None) => (csv.to_owned(), stamp),
+        (None, None, Some(dir)) => crate::cli::activity::pickup(dir, now)?,
+        _ => return Err("snapshot requires a saved dated inventory or inbox".into()),
+    };
+    if stamp != expected || !fresh_export(stamp, now) {
+        return Err(
+            "re-audit today's or yesterday's UTC inventory before taking a snapshot".into(),
+        );
+    }
+    read_artifact(&path, "original roster", 64)
+}
+
+pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Result<()> {
+    if !options.export.extension().is_some_and(|ext| ext == "json") {
+        return Err("choose a new private .json file for the snapshot".into());
+    }
+    let bytes = read_artifact(&options.worklist, "manual worklist", 64)?;
+    let saved: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid manual worklist")?;
+    if serde_json::to_vec_pretty(&saved)? != bytes
+        || (saved["kind"] == "manual_portfolio_review_only"
+            && saved.as_object().is_none_or(|bundle| bundle.len() != 3))
+    {
+        return Err("use the exact original manual worklist from review".into());
+    }
+    let now = today();
+    let mut coverage = Coverage::default();
+    let mut profiles = BTreeMap::new();
+    for (key, work) in verification_entries(options.app.as_deref(), &saved)? {
+        if work["kind"] != "manual_review_only" {
+            return Err("snapshot requires a mapped manual worklist".into());
+        }
+        let entry = Entry::rebuild(key, work, &mut coverage, now, None)
+            .map_err(|e| format!("profile {key}: {e}"))?;
+        entry.check(key, work, now)?;
+        profiles.insert(key.to_owned(), entry);
+    }
+    let archive = Archive {
+        kind: KIND.into(),
+        version: 1,
+        captured_on: now.to_string(),
+        worklist_sha256: hex_digest(Sha256::digest(&bytes)),
+        all: options.all,
+        profiles,
+    };
+    let output = serde_json::to_vec(&archive)?;
+    if output.len() > 64 * 1024 * 1024 {
+        return Err("assignment snapshot exceeds 64 MiB".into());
+    }
+    write_private_file(&options.export, "assignment snapshot", |mut file| {
+        file.write_all(&output)?;
+        file.sync_all()?;
+        Ok(())
+    })?;
+    writeln!(
+        ui.out,
+        "Private snapshot saved for {} profile(s), including unselected users. No changes authorized or applied.\nWorklist SHA-256: {}\nKeep this digest separately. Snapshot SHA-256: {}",
+        archive.profiles.len(),
+        archive.worklist_sha256,
+        hex_digest(Sha256::digest(output))
+    )?;
+    Ok(())
+}
+
+pub(super) fn read(
+    options: &Verify,
+    worklist_sha256: &str,
+    entries: &BTreeMap<&str, &Value>,
+) -> Result<Option<BTreeMap<String, Entry>>> {
+    let Some(path) = &options.snapshot else {
+        return Ok(None);
+    };
+    let bytes = read_artifact(path, "assignment snapshot", 64)?;
+    let pin = options
+        .snapshot_sha256
+        .as_deref()
+        .ok_or("missing snapshot SHA-256")?;
+    if !hex_digest(Sha256::digest(&bytes)).eq_ignore_ascii_case(pin) {
+        return Err("snapshot differs from the expected SHA-256".into());
+    }
+    let archive: Archive =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid assignment snapshot")?;
+    let captured = parse_date(&archive.captured_on)?;
+    if archive.kind != KIND
+        || archive.version != 1
+        || archive.worklist_sha256 != worklist_sha256
+        || archive.all != options.all
+        || captured > options.as_of
+        || !archive
+            .profiles
+            .keys()
+            .map(String::as_str)
+            .eq(entries.keys().copied())
+        || serde_json::to_vec(&archive)? != bytes
+    {
+        return Err(MISMATCH.into());
+    }
+    let mut index = SubscriptionIndex::default();
+    for (key, entry) in &archive.profiles {
+        index.include(entry.baseline.scope())?;
+        entry.check(key, entries[key.as_str()], captured)?;
+    }
+    Ok(Some(archive.profiles))
+}

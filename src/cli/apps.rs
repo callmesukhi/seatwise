@@ -1593,6 +1593,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "11" => handoff::guided_verify(ui, handoff::Check::Observed)?,
             "15" => handoff::guided_verify(ui, handoff::Check::Template)?,
             "22" => handoff::guided_verify(ui, handoff::Check::DryRun)?,
+            "27" => handoff::guided_verify(ui, handoff::Check::Snapshot)?,
             "13" => guided_import(ui)?,
             "14" => handoff::guided_portfolio(ui)?,
             "24" | "26" => handoff::decisions::guided(ui, choice == "26")?,

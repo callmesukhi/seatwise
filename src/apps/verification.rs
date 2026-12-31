@@ -5,10 +5,12 @@ use std::io::Read;
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::collector::{Scope, identities};
 use super::evidence::{Action, Finding, Outcome};
 use super::grants::schema::OBSERVATIONS;
+use super::grants::valid_user_id;
 use super::valid_key;
 use crate::UserEmail;
 
@@ -51,7 +53,7 @@ struct Observation {
 }
 
 struct Scenario<'a> {
-    email: &'a UserEmail,
+    email_sha256: &'a str,
     expected: BTreeMap<&'a str, bool>,
     observed: BTreeMap<String, bool>,
     conflicting_access: bool,
@@ -59,65 +61,198 @@ struct Scenario<'a> {
     access_loss: bool,
 }
 
-fn scenarios<'a>(
-    rows: &'a [Finding],
-    scope: Scope<'_>,
-    coverage: Coverage,
-) -> Result<BTreeMap<&'a str, Scenario<'a>>, &'static str> {
-    if scope.validate()?.id == "figma" {
-        return Err("expected a mapped application and workspace");
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assignment {
+    record: usize,
+    license: String,
+    action: Option<Action>,
+    target: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Member {
+    email_sha256: String,
+    assignments: Vec<Assignment>,
+}
+
+/// Private original assignments and selected transitions for later comparison.
+/// Contains stable IDs and linkable email digests, not anonymous data. The host
+/// must bind this to the worklist and protect the exact saved bytes independently.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Baseline {
+    application: String,
+    workspace: String,
+    account: Option<String>,
+    users: BTreeMap<String, Member>,
+}
+
+fn email_digest(scope: Scope<'_>, email: &UserEmail) -> String {
+    // Do not give the same address a common identifier across subscriptions.
+    let mut hash = Sha256::new();
+    for field in [
+        scope.application,
+        scope.workspace,
+        scope.account.unwrap_or_default(),
+    ] {
+        hash.update(field);
+        hash.update([0]);
     }
-    let mut scenarios = BTreeMap::new();
-    for (id, email) in identities(rows)? {
-        scenarios.insert(
-            id,
-            Scenario {
-                email,
+    hash.update(email.as_str());
+    crate::hex_digest(hash.finalize())
+}
+
+impl Baseline {
+    fn project(rows: &[Finding], scope: Scope<'_>) -> Result<Self, &'static str> {
+        let mut users = BTreeMap::new();
+        for (id, email) in identities(rows)? {
+            users.insert(
+                id.to_owned(),
+                Member {
+                    email_sha256: email_digest(scope, email),
+                    assignments: Vec::new(),
+                },
+            );
+        }
+        for row in rows {
+            let member = row
+                .user_id
+                .as_deref()
+                .and_then(|id| users.get_mut(id))
+                .ok_or("unknown original identity")?;
+            let (action, target) = match row.outcome {
+                Outcome::Propose(action) => (Some(action), row.target.clone()),
+                _ => (None, None),
+            };
+            member.assignments.push(Assignment {
+                record: row.record,
+                license: row.license.clone(),
+                action,
+                target,
+            });
+        }
+        Ok(Self {
+            application: scope.application.into(),
+            workspace: scope.workspace.into(),
+            account: scope.account.map(str::to_owned),
+            users,
+        })
+    }
+
+    /// Capture every assignment after marking all unselected proposals as kept.
+    /// This does not authorize, perform or verify any change.
+    pub fn capture(rows: &[Finding], scope: Scope<'_>) -> Result<Self, &'static str> {
+        let baseline = Self::project(rows, scope)?;
+        baseline.scenarios(Coverage::WholeInventory)?;
+        Ok(baseline)
+    }
+
+    /// Subscription to which every observation must belong.
+    pub fn scope(&self) -> Scope<'_> {
+        Scope {
+            application: &self.application,
+            workspace: &self.workspace,
+            account: self.account.as_deref(),
+        }
+    }
+
+    /// Number of original assignments, including unselected people and other tiers.
+    pub fn assignments(&self) -> usize {
+        self.users.values().map(|m| m.assignments.len()).sum()
+    }
+
+    /// Selected record, source license, action and destination, in original record order.
+    pub fn selection(&self) -> BTreeMap<usize, (&str, Action, Option<&str>)> {
+        self.users
+            .values()
+            .flat_map(|m| &m.assignments)
+            .filter_map(|a| {
+                Some((
+                    a.record,
+                    (a.license.as_str(), a.action?, a.target.as_deref()),
+                ))
+            })
+            .collect()
+    }
+
+    fn scenarios(&self, coverage: Coverage) -> Result<BTreeMap<&str, Scenario<'_>>, &'static str> {
+        if self.scope().validate()?.id == "figma" {
+            return Err("expected a mapped application and workspace");
+        }
+        let mut scenarios = BTreeMap::new();
+        let mut records = BTreeSet::new();
+        let mut emails = BTreeSet::new();
+        let mut has_selection = false;
+        for (id, member) in &self.users {
+            let email = &member.email_sha256;
+            if !valid_user_id(id)
+                || email.len() != 64
+                || !email
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                || !emails.insert(email)
+                || member.assignments.is_empty()
+            {
+                return Err("missing or ambiguous original identity");
+            }
+            let mut scenario = Scenario {
+                email_sha256: email,
                 expected: BTreeMap::new(),
                 observed: BTreeMap::new(),
                 conflicting_access: false,
                 checked: Vec::new(),
                 access_loss: false,
-            },
-        );
-    }
-    let mut records = BTreeSet::new();
-    let mut has_selection = false;
-    for row in rows {
-        let id = row
-            .user_id
-            .as_deref()
-            .ok_or("original inventory needs stable user_id values")?;
-        let scenario = scenarios.get_mut(id).ok_or("unknown original identity")?;
-        let selected = matches!(row.outcome, Outcome::Propose(_));
-        if !valid_key(&row.license) || scenario.expected.insert(&row.license, !selected).is_some() {
-            return Err("conflicting original assignments");
-        }
-        if selected || coverage == Coverage::WholeInventory {
-            if !records.insert(row.record) {
-                return Err("duplicate verification record");
-            }
-            scenario.checked.push(row.record);
-        }
-        if let Outcome::Propose(action) = row.outcome {
-            has_selection = true;
-            if matches!(action, Action::Keep | Action::Review)
-                || (action == Action::Downgrade) != row.target.is_some()
-            {
-                return Err("invalid proposed transition");
-            }
-            scenario.access_loss |= action.access_risk();
-            if let Some(target) = &row.target {
-                if !valid_key(target) || scenario.expected.insert(target, true).is_some() {
-                    return Err("conflicting destination assignments");
+            };
+            for row in &member.assignments {
+                let selected = row.action.is_some();
+                if row.record < 2
+                    || !records.insert(row.record)
+                    || !valid_key(&row.license)
+                    || scenario.expected.insert(&row.license, !selected).is_some()
+                {
+                    return Err("conflicting original assignments");
+                }
+                if selected || coverage == Coverage::WholeInventory {
+                    scenario.checked.push(row.record);
+                }
+                if matches!(row.action, Some(Action::Keep | Action::Review))
+                    || (row.action == Some(Action::Downgrade)) != row.target.is_some()
+                {
+                    return Err("invalid proposed transition");
+                }
+                has_selection |= selected;
+                scenario.access_loss |= row.action.is_some_and(Action::access_risk);
+                if let Some(target) = &row.target {
+                    if !valid_key(target) || scenario.expected.insert(target, true).is_some() {
+                        return Err("conflicting destination assignments");
+                    }
                 }
             }
+            scenarios.insert(id.as_str(), scenario);
         }
+        if !has_selection {
+            return Err("no selected proposals to compare");
+        }
+        Ok(scenarios)
     }
-    if !has_selection {
-        return Err("no selected proposals to compare");
+
+    /// Prepare a blank independent observation file for the original scope.
+    pub fn template(&self, as_of: Date, coverage: Coverage) -> Result<Vec<u8>, &'static str> {
+        write_template(self.scenarios(coverage)?, self.scope(), as_of)
     }
-    Ok(scenarios)
+
+    /// Compare effective application evidence, not intended changes. The host
+    /// must check the original snapshot digest, scope and observation date.
+    pub fn compare(
+        &self,
+        observations: impl Read,
+        as_of: Date,
+        coverage: Coverage,
+    ) -> Result<BTreeMap<usize, Status>, &'static str> {
+        compare_scenarios(self.scenarios(coverage)?, observations, self.scope(), as_of)
+    }
 }
 
 /// Prepare a private CSV of the entitlements to check for each selected user.
@@ -137,7 +272,14 @@ pub fn template_for(
     as_of: Date,
     coverage: Coverage,
 ) -> Result<Vec<u8>, &'static str> {
-    let scenarios = scenarios(rows, scope, coverage)?;
+    Baseline::project(rows, scope)?.template(as_of, coverage)
+}
+
+fn write_template(
+    scenarios: BTreeMap<&str, Scenario<'_>>,
+    scope: Scope<'_>,
+    as_of: Date,
+) -> Result<Vec<u8>, &'static str> {
     let account = scope.account.unwrap_or_default();
     let stamp = as_of.to_string();
     let mut csv = csv::Writer::from_writer(Vec::new());
@@ -207,7 +349,15 @@ pub fn compare_for(
     as_of: Date,
     coverage: Coverage,
 ) -> Result<BTreeMap<usize, Status>, &'static str> {
-    let mut scenarios = scenarios(rows, scope, coverage)?;
+    Baseline::project(rows, scope)?.compare(observations, as_of, coverage)
+}
+
+fn compare_scenarios(
+    mut scenarios: BTreeMap<&str, Scenario<'_>>,
+    observations: impl Read,
+    scope: Scope<'_>,
+    as_of: Date,
+) -> Result<BTreeMap<usize, Status>, &'static str> {
     let stamp = as_of.to_string();
     let mut input = OBSERVATIONS.reader(observations)?;
     for observation in input.deserialize::<Observation>() {
@@ -221,7 +371,7 @@ pub fn compare_for(
             || observed.account != scope.account.unwrap_or_default()
             || observed.as_of != stamp
             || !valid_key(&observed.license)
-            || scenario.email != &email
+            || scenario.email_sha256 != email_digest(scope, &email)
         {
             return Err("effective-access evidence has a conflicting scope, date or identity");
         }
@@ -302,6 +452,38 @@ mod tests {
             custom,west,,2026-01-01,=1+1,lee@example.com,pro,false,false,false\n";
         let results = compare(&rows, &observed[..], "custom", "west", None, date).unwrap();
         assert_eq!(results[&2], Status::AccessReview);
+    }
+
+    #[test]
+    fn restored_baseline_preserves_access_review_and_rejects_conflicting_identities() {
+        let rows = access_review_fixture();
+        let scope = Scope {
+            application: "custom",
+            workspace: "west",
+            account: None,
+        };
+        let date = jiff::civil::date(2026, 1, 1);
+        let original = Baseline::capture(&rows, scope).unwrap();
+        let mut stored = serde_json::to_value(original).unwrap();
+        let restored: Baseline = serde_json::from_value(stored.clone()).unwrap();
+        let observed = b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+            custom,west,,2026-01-01,u1,lee@example.com,pro,false,false,false\n";
+        let results = restored
+            .compare(&observed[..], date, Coverage::Selection)
+            .unwrap();
+        assert_eq!(results[&2], Status::AccessReview);
+        stored["users"]["u2"]["email_sha256"] = stored["users"]["u1"]["email_sha256"].clone();
+        let conflicting: Baseline = serde_json::from_value(stored).unwrap();
+        assert!(
+            conflicting
+                .compare(&observed[..], date, Coverage::Selection)
+                .is_err()
+        );
+        assert!(
+            conflicting
+                .template(date, Coverage::WholeInventory)
+                .is_err()
+        );
     }
 
     #[test]

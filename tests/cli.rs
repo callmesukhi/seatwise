@@ -75,6 +75,7 @@ fn help_lists_every_subcommand() {
         "app",
         "review",
         "decide",
+        "snapshot",
         "verify",
         "contracts",
         "report",
@@ -6510,6 +6511,17 @@ fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
     assert!(
         !mismatch.status.success() && text(&mismatch.stderr).contains("worklist does not match")
     );
+    let snapshot = run(&[
+        "snapshot",
+        "--app",
+        "training",
+        "--worklist",
+        "queue.json",
+        "--export",
+        "base.assignments.json",
+    ]);
+    assert!(text(&snapshot.stderr).contains("worklist does not match"));
+    assert!(!dir.0.join("base.assignments.json").exists());
     assert!(!dir.0.join("observations.csv").exists());
     fs::write(&path, &extra).unwrap();
     let restored = verify();
@@ -7124,6 +7136,51 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
         data["selected_scenario"]["billing"]["inventory"]["pro"]["projected"],
         2
     );
+    let capture = || {
+        run(&[
+            "snapshot",
+            "--app",
+            "training",
+            "--worklist",
+            "queue.json",
+            "--export",
+            "before.assignments.json",
+        ])
+    };
+    let snapshot = dir.0.join("before.assignments.json");
+    let grants = fs::read(&routes).unwrap();
+    fs::write(&routes, [grants.as_slice(), b"\n"].concat()).unwrap();
+    assert!(!capture().status.success() && !snapshot.exists());
+    fs::write(&routes, grants).unwrap();
+    let output = capture();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    fs::remove_file(&impact).unwrap();
+    fs::remove_file(&routes).unwrap();
+    let pin = sha256(&fs::read(&snapshot).unwrap());
+    fs::write(dir.0.join("after.csv"), format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+         custom,sample,,{today},u1,lee@example.com,pro,false,false,false\n"
+    )).unwrap();
+    let replay = run(&[
+        "verify",
+        "--app",
+        "training",
+        "--worklist",
+        "queue.json",
+        "--snapshot",
+        "before.assignments.json",
+        "--snapshot-sha256",
+        &pin,
+        "--observed",
+        "after.csv",
+        "--as-of",
+        &today,
+        "--export",
+        "checked.json",
+    ]);
+    assert_eq!(replay.status.code(), Some(3), "{}", text(&replay.stderr));
+    let receipt = fs::read_to_string(dir.0.join("checked.json")).unwrap();
+    assert!(receipt.contains("access_review") && !receipt.contains("team1"));
 }
 
 #[test]
@@ -7421,6 +7478,177 @@ fn whole_inventory_verification_includes_protected_users_without_expanding_the_w
 }
 
 #[test]
+fn pinned_assignment_snapshot_verifies_without_the_original_workspace() {
+    let dir = Workspace::new("snapshot");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let now = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let date = now.to_string();
+    let csv = "user_id,email,license,assigned_on,protected,last_active,notes\n\
+        first,lee@example.com,paid,2020-01-01,false,2020-03-01,private-note\n\
+        second,jo@example.com,paid,2020-01-01,true,,\n";
+    let profiles = dir.0.join("seatwise.d");
+    let inbox = dir.0.join("inbox");
+    fs::create_dir(&profiles).unwrap();
+    fs::create_dir(&inbox).unwrap();
+    let roster = inbox.join(format!("people-{date}.csv"));
+    fs::write(&roster, csv).unwrap();
+    fs::write(
+        profiles.join("ops.toml"),
+        "version=1\napplication='custom'\nworkspace='ops'\ninbox='inbox'\n\
+        [policy]\nowner='direct'\ncoverage_days=180\nlicenses.paid.inactive='unassign'",
+    )
+    .unwrap();
+    let audit = run(&[
+        "audit",
+        "--app",
+        "ops",
+        "--report-details",
+        "proposals",
+        "--export",
+        "audit.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let review = run(&[
+        "review",
+        "--app",
+        "ops",
+        "--from",
+        "audit.json",
+        "--record",
+        "2",
+        "--export",
+        "queue.json",
+    ]);
+    assert!(review.status.success(), "{}", text(&review.stderr));
+    let capture = || {
+        run(&[
+            "snapshot",
+            "--app",
+            "ops",
+            "--worklist",
+            "queue.json",
+            "--export",
+            "before.json",
+        ])
+    };
+    let snapshot = dir.0.join("before.json");
+    fs::write(&roster, csv.replace("jo@", "pat@")).unwrap();
+    assert!(!capture().status.success() && !snapshot.exists());
+    fs::write(&roster, csv).unwrap();
+    let output = capture();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let raw = fs::read(&snapshot).unwrap();
+    let pin = sha256(&raw);
+    let log = text(&output.stdout);
+    assert!(log.contains(&pin) && !log.contains("first") && !log.contains("second"));
+    for field in ["@", "2020-03-01", "private-note", "last_active", "inbox"] {
+        assert!(!text(&raw).contains(field));
+    }
+    assert!(!capture().status.success());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(snapshot.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    fs::rename(profiles, dir.0.join("retired")).unwrap();
+    fs::remove_file(roster).unwrap();
+    let check = |stamp: &str, args: &[&str], dest: &str| {
+        let mut options = vec![
+            "verify",
+            "--app",
+            "ops",
+            "--worklist",
+            "queue.json",
+            "--snapshot",
+            "before.json",
+            "--as-of",
+            stamp,
+            "--export",
+            dest,
+        ];
+        options.extend_from_slice(args);
+        run(&options)
+    };
+    for args in [
+        vec!["--template"],
+        vec![
+            "--template",
+            "--snapshot-sha256",
+            &pin,
+            "--before",
+            "unused.csv",
+        ],
+        vec!["--dry-run", "unused.json", "--snapshot-sha256", &pin],
+    ] {
+        assert_eq!(check(&date, &args, "bad.csv").status.code(), Some(2));
+    }
+    let template = ["--snapshot-sha256", &pin, "--template", "--whole-inventory"];
+    assert!(
+        !check(&now.yesterday().unwrap().to_string(), &template, "bad.csv")
+            .status
+            .success()
+    );
+    fs::write(&snapshot, [raw.as_slice(), b" "].concat()).unwrap();
+    assert!(text(&check(&date, &template, "bad.csv").stderr).contains("expected SHA-256"));
+    for invalid in [
+        text(&raw).replace("\"record\":3", "\"record\":2"),
+        text(&raw).replace("\"action\":\"unassign\"", "\"action\":\"deactivate\""),
+        text(&raw).replace("\"target\":null", "\"target\":\"basic\""),
+        text(&raw).replace("\"application\":\"custom\"", "\"application\":\"figma\""),
+        text(&raw).replace("\"version\":1", "\"version\":2"),
+    ] {
+        assert_ne!(invalid.as_bytes(), raw);
+        fs::write(&snapshot, &invalid).unwrap();
+        let edited = sha256(invalid.as_bytes());
+        let result = check(
+            &date,
+            &["--snapshot-sha256", &edited, "--template"],
+            "bad.csv",
+        );
+        assert_eq!(result.status.code(), Some(1));
+        assert!(!dir.0.join("bad.csv").exists());
+    }
+    fs::write(&snapshot, &raw).unwrap();
+    let worklist = dir.0.join("queue.json");
+    let original = fs::read(&worklist).unwrap();
+    fs::write(&worklist, [original.as_slice(), b" "].concat()).unwrap();
+    assert!(!check(&date, &template, "bad.csv").status.success());
+    assert!(!dir.0.join("bad.csv").exists());
+    fs::write(worklist, original).unwrap();
+    let result = check(&date, &template, "blank.csv");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let blank = fs::read_to_string(dir.0.join("blank.csv")).unwrap();
+    assert!(blank.contains(",second,,paid,,,") && !blank.contains('@'));
+    let observed = format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,ops,,{date},first,Lee@example.com,paid,false,true,false\n\
+        custom,ops,,{date},second,jo@example.com,paid,false,true,false\n"
+    );
+    let observation = dir.0.join("effective.csv");
+    let mut args = vec!["--snapshot-sha256", &pin, "--observed", "effective.csv"];
+    fs::write(&observation, observed.replace("Lee@", "other@")).unwrap();
+    assert!(text(&check(&date, &args, "wrong.json").stderr).contains("identity"));
+    fs::write(&observation, observed).unwrap();
+    assert!(text(&check(&date, &args, "wrong.json").stderr).contains("--whole-inventory"));
+    assert!(!dir.0.join("wrong.json").exists());
+    args.push("--whole-inventory");
+    let result = check(&date, &args, "receipt.json");
+    assert_eq!(result.status.code(), Some(3), "{}", text(&result.stderr));
+    let raw = fs::read_to_string(dir.0.join("receipt.json")).unwrap();
+    assert!(!raw.contains("first") && !raw.contains("second") && !raw.contains('@'));
+    let receipt: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(receipt["version"], 3);
+    assert_eq!(receipt["snapshot_sha256"], pin);
+    assert_eq!(
+        receipt["records"],
+        serde_json::json!({"2":"matches","3":"differs"})
+    );
+    assert_eq!(receipt["selected_records"], serde_json::json!([2]));
+}
+
+#[test]
 fn portfolio_verification_requires_complete_inputs_and_reports_unresolved_selections() {
     let dir = mapped_workspace("verify-bundle");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -7543,9 +7771,24 @@ fn portfolio_verification_requires_complete_inputs_and_reports_unresolved_select
     }
     let last = before.join("training.csv");
     let source = fs::read(&last).unwrap();
+    let capture = || {
+        run(&[
+            "snapshot",
+            "--all",
+            "--worklist",
+            "bundle.json",
+            "--export",
+            "frozen.json",
+        ])
+    };
     fs::write(&last, "incomplete").unwrap();
+    assert!(!capture().status.success() && !dir.0.join("frozen.json").exists());
     assert!(!template("partial").status.success() && !dir.0.join("partial").exists());
     fs::write(&last, source).unwrap();
+    let captured = capture();
+    assert!(captured.status.success(), "{}", text(&captured.stderr));
+    let frozen = fs::read(dir.0.join("frozen.json")).unwrap();
+    assert!(!text(&frozen).contains('@'));
     #[cfg(unix)]
     {
         let original = dir.0.join("original.csv");
@@ -7655,6 +7898,44 @@ fn portfolio_verification_requires_complete_inputs_and_reports_unresolved_select
         whole["profiles"]["training"]["selected_records"],
         serde_json::json!([2])
     );
+    fs::rename(dir.0.join("seatwise.d"), dir.0.join("retired")).unwrap();
+    let pin = sha256(&frozen);
+    let replay = |scope: &[&str], path: &str| {
+        let mut args = vec![
+            "verify",
+            "--worklist",
+            "bundle.json",
+            "--snapshot",
+            "frozen.json",
+            "--snapshot-sha256",
+            &pin,
+            "--observed",
+            "observed",
+            "--as-of",
+            &date,
+            "--export",
+            path,
+        ];
+        args.extend_from_slice(scope);
+        run(&args)
+    };
+    let partial = replay(&["--app", "training"], "bad.json");
+    assert!(
+        text(&partial.stderr).contains("snapshot does not match")
+            && !dir.0.join("bad.json").exists()
+    );
+    let replayed = replay(&["--all"], "replay.json");
+    assert!(replayed.status.success(), "{}", text(&replayed.stderr));
+    let receipt = read("replay.json");
+    assert_eq!(receipt["coverage"], "selection");
+    assert_eq!(receipt["matched"], 2);
+    for key in ["sales", "training"] {
+        assert_eq!(receipt["profiles"][key]["snapshot_sha256"], pin);
+        assert_eq!(
+            receipt["profiles"][key]["records"],
+            whole["profiles"][key]["records"]
+        );
+    }
 }
 
 #[test]

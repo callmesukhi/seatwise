@@ -1,6 +1,8 @@
 //! Export a manual review queue, never a provider plan or a source of authorization.
 
 pub(in crate::cli) mod decisions;
+pub(in crate::cli) mod snapshot;
+pub use snapshot::Snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -99,6 +101,7 @@ pub struct Handoff {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("scope").required(true).args(["app", "all"])))]
 #[command(group(clap::ArgGroup::new("mode").required(true).args(["observed", "template", "dry_run"])))]
+#[command(group(clap::ArgGroup::new("original").required(true).args(["before", "snapshot"])))]
 pub struct Verify {
     /// Original mapped profile key, including for a portfolio worklist.
     #[arg(long)]
@@ -111,7 +114,13 @@ pub struct Verify {
     worklist: PathBuf,
     /// Original CSV with stable user_id values, or its directory with --all.
     #[arg(long)]
-    before: PathBuf,
+    before: Option<PathBuf>,
+    /// Private pre-change snapshot instead of the roster and original workspace.
+    #[arg(long, requires = "snapshot_sha256", conflicts_with = "dry_run")]
+    snapshot: Option<PathBuf>,
+    /// Independently retained digest printed when saving the snapshot.
+    #[arg(long, requires = "snapshot", conflicts_with_all = ["before", "dry_run"], value_name = "SHA256")]
+    snapshot_sha256: Option<String>,
     /// Independent effective entitlement CSV, or its directory with --all.
     #[arg(long)]
     observed: Option<PathBuf>,
@@ -891,16 +900,36 @@ pub(super) enum Check {
     Template,
     Observed,
     DryRun,
+    Snapshot,
 }
 
 pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
-    ui.step(match mode {
-        Check::Template => "Prepare private templates with stable user IDs. No observed states will be filled in.",
-        Check::Observed => "Compare effective licenses offline. This does not authorize or apply changes.",
-        Check::DryRun => "Compare a middleware simulation offline. This is not approval or verification of effective access.",
-    })?;
-    let template = matches!(mode, Check::Template);
+    let archived = matches!(mode, Check::Snapshot);
+    let (capture, template) = match mode {
+        Check::Snapshot => {
+            ui.step("Private assignment snapshots. Use only your own snapshot and a separately retained digest.")?;
+            match ui.prompt("1 Save before changes, 2 Prepare blank observations, 3 Compare effective licenses (Enter to cancel):")?.as_str() {
+                "1" => (true, false),
+                "2" => (false, true),
+                "3" => (false, false),
+                "" => return Ok(()),
+                _ => return Err("choose 1, 2 or 3".into()),
+            }
+        }
+        Check::Template | Check::Observed | Check::DryRun => {
+            (false, matches!(mode, Check::Template))
+        }
+    };
     let dry_run = matches!(mode, Check::DryRun);
+    ui.step(if capture {
+        "Save stable IDs, email digests and assignments for all users in each selected profile. No changes will be made."
+    } else if template {
+        "Prepare private templates with stable user IDs. No observed states will be filled in."
+    } else if dry_run {
+        "Compare a middleware simulation offline. This is not approval or verification of effective access."
+    } else {
+        "Compare effective licenses offline. This does not authorize or apply changes."
+    })?;
     let app = ui.prompt(if dry_run {
         "Middleware profile key (Enter to cancel):"
     } else {
@@ -910,23 +939,63 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
         return Ok(());
     }
     let all = !dry_run && app == "*";
-    if !all && load(&app)?.policy.is_none() {
+    if !archived && !all && load(&app)?.policy.is_none() {
         return Err("use provider verification for Figma".into());
     }
+    let app = (!all).then_some(app);
+    if capture {
+        let worklist = ui.prompt("Manual worklist JSON (Enter to cancel):")?;
+        if worklist.is_empty() {
+            return Ok(());
+        }
+        let export = ui.prompt("New private snapshot (.json, Enter to cancel):")?;
+        if !export.is_empty()
+            && ui.confirm(
+                "Save all original assignments, including protected users?",
+                false,
+            )?
+        {
+            snapshot::capture(
+                ui,
+                &Snapshot {
+                    app,
+                    all,
+                    worklist: worklist.into(),
+                    export: export.into(),
+                },
+            )?;
+        }
+        return Ok(());
+    }
+    let (snapshot, snapshot_sha256) = if archived {
+        let path = ui.prompt("Original private snapshot JSON (Enter to cancel):")?;
+        if path.is_empty() {
+            return Ok(());
+        }
+        let pin = ui.prompt("Separately saved snapshot SHA-256 (Enter to cancel):")?;
+        if pin.is_empty() {
+            return Ok(());
+        }
+        (Some(path.into()), Some(pin))
+    } else {
+        (None, None)
+    };
     let options = Verify {
-        app: (!all).then_some(app),
+        app,
         all,
+        snapshot,
+        snapshot_sha256,
         whole_inventory: !dry_run && ui.confirm(if template {
             "Include private IDs and licenses of all original users in the template?"
         } else {
             "Require effective evidence for all original users, including unselected people?"
         }, false)?,
         worklist: ui.prompt(if dry_run { "Private middleware review JSON:" } else { "Manual worklist JSON:" })?.into(),
-        before: ui.prompt(if all {
+        before: if archived { None } else { Some(ui.prompt(if all {
             "Original roster directory (one PROFILE.csv per selected profile with stable user_id values):"
         } else {
             "Original roster CSV with stable user_id values:"
-        })?.into(),
+        })?.into()) },
         template,
         observed: if template || dry_run {
             None
@@ -985,21 +1054,21 @@ fn check_directory(dir: &Path, expected: &BTreeSet<String>) -> Result<()> {
 }
 
 fn verification_entries<'a>(
-    options: &'a Verify,
+    app: Option<&'a str>,
     saved: &'a Value,
 ) -> Result<BTreeMap<&'a str, &'a Value>> {
     let bundle = saved["kind"] == "manual_portfolio_review_only";
     if bundle
         && (!matches!(saved["version"].as_u64(), Some(1 | 2))
             || !saved["worklists"].as_object().is_some_and(|entries| {
-                entries
-                    .values()
-                    .all(|work| work["version"] == saved["version"])
+                entries.values().all(|work| {
+                    work["version"] == saved["version"] && work["kind"] == "manual_review_only"
+                })
             }))
     {
         return Err("invalid or mixed manual bundle versions".into());
     }
-    if let Some(key) = &options.app {
+    if let Some(key) = app {
         if !crate::apps::valid_key(key) {
             return Err("invalid profile key".into());
         }
@@ -1008,27 +1077,21 @@ fn verification_entries<'a>(
         } else {
             saved
         };
-        return Ok(BTreeMap::from([(key.as_str(), work)]));
+        return Ok(BTreeMap::from([(key, work)]));
     }
     let entries = saved["worklists"]
         .as_object()
         .filter(|entries| bundle && !entries.is_empty() && entries.len() <= PORTFOLIO_LIMIT)
         .ok_or("expected a nonempty manual portfolio bundle")?;
-    let mut expected = BTreeSet::new();
     let mut count = 0;
     for (key, work) in entries {
         if !crate::apps::valid_key(key) {
             return Err("invalid bundle profile key".into());
         }
-        expected.insert(format!("{key}.csv"));
         count += work["items"].as_array().ok_or("missing selection")?.len();
         if count > PORTFOLIO_LIMIT {
             return Err("bundle exceeds the portfolio handoff limit".into());
         }
-    }
-    check_directory(&options.before, &expected).map_err(|e| format!("original rosters: {e}"))?;
-    if let Some(observed) = &options.observed {
-        check_directory(observed, &expected).map_err(|e| format!("observations: {e}"))?;
     }
     Ok(entries
         .iter()
@@ -1052,7 +1115,13 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
         if saved["kind"] != middleware::REVIEW {
             return Err("use the original review --middleware export, not a manual bundle".into());
         }
-        let (_, evaluation, date) = rebuild_entry(options, key, &saved, &mut Coverage::default())?;
+        let (_, evaluation, date) = rebuild_entry(
+            key,
+            &saved,
+            &mut Coverage::default(),
+            options.as_of,
+            options.before.as_deref(),
+        )?;
         if !fresh_export(date, now) {
             return Err("re-audit fresh inventory before comparing a middleware dry run".into());
         }
@@ -1087,34 +1156,58 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
             ExitCode::from(3)
         });
     }
-    let entries = verification_entries(options, &saved)?;
+    let entries = verification_entries(options.app.as_deref(), &saved)?;
+    let mut frozen = snapshot::read(options, &digest, &entries)?;
     let mut coverage = Coverage::default();
     if options.all {
-        coverage.originals = entries
-            .keys()
-            .map(|&key| (key.to_owned(), options.input(&options.before, key)))
-            .collect();
+        let expected = entries.keys().map(|key| format!("{key}.csv")).collect();
+        if let Some(before) = &options.before {
+            check_directory(before, &expected).map_err(|e| format!("original rosters: {e}"))?;
+            coverage.originals = entries
+                .keys()
+                .map(|&key| (key.to_owned(), options.input(before, key)))
+                .collect();
+        }
+        if let Some(observed) = &options.observed {
+            check_directory(observed, &expected).map_err(|e| format!("observations: {e}"))?;
+        }
     }
     let mut templates = BTreeMap::new();
     let mut receipts = BTreeMap::new();
     let mut matched = 0;
     let mut pending = 0;
-    let (extent, version) = if options.whole_inventory {
-        (verification::Coverage::WholeInventory, 2)
+    let extent = if options.whole_inventory {
+        verification::Coverage::WholeInventory
     } else {
-        (verification::Coverage::Selection, 1)
+        verification::Coverage::Selection
+    };
+    let version = if frozen.is_some() {
+        3
+    } else if options.whole_inventory {
+        2
+    } else {
+        1
     };
     for (key, work) in entries {
-        let (profile, evaluation, date) = rebuild_entry(options, key, work, &mut coverage)
-            .map_err(|e| format!("profile {key}: {e}"))?;
+        let entry = match &mut frozen {
+            Some(snapshot) => snapshot.remove(key).ok_or("missing snapshot profile")?,
+            None => {
+                let before = options.before.as_deref().ok_or("missing original roster")?;
+                snapshot::Entry::rebuild(
+                    key,
+                    work,
+                    &mut coverage,
+                    options.as_of,
+                    Some(&options.input(before, key)),
+                )
+                .map_err(|e| format!("profile {key}: {e}"))?
+            }
+        };
         if options.template {
-            let csv = verification::template_for(
-                &evaluation.rows,
-                profile.scope(),
-                options.as_of,
-                extent,
-            )
-            .map_err(|e| format!("profile {key}: {e}"))?;
+            let csv = entry
+                .baseline
+                .template(options.as_of, extent)
+                .map_err(|e| format!("profile {key}: {e}"))?;
             templates.insert(key, csv);
             continue;
         }
@@ -1124,37 +1217,33 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
             .ok_or("missing observation path")?;
         let observed = fs::read(options.input(path, key))
             .map_err(|_| format!("profile {key}: cannot open effective-access CSV"))?;
-        let results = verification::compare_for(
-            &evaluation.rows,
-            observed.as_slice(),
-            profile.scope(),
-            options.as_of,
-            extent,
-        )
-        .map_err(|e| format!("profile {key}: {e}"))?;
+        let results = entry
+            .baseline
+            .compare(observed.as_slice(), options.as_of, extent)
+            .map_err(|e| format!("profile {key}: {e}"))?;
         let pass = results.values().filter(|s| **s == Status::Matches).count();
         let review = results.len() - pass;
         matched += pass;
         pending += review;
         let mut receipt = json!({
-            "version":version, "kind":"manual_evidence_comparison", "profile":key, "review_id":evaluation.id,
+            "version":version, "kind":"manual_evidence_comparison", "profile":key, "review_id":entry.review_id,
             "worklist_sha256":digest,
             "observations_sha256":hex_digest(Sha256::digest(observed)),
-            "inventory_date":date.to_string(), "observed_date":options.as_of.to_string(),
+            "inventory_date":entry.inventory_date, "observed_date":options.as_of.to_string(),
             "matched":pass, "needs_review":review, "records":results
         });
+        options.describe_coverage(&mut receipt);
         if options.whole_inventory {
-            receipt["coverage"] = json!("whole_inventory");
-            receipt["selected_records"] = json!(
-                evaluation
-                    .rows
-                    .iter()
-                    .filter(|row| matches!(row.outcome, Outcome::Propose(_)))
-                    .map(|row| row.record)
-                    .collect::<Vec<_>>()
-            );
+            receipt["selected_records"] =
+                json!(entry.baseline.selection().into_keys().collect::<Vec<_>>());
         }
         receipts.insert(key, receipt);
+    }
+    if frozen.is_some() {
+        writeln!(
+            ui.out,
+            "Using the saved assignment snapshot, not current policy or ownership."
+        )?;
     }
     if options.template {
         save_templates(options, &templates)?;
@@ -1171,9 +1260,7 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
             "observed_date":options.as_of.to_string(), "matched":matched, "needs_review":pending,
             "profiles":receipts,
         });
-        if options.whole_inventory {
-            bundle["coverage"] = json!("whole_inventory");
-        }
+        options.describe_coverage(&mut bundle);
         bundle
     } else {
         receipts.into_values().next().ok_or("missing comparison")?
@@ -1197,6 +1284,16 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
 }
 
 impl Verify {
+    fn describe_coverage(&self, receipt: &mut Value) {
+        if let Some(pin) = &self.snapshot_sha256 {
+            receipt["snapshot_sha256"] = json!(pin.to_ascii_lowercase());
+            receipt["coverage"] = json!("selection");
+        }
+        if self.whole_inventory {
+            receipt["coverage"] = json!("whole_inventory");
+        }
+    }
+
     fn input(&self, path: &Path, key: &str) -> PathBuf {
         if self.all {
             path.join(format!("{key}.csv"))
@@ -1250,12 +1347,13 @@ fn save_templates(options: &Verify, templates: &BTreeMap<&str, Vec<u8>>) -> Resu
 }
 
 fn rebuild_entry(
-    options: &Verify,
     key: &str,
     work: &Value,
     coverage: &mut Coverage,
+    as_of: Date,
+    before: Option<&Path>,
 ) -> Result<(Profile, Evaluation, Date)> {
-    let middleware = work["kind"] == middleware::REVIEW && options.app.is_some();
+    let middleware = work["kind"] == middleware::REVIEW;
     if (!middleware && work["kind"] != "manual_review_only")
         || !(work["version"] == 1 || (!middleware && work["version"] == 2))
         || work["profile"] != key
@@ -1268,7 +1366,7 @@ fn rebuild_entry(
         &work["selected_scenario"]
     };
     let date = parse_date(scenario["as_of"].as_str().ok_or("missing original date")?)?;
-    if options.as_of < date {
+    if as_of < date {
         return Err("observations must not predate the inventory".into());
     }
     let items = work["items"].as_array().ok_or("missing selection")?;
@@ -1298,11 +1396,11 @@ fn rebuild_entry(
     {
         return Err("verification needs a dedicated user_id column".into());
     }
-    let before =
-        fs::read(options.input(&options.before, key)).map_err(|_| "cannot open original roster")?;
-    if options.all {
-        coverage.check(key, &profile, profile.account.as_deref(), date, &before)?;
-    }
+    let before = match before {
+        Some(path) => fs::read(path).map_err(|_| "cannot open original roster")?,
+        None => snapshot::current_roster(&profile, date, as_of)?,
+    };
+    coverage.check(key, &profile, profile.account.as_deref(), date, &before)?;
     let mut evaluation = evaluate_bytes(&profile, &before, date, coverage)?;
     let (rebuilt, _) = worklist(
         key,

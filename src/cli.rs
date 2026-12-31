@@ -32,7 +32,7 @@ use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
 pub use activity::ActivityCommand;
-pub use apps::handoff::{Handoff, Verify};
+pub use apps::handoff::{Handoff, Snapshot, Verify};
 pub use apps::{AppCommand, AppMenu, ContractCommand};
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
@@ -89,6 +89,8 @@ pub enum Command {
         /// Decision sheet from review --decision-template or a previous decide session.
         sheet: PathBuf,
     },
+    /// Recheck a mapped worklist and save private pre-change assignments for later verification.
+    Snapshot(Snapshot),
     /// Prepare a blank observation CSV, compare effective access or check a middleware dry run.
     Verify(Verify),
     /// Manage contracts, save billing scopes, estimate overages or reconcile invoices.
@@ -320,6 +322,7 @@ impl Command {
             Command::App(_) => "app",
             Command::Review(_) => "review",
             Command::Decide { .. } => "decide",
+            Command::Snapshot(_) => "snapshot",
             Command::Verify(_) => "verify",
             Command::Contracts { .. } => "contracts",
             Command::Renewals { .. } => "renewals",
@@ -504,9 +507,15 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             }
             apps::handoff::decisions::edit(ui, sheet)
         }
+        Command::Snapshot(options) => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("snapshot uses saved mapped profiles, not --config".into());
+            }
+            apps::handoff::snapshot::capture(ui, options)
+        }
         Command::Verify(options) => {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {
-                return Err("verify uses the original mapped profiles, not --config".into());
+                return Err("verify does not use --config".into());
             }
             return apps::handoff::verify(ui, options);
         }

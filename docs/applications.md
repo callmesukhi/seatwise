@@ -520,9 +520,31 @@ Attest each field only after checking that the specific action releases the lice
 
 These are operator attestations, not certification. A separate contract setting still governs projected capacity. Access loss always needs independent human verification. Never delete an account or disable a directory identity. Figma and Copilot do not accept access-loss rules.
 
+### Save original assignments
+
+Before anyone changes access or replaces a source file, choose **27** or run `snapshot` from the original working directory. Use the exact mapped worklist or bundle returned by `review`. The command checks the selection against each selected profile's saved CSV or inbox from today or yesterday UTC. It rechecks the policy, linked inventories, authority evidence and commercial inputs. Each original user, including protected users, needs a dedicated stable `user_id`. A failure in any selected profile stops the entire save.
+
+```sh
+seatwise snapshot --all --worklist bundle.json --export before.assignments.json
+```
+
+Keep the printed **Snapshot SHA-256** separately in a trusted record. Keep the worklist and snapshot private and unmodified. This new JSON file (up to 64 MiB) holds the worklist digest, capture and inventory dates, review IDs, application and account scope, stable user IDs, normalized email digests, original licenses and selected movements. It includes **all users in each selected profile**, not every application in the audit. It doesn't copy raw email fields, activity, arbitrary roster columns, prices or grant exports. The digests are linkable and the IDs identify people. This is not anonymized data, a backup for restoring access or a substitute for approval and a recovery plan.
+
+After synchronization, you can work in a new directory without profiles or source exports. Replace `PIN` with the independently saved snapshot digest, not a digest computed from a returned file. Use the same scope for capture, templates and comparison. For one subscription, replace `--all` with `--app training` throughout and use an individual CSV instead of a directory. A single-profile capture from a bundle still binds the entire original bundle.
+
+```sh
+seatwise verify --all --worklist bundle.json --snapshot before.assignments.json \
+  --snapshot-sha256 PIN --as-of YYYY-MM-DD --template --export observed
+# Fill the blank columns from independent application evidence, not the snapshot.
+seatwise verify --all --worklist bundle.json --snapshot before.assignments.json \
+  --snapshot-sha256 PIN --as-of YYYY-MM-DD --observed observed --export comparison.json
+```
+
+Use today's or yesterday's UTC observation date, no earlier than capture. Verify the order separately for same-day events. Add `--whole-inventory` to both verification commands to check all original users. The v3 receipt identifies the snapshot digest and `selection` or `whole_inventory` coverage. It compares against the **archived** selection, not today's policy. A digest checks bytes against the value you saved; it doesn't authenticate the source. Never use a snapshot for a middleware dry run, Figma provider verification or as permission to make changes.
+
 ### Compare the outcome of manual work
 
-Keep a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the profile and any grant and usage evidence unchanged. After separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log.
+If you didn't [save original assignments](#save-original-assignments), use `--before` with a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the original profile, commercial terms and all grant, linked roster and usage evidence unchanged. With either method, after separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log.
 
 To see which entitlements to check, choose **15** in the terminal or run one of these commands:
 
