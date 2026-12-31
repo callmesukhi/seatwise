@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Run [`seatwise demo`](docs/first-audit.md#try-the-demo) or choose **32** to compare renewal scenarios for built-in sample data without setting up a workspace.
 - [Check an external review reply offline](docs/applications.md#check-a-reply-without-the-workspace) with `decide --check-against` or `DecisionSheet::check_response`. Compare both pinned files without disclosing individual decisions or changing the workspace.
 - Catalog v51 adds [counted Zoom Workplace licenses](docs/applications.md#zoom-workplace-licenses), Basic eligibility checks and prepaid forecasts. Use `pro-workplace`, `business-workplace` or `enterprise-workplace` with the new eligibility columns. Existing Zoom profiles reject these columns rather than ignore them. Regenerate detailed reviews.
 - Maintainers can [check four candidate downloads together](docs/releasing.md#check-all-four-downloads-together) against one successful Actions run and reviewed revision, without executing the downloads. Publisher signatures and installation checks remain separate.

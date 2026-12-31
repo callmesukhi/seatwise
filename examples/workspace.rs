@@ -99,6 +99,9 @@ fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
     let mut sheet = DecisionSheet::parse_pinned(&pending, &request_pin)?;
     sheet.record("workshop", 2, Decision::Accepted, Some("review-42"))?;
     let (reply, response_pin) = sheet.export()?;
+    let returned = DecisionSheet::parse_pinned(&reply, &response_pin)?;
+    let counts = request.sheet.check_response(&returned)?;
+    assert_eq!((counts.accepted, counts.pending), (1, 0));
     let archive =
         snapshot.archive_decisions(day, &request.audit_json, &reply, &response_pin, false)?;
     let replay = Snapshot::parse_pinned(

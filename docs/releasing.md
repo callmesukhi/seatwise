@@ -138,6 +138,8 @@ python3 -I -B check_install.py CANDIDATE_DIR VERSION FULL_COMMIT_SHA BINARY_SHA2
 
 The script checks both executable pins, revision files, candidate checksum file and the pinned synthetic sample before running anything. It uses temporary homes and a child `PATH` containing only the test installation directory. It checks a fresh install, overwrite refusal, upgrade, existing Figma decisions, named-profile results, history and rollback. It doesn't invoke the click launchers or install into your normal account. Temporary directories are not a sandbox.
 
+The fresh installation must also run [`seatwise demo`](first-audit.md#try-the-demo) in an empty working directory, reproduce the mixed portfolio and next-month price increase, and leave the directory empty.
+
 Require exit 0 and one `installation_rehearsal` v1 JSON result. Match the version, revision, both executable digests and audit counts to the approved builds. Retain the result with the actual OS version, hardware, run URL and launcher checks. The reported `machine` is the Python host architecture, not proof of native execution. A pass is not a signature, notarization or release authorization.
 
 ## Prepare and verify release checksums

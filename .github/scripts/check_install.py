@@ -117,6 +117,12 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
         check_file(installed, pin)
         if run(installed, home, env, "--version").strip() != f"seatwise {version}":
             raise ValueError("Unexpected installed version")
+        empty = home / "first run"
+        empty.mkdir()
+        demo = run(installed, empty, env, "demo")
+        if ("17 assignments | 5 proposals | 5 need review | 7 kept" not in demo
+                or "raise next month's bill by USD 4.50" not in demo or any(empty.iterdir())):
+            raise ValueError("Installed CLI failed the offline portfolio demo")
         run(candidate, home, env, "install", expected=1)
         check_file(installed, pin)
     with TemporaryDirectory(prefix="seatwise upgrade ") as temp:

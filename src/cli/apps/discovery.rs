@@ -10,6 +10,7 @@ const START: &[(&str, &str)] = &[
     ("1", "Connect an application"),
     ("0", "Browse applications and compare plans"),
 ];
+const DEMO: &[(&str, &str)] = &[("32", "Try a sample audit and compare renewal costs")];
 const COMMON: &[(&str, &str)] = &[
     ("13", "Prepare, import or fetch activity evidence"),
     ("2", "Audit one profile"),
@@ -60,7 +61,9 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
     ui.step("\nWhat would you like to do?")?;
     tasks(ui, START)?;
     let mut expanded = false;
-    if !entries.is_empty() {
+    if entries.is_empty() {
+        tasks(ui, DEMO)?;
+    } else {
         tasks(ui, COMMON)?;
     }
     loop {
@@ -75,6 +78,8 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
             "?" if !expanded => {
                 if entries.is_empty() {
                     tasks(ui, COMMON)?;
+                } else {
+                    tasks(ui, DEMO)?;
                 }
                 ui.step("\nEvidence and settings")?;
                 tasks(ui, EVIDENCE)?;
@@ -86,7 +91,7 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
             }
             "?" => writeln!(ui.out, "All tasks are listed above.")?,
             "" | "+" => return Ok(choice),
-            _ if [START, COMMON, EVIDENCE, REVIEW, FINANCE]
+            _ if [START, DEMO, COMMON, EVIDENCE, REVIEW, FINANCE]
                 .into_iter()
                 .flatten()
                 .any(|(key, _)| *key == choice)
@@ -409,18 +414,21 @@ mod tests {
     #[test]
     fn first_run_is_compact_but_keeps_advanced_shortcuts() {
         let mut out = Vec::new();
-        let mut input = &b"21\nmissing\n?\n22\n"[..];
+        let mut input = &b"32\n21\nmissing\n?\n22\n"[..];
         let mut ui = Terminal {
             input: Some(&mut input),
             out: &mut out,
             color: false,
         };
+        assert_eq!(home_choice(&mut ui, &[]).unwrap(), "32");
         assert_eq!(home_choice(&mut ui, &[]).unwrap(), "21");
         assert_eq!(home_choice(&mut ui, &[]).unwrap(), "22");
         let screen = String::from_utf8(out).unwrap();
         let (initial, expanded) = screen.split_once("Choose a task number").unwrap();
         assert!(
-            initial.contains("Connect an application") && !initial.contains("Audit one profile")
+            initial.contains("Connect an application")
+                && initial.contains("Try a sample audit")
+                && !initial.contains("Audit one profile")
         );
         assert!(
             expanded.contains("Compare a middleware dry run")

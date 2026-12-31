@@ -3,6 +3,7 @@
 mod activity;
 mod apps;
 mod credential;
+mod demo;
 mod doctor;
 mod entra;
 mod export;
@@ -52,7 +53,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     arg_required_else_help = true,
     long_about = "Audit application licenses locally. Live integrations require explicit commands.\n\
                   Seatwise never deactivates people or removes them from your organization.",
-    after_help = "Start with `seatwise app`. For a standalone Figma audit use `seatwise init` and `seatwise audit`."
+    after_help = "Try `seatwise demo` without setup or use `seatwise app` for your own applications."
 )]
 pub struct Cli {
     /// Policy file to read, or create with init.
@@ -72,6 +73,12 @@ pub struct Cli {
 /// Subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
+    /// Compare fictional license and billing scenarios offline, without reading your workspace.
+    Demo {
+        /// Include the sample seat changes and the evidence behind the proposals.
+        #[arg(long)]
+        show_proposals: bool,
+    },
     /// Install the CLI for this user from a verified, extracted release archive.
     Install {
         /// Replace only an existing executable with this SHA-256, keeping a rollback copy.
@@ -353,6 +360,7 @@ impl Command {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Command::Demo { .. } => "demo",
             Command::Install { .. } => "install",
             Command::App(_) => "app",
             Command::Review(_) => "review",
@@ -507,6 +515,12 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     };
     let config = || config_at(&cli.config);
     match &cli.command {
+        Command::Demo { show_proposals } => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("demo uses only built-in examples, not --config".into());
+            }
+            demo::run(ui, *show_proposals)
+        }
         Command::Install {
             upgrade_from,
             rollback_to,

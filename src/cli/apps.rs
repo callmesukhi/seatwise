@@ -2070,6 +2070,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         let choice = discovery::home_choice(ui, &entries)?;
         match choice.as_str() {
             "" => return Ok(()),
+            "32" => super::demo::run(ui, false)?,
             "+" | "1" => {
                 if let Some(app) = discovery::application(ui)? {
                     if connect(ui, config, app)? {

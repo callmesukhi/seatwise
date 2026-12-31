@@ -7,6 +7,8 @@ Seatwise audits application licenses locally from the command line. It explains 
 > [!IMPORTANT]
 > **1.0.0-dev is not a stable release.** For published builds, see the [0.2.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.2.0/README.md) or [0.1.0 guide](https://github.com/callmesukhi/seatwise/blob/v0.1.0/README.md). All live integrations are experimental and opt-in. The new readers have been exercised with synthetic responses, not certified against live tenants.
 
+**Try `seatwise demo`** or choose **32** at first launch. The [built-in example](docs/first-audit.md#try-the-demo) shows why downgrading two seats can save less than downgrading one. It needs no files or credentials.
+
 Run `seatwise` in a private working directory. Choose **0** to compare plans offline or **1** to connect an application. Search by name, key or category and pick a number. Press **?** at home to show all tasks. For scripts, use `seatwise app catalog` for capability notes.
 
 `seatwise app add figma --name design --config seatwise.toml` registers an existing policy. Run `seatwise app list` and `seatwise audit --app design`. Each profile in `seatwise.d/` uses paths relative to that working directory. Supply `--csv FILE --as-of YYYY-MM-DD` or `--inbox DIR` when adding a profile to save a default source. Override both the CSV and its date together. Existing Figma commands continue to work without profiles.

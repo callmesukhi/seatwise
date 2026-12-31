@@ -62,6 +62,8 @@ From a **verified** archive with `BINARY.sha256`, double-click `install.command`
 
 The installer checks the executable and its staged copy against `BINARY.sha256`. This detects copy errors; it cannot authenticate the program you just ran. It installs only the CLI into `~/.local/bin` or `%LOCALAPPDATA%\Seatwise\bin` and refuses to overwrite an existing file. No administrator rights, network calls or shell edits are needed. Use a trusted per-user directory on a filesystem that supports hard links. Add it to your user `PATH` if needed. Save the printed **executable** SHA-256 for upgrades and keep the extracted guides and examples separately.
 
+Once the command is on your `PATH`, run [`seatwise demo`](first-audit.md#try-the-demo) from an empty directory. The installer doesn't need to copy the example files.
+
 ### Upgrade or roll back an archive installation
 
 Stop Seatwise jobs and [verify the new archive](#verify-a-prerelease-archive) in a fresh directory. From that directory, replace `OLD_SHA256` below with the previous **executable** digest, not the archive checksum. Use the recorded value or hash the executable from a separately verified copy of the old archive (`shasum -a 256 seatwise`, `sha256sum seatwise` or `Get-FileHash .\seatwise.exe`). Don't just trust whatever is currently on `PATH`.

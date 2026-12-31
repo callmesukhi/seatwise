@@ -60,6 +60,7 @@ fn help_lists_every_subcommand() {
     assert!(output.status.success());
     let stdout = text(&output.stdout);
     for subcommand in [
+        "demo",
         "install",
         "audit",
         "init",
@@ -106,6 +107,45 @@ fn help_lists_every_subcommand() {
         );
         assert!(help.contains("GET only") && help.contains("bind SCIM accounts"));
     }
+}
+
+#[test]
+fn demo_reprices_sample_choices_without_opening_or_changing_the_workspace() {
+    let dir = Workspace::new("demo-isolation");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let output = run(&["demo"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    let summary = text(&output.stdout);
+    assert!(summary.contains("17 assignments | 5 proposals | 5 need review | 7 kept"));
+    assert!(summary.contains("USD 109.00 per month | Figma is unpriced"));
+    let renewal: Vec<_> = summary
+        .lines()
+        .skip_while(|s| !s.starts_with("Potential annual"))
+        .skip(1)
+        .take(3)
+        .map(|s| s.split_whitespace().last().unwrap())
+        .collect();
+    assert_eq!(renewal, ["270.00", "432.00", "378.00"]);
+    assert!(summary.contains("raise next month's bill by USD 4.50"));
+    assert!(!summary.contains("Record ") && !summary.contains('@'));
+
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    let profile = dir.0.join("seatwise.d/sample.toml");
+    fs::write(&profile, "not a valid profile").unwrap();
+    fs::write(dir.0.join("seatwise.toml"), "not a valid policy").unwrap();
+    assert_eq!(run(&["demo"]).stdout, output.stdout);
+    let detailed = run(&["demo", "--show-proposals"]);
+    assert!(detailed.status.success());
+    let cases = text(&detailed.stdout);
+    assert_eq!(cases.matches("Record ").count(), 5);
+    assert!(cases.contains("Full -> View") && cases.contains("active without recent premium"));
+    assert!(!cases.contains('@'));
+    for flag in ["--config", "--directory", "--export"] {
+        assert!(!run(&["demo", flag, "private.csv"]).status.success());
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    assert_eq!(fs::read_to_string(profile).unwrap(), "not a valid profile");
 }
 
 #[test]

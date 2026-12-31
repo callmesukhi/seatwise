@@ -2,6 +2,12 @@
 
 An audit answers a local question: which seats does the recorded activity support? It doesn't sign in, fetch activity, change access or send telemetry. You can stop at a report, even if your organization manages seats through an identity provider.
 
+## Try the demo
+
+Run `seatwise demo` from any directory, even if you installed only the executable. Or choose **32** from the home menu. The demo audits a fictional Figma team and a custom subscription entirely in memory. It reads no local profiles and saves nothing. Answer `y` to see the proposals, or use `seatwise demo --show-proposals`.
+
+Of 17 assignments, five have proposals and five need review. Only the custom app has prices. At renewal, resizing unused capacity alone could reduce annual spend by USD 270. Downgrading the inactive user as well would bring that to USD 432. Including the second proposal instead brings the total to USD 378: the Pro minimum still applies and the second downgrade requires buying another Basic license. The next monthly bill would **increase** by USD 4.50. None of these estimates are realized savings.
+
 ## Try the sample
 
 After [installation](install.md), run these commands in the checkout or extracted archive. For an archive, replace `seatwise` with `./seatwise` on Linux or macOS, or `.\seatwise.exe` in PowerShell. The commands use the [example policy](../examples/seatwise.toml) and [12 fictional people](../examples/people.sample.csv), not a local `seatwise.toml` or your Figma account.
