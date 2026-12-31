@@ -1087,6 +1087,25 @@ def smoke_test(directory, binary, version):
     if "@" in output or "@" in saved or "recommendations" in report:
         raise SystemExit("Individual results in sample summary")
     (directory / "seatwise.d").mkdir()
+    inbox = directory / "check-inbox"
+    inbox.mkdir()
+    run("app", "add", "figma", "--name", "trial", "--config", "examples/seatwise.toml",
+        "--inbox", inbox.name)
+    check = ("app", "check", "--all", "--json")
+    blocked = json.loads(run(*check, expected=3))
+    if (blocked["ready"] or blocked["profiles"] != {"trial": "inbox_unavailable"}
+            or blocked["scheduled_attention"] is not None):
+        raise SystemExit("Missing delivery did not block the scheduled audit check")
+    delivery = inbox / f"people-{datetime.now(timezone.utc).date()}.csv"
+    shutil.copyfile(directory / sample[0], delivery)
+    checked = run(*check)
+    result = json.loads(checked)
+    if (not result["ready"] or not result["scheduled_attention"]
+            or result["profiles"] != {"trial": "attention"} or "@" in checked or inbox.name in checked):
+        raise SystemExit("Unexpected scheduled audit check or disclosure")
+    (directory / "seatwise.d/trial.toml").unlink()
+    delivery.unlink()
+    inbox.rmdir()
     shutil.copyfile(directory / "examples/custom.toml", directory / "seatwise.d/demo.toml")
     run("app", "add", "figma", "--config", "examples/seatwise.toml", "--csv",
         "examples/people.sample.csv", "--as-of", "2026-12-20")

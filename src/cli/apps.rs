@@ -71,11 +71,15 @@ pub enum AppCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Check profile settings, plan prerequisites and reader eligibility offline.
+    /// Check one profile's settings or rehearse all scheduled audit inputs offline.
     Check {
-        /// Local profile key.
-        profile: String,
-        /// Print local collection paths, roster fields and supported report periods.
+        /// Local profile key. Checks settings without opening inventories.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        profile: Option<String>,
+        /// Check all saved inventories and dependencies. Exit 3 if blocked. No report written.
+        #[arg(long)]
+        all: bool,
+        /// Print source requirements for one profile, or input status by key with --all.
         #[arg(long)]
         json: bool,
     },
@@ -1253,7 +1257,13 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         Some(AppCommand::History { files, dashboard }) => {
             portfolio::history(ui, files, dashboard.as_deref())
         }
-        Some(AppCommand::Check { profile, json }) => check(ui, profile, *json),
+        Some(AppCommand::Check { profile, json, .. }) => match profile {
+            Some(key) => check(ui, key, *json),
+            None if config != Path::new(crate::config::DEFAULT_FILE_NAME) => {
+                return Err("portfolio checks use each profile's own configuration".into());
+            }
+            None => return portfolio::check_all(ui, *json),
+        },
         Some(AppCommand::GrantFormats {
             json,
             template,
@@ -1535,7 +1545,8 @@ fn import(
 
 fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
     ui.step("Seatwise / Applications")?;
-    let mut entries = profiles()?;
+    let mut entries = profiles()
+        .map_err(|e| format!("{e}. Run `seatwise app check --all` to diagnose saved inputs."))?;
     if entries.is_empty() {
         writeln!(
             ui.out,
@@ -1549,12 +1560,15 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         {
             ui.step("\nLicense and financial overview")?;
             if let Err(err) = portfolio::run(ui, &[], false, None, None, ReportDetails::Summary) {
-                writeln!(ui.out, "Overview unavailable: {err}")?;
+                writeln!(
+                    ui.out,
+                    "Overview unavailable: {err}\nChoose 28 to check scheduled audit inputs."
+                )?;
             }
         } else {
             writeln!(
                 ui.out,
-                "Save a dated source for each profile to unlock the overview."
+                "Save a dated source for each profile to unlock the overview. Choose 28 to check inputs."
             )?;
         }
     }
@@ -1623,6 +1637,9 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "9" => {
                 let key = ui.prompt("Profile key:")?;
                 check(ui, &key, false)?;
+            }
+            "28" => {
+                let _ = portfolio::check_all(ui, false)?;
             }
             "10" => {
                 let key = ui.prompt("Profile key (Enter to cancel):")?;

@@ -31,6 +31,8 @@ The extracted CLI generates header-only assignment rosters for mapped, external 
 The Zendesk example must flag stale work despite recent API activity, count suspended agents and propose no changes.
 The GitHub Enterprise Cloud example must reconcile four assignments across two organizations, including a protected owner and a paid collaborator, without copying logins or repository names. Only one of the two reviews should count as inactive.
 
+`app check --all --json` must distinguish an empty inbox from a fresh delivery with findings, without printing the inbox path or personal details.
+
 Combining Business Standard with Enterprise Plus for the same Google customer must yield five assignments, two reviews, three keeps, no proposals and USD 70 in synthetic monthly costs.
 The Freshdesk example must retain four full-time assignments and attribute renewal opportunity only to the unused fifth seat.
 Linear must bill all three users, including the guest. Calendly must retain three assignments, flag the booking-only case for review and withhold estimates when invitations are pending.

@@ -4,6 +4,8 @@ Start offline. A valid configuration, successful login or matching group name do
 
 ## Mapped applications
 
+Run [the scheduled input check](applications.md#check-all-scheduled-audit-inputs) before writing a report. Leave one inbox empty and one saved inventory stale. Check that both are identified and no paths or assignments appear. Restore current evidence and compare `scheduled_attention` with `audit --all --scheduled --export NEW.json`. A finding should not block a ready audit.
+
 Try [follow-ups](applications.md#investigate-manual-reviews) on a mixed portfolio. Check the positions against each original CSV, including a reordered signal and a missing column. Confirm no email or individual activity date appears, totals are unchanged, and `review --from` rejects the file.
 
 For [external decisions](applications.md#record-external-review-decisions), leave one profile pending, decline another and accept one proposal. Check that the invoice retains all three profiles and the manual bundle contains only the accepted item. Try changing a declined user's inventory and omitting a pending row. Both must block the whole exchange. Match references to actual review records outside Seatwise. A successful preview is not proof of approval.

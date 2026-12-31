@@ -56,6 +56,7 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 seatwise app plans slack
 seatwise app catalog slack --plan business-plus
 seatwise app check sales
+seatwise app check --all
 seatwise audit --app sales --export reviewed.json --report-details records
 seatwise audit --all --show follow-ups
 seatwise audit --all --export portfolio.json

@@ -11962,6 +11962,123 @@ fn portfolio_fails_without_partial_output_for_duplicate_missing_or_stale_invento
 }
 
 #[test]
+fn all_profile_check_diagnoses_deliveries_without_echoing_private_inputs() {
+    use serde_json::{Value, json};
+    let dir = Workspace::new("input-check");
+    let root = dir.0.join("seatwise.d");
+    let check = |args: &[&str]| run_in(&dir.0, &[&["app", "check"][..], args].concat());
+    let all = || check(&["--all", "--json"]);
+    assert_eq!(all().status.code(), Some(1));
+    assert_eq!(check(&[]).status.code(), Some(2));
+    assert_eq!(check(&["demo", "--all"]).status.code(), Some(2));
+    fs::create_dir(&root).unwrap();
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let write = |key: &str, source: &str| {
+        fs::write(
+            root.join(format!("{key}.toml")),
+            format!("version=1\napplication='custom'\nworkspace='{key}'\n{source}\n[policy]\n"),
+        )
+        .unwrap();
+    };
+    let inbox = dir.0.join("private-box");
+    fs::create_dir(&inbox).unwrap();
+    let delivered = inbox.join(format!("people-{}.csv", today.yesterday().unwrap()));
+    fs::write(
+        &delivered,
+        "email,license,assigned_on,protected,last_active\nlee@example.com,pro,2020-01-01,true,\n",
+    )
+    .unwrap();
+    write("demo", "inbox='private-box'");
+    let ok = all();
+    assert!(ok.status.success(), "{}", text(&ok.stderr));
+    let ready: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(ready["scheduled_attention"], false);
+    assert_eq!(ready["profiles"]["demo"], "checked");
+    assert_eq!(
+        check(&["--all", "--config", "other.toml"]).status.code(),
+        Some(1)
+    );
+    let bad = root.join("bad.toml");
+    fs::write(&bad, "unexpected = 'private-value' [").unwrap();
+    write("missing", "");
+    write("inbox", "inbox='missing-folder'");
+    let date = today.to_string();
+    for (key, day) in [
+        ("old", "2001-01-01"),
+        ("future", "9999-01-01"),
+        ("absent", date.as_str()),
+    ] {
+        write(
+            key,
+            &format!("csv='private-person@example.com.csv'\nas_of='{day}'"),
+        );
+    }
+    let blocked = all();
+    assert_eq!(blocked.status.code(), Some(3));
+    assert!(blocked.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&blocked.stdout).unwrap(),
+        json!({
+            "kind":"portfolio_check", "version":1, "run_date":today.to_string(),
+            "ready":false, "blocked_at":"inputs", "scheduled_attention":null,
+            "profiles":{"absent":"unreadable","bad":"invalid_profile","demo":"input_only",
+                        "future":"invalid_date","inbox":"inbox_unavailable","missing":"missing_source","old":"invalid_date"}
+        })
+    );
+    let screen = check(&["--all"]);
+    assert_eq!(screen.status.code(), Some(3));
+    let message = text(&screen.stdout);
+    assert!(message.contains("app edit missing") && message.contains("app check bad"));
+    assert!(!message.contains('@') && !message.contains("private-") && screen.stderr.is_empty());
+    fs::remove_file(bad).unwrap();
+    fs::write(
+        inbox.join(format!("people-{today}.csv")),
+        "private-header\n",
+    )
+    .unwrap();
+    let refused: Value = serde_json::from_slice(&all().stdout).unwrap();
+    assert_eq!(refused["profiles"]["demo"], "invalid_evidence");
+}
+
+#[test]
+fn all_profile_check_rehearses_the_same_mixed_inputs_and_attention_as_scheduling() {
+    use serde_json::Value;
+    let (dir, day) = mixed_workspace("rehearse-mixed");
+    let check = || run_in(&dir.0, &["app", "check", "--all", "--json"]);
+    let before = fs::read_dir(&dir.0).unwrap().count();
+    let output = check();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data["ready"], true);
+    assert_eq!(data["scheduled_attention"], true);
+    assert_eq!(
+        data["profiles"],
+        serde_json::json!({"figma":"attention","training":"attention"})
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), before);
+    let scheduled = |file| run_in(&dir.0, &["audit", "--all", "--scheduled", "--export", file]);
+    assert_eq!(scheduled("actual.json").status.code(), Some(3));
+    let second = dir.0.join("seatwise.d/second.toml");
+    fs::write(&second, format!("version=1\napplication='figma'\nworkspace='second'\nconfig='seatwise.toml'\ncsv='people.csv'\nas_of='{day}'\n")).unwrap();
+    let blocked = check();
+    assert_eq!(blocked.status.code(), Some(3));
+    let data: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(data["ready"], false);
+    assert!(data["scheduled_attention"].is_null());
+    assert_eq!(data["profiles"]["second"], "invalid_evidence");
+    assert_eq!(data["profiles"]["training"], "input_only");
+    assert_eq!(scheduled("blocked.json").status.code(), Some(1));
+    assert!(!dir.0.join("blocked.json").exists());
+    fs::remove_file(second).unwrap();
+    fs::write(dir.0.join("seatwise.toml"), "bad = 'private@example.com'").unwrap();
+    let invalid = check();
+    assert_eq!(invalid.status.code(), Some(3));
+    assert!(!text(&invalid.stdout).contains('@') && invalid.stderr.is_empty());
+}
+
+#[test]
 fn scheduled_audits_are_offline_private_and_distinguish_findings_from_errors() {
     let dir = report_workspace("scheduled");
     fs::write(dir.0.join("seatwise.toml"), ENTRA).unwrap();

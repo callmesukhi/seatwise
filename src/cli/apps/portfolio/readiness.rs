@@ -1,0 +1,145 @@
+//! Rehearse scheduled inputs without writing a report or exposing raw diagnostics.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::ExitCode;
+
+use serde::Serialize;
+use serde_json::json;
+
+use super::{
+    Coverage, Inventory, ReportDetails, Result, Terminal, collect, consolidate, due_notice, load,
+};
+use crate::apps::portfolio::ROOT;
+use crate::cli::apps::profile_keys;
+use crate::people::today;
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Status {
+    Checked,
+    Attention,
+    InputOnly,
+    InvalidProfile,
+    MissingSource,
+    InboxUnavailable,
+    InvalidDate,
+    Unreadable,
+    InvalidEvidence,
+}
+
+impl Status {
+    fn message(&self, key: &str) -> String {
+        match self {
+            Self::Checked => "Inputs checked.",
+            Self::Attention => "Inputs checked. Review findings or a renewal notice.",
+            Self::InputOnly => "Fresh file found. Fix the blockers before checking its contents.",
+            Self::InvalidProfile => return format!("Check the profile TOML with `seatwise app check {key}`."),
+            Self::MissingSource => return format!("Save a dated CSV or inbox with `seatwise app edit {key}`."),
+            Self::InboxUnavailable => "Check inbox access, filenames and fresh UTC deliveries.",
+            Self::InvalidDate => {
+                "Supply an export from today or yesterday UTC with its actual date."
+            }
+            Self::Unreadable => "Check the saved inventory file and read permissions.",
+            Self::InvalidEvidence => {
+                "Check the inventory, policy, dependencies and overlapping subscriptions with `seatwise audit --all`."
+            }
+        }
+        .to_owned()
+    }
+}
+
+pub(in crate::cli::apps) fn check_all(ui: &mut Terminal<'_>, json: bool) -> Result<ExitCode> {
+    let date = today();
+    let keys = profile_keys(Path::new(ROOT))?;
+    if keys.is_empty() {
+        return Err("no application profiles; run `seatwise app` first".into());
+    }
+    let mut coverage = Coverage::default();
+    let mut checks = BTreeMap::new();
+    let mut profiles = Vec::new();
+    for key in keys {
+        match load(&key) {
+            Ok(profile) => profiles.push((key, profile)),
+            Err(_) => {
+                checks.insert(key, Status::InvalidProfile);
+            }
+        }
+    }
+    // Ownership checks read all configured grant sources. Never evaluate
+    // against a partial set of profile declarations or a failed join's indexes.
+    let mut can_evaluate = checks.is_empty();
+    let mut summaries = Vec::new();
+    for (key, profile) in profiles {
+        let inventory = match Inventory::read(&profile, date, true) {
+            Ok(input) => input,
+            Err((status, _)) => {
+                checks.insert(key, status);
+                continue;
+            }
+        };
+        if !can_evaluate {
+            checks.insert(key, Status::InputOnly);
+            continue;
+        }
+        let Ok(entry) = collect(
+            (&key, &profile),
+            &mut coverage,
+            inventory,
+            None,
+            ReportDetails::Summary,
+        ) else {
+            can_evaluate = false;
+            checks.insert(key, Status::InvalidEvidence);
+            continue;
+        };
+        let status = if entry.summary.needs_attention() || due_notice(&entry, date)?.is_some() {
+            Status::Attention
+        } else {
+            Status::Checked
+        };
+        checks.insert(key, status);
+        summaries.push(entry.summary);
+    }
+
+    let (blocked_at, scheduled_attention) = if summaries.len() != checks.len() {
+        (Some("inputs"), None)
+    } else {
+        match consolidate(summaries.iter()) {
+            Ok((_, total)) => {
+                let attention = checks.values().any(|s| matches!(s, Status::Attention))
+                    || total.agreements.values().any(|a| a.billing.is_none());
+                (None, Some(attention))
+            }
+            Err(_) => (Some("totals"), None),
+        }
+    };
+    let ready = blocked_at.is_none();
+    if json {
+        let report = json!({
+            "kind":"portfolio_check", "version":1, "run_date":date.to_string(),
+            "ready":ready, "blocked_at":blocked_at, "scheduled_attention":scheduled_attention,
+            "profiles":checks,
+        });
+        writeln!(ui.out, "{report}")?;
+    } else {
+        writeln!(ui.out, "Scheduled audit inputs | {date} UTC")?;
+        for (key, status) in checks {
+            writeln!(ui.out, "{key} | {}", status.message(&key))?;
+        }
+        let outcome = match scheduled_attention {
+            Some(true) => "Ready to audit. Expect findings, a due notice or withheld pricing.",
+            Some(false) => "Ready to audit.",
+            None if blocked_at == Some("totals") => {
+                "Blocked. Check combined totals and shared agreements."
+            }
+            None => "Blocked. Correct the inputs and check all profiles again.",
+        };
+        writeln!(ui.out, "{outcome} No report written or access changed.")?;
+    }
+    Ok(if ready {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    })
+}

@@ -1,6 +1,9 @@
 //! Consolidate local subscriptions without merging identities or converting currencies.
 
 mod executive;
+mod readiness;
+
+pub(super) use readiness::check_all;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -26,7 +29,7 @@ use crate::apps::{
 use crate::cli::{
     config_text,
     export::{Row, decimal},
-    export_source, load_audit_people,
+    load_audit_people,
     managed::read_artifact,
     parse_config, review,
 };
@@ -533,32 +536,63 @@ impl FigmaAudit {
     }
 }
 
+struct Inventory {
+    path: PathBuf,
+    as_of: Date,
+    bytes: Vec<u8>,
+}
+
+impl Inventory {
+    fn read(
+        p: &Profile,
+        date: Date,
+        scheduled: bool,
+    ) -> std::result::Result<Self, (readiness::Status, Box<dyn std::error::Error>)> {
+        use readiness::Status;
+        let (path, as_of) =
+            match source(Some(p), None, None, None).map_err(|e| (Status::InvalidProfile, e))? {
+                (Some(path), Some(day), None) => (path.to_owned(), day),
+                (None, None, Some(dir)) => crate::cli::activity::pickup(dir, date)
+                    .map_err(|e| (Status::InboxUnavailable, e))?,
+                _ => {
+                    return Err((
+                        Status::MissingSource,
+                        "save a dated inventory or inbox first".into(),
+                    ));
+                }
+            };
+        if as_of > date || (scheduled && !fresh_export(as_of, date)) {
+            return Err((
+                Status::InvalidDate,
+                "future export or stale scheduled input; check the UTC export date".into(),
+            ));
+        }
+        let bytes = fs::read(&path)
+            .map_err(|_| (Status::Unreadable, "cannot read saved inventory".into()))?;
+        Ok(Self { path, as_of, bytes })
+    }
+}
+
 fn collect(
-    ui: &mut Terminal<'_>,
     (key, p): (&str, &Profile),
     coverage: &mut Coverage,
-    date: Date,
-    scheduled: bool,
-    show: Show,
+    inventory: Inventory,
+    display: Option<(&mut Terminal<'_>, Show)>,
     level: ReportDetails,
 ) -> Result<Entry> {
-    let (csv, as_of, inbox) = source(Some(p), None, None, None)?;
-    if csv.is_none() && inbox.is_none() {
-        return Err("save a dated inventory or inbox first".into());
-    }
-    let (path, as_of) = export_source(ui, csv, as_of, inbox)?;
-    if as_of > date || (scheduled && !fresh_export(as_of, date)) {
-        return Err("future export or stale scheduled input; check the UTC export date".into());
-    }
-    let bytes = fs::read(&path).map_err(|_| "cannot read saved inventory")?;
+    let Inventory { path, as_of, bytes } = inventory;
     if p.config.is_some() {
         let audit = FigmaAudit::load(key, p, &path, as_of, &bytes, coverage)?;
-        review::details(ui, &audit.report.records, show, false, None)?;
+        if let Some((ui, show)) = display {
+            review::details(ui, &audit.report.records, show, false, None)?;
+        }
         return audit.entry(p, level);
     }
     coverage.check(key, p, p.account.as_deref(), as_of, &bytes)?;
     let evaluation = evaluate_bytes(p, &bytes, as_of, coverage)?;
-    super::display_rows(ui, &evaluation.rows, show)?;
+    if let Some((ui, show)) = display {
+        super::display_rows(ui, &evaluation.rows, show)?;
+    }
     let summary = summarize(p, as_of, &evaluation)?;
     Ok(Entry {
         version: 1,
@@ -568,6 +602,21 @@ fn collect(
         review_id: level.selectable().then_some(evaluation.id),
         records: audit_records(&evaluation.rows, level),
     })
+}
+
+fn due_notice(entry: &Entry, date: Date) -> Result<Option<&str>> {
+    let Some(deadline) = entry.notice_deadline.as_deref() else {
+        return Ok(None);
+    };
+    Ok(
+        ((parse_date(deadline)? - date).get_days() <= i32::from(super::NOTICE_WINDOW))
+            .then_some(deadline),
+    )
+}
+
+fn consolidate<'a>(summaries: impl Iterator<Item = &'a Summary> + Clone) -> Result<(u8, Totals)> {
+    let (version, _) = report_versions(summaries.clone());
+    Ok((version, totals(summaries, version)?))
 }
 
 pub(in crate::cli) fn run(
@@ -605,13 +654,13 @@ pub(in crate::cli) fn run(
     let mut attention = false;
     for (key, p) in entries {
         writeln!(screen.out, "\n{key} / {}", p.application)?;
+        let inventory =
+            Inventory::read(&p, date, scheduled).map_err(|(_, e)| format!("profile {key}: {e}"))?;
         let entry = collect(
-            &mut screen,
             (&key, &p),
             &mut coverage,
-            date,
-            scheduled,
-            show.unwrap_or(Show::Summary),
+            inventory,
+            show.map(|group| (&mut screen, group)),
             level,
         )
         .map_err(|e| format!("profile {key}: {e}"))?;
@@ -628,16 +677,13 @@ pub(in crate::cli) fn run(
             writeln!(screen.out, "Incomplete activity coverage.")?;
         }
         attention |= s.needs_attention();
-        if let Some(deadline) = &entry.notice_deadline {
-            if (parse_date(deadline)? - date).get_days() <= i32::from(super::NOTICE_WINDOW) {
-                writeln!(screen.out, "Renewal notice due by {deadline}.")?;
-                attention = true;
-            }
+        if let Some(deadline) = due_notice(&entry, date)? {
+            writeln!(screen.out, "Renewal notice due by {deadline}.")?;
+            attention = true;
         }
         reports.insert(key, entry);
     }
-    let (version, _) = report_versions(reports.values().map(|entry| &entry.summary));
-    let totals = totals(reports.values().map(|entry| &entry.summary), version)?;
+    let (version, totals) = consolidate(reports.values().map(|entry| &entry.summary))?;
     attention |= totals.agreements.values().any(|a| a.billing.is_none());
     let portfolio = Portfolio {
         version,

@@ -1915,6 +1915,29 @@ Portfolio JSON version 3 adds `renewal_split` to each priced subscription and it
 
 For [one-shot scheduling](reports.md#schedule-an-offline-audit) use a new summary filename every run. All inputs must be from today or yesterday UTC. No network calls, prompts, writes to vendors or automatic handoffs. Exit 3 means proposals, reviews, evidence gaps, withheld estimates or a notice deadline needing attention. Missing inputs, duplicate coverage or a stale scheduled export fail the batch without a partial report. Use `app history` with one aggregate report per UTC run date and the same set of subscriptions. It displays counts and financial projections in date order, not realized savings.
 
+### Check all scheduled audit inputs
+
+Before enabling a scheduled portfolio audit, choose **28** at home or run these commands in the same private working directory as the job:
+
+```sh
+seatwise app check --all
+seatwise app check --all --json
+```
+
+Unlike `app check PROFILE`, which checks settings only, `--all` reads the saved evidence. It uses the scheduled audit's UTC freshness rule (today or yesterday), inbox selection, policy, grant and linked inventory checks, duplicate detection and combined pricing. It never contacts a vendor, reads credentials, prompts, writes a report or changes access. It does not check an output path or whether the scheduler can run. The actual job checks the inputs again.
+
+**Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
+
+The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null`), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice.
+
+| Profile status | Meaning |
+|---|---|
+| `checked`, `attention` | Evidence evaluated, with `attention` indicating findings or a due notice. Neither guarantees the whole portfolio is ready. |
+| `invalid_profile`, `missing_source` | Repair settings or save a dated CSV or inbox. |
+| `invalid_date`, `inbox_unavailable`, `unreadable` | Check UTC export dates, inbox contents and local permissions. |
+| `invalid_evidence` | The inventory, policy, dependencies or subscription scope failed reconciliation. Check other profiles for conflicts. |
+| `input_only` | The file was fresh and readable, but invalid profile settings or a prior reconciliation failure prevented checking its contents. |
+
 ## Contracts and deadlines
 
 Use `seatwise contracts list` and `seatwise renewals --within 90` from the private directory. An optional `[renewal]` table on a standalone profile or shared agreement records a quoted `date` and `notice_days` (0–730). Deadlines are calendar days, not business days. Passed deadlines stay visible; renewals are never assumed.

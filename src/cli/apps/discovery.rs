@@ -20,6 +20,7 @@ const COMMON: &[(&str, &str)] = &[
 ];
 const EVIDENCE: &[(&str, &str)] = &[
     ("9", "Check profile settings"),
+    ("28", "Check all scheduled audit inputs"),
     ("20", "Compare inventory and assignment owners"),
     ("21", "Prepare assignment evidence templates"),
 ];
