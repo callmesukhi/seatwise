@@ -1,7 +1,7 @@
 //! Application capabilities are distinct from upstream identity providers.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+#[cfg(feature = "cli")]
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -1129,6 +1129,7 @@ impl Dependent {
     }
 }
 
+#[cfg(feature = "cli")]
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
@@ -1154,6 +1155,7 @@ pub(crate) struct Profile {
     pub renewal: Option<contracts::Renewal>,
 }
 
+#[cfg(feature = "cli")]
 impl Profile {
     pub(crate) fn dependent_policy<'a>(
         &self,

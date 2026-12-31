@@ -6,6 +6,7 @@
 //! `provider custom` command. Neither route gives an extension a write handle
 //! or access to Seatwise's credential store.
 
+#[cfg(feature = "cli")]
 mod api;
 mod export;
 #[cfg(test)]
@@ -18,9 +19,9 @@ use thiserror::Error;
 
 use crate::{Seat, UserEmail};
 
+#[cfg(feature = "cli")]
 pub(crate) use api::Api;
-pub use export::Export;
-pub(crate) use export::Local;
+pub use export::{Export, Local};
 
 /// Failures surfaced by directory readers. Never pass through raw provider responses.
 #[derive(Debug, Error)]

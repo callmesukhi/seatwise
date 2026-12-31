@@ -11,6 +11,95 @@ const SAMPLE_PEOPLE: &str = include_str!("../examples/people.sample.csv");
 const RESERVED_DOMAINS: [&str; 3] = ["example.com", "example.net", "example.org"];
 
 #[test]
+fn offline_directory_comparison_requires_the_expected_tenants_and_inventory_date() {
+    use seatwise::config::ProviderKind;
+    use seatwise::provider::{Comparison, Local, Mapping};
+
+    let config = Config::from_toml_str(
+        r#"mode = "identity_provider"
+        figma_plan = "enterprise"
+        [providers.custom]
+        directory_id = "example"
+        figma_tenant_id = "123"
+        groups = { full = "g1", dev = "g2", collab = "g3", view = "g4" }"#,
+    )
+    .unwrap();
+    let connection = &config.providers()[&ProviderKind::Custom];
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let groups = (1..=4)
+        .map(|n| serde_json::json!({"id":format!("g{n}"),"name":"Example","control":"static"}))
+        .collect::<Vec<_>>();
+    let export = serde_json::json!({
+        "version":1, "as_of":today.to_string(), "directory_id":"example", "figma_tenant_id":"123",
+        "groups":groups, "users":[{"id":"u1","email":"lee@example.com","active":true,
+        "email_verified":true, "memberships":[{"group_id":"g4","origin":"direct"}]}]
+    })
+    .to_string();
+    let parse = |data: &str, day| Local::parse(data.as_bytes(), connection, day);
+    let source = parse(&export, Some(today)).unwrap();
+    let mapping = Mapping::inspect(&source, connection.groups()).unwrap();
+    assert_eq!(
+        mapping
+            .compare("u1", &"lee@example.com".parse().unwrap(), Seat::View)
+            .unwrap(),
+        Comparison::Direct
+    );
+    assert!(parse(&export, Some(today.yesterday().unwrap())).is_err());
+    assert!(parse(&export.replace("123", "456"), None).is_err());
+    assert!(parse(&export.replace(&today.to_string(), "2000-01-01"), None).is_err());
+}
+
+#[test]
+fn offline_engine_rechecks_the_scope_and_identities_of_saved_reader_output() {
+    use seatwise::apps::{
+        SourceKind,
+        collector::Scope,
+        evidence::{Action, Outcome, Policy, Rule},
+    };
+
+    let scope = Scope {
+        application: "slack",
+        workspace: "team",
+        account: Some("T1"),
+    };
+    let policy = Policy {
+        plan: "pro".into(),
+        signals: vec!["last_access".into(), "last_active".into()],
+        licenses: [("pro".into(), Rule::new(Action::Unassign))].into(),
+        ..Policy::default()
+    };
+    let source = scope
+        .sources(&policy)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == SourceKind::Api)
+        .unwrap();
+    assert_eq!(source.supplied, ["last_access"]);
+    assert_eq!(source.roster_activity, ["last_active"]);
+
+    let saved = "account,user_id,email,license,protected,assigned_on,last_active,seatwise_app,seatwise_as_of,last_access\n\
+        T1,U1,lee@example.com,pro,false,2025-01-01,2026-01-01,slack,2026-12-20,2026-12-19\n\
+        T1,U2,jo@example.com,pro,false,2025-01-01,2026-01-01,slack,2026-12-20,\n";
+    let date = jiff::civil::date(2026, 12, 20);
+    let evaluate = |csv: &str| scope.evaluate(csv.as_bytes(), &policy, date, None);
+    let rows = evaluate(saved).unwrap();
+    assert_eq!(rows[0].outcome, Outcome::Keep);
+    assert_eq!(rows[1].outcome, Outcome::Review);
+    for bad in [
+        saved.replace("T1", "T2"),
+        saved.replace("U2", "U1"),
+        saved.replace("U2", "U-2"),
+        saved.replace("slack", "gong"),
+        saved.replace("2026-12-20", "2026-12-19"),
+        saved.replace("last_access", "last_login"),
+    ] {
+        assert!(evaluate(&bad).is_err());
+    }
+}
+
+#[test]
 fn bounded_activity_discovery_distinguishes_importable_from_older_events() {
     use seatwise::apps::{ActivityHistory, SourceKind, collector::Scope, evidence::Policy, find};
 
@@ -2549,6 +2638,43 @@ fn sample_people_csv_is_complete_and_synthetic() {
         Seat::ALL.len(),
         "the sample covers every seat type"
     );
+}
+
+#[test]
+fn figma_scenarios_keep_unselected_stock_without_serializing_people() {
+    use seatwise::report::{Impact, Report};
+
+    let people = read_people(SAMPLE_PEOPLE.as_bytes()).unwrap();
+    let terms = Config::from_toml_str(
+        r#"[billing]
+        model = "prepaid"
+        currency = "USD"
+        monthly_price_cents = { full = 2450, dev = 1000, collab = 500 }
+        purchased = { full = 7, dev = 2, collab = 2 }"#,
+    )
+    .unwrap();
+    let date = jiff::civil::date(2026, 12, 20);
+    let all = Report::audit(&people, &terms, date, false);
+    let selected = Report::for_records(&people, &terms, date, false, |n| n == 6);
+    assert_eq!(selected.records[0].0, 6);
+    assert_eq!(selected.summary.excluded, 11);
+    assert_eq!(
+        selected.summary.usage[0].paid(),
+        all.summary.usage[0].paid()
+    );
+    assert_eq!(selected.summary.seats[0].assigned, 7);
+    assert_eq!(selected.summary.seats[0].projected, 6);
+    assert!(matches!(
+        selected.summary.billing.as_ref().unwrap().impact,
+        Impact::Prepaid {
+            immediate_savings_cents: 0,
+            additional_monthly_cost_cents: 0,
+            annual_renewal_savings_cents: 29400,
+            ..
+        }
+    ));
+    let aggregate = serde_json::to_string(&selected.summary).unwrap();
+    assert!(!aggregate.contains('@') && !aggregate.contains("2026-05-04"));
 }
 
 #[test]

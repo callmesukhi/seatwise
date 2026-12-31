@@ -3,12 +3,14 @@
 use serde::Serialize;
 
 use super::{
-    NativeReport, Periods, Profile,
+    NativeReport, Periods,
     collector::{self, Scope},
-    evidence::{Owner, Policy},
-    grants, reports,
+    evidence::Policy,
+    reports,
     usage::Adapter,
 };
+#[cfg(feature = "cli")]
+use super::{Profile, evidence::Owner, grants};
 
 /// Evidence path, independent of how the administrator manages licenses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -21,7 +23,7 @@ pub enum SourceKind {
     Collector,
     /// Offline vendor-format import.
     Native(NativeReport),
-    /// Optional, explicitly requested read using a separate credential.
+    /// A compatible CLI reader, not a live client in the offline library.
     Api,
 }
 
@@ -134,6 +136,7 @@ impl Adapter<'_> {
     }
 }
 
+#[cfg(feature = "cli")]
 impl Profile {
     pub(crate) fn ownership_columns(&self) -> &'static [&'static str] {
         match self.grants {

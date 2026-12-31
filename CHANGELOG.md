@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Embed the offline Rust library](CONTRIBUTING.md#use-the-audit-library) with `default-features = false`. Recheck saved reader evidence, compare directory exports and calculate Figma seat and billing scenarios without terminal, keychain or HTTP dependencies. The CLI remains enabled by default.
 - [Browse applications and compare plans](docs/applications.md#choose-an-application-in-the-terminal) without creating a profile. Pick an application and mapped plan by number or key. The shorter home menu keeps existing shortcuts; `?` shows all tasks.
 - [Investigate manual reviews](docs/applications.md#investigate-manual-reviews) by CSV record and reason without emails or individual activity dates. Use `--show follow-ups`, `--report-details follow-ups`, home option 23 or `f` in the Figma menu. Follow-ups are not worklists.
 - [Check assignments outside the selection](docs/applications.md#check-users-outside-the-selection) with `verify --whole-inventory` for templates and post-change comparisons. Selection-only comparisons now reject contradictory evidence about other users instead of silently reporting success.

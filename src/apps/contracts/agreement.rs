@@ -92,6 +92,7 @@ pub struct Agreement {
     pub renewal: Option<Renewal>,
 }
 
+#[cfg(feature = "cli")]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Contribution {

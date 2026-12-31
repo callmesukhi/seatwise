@@ -49,6 +49,15 @@ jobs:
           toolchain: stable
           components: clippy
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
+      - name: Test the offline engine without terminal or live client dependencies
+        run: |
+          cargo test --locked --no-default-features
+          deps=$(cargo tree --color never --locked --no-default-features --target all --edges normal,build --prefix none --format '{p}')
+          if grep -E '^(clap|dialoguer|console|keyring|rawzip|ureq|native-tls|zeroize) ' <<< "$deps"; then
+            echo "CLI dependencies found in the offline engine" >&2
+            exit 1
+          fi
 
   test:
     name: Test (${{ matrix.os }})
@@ -98,6 +107,7 @@ jobs:
           # Keep in sync with `rust-version` in Cargo.toml.
           toolchain: "1.85"
       - run: cargo check --locked --all-targets
+      - run: cargo check --locked --no-default-features --all-targets
 
   deny:
     name: Dependency policy (cargo-deny)

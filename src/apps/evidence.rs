@@ -37,7 +37,8 @@ pub enum Action {
 }
 
 impl Action {
-    pub(crate) fn key(self) -> &'static str {
+    /// Policy file spelling of this action.
+    pub fn key(self) -> &'static str {
         match self {
             Self::Keep => "keep",
             Self::Review => "review",
@@ -595,7 +596,10 @@ pub(super) fn inspect(
     let mut result = Vec::new();
     let mut report_period = None;
     let required_days = policy.required_days();
-    let account = profile.and_then(|p| p.account);
+    let account = reader_adapter
+        .as_ref()
+        .map(super::usage::Adapter::account)
+        .or_else(|| profile.and_then(|p| p.account));
     let interval = profile.and_then(|p| p.activity_interval(policy));
     let dropbox_team = profile.is_some_and(|p| p.dropbox_team(policy));
     let smartsheet_members = profile.is_some_and(|p| p.smartsheet_members(policy));
@@ -671,10 +675,7 @@ pub(super) fn inspect(
             return Err("inventory account does not match the configured account");
         }
         if let Some((profile, stamp)) = &binding {
-            if get("seatwise_app") != profile.application
-                || get("seatwise_as_of") != stamp
-                || (!imported && Some(get("account")) != profile.account)
-            {
+            if get("seatwise_app") != profile.application || get("seatwise_as_of") != stamp {
                 return Err(
                     "enriched inventory does not match application, account or export date",
                 );

@@ -9,6 +9,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::config::valid_figma_id;
+#[cfg(feature = "cli")]
 use crate::people::fresh_export;
 use crate::{Config, UserEmail};
 
@@ -143,6 +144,7 @@ impl Config {
 }
 
 impl Directory {
+    #[cfg(feature = "cli")]
     pub(crate) fn len(&self) -> usize {
         self.0.entries.len()
     }
@@ -158,6 +160,7 @@ impl Directory {
         self.0.entries.get(email).filter(|e| e.date == date)
     }
 
+    #[cfg(feature = "cli")]
     pub(crate) fn confirms(
         &self,
         email: &UserEmail,
@@ -176,6 +179,7 @@ impl Directory {
         }
     }
 
+    #[cfg(feature = "cli")]
     pub(crate) fn evidence(&self) -> impl Iterator<Item = impl serde::Serialize + '_> {
         self.0.entries.iter().map(|(email, entry)| {
             (

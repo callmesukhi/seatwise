@@ -4,7 +4,7 @@ Thanks for your interest in Seatwise. The project is in early development, so pl
 
 ## Development setup
 
-You need [Rust](https://www.rust-lang.org/tools/install) 1.85 or later (the `rust-version` in `Cargo.toml`). Linux builds also need `pkg-config` and OpenSSL development headers.
+You need [Rust](https://www.rust-lang.org/tools/install) 1.85 or later (the `rust-version` in `Cargo.toml`). Linux CLI builds also need `pkg-config` and OpenSSL development headers. The offline library doesn't require them.
 
 Before you open a pull request, run the same checks as CI:
 
@@ -12,6 +12,8 @@ Before you open a pull request, run the same checks as CI:
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo test --locked --no-default-features
 cargo deny check   # optional locally; install with `cargo install cargo-deny --locked`
 ```
 
@@ -19,9 +21,20 @@ See [installation](docs/install.md) for platform prerequisites. Run the [first a
 
 ### Use the audit library
 
-Run `cargo run --locked --example audit` from the checkout to try the [Rust example](examples/audit.rs) on the bundled fictional data. It prints individual results. For your own data, pass a file or another `std::io::Read` to `seatwise::read_people`, inspect `people.quarantined()`, then call `seatwise::audit(&people, &config, export_date)`. Supply the UTC export date, not the run date. The library doesn't infer freshness from someone's last activity.
+Seatwise isn't published on crates.io. To embed the offline engine from a neighboring checkout without the terminal, OS credential manager, live HTTP clients or workbook exporter, disable the default `cli` feature:
 
-To integrate another directory, see the [provider SDK](docs/providers.md#custom-providers) and run `cargo run --locked --example provider`. Keep the audit engine provider-independent. Resolving a group does not prove that moving a member preserves access.
+```toml
+[dependencies]
+seatwise = { path = "../seatwise", default-features = false }
+```
+
+Build with `cargo build --locked --no-default-features` in the Seatwise checkout. The default build still includes the CLI. Cargo combines features across dependents, so check `cargo tree -e features -i seatwise` in the consuming project if another dependency might enable `cli`. Discovery still describes compatible CLI readers. `Scope::evaluate` can check their saved output without connecting to a vendor.
+
+Run `cargo run --locked --no-default-features --example audit` from the checkout to try the [Rust example](examples/audit.rs) on the bundled fictional data. It prints individual results. For your own data, pass a file or another `std::io::Read` to `seatwise::read_people`, inspect `people.quarantined()`, then call `seatwise::audit(&people, &config, export_date)`. Supply the UTC export date, not the run date. The library doesn't infer freshness from someone's last activity.
+
+Use `seatwise::report::Report::audit(&people, &config, export_date, false)` for Figma inventory and optional billing. Only `report.summary` is serializable. Keep `report.records` private and request department labels only when needed. `Report::for_records` filters decisions by original CSV record number, not inventory: everyone else keeps their seat. Check `summary.limitation` before interpreting missing costs. A projection is not approval.
+
+To integrate another directory, see the [provider SDK](docs/providers.md#custom-providers) and run `cargo run --locked --no-default-features --example provider`. Read private exports with `provider::Local::parse(&bytes, connection, Some(export_date))`, then `Mapping::inspect(&source, connection.groups())`. The export must match both tenants and be from today or yesterday UTC. Resolving a group does not prove that moving a member preserves access.
 
 For [offline assignment connectors](docs/applications.md#assignment-connector-files), use `seatwise::apps::grants::schema::FILES` for the `grants-v1` headers. `schema::flat_routes(owner)` lists compatible manual routes, not verified vendor capabilities. Keep `app grant-formats --json`, readers and templates on these same definitions. Give incompatible changes a new format name. Exercise complete exports through the public API, including comparisons against independent application observations.
 

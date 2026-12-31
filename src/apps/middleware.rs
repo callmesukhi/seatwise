@@ -7,10 +7,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::collector::Scope;
-use super::evidence::{Action, Finding, Outcome};
-use super::grants::{Grants, valid_user_id};
+use super::evidence::Action;
+use super::grants::valid_user_id;
 use super::valid_key;
 use super::verification::Status;
+#[cfg(feature = "cli")]
+use super::{
+    evidence::{Finding, Outcome},
+    grants::Grants,
+};
 use crate::hex_digest;
 
 pub(crate) const REVIEW: &str = "middleware_review_only";
@@ -87,6 +92,7 @@ impl Review {
         Ok(())
     }
 
+    #[cfg(feature = "cli")]
     pub(crate) fn selected(
         profile: &str,
         review_id: &str,

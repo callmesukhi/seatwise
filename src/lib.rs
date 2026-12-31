@@ -3,6 +3,11 @@
 //! Read a People CSV with [`read_people`] and evaluate it with [`audit()`].
 //! Neither operation applies changes or makes network calls.
 //!
+//! Set `default-features = false` for the offline library. The default `cli`
+//! feature also builds the command line, credential store and live clients.
+//! Use [`report::Report`] for Figma inventory and billing, [`apps::collector::Scope`]
+//! for mapped applications and [`provider::Local`] for private directory exports.
+//!
 //! The Figma connector retains the following safety model:
 //!
 //! * [`Seat`] is exactly Figma's four seat types.
@@ -17,20 +22,26 @@
 pub mod apps;
 pub mod audit;
 pub mod change;
+#[cfg(feature = "cli")]
 pub mod cli;
 pub mod config;
 mod directory;
+#[cfg(feature = "cli")]
 mod entra;
+#[cfg(feature = "cli")]
 mod figma;
+#[cfg(feature = "cli")]
 mod http;
+#[cfg(feature = "cli")]
 mod okta;
 pub mod people;
 pub mod product;
 pub mod provider;
 pub mod recommendation;
-mod report;
+pub mod report;
 pub mod seat;
 pub mod seat_requirements;
+#[cfg(feature = "cli")]
 mod snapshot;
 pub mod user;
 

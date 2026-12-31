@@ -28,6 +28,7 @@ use crate::user::{InvalidEmail, UserEmail};
 
 pub(crate) use entra::ObjectId;
 pub use entra::{Entra, EntraGroups};
+#[cfg(feature = "cli")]
 pub(crate) use okta::valid_okta_id;
 pub use okta::{Okta, OktaAuth, OktaGroups};
 pub use provider::{Connection, ProviderKind};
@@ -404,6 +405,7 @@ impl Config {
         self.ownership.get(figma_id).map(String::as_str)
     }
 
+    #[cfg(any(feature = "cli", test))]
     pub(crate) fn routes_to(&self, provider: &str, id: &str) -> bool {
         self.mode != ManagementMode::Hybrid || self.owner_for(id) == Some(provider)
     }

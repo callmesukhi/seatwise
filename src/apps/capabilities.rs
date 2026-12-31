@@ -325,6 +325,7 @@ impl Application {
         })
     }
 
+    #[cfg(feature = "cli")]
     pub(crate) fn has_reader(&self) -> bool {
         !matches!(
             self.collection,
@@ -332,6 +333,7 @@ impl Application {
         )
     }
 
+    #[cfg(feature = "cli")]
     pub(crate) fn reader_configured(&self, policy: &Policy) -> bool {
         // Earlier mapped profiles could bind a CSV to an account without a reader.
         match self.collection {

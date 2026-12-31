@@ -1,25 +1,12 @@
 //! Gong Stats returns company-local day buckets, not individual action timestamps.
 
+use super::super::{GONG_PERIOD as PERIOD, gong_account, gong_id};
 use super::{
     Agent, BTreeMap, Date, Deserialize, HeaderValue, INVALID, Result, TRANSPORT, TimeZone,
     Timestamp, Usage, UserEmail, Users, http, pages, read,
 };
 use jiff::Span;
 use serde_json::json;
-
-pub(super) const PERIOD: u32 = 120;
-// Allow a stale observation even when the first bucket spans two UTC days.
-pub(super) const MAX_DAYS: u32 = PERIOD - 2;
-
-pub(super) fn valid_account(value: &str) -> bool {
-    value
-        .strip_prefix("us-")
-        .is_some_and(|id| (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
-}
-
-pub(super) fn valid_id(id: &str) -> bool {
-    (1..=20).contains(&id.len()) && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,7 +109,7 @@ pub(super) fn fetch(
     as_of: Date,
     roster: &BTreeMap<&UserEmail, &str>,
 ) -> Result<Users> {
-    if !valid_account(company) {
+    if !gong_account(company) {
         return Err("invalid Gong company API label");
     }
     let url = format!("https://{company}.api.gong.io/v2/stats/activity/aggregate-by-period");
@@ -163,7 +150,7 @@ pub(super) fn fetch(
         }
         for member in page.users_aggregate_activity {
             let email = UserEmail::parse(&member.user_email_address).map_err(|_| INVALID)?;
-            if !valid_id(&member.user_id)
+            if !gong_id(&member.user_id)
                 || roster.get(&email).is_some_and(|&id| id != member.user_id)
             {
                 return Err("inconsistent Gong user identity");

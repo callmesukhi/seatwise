@@ -30,20 +30,6 @@ struct Member {
     license_assigned_at: Option<String>,
 }
 
-pub(super) fn valid_license(key: &str) -> bool {
-    matches!(
-        key,
-        "advanced"
-            | "standard"
-            | "basic"
-            | "full"
-            | "occasional"
-            | "free"
-            | "free-restricted"
-            | "full-trial"
-    )
-}
-
 pub(super) fn fetch(
     agent: &Agent,
     auth: &HeaderValue,

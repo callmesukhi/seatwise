@@ -10,6 +10,7 @@ use snapshots::Records;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+#[cfg(feature = "cli")]
 use std::path::PathBuf;
 
 use jiff::civil::Date;
@@ -22,6 +23,7 @@ use super::{
 };
 use crate::UserEmail;
 
+#[cfg(feature = "cli")]
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum Source {
@@ -36,6 +38,7 @@ pub(crate) enum Source {
     },
 }
 
+#[cfg(feature = "cli")]
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum FlatSource {
@@ -43,6 +46,7 @@ pub(crate) enum FlatSource {
     Bound { bound: PathBuf },
 }
 
+#[cfg(feature = "cli")]
 impl Source {
     pub(crate) fn bound(&self) -> bool {
         matches!(
@@ -175,7 +179,9 @@ struct Binding {
 
 pub(crate) struct Subject {
     pub(crate) user_id: String,
+    #[cfg(feature = "cli")]
     pub(crate) authority_id: String,
+    #[cfg(feature = "cli")]
     pub(crate) grant_id: String,
 }
 
@@ -433,7 +439,9 @@ impl Grants {
                         assignment.clone(),
                         Subject {
                             user_id,
+                            #[cfg(feature = "cli")]
                             authority_id: row.authority_id.clone(),
+                            #[cfg(feature = "cli")]
                             grant_id: row.grant_id.clone(),
                         },
                     );
@@ -888,6 +896,7 @@ impl Grants {
             .map(|((email, _), s)| (email, s.user_id.as_str()))
     }
 
+    #[cfg(feature = "cli")]
     pub(crate) fn middleware_subject(&self, row: &Finding) -> Option<&Subject> {
         let key = (row.email.clone(), row.license.clone());
         let binding = self.assignments.get(&key)?;

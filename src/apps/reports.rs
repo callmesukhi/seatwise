@@ -394,7 +394,8 @@ impl NativeReport {
         )
     }
 
-    pub(crate) fn key(self) -> &'static str {
+    /// Format name accepted by `seatwise app import --format`.
+    pub fn key(self) -> &'static str {
         match self {
             Self::Graph => "graph",
             Self::Chatgpt => "chatgpt",

@@ -157,6 +157,8 @@ Moving someone to View can free a paid seat for someone else. It [doesn't reduce
 
 ## Project
 
+Rust applications can [embed the offline audit engine](CONTRIBUTING.md#use-the-audit-library) without linking the terminal, credential manager or live clients.
+
 [Release notes](CHANGELOG.md) · [Release checklist](docs/releasing.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Private security reporting](SECURITY.md) · [MIT license](LICENSE)
 
 Seatwise is an independent project, not affiliated with or endorsed by the listed vendors.

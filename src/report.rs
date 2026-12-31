@@ -1,4 +1,5 @@
-//! Assignment inventory and financial projections. Pricing never drives an audit.
+//! Figma assignment inventory and financial projections. Pricing never drives an audit.
+//! For mapped applications, see [`crate::apps::contracts`].
 
 use std::collections::BTreeMap;
 
@@ -11,45 +12,72 @@ use crate::people::Role;
 use crate::seat_requirements::MAPPING_VERSION;
 use crate::{Config, Decision, People, Recommendation, Seat};
 
-// Only the aggregate is serializable. Exporters must opt in to individual evidence.
-pub(crate) struct Report {
+/// A read-only audit. Only the aggregate implements serialization.
+pub struct Report {
+    /// Inventory, decisions and optional projections for this scenario.
     pub summary: Summary,
+    /// Private recommendations with their original CSV record numbers (header = 1).
     pub records: Vec<(usize, Recommendation)>,
 }
 
+/// Aggregate results without individual recommendations. Opt-in department
+/// labels come from the directory and may themselves contain private information.
 #[derive(Serialize)]
-pub(crate) struct Summary {
+pub struct Summary {
+    /// UTC export date, in YYYY-MM-DD format.
     pub as_of: String,
+    /// Version of the Figma product-to-seat rules.
     pub mapping_version: &'static str,
+    /// Number of decisions, including keeps and reviews.
     pub audited: usize,
+    /// Accepted people left out of decisions but included in inventory.
     pub excluded: usize,
+    /// Rejected rows missing from inventory.
     pub quarantined: usize,
+    /// Seat changes proposed, not performed.
     pub changes: usize,
+    /// Decisions requiring human review.
     pub reviews: usize,
+    /// Decisions to retain the current seat.
     pub keeps: usize,
+    /// Proposals without confirmed SCIM provisioning.
     pub non_scim_changes: usize,
+    /// All users, guests and optional department groups. Populations overlap.
     pub usage: Vec<Usage>,
+    /// Number of proposals per distinct seat movement.
     pub transitions: Vec<Transition>,
+    /// All accepted assignments, from Full to View.
     pub seats: [Inventory; Seat::ALL.len()],
+    /// Absent if no billing terms were supplied or the inventory cannot be priced.
     pub billing: Option<Estimate>,
+    /// Reason estimates were withheld, if any.
     pub limitation: Option<String>,
+    /// Whether the export has missing or unrecognized activity headers.
     pub activity_gaps: bool,
 }
 
+/// Utilization of an inventory population, including people excluded from decisions.
 #[derive(Serialize, Default)]
-pub(crate) struct Usage {
+pub struct Usage {
+    /// Population label. Department names are present only when explicitly requested.
     pub population: String,
+    /// Paid users with a recent product view or edit in the export.
     pub paid_active: usize,
+    /// Current and projected counts keyed by Figma seat name.
     pub seats: BTreeMap<&'static str, Counts>,
 }
 
+/// Assignment counts before and after the proposed changes.
 #[derive(Serialize, serde::Deserialize, Default)]
-pub(crate) struct Counts {
+pub struct Counts {
+    /// Current assignments.
     pub assigned: usize,
+    /// Assignments if the proposals take effect.
     pub projected: usize,
 }
 
 impl Usage {
+    /// Current paid assignments in this population.
     pub fn paid(&self) -> usize {
         self.seats
             .iter()
@@ -59,63 +87,93 @@ impl Usage {
     }
 }
 
+/// A proposed movement between two different Figma seat types.
 #[derive(Serialize)]
-pub(crate) struct Transition {
+pub struct Transition {
+    /// Current seat name.
     pub current: &'static str,
+    /// Proposed seat name.
     pub target: &'static str,
+    /// Number of people with this proposal.
     pub count: usize,
 }
 
+/// One tier of the inventory, whether or not any seats are in use.
 #[derive(Serialize)]
-pub(crate) struct Inventory {
+pub struct Inventory {
+    /// Figma seat type.
     pub seat: Seat,
+    /// Current assignments.
     pub assigned: usize,
+    /// Assignments if the proposals take effect.
     pub projected: usize,
+    /// Monthly unit rate when pricing is available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monthly_price_cents: Option<u32>,
+    /// Prepaid stock for this tier, when known and consistent.
     #[serde(flatten)]
     pub capacity: Option<Capacity>,
 }
 
+/// Prepaid stock is not interchangeable between tiers.
 #[derive(Serialize)]
-pub(crate) struct Capacity {
+pub struct Capacity {
+    /// Committed seats of this type.
     pub purchased: usize,
+    /// Unassigned seats before any changes.
     pub unused_now: usize,
+    /// Total unused stock after the proposals, including existing spare seats.
     pub reusable_after: usize,
+    /// Extra seats required beyond the existing commitment.
     pub additional_needed: usize,
 }
 
-// Even a 64-bit assignment count times a u32 price, annualized across all
-// tiers, fits in i128. A negative saving is an increase, not a zero saving.
+/// Scenario estimates in hundredths of the currency. Negative savings are increases.
 #[derive(Serialize)]
-pub(crate) struct Estimate {
+pub struct Estimate {
+    /// Configured currency; no conversion is performed.
     pub currency: String,
+    /// Current monthly equivalent, including unused prepaid seats.
     pub current_monthly_cents: i128,
+    /// Monthly cost of projected assignments, not the next prepaid invoice.
     pub projected_monthly_cents: i128,
+    /// Consequences under the configured billing model.
     #[serde(flatten)]
     pub impact: Impact,
 }
 
+/// Potential cost changes, not realized savings.
 #[derive(Serialize)]
 #[serde(tag = "model", rename_all = "snake_case")]
-pub(crate) enum Impact {
+pub enum Impact {
+    /// Reclaimed prepaid seats remain available until renewal.
     Prepaid {
+        /// Always zero: a downgrade does not reduce the current commitment.
         immediate_savings_cents: i128,
+        /// Monthly equivalent of required new purchases across all tiers.
         additional_monthly_cost_cents: i128,
+        /// Annual cost of seats already unassigned.
         unused_annual_cost_cents: i128,
+        /// Annual difference if renewing at projected quantities, including unused stock.
         annual_renewal_savings_cents: i128,
     },
+    /// Charges follow actual assignments.
     PerAssignment {
+        /// Current monthly cost minus projected monthly cost.
         next_month_savings_cents: i128,
     },
 }
 
 impl Report {
+    /// Evaluate the People export on its UTC date. Pass `false` to omit department labels.
+    /// Check [`Summary::limitation`] before interpreting missing estimates.
     pub fn audit(people: &People, config: &Config, as_of: Date, departments: bool) -> Self {
         Self::for_records(people, config, as_of, departments, |_| true)
     }
 
-    // Filter decisions, not the underlying roster: excluded people still use seats.
+    /// Include decisions only for matching original CSV record numbers. All other
+    /// accepted people retain their seats and still count toward inventory costs.
+    /// This is a projection, not a validated selection or an approval.
     pub fn for_records(
         people: &People,
         config: &Config,
