@@ -35,6 +35,17 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        // Windows can briefly retain a handle on a just-exited test executable.
+        #[cfg(windows)]
+        for delay in [20, 50, 100, 250, 500] {
+            match fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(err) if err.raw_os_error() == Some(32) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                Err(err) => panic!("cannot remove {}: {err}", self.0.display()),
+            }
+        }
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
