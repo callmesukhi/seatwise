@@ -1,0 +1,148 @@
+"""Rehearse verified native builds in temporary homes without a checkout or build tools."""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+BINARY = "seatwise.exe" if os.name == "nt" else "seatwise"
+BASELINE = "fa7a88445b5ed92648a5b6d87fd1fd788bedf433"
+# The v0.2.0 synthetic People export, with LF line endings.
+SAMPLE_SHA256 = "f3179dc771e4b19021d0c0318bbe84495a2d7d8cc5be30e092acc7bed6b2874f"
+
+
+def check_file(path, expected):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a regular executable")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected.lower():
+        raise ValueError("Executable differs from the independently supplied SHA-256")
+
+
+def environment(home):
+    # Don't inherit credentials, toolchains or the user's installation paths.
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
+    env.update({key: str(home) for key in (
+        "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "TMPDIR")})
+    folder = home / ("Seatwise" if os.name == "nt" else ".local") / "bin"
+    env["PATH"] = str(folder)
+    return env, folder / BINARY
+
+
+def run(binary, workspace, env, *args, expected=0):
+    result = subprocess.run([binary, *args], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, encoding="utf-8", timeout=60)
+    if result.returncode != expected or (expected and "without overwriting" not in result.stderr):
+        raise ValueError(f"Unexpected result for {args[0]} (exit {result.returncode})")
+    if args[0] != "install" and "@" in result.stdout + result.stderr:
+        raise ValueError("Unexpected identity in redirected output")
+    return result.stdout
+
+
+def check_upgrade(home, candidate, pin, previous, old_pin, people):
+    env, installed = environment(home)
+    workspace = home / "existing workspace"
+    workspace.mkdir()
+    installed.parent.mkdir(parents=True)
+    shutil.copy2(previous, installed)
+    check_file(installed, old_pin)
+    (workspace / "people.csv").write_bytes(people)
+
+    def cli(*args):
+        return run(installed, workspace, env, *args)
+
+    def audit(label, *args):
+        results = {}
+        for level in ("summary", "records"):
+            name = f"{label}-{level}.json"
+            cli("audit", *args, "--report-details", level, "--export", name)
+            results[level] = json.loads((workspace / name).read_bytes())
+        return results
+
+    if cli("--version").strip() != "seatwise 0.2.0":
+        raise ValueError("Expected the pinned v0.2.0 upgrade baseline")
+    cli("init", "--defaults")
+    sample = ["people.csv", "--as-of", "2026-12-20"]
+    before = audit("before", *sample)
+    counts = {k: before["summary"][k] for k in ("audited", "changes", "reviews", "keeps", "quarantined")}
+    if counts != {"audited": 12, "changes": 3, "reviews": 4, "keeps": 5, "quarantined": 0}:
+        raise ValueError("Unexpected baseline audit results")
+    originals = {p: p.read_bytes() for p in workspace.iterdir()}
+    backup = installed.with_name("seatwise.previous" + installed.suffix)
+    run(candidate, workspace, env, "install", "--upgrade-from", old_pin)
+    check_file(installed, pin)
+    check_file(backup, old_pin)
+    if audit("after", *sample) != before:
+        raise ValueError("Existing Figma policy produced different results after upgrade")
+    cli("app", "add", "figma", "--config", "seatwise.toml", "--csv", *sample)
+    if audit("named", "--app", "figma") != before:
+        raise ValueError("Named Figma profile changed the previous results")
+    cli("history", "--report", "before-summary.json", "--dashboard", "history.html")
+    html = (workspace / "history.html").read_text(encoding="utf-8")
+    if "2026-12-20" not in html or "example.com" in html:
+        raise ValueError("Unexpected dashboard for the previous summary")
+    run(candidate, workspace, env, "install", "--rollback-to", old_pin)
+    check_file(installed, old_pin)
+    if backup.exists() or audit("rollback", *sample) != before or any(
+            p.read_bytes() != data for p, data in originals.items()):
+        raise ValueError("Rollback did not restore the previous installation and data")
+    return counts
+
+
+def rehearse(directory, version, revision, pin, previous, old_pin, sample):
+    candidate = directory / BINARY
+    check_file(candidate, pin)
+    check_file(previous, old_pin)
+    if (not re.fullmatch("[0-9a-f]{40}", revision)
+            or (directory / "REVISION").read_text(encoding="ascii") != revision + "\n"):
+        raise ValueError("Unexpected candidate revision")
+    if (directory / "BINARY.sha256").read_bytes() != f"{pin.lower()}  {BINARY}\n".encode("ascii"):
+        raise ValueError("Unexpected candidate checksum file")
+    people = sample.read_bytes()
+    if hashlib.sha256(people.replace(b"\r\n", b"\n")).hexdigest() != SAMPLE_SHA256:
+        raise ValueError("Expected the v0.2.0 synthetic People sample")
+
+    with TemporaryDirectory(prefix="seatwise clean ") as temp:
+        home = Path(temp).resolve()
+        env, installed = environment(home)
+        run(candidate, home, env, "install")
+        check_file(installed, pin)
+        if run(installed, home, env, "--version").strip() != f"seatwise {version}":
+            raise ValueError("Unexpected installed version")
+        run(candidate, home, env, "install", expected=1)
+        check_file(installed, pin)
+    with TemporaryDirectory(prefix="seatwise upgrade ") as temp:
+        counts = check_upgrade(Path(temp).resolve(), candidate, pin, previous, old_pin, people)
+    return {
+        "kind": "installation_rehearsal", "version": 1, "os": sys.platform,
+        "machine": platform.machine(), "revision": revision, "candidate": version,
+        "binary_sha256": pin.lower(), "baseline": "0.2.0", "baseline_sha256": old_pin.lower(),
+        "audit": counts,
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("candidate", type=Path, help="verified extracted candidate directory")
+    parser.add_argument("version", help="expected Seatwise version without v")
+    parser.add_argument("revision", help="reviewed full source SHA")
+    parser.add_argument("sha256", help="independently verified candidate executable SHA-256")
+    parser.add_argument("previous", type=Path, help="verified extracted v0.2.0 directory")
+    parser.add_argument("previous_sha256", help="independently verified v0.2.0 executable SHA-256")
+    args = parser.parse_args()
+    try:
+        if (args.previous / "REVISION").read_text(encoding="ascii").strip() != BASELINE:
+            raise ValueError("Expected the v0.2.0 revision")
+        result = rehearse(args.candidate.absolute(), args.version, args.revision, args.sha256,
+                          args.previous.absolute() / BINARY, args.previous_sha256,
+                          args.previous / "examples/people.sample.csv")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        parser.error(str(error))
+    print(json.dumps(result, sort_keys=True))

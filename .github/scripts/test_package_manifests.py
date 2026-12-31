@@ -7,8 +7,39 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import check_install
 import package_manifests as packages
 import verify_archive as review
+
+
+class InstallationRehearsal(unittest.TestCase):
+    def test_both_pins_revision_sidecar_and_sample_are_required_before_running_anything(self):
+        with TemporaryDirectory() as temp, patch.object(check_install, "run") as run:
+            directory = Path(temp)
+            candidate = directory / check_install.BINARY
+            candidate.write_bytes(b"new")
+            previous = directory / "previous"
+            previous.write_bytes(b"old")
+            sample = directory / "people.csv"
+            sample.write_bytes(b"not the approved sample")
+            pin = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            old_pin = hashlib.sha256(previous.read_bytes()).hexdigest()
+            revision = "abcd" * 10
+            (directory / "REVISION").write_text(revision + "\n", encoding="ascii")
+            sidecar = directory / "BINARY.sha256"
+            sidecar.write_bytes(f"{pin}  {candidate.name}\n".encode("ascii"))
+            for current, old, sha, message in [
+                (old_pin, old_pin, revision, "independently supplied"),
+                (pin, pin, revision, "independently supplied"),
+                (pin, old_pin, "0" * 40, "revision"),
+                (pin, old_pin, revision, "synthetic People sample"),
+            ]:
+                with self.assertRaisesRegex(ValueError, message):
+                    check_install.rehearse(directory, "1.0.0", sha, current, previous, old, sample)
+            sidecar.write_bytes(b"stale")
+            with self.assertRaisesRegex(ValueError, "checksum file"):
+                check_install.rehearse(directory, "1.0.0", revision, pin, previous, old_pin, sample)
+            run.assert_not_called()
 
 
 class PackageDrafts(unittest.TestCase):

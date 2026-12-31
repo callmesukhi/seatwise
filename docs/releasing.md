@@ -51,7 +51,7 @@ For explicit invoice periods, check a month with no records and a partial curren
 
 Both workflows build [v0.2.0](https://github.com/callmesukhi/seatwise/commit/fa7a88445b5ed92648a5b6d87fd1fd788bedf433) from pinned source in a separate target directory. Each ordinary CI job tests its debug archive; each release job must pass the same upgrade and rollback checks with the **extracted optimized candidate** before upload. The packaging command requires `--upgrade-from target/previous` for retained archives.
 
-The old CLI creates a policy and reports from its own sample. The extracted CLI runs `install --upgrade-from` with that executable's digest in a temporary home. The rehearsal checks the rollback copy, compares summaries and individual decisions for direct and named Figma audits and renders the old summary. It then runs `install --rollback-to` with the same digest and checks the original executable, files and decisions. This covers the offline sample, not live credentials, provider state, clean machines or every existing policy.
+The [portable installation rehearsal](#rehearse-on-a-clean-machine) runs as part of both jobs. The old CLI creates a policy and reports from its own sample. The extracted CLI runs `install --upgrade-from` with that executable's digest in a temporary home. The rehearsal checks the rollback copy, compares summaries and individual decisions for direct and named Figma audits and renders the old summary. It then runs `install --rollback-to` with the same digest and checks the original executable, files and decisions. CI uses the local build digests. It cannot certify a clean machine, live credentials, provider state or every existing policy.
 
 For a stable release, replace the development suffix only after compatibility review. Validate the published 0.2 Figma workflows, each [application reader](readiness.md#mapped-applications), plan documentation and supported operating systems. Require an approved publisher identity and verify the final platform signatures, macOS notarization and release digests. An unsigned development archive or a synthetic API test is not certification.
 
@@ -80,6 +80,20 @@ This does not prove the executable was compiled from that commit, validate licen
 ./seatwise doctor examples/people.sample.csv --config examples/seatwise.toml
 ./seatwise audit examples/people.sample.csv --config examples/seatwise.toml --as-of 2026-12-20 --show summary
 ```
+
+### Rehearse on a clean machine
+
+Use an authorized test machine for each supported OS and architecture. This step **runs both binaries**. First verify the candidate and the [v0.2.0 archive](https://github.com/callmesukhi/seatwise/releases/tag/v0.2.0) separately, check their revisions and any required publisher signatures, and extract them to separate trusted directories. Stop if the OS blocks either binary. Record each **executable** SHA-256 from independently verified copies, not the archive checksums or a sidecar alone.
+
+Copy only [`check_install.py`](../.github/scripts/check_install.py) from the trusted reviewed source to a separate directory. It needs Python 3.10 or later, not Git, Rust, a repository or any packages. Replace the placeholders below with the two extracted directories containing `seatwise` or `seatwise.exe`, candidate version without `v`, full commit and both executable digests. Use `python` instead of `python3` on Windows.
+
+```sh
+python3 -I -B check_install.py CANDIDATE_DIR VERSION FULL_COMMIT_SHA BINARY_SHA256 PREVIOUS_DIR PREVIOUS_BINARY_SHA256
+```
+
+The script checks both executable pins, revision files, candidate checksum file and the pinned synthetic sample before running anything. It uses temporary homes and a child `PATH` containing only the test installation directory. It checks a fresh install, overwrite refusal, upgrade, existing Figma decisions, named-profile results, history and rollback. It doesn't invoke the click launchers or install into your normal account. Temporary directories are not a sandbox.
+
+Require exit 0 and one `installation_rehearsal` v1 JSON result. Match the version, revision, both executable digests and audit counts to the approved builds. Retain the result with the actual OS version, hardware, run URL and launcher checks. The reported `machine` is the Python host architecture, not proof of native execution. A pass is not a signature, notarization or release authorization.
 
 ## Prepare package-manager drafts offline
 

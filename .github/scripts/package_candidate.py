@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from check_install import rehearse
 from verify_archive import FILES, SOURCES, reviewed_files, verify
 
 # Select MIT where offered, Apache-2.0 for openssl and ryu. Review exceptions
@@ -1034,62 +1035,6 @@ def smoke_test(directory, binary, version):
     print(output)
 
 
-def check_upgrade(previous, installed, directory, env):
-    """Use only a locally built v0.2.0 CLI and its own sample in an isolated home."""
-    workspace = Path(env["HOME"]) / "existing workspace"
-    workspace.mkdir()
-    installed.parent.mkdir(parents=True)
-    shutil.copy2(previous / "target/debug" / installed.name, installed)
-    shutil.copyfile(previous / "examples/people.sample.csv", workspace / "people.csv")
-
-    def run(*args):
-        text = subprocess.check_output(
-            [installed, *args], cwd=workspace, env=env, encoding="utf-8", stdin=subprocess.DEVNULL
-        )
-        if "@" in text:
-            raise SystemExit("Unexpected identity in redirected output during upgrade")
-        return text
-
-    def audit(label, *args):
-        results = {}
-        for level in ("summary", "records"):
-            name = f"{label}-{level}.json"
-            run("audit", *args, "--report-details", level, "--export", name)
-            results[level] = json.loads((workspace / name).read_bytes())
-        return results
-
-    if run("--version").strip() != "seatwise 0.2.0":
-        raise SystemExit("Expected the pinned v0.2.0 upgrade baseline")
-    run("init", "--defaults")
-    sample = ["people.csv", "--as-of", "2026-12-20"]
-    before = audit("before", *sample)
-    originals = {p: p.read_bytes() for p in workspace.iterdir()}
-    backup = installed.with_name("seatwise.previous" + installed.suffix)
-    old_digest = hashlib.sha256(installed.read_bytes()).hexdigest()
-    candidate = directory / installed.name
-    subprocess.run([candidate, "install", "--upgrade-from", old_digest],
-                   cwd=workspace, env=env, check=True)
-    if (installed.read_bytes() != candidate.read_bytes()
-            or hashlib.sha256(backup.read_bytes()).hexdigest() != old_digest):
-        raise SystemExit("Upgrade did not install the candidate and preserve the previous CLI")
-    if audit("after", *sample) != before:
-        raise SystemExit("Existing Figma policy produced different results after upgrade")
-    run("app", "add", "figma", "--config", "seatwise.toml", "--csv", *sample)
-    if audit("named", "--app", "figma") != before:
-        raise SystemExit("Named Figma profile changed the previous results")
-    run("history", "--report", "before-summary.json", "--dashboard", "history.html")
-    html = (workspace / "history.html").read_text(encoding="utf-8")
-    if "2026-12-20" not in html or "example.com" in html:
-        raise SystemExit("Unexpected dashboard for the previous summary")
-    subprocess.run([candidate, "install", "--rollback-to", old_digest],
-                   cwd=workspace, env=env, check=True)
-    if backup.exists() or hashlib.sha256(installed.read_bytes()).hexdigest() != old_digest:
-        raise SystemExit("Rollback did not restore the previous executable")
-    if audit("rollback", *sample) != before or any(p.read_bytes() != b for p, b in originals.items()):
-        raise SystemExit("Upgrade or rollback changed existing Figma data")
-    print("v0.2.0 upgrade and rollback preserved policy, Figma decisions and history")
-
-
 def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_only=False):
     windows = os.name == "nt"
     binary = "seatwise.exe" if windows else "seatwise"
@@ -1157,10 +1102,11 @@ def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_on
             if "proposals: 2 | reviews: 1 | keeps: 2" not in report or "@" in report:
                 raise SystemExit("Reinstalled CLI could not audit an existing subscription")
         if previous_source is not None:
-            with TemporaryDirectory(prefix="seatwise upgrade ") as home:
-                env = dict(os.environ, HOME=home, LOCALAPPDATA=home)
-                installed = Path(home) / ("Seatwise" if windows else ".local") / "bin" / binary
-                check_upgrade(previous_source, installed, directory, env)
+            previous = previous_source / "target/debug" / binary
+            result = rehearse(directory, version, revision, binary_digest,
+                              previous, hashlib.sha256(previous.read_bytes()).hexdigest(),
+                              previous_source / "examples/people.sample.csv")
+            print(json.dumps(result, sort_keys=True))
 
     print(checksum, end="")
 
