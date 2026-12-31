@@ -7382,6 +7382,112 @@ fn directory_snapshots_bind_the_member_and_all_group_dependencies_to_review() {
 }
 
 #[test]
+fn nested_group_dependencies_block_filtered_proposals_and_bind_review_inputs() {
+    let dir = Workspace::new("nested-grants");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let args = [
+        "app",
+        "add",
+        "zoom",
+        "--owner",
+        "hybrid",
+        "--recommended",
+        "--coverage-days",
+        "180",
+        "--csv",
+        "seats.csv",
+        "--as-of",
+        &day,
+        "--group-links",
+        "parents.csv",
+        "--assignments",
+        "roles.csv",
+        "--memberships",
+        "members.csv",
+    ];
+    assert!(!run(&args[..args.len() - 4]).status.success());
+    let output = run(&args);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let settings = text(&run(&["app", "check", "zoom", "--json"]).stdout);
+    assert!(!settings.contains("parents.csv"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&settings).unwrap()["group_links"],
+        true
+    );
+    fs::write(
+        dir.0.join("roles.csv"),
+        format!(
+            "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+         {day},dir,g1,google,group,zoom,zoom,licensed\n\
+         {day},dir,g2,google,group,gong,sales,paid\n\
+         {day},dir,a1,google,direct,zoom,zoom,licensed\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("members.csv"),
+        format!(
+            "as_of,authority_id,grant_id,user_id,email,inherited\n\
+         {day},dir,g1,u1,lee@example.com,false\n\
+         {day},dir,g2,u1,lee@example.com,true\n\
+         {day},dir,a1,u2,jo@example.com,false\n"
+        ),
+    )
+    .unwrap();
+    fs::write(dir.0.join("seats.csv"),
+        "email,authority_id,directory_user_id,license,protected,assigned_on,last_active,last_hosted,last_paid_feature\n\
+         lee@example.com,dir,u1,licensed,false,2020-01-01,2020-02-01,2020-03-01,2020-04-01\n\
+         jo@example.com,dir,u2,licensed,false,2020-01-01,2020-02-01,2020-03-01,2020-04-01\n"
+    ).unwrap();
+    let path = dir.0.join("parents.csv");
+    let links = format!("as_of,authority_id,child_group_id,parent_group_id\n{day},dir,g1,g2\n");
+    let audit = [
+        "audit",
+        "--all",
+        "--only",
+        "zoom",
+        "--report-details",
+        "records",
+        "--export",
+        "audit.json",
+    ];
+    assert!(!run(&audit).status.success());
+    assert!(!dir.0.join("audit.json").exists());
+    fs::write(&path, &links).unwrap();
+    let out = run(&audit);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains('@'));
+    let saved = fs::read_to_string(dir.0.join("audit.json")).unwrap();
+    assert!(saved.contains("nested group") && !saved.contains('@'));
+    let review = [
+        "review",
+        "--all",
+        "--from",
+        "audit.json",
+        "--select",
+        "zoom:3",
+        "--export",
+        "manual.json",
+    ];
+    let mut blocked = review;
+    blocked[5] = "zoom:2";
+    assert!(!run(&blocked).status.success());
+    fs::write(&path, format!("{links}\n")).unwrap();
+    let stale = run(&review);
+    assert!(!stale.status.success() && text(&stale.stderr).contains("review mismatch"));
+    assert!(!dir.0.join("manual.json").exists());
+    fs::write(path, links).unwrap();
+    let out = run(&review);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let work = fs::read_to_string(dir.0.join("manual.json")).unwrap();
+    assert!(!work.contains('@') && !work.contains("parents.csv"));
+}
+
+#[test]
 fn shared_group_blocks_even_a_scoped_audit_and_changed_grants_invalidate_portfolio_review() {
     let dir = mapped_workspace("authority");
     let today = jiff::tz::TimeZone::UTC

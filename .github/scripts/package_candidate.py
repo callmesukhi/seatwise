@@ -179,6 +179,18 @@ def check_evidence(directory, run):
         raise SystemExit("Unexpected GitHub Copilot evidence or disclosure")
 
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
+    example = guide.split("### Nested directory groups\n", 1)[1].split("\n### ", 1)[0]
+    roles, links, members, roster = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    for name, content in (("roles.csv", roles), ("links.csv", links), ("effective.csv", members)):
+        (directory / name).write_text(content, encoding="ascii")
+    run("app", "add", "zoom", "--name", "meetings", "--owner", "hybrid", "--recommended",
+        "--coverage-days", "180", "--assignments", "roles.csv", "--memberships", "effective.csv",
+        "--group-links", "links.csv", "--csv", "meetings.csv", "--as-of", "2026-12-20")
+    complete_roster("meetings", "mapped", "meetings.csv", roster)
+    audit = run("audit", "--all", "--only", "meetings")
+    if "proposals: 1 | reviews: 1" not in audit or "@" in audit or "example-directory" in audit:
+        raise SystemExit("Filtered audit must check nested grants without disclosing directory identities")
+
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),
         ("zoominfo", "ZoomInfo Usage Insights", [], 2),

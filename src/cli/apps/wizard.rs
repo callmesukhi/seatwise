@@ -259,9 +259,12 @@ fn grant_source(ui: &mut Terminal<'_>, grants: String) -> Result<GrantSource> {
     Ok(if members.is_empty() {
         GrantSource::Flat(grants.into())
     } else {
+        let links =
+            ui.prompt("Child-to-parent group links CSV (Enter for no nesting evidence):")?;
         GrantSource::Directory {
             assignments: grants.into(),
             memberships: members.into(),
+            group_links: (!links.is_empty()).then(|| links.into()),
         }
     })
 }
@@ -1589,7 +1592,7 @@ mod tests {
         assert!(matches!(profile.grants, Some(GrantSource::Flat(_))));
         edit(
             &mut profile,
-            "\nassignments.csv\nmembers.csv\nnew-impact.csv\n",
+            "\nassignments.csv\nmembers.csv\nlinks.csv\nnew-impact.csv\n",
         );
         assert_eq!(
             profile.access_checks.as_deref(),
@@ -1597,8 +1600,17 @@ mod tests {
         );
         assert!(matches!(
             profile.grants,
-            Some(GrantSource::Directory { .. })
+            Some(GrantSource::Directory { group_links: Some(ref path), .. }) if path == Path::new("links.csv")
         ));
+        edit(&mut profile, "\nroles.csv\nmembers.csv\n\n\n");
+        assert!(matches!(
+            profile.grants,
+            Some(GrantSource::Directory {
+                group_links: None,
+                ..
+            })
+        ));
+        assert!(profile.access_checks.is_none());
         edit(&mut profile, "\njoined.csv\n\n\n");
         assert!(profile.access_checks.is_none());
     }

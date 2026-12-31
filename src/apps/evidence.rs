@@ -1138,6 +1138,8 @@ pub(super) fn evaluate_for(
                 && required_bases.contains(&(item.email.clone(), item.license.clone()))
             {
                 Some("assigned add-on requires this base license; re-audit after verified removal")
+            } else if dependencies.is_some_and(|map| map.nested(&item.email, &item.license)) {
+                Some("nested group also feeds a parent group; review all dependent grants")
             } else if item.owner.is_none() && dependencies.is_some() {
                 Some("missing, conflicting, shared or indirect assignment authority")
             } else if item.owner.is_none() {

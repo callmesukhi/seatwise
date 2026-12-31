@@ -149,7 +149,7 @@ Set `owner = "hybrid"` in `[policy]` to resolve the owner from the pair, or spec
 
 Other owners are `direct` (application console), `direct_scim` (independent application provisioning client), `middleware`, and `manual` (resolve authority first). For a SCIM client controlled by a directory, choose the upstream directory, not `direct_scim`. For independent SCIM use `kind=direct` in a flat export, not a directory group. Without a grant snapshot, hybrid requires exactly one concrete route in the `owner` column for each proposal. A conflicting owner column, short `coverage_days` relative to the applicable windows, a second proposal to the same destination, or application access loss with other grants requires review. Set `coverage_days` to the shortest continuous period covered by all signals when retention is bounded. Leave missing data blank rather than supplying placeholder dates.
 
-Use `seatwise app edit PROFILE` option **11** to change the owner, replace a joined export or a directory pair, or attach same-day impact checks. Enter keeps the existing grant source. Changing the owner or supplying a replacement export clears the previous impact file setting; supply fresh evidence to reconsider access loss. No evidence files are deleted. Run `app check` to inspect the route and a new audit to check the files.
+Use `seatwise app edit PROFILE` option **11** to change the owner, replace the complete grant source (including any [group links](#nested-directory-groups)), or attach same-day impact checks. Enter at the assignment prompt keeps the existing grant source. Changing the owner or supplying a replacement export clears the previous impact file setting; supply fresh evidence to reconsider access loss. No evidence files are deleted. Run `app check` to inspect the route and a new audit to check the files.
 
 ```sh
 seatwise audit --app sales --export reviewed.json --report-details records
@@ -174,6 +174,54 @@ seatwise review --all --from detailed.json --select sales:2,training:3 --export 
 Selection is always explicit, capped at 500 total and each profile's limit. Every selected worklist must pass the same review checks, including any grant snapshot binding, before prices are shown or the single output file is created. Keep Figma on its separate approval path.
 
 Inspect the report and choose only actual proposal record numbers. Use a saved CSV/date or inbox, or repeat the audit input with `--csv file.csv --as-of YYYY-MM-DD` on `review`. The handoff re-evaluates fresh inputs (today or yesterday UTC), compares the profile, date, inventory and detailed records, and recalculates costs for just the selection against the full roster. `max_changes` defaults to 25 per handoff (1–500). `--emails` explicitly includes addresses. Keep both files private. `--include-access-loss` is required to queue removal of app access, suspension or deactivation for additional review. A worklist is **not approval** and is never executable. Obtain separate approval, recheck the live grant, snapshot and verify manually. Never disable a directory identity. Use the existing [Figma approval flow](approvals.md) for Figma.
+
+### Nested directory groups
+
+A group can have one application assignment and still provide access elsewhere through a parent. For directories with effective nesting, add `--group-links links.csv` to the separate directory exports, or set `group_links = "links.csv"` alongside `assignments` and `memberships` inside `grants`. Guided setup asks for this file after the membership CSV. `app check` reports the setting, not the contents. Without it Seatwise cannot infer relationships between different group IDs.
+
+For example, this synthetic `roles.csv` assigns `hosts` to Zoom and `sales` to Gong. The intermediate `regional` group has no direct app assignment.
+
+```csv
+as_of,authority_id,grant_id,owner,kind,application,workspace,license
+2026-12-20,example-directory,hosts,google,group,zoom,meetings,licensed
+2026-12-20,example-directory,sales,google,group,gong,sales,paid
+2026-12-20,example-directory,a1,google,direct,zoom,meetings,licensed
+```
+
+In `links.csv`, list each direct **child to parent** edge once. Include all populated paths to assigned groups in the same directory, including branches outside the portfolio.
+
+```csv
+as_of,authority_id,child_group_id,parent_group_id
+2026-12-20,example-directory,hosts,regional
+2026-12-20,example-directory,regional,sales
+```
+
+In `effective.csv`, include every effective member of every linked group, including intermediate groups. Use one row per person per group and mark `inherited=true` if any path is indirect, even when a direct membership also exists. Check this independently. Do not assume all directories or applications propagate nested assignments.
+
+```csv
+as_of,authority_id,grant_id,user_id,email,inherited
+2026-12-20,example-directory,hosts,d1,lee@example.com,false
+2026-12-20,example-directory,regional,d1,lee@example.com,true
+2026-12-20,example-directory,sales,d1,lee@example.com,true
+2026-12-20,example-directory,a1,d2,jo@example.com,false
+```
+
+Use this mapped `meetings.csv`:
+
+```csv
+email,license,assigned_on,protected,authority_id,directory_user_id,last_active,last_hosted,last_paid_feature
+lee@example.com,licensed,2025-01-01,false,example-directory,d1,2026-09-01,2026-09-01,2026-09-01
+jo@example.com,licensed,2025-01-01,false,example-directory,d2,2026-09-01,2026-09-01,2026-09-01
+```
+
+```sh
+seatwise app add zoom --name meetings --owner hybrid --recommended --coverage-days 180 \
+  --assignments roles.csv --memberships effective.csv --group-links links.csv \
+  --csv meetings.csv --as-of 2026-12-20
+seatwise audit --all --only meetings
+```
+
+Expect one review and one manual proposal. Lee's group feeds another group, so removing Lee could affect Gong. Only Jo's separate direct assignment is eligible for a proposal. No access changes. Missing parent membership, inconsistent identifiers, cycles, direct user assignments used as groups and paths ending without an application grant stop the audit. Preserve all three exports unchanged through verification. A changed links file requires a new audit even if the decisions stay the same.
 
 ### Review potential access loss
 

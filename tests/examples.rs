@@ -792,6 +792,81 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 }
 
 #[test]
+fn nested_directory_grants_require_consistent_effective_membership_on_every_path() {
+    use seatwise::UserEmail;
+    use seatwise::apps::{
+        evidence::Owner,
+        grants::{GrantKind, Grants},
+    };
+
+    let roles = b"as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-12-20,dir,leaf,keycloak,group,custom,sample,pro\n\
+        2026-12-20,dir,root,keycloak,group,zoom,west,licensed\n\
+        2026-12-20,dir,other,keycloak,group,gong,sales,paid\n\
+        2026-12-20,dir,a1,keycloak,direct,custom,sample,pro\n\
+        2026-12-20,second,leaf,google,group,custom,sample,pro\n";
+    let people = "as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-12-20,dir,leaf,u1,lee@example.com,false\n\
+        2026-12-20,dir,middle,u1,lee@example.com,true\n\
+        2026-12-20,dir,root,u1,lee@example.com,true\n\
+        2026-12-20,dir,root,u2,jo@example.com,false\n\
+        2026-12-20,dir,other,u1,lee@example.com,true\n\
+        2026-12-20,dir,a1,u3,pat@example.com,false\n\
+        2026-12-20,second,leaf,u1,kim@example.com,false\n";
+    let links = "as_of,authority_id,child_group_id,parent_group_id\n\
+        2026-12-20,dir,middle,root\n\
+        2026-12-20,dir,leaf,middle\n\
+        2026-12-20,dir,leaf,other\n";
+    let read = |members: &str, edges: &str, app: &str, workspace: &str| {
+        Grants::from_directory_with_links(
+            &roles[..],
+            members.as_bytes(),
+            edges.as_bytes(),
+            app,
+            workspace,
+            jiff::civil::date(2026, 12, 20),
+        )
+    };
+    let user = |name| UserEmail::parse(&format!("{name}@example.com")).unwrap();
+    let app = read(people, links, "custom", "sample").unwrap();
+    assert_eq!(app.resolve(&user("lee"), "pro"), None);
+    assert_eq!(
+        app.resolve(&user("kim"), "pro"),
+        Some((Owner::Google, GrantKind::Group))
+    );
+    assert_eq!(
+        app.resolve(&user("pat"), "pro"),
+        Some((Owner::Keycloak, GrantKind::Direct))
+    );
+    let parent = read(people, links, "zoom", "west").unwrap();
+    assert_eq!(parent.resolve(&user("lee"), "licensed"), None);
+    assert_eq!(
+        parent.resolve(&user("jo"), "licensed"),
+        Some((Owner::Keycloak, GrantKind::Group))
+    );
+    for bad in [
+        links.replace("dir,leaf,other", "dir,leaf,a1"),
+        links.replace("dir,middle,root", "dir,middle,absent"),
+        links.replace("dir,leaf,middle", "dir,Leaf,middle"),
+        links.replace("dir,", "DIR,"),
+        links.replace("2026-12-20", "2026-12-19"),
+        format!("{links}2026-12-20,dir,leaf,other\n"),
+        format!("{links}2026-12-20,dir,middle,leaf\n"),
+        links.lines().next().unwrap().to_owned(),
+    ] {
+        assert!(read(people, &bad, "custom", "sample").is_err(), "{bad}");
+    }
+    for bad in [
+        people.replace("true", "false"),
+        people.replace("2026-12-20,dir,root,u1,lee@example.com,true\n", ""),
+        people.replace("2026-12-20,dir,middle,u1,lee@example.com,true\n", ""),
+        format!("{people}2026-12-20,dir,leaf,u1,lee@example.com,false\n"),
+    ] {
+        assert!(read(&bad, links, "custom", "sample").is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn shared_forecast_reprices_the_complete_inventory_and_only_selected_proposals() {
     use seatwise::apps::{
         collector::Scope,

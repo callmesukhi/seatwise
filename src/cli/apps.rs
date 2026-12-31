@@ -250,6 +250,9 @@ pub struct AddProfile {
     /// Complete effective directory memberships, paired with --assignments.
     #[arg(long, requires = "assignments")]
     memberships: Option<PathBuf>,
+    /// Direct child-to-parent group links for the same directory exports.
+    #[arg(long, requires_all = ["assignments", "memberships"], conflicts_with = "grants")]
+    group_links: Option<PathBuf>,
     /// Dated, per-user impact checks for manual access-loss proposals. Requires grants.
     #[arg(long)]
     access_checks: Option<PathBuf>,
@@ -948,6 +951,15 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if let Some(terms) = &shared {
             report["agreement_members"] = json!(terms.members.len());
         }
+        if matches!(
+            profile.grants,
+            Some(GrantSource::Directory {
+                group_links: Some(_),
+                ..
+            })
+        ) {
+            report["group_links"] = json!(true);
+        }
         writeln!(ui.out, "{report}")?;
         return Ok(());
     }
@@ -973,6 +985,10 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         }
         let source = match profile.grants {
             Some(GrantSource::Flat(_)) => "joined grant export",
+            Some(GrantSource::Directory {
+                group_links: Some(_),
+                ..
+            }) => "directory assignments, effective memberships and nested group links",
             Some(GrantSource::Directory { .. }) => "directory assignments and memberships",
             None => "declaration only (no independent grant export)",
         };
@@ -1202,6 +1218,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 grants,
                 assignments,
                 memberships,
+                group_links,
                 access_checks,
                 email_column,
                 license_column,
@@ -1309,6 +1326,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                         (Some(assignments), Some(memberships)) => Some(GrantSource::Directory {
                             assignments: assignments.clone(),
                             memberships: memberships.clone(),
+                            group_links: group_links.clone(),
                         }),
                         _ => grants.clone().map(GrantSource::Flat),
                     },
@@ -2197,13 +2215,28 @@ fn evaluate_bytes(
         Some(GrantSource::Directory {
             assignments,
             memberships,
-        }) => Some(Grants::from_directory(
-            dependency(assignments)?.as_slice(),
-            dependency(memberships)?.as_slice(),
-            &profile.application,
-            &profile.workspace,
-            date,
-        )?),
+            group_links,
+        }) => {
+            let assignments = dependency(assignments)?;
+            let memberships = dependency(memberships)?;
+            Some(match group_links {
+                None => Grants::from_directory(
+                    assignments.as_slice(),
+                    memberships.as_slice(),
+                    &profile.application,
+                    &profile.workspace,
+                    date,
+                )?,
+                Some(path) => Grants::from_directory_with_links(
+                    assignments.as_slice(),
+                    memberships.as_slice(),
+                    dependency(path)?.as_slice(),
+                    &profile.application,
+                    &profile.workspace,
+                    date,
+                )?,
+            })
+        }
     };
     let grants = if let Some(path) = &profile.access_checks {
         let checks = fs::read(path).map_err(|_| "cannot read access impact evidence")?;

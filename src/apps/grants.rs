@@ -1,6 +1,8 @@
 //! Reconcile mapped assignments against a complete, trusted authority export.
 //! This does not establish that a group can be modified safely.
 
+mod links;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::PathBuf;
@@ -21,6 +23,8 @@ pub(crate) enum Source {
     Directory {
         assignments: PathBuf,
         memberships: PathBuf,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        group_links: Option<PathBuf>,
     },
 }
 
@@ -109,6 +113,11 @@ struct AccessCheck {
 }
 
 type Key = (UserEmail, String);
+type GrantId = (String, String);
+
+fn grant_key(authority: &str, grant: &str) -> GrantId {
+    (authority.to_ascii_lowercase(), grant.to_ascii_lowercase())
+}
 
 /// Per-subscription view of an organization-wide assignment export.
 pub struct Grants {
@@ -117,6 +126,7 @@ pub struct Grants {
     workspace: String,
     assignments: BTreeMap<Key, Option<(Owner, GrantKind)>>,
     directory_ids: BTreeMap<Key, (String, String)>,
+    nested: BTreeSet<Key>,
     checks: BTreeMap<Key, AccessCheck>,
 }
 
@@ -136,6 +146,7 @@ impl Grants {
             workspace: workspace.to_owned(),
             assignments: BTreeMap::new(),
             directory_ids: BTreeMap::new(),
+            nested: BTreeSet::new(),
             checks: BTreeMap::new(),
         }
     }
@@ -167,10 +178,7 @@ impl Grants {
             }
             let email = UserEmail::parse(&row.email).map_err(|_| "invalid dependency principal")?;
             let selected_scope = row.application == application && row.workspace == workspace;
-            let key = (
-                row.authority_id.to_ascii_lowercase(),
-                row.grant_id.to_ascii_lowercase(),
-            );
+            let key = grant_key(&row.authority_id, &row.grant_id);
             scopes.entry(key.clone()).or_default().insert((
                 row.application,
                 row.workspace,
@@ -211,12 +219,42 @@ impl Grants {
         workspace: &str,
         date: Date,
     ) -> Result<Self, &'static str> {
+        Self::directory(assignments, memberships, None, application, workspace, date)
+    }
+
+    /// Check direct child-to-parent group links against effective membership
+    /// in the same dated directory exports. Include intermediate groups in the
+    /// membership export and mark all indirect memberships as inherited.
+    /// A child grant is never eligible, even when its parent serves another app.
+    pub fn from_directory_with_links(
+        assignments: impl Read,
+        memberships: impl Read,
+        mut group_links: impl Read,
+        application: &str,
+        workspace: &str,
+        date: Date,
+    ) -> Result<Self, &'static str> {
+        Self::directory(
+            assignments,
+            memberships,
+            Some(&mut group_links),
+            application,
+            workspace,
+            date,
+        )
+    }
+
+    fn directory(
+        assignments: impl Read,
+        memberships: impl Read,
+        group_links: Option<&mut dyn Read>,
+        application: &str,
+        workspace: &str,
+        date: Date,
+    ) -> Result<Self, &'static str> {
         let stamp = date.to_string();
         let mut sources = BTreeMap::<_, Vec<Assignment>>::new();
         let mut owners = BTreeMap::new();
-        let key = |authority: &str, grant: &str| {
-            (authority.to_ascii_lowercase(), grant.to_ascii_lowercase())
-        };
         for assignment in csv::Reader::from_reader(assignments).deserialize::<Assignment>() {
             let a = assignment.map_err(|_| "invalid directory assignment export")?;
             if a.as_of != stamp
@@ -240,7 +278,7 @@ impl Grants {
                 return Err("check directory assignment date, owner, scope, kind and stable IDs");
             }
             let routes = sources
-                .entry(key(&a.authority_id, &a.grant_id))
+                .entry(grant_key(&a.authority_id, &a.grant_id))
                 .or_default();
             if routes.first().is_some_and(|prior| {
                 prior.kind != a.kind
@@ -251,27 +289,40 @@ impl Grants {
             }
             routes.push(a);
         }
+        let mut links = match group_links {
+            Some(input) => links::Groups::read(input, &stamp, &sources, &owners)?,
+            None => links::Groups::default(),
+        };
         let mut result = Self::empty(application, workspace, date);
         let mut seen = BTreeSet::new();
         let mut users = BTreeMap::new();
         let mut principals = BTreeMap::new();
         for membership in csv::Reader::from_reader(memberships).deserialize::<Membership>() {
             let m = membership.map_err(|_| "invalid directory membership export")?;
-            let grant = key(&m.authority_id, &m.grant_id);
-            let routes = sources.get(&grant).ok_or("unknown membership grant")?;
+            let grant = grant_key(&m.authority_id, &m.grant_id);
             let email = UserEmail::parse(&m.email).map_err(|_| "invalid directory principal")?;
             let identity = (m.authority_id.clone(), m.user_id.clone());
-            let first = &routes[0];
             if m.as_of != stamp
                 || !valid_id(&m.user_id)
-                || first.authority_id != m.authority_id
-                || first.grant_id != m.grant_id
                 || users
                     .insert(identity.clone(), email.clone())
                     .is_some_and(|e| e != email)
                 || principals
-                    .insert((m.authority_id, email.clone()), m.user_id.clone())
+                    .insert((m.authority_id.clone(), email.clone()), m.user_id.clone())
                     .is_some_and(|id| id != m.user_id)
+            {
+                return Err("conflicting directory membership, identity or date");
+            }
+            let child = links.record(&grant, &m)?;
+            let Some(routes) = sources.get(&grant) else {
+                if child {
+                    continue; // Intermediate or leaf group without its own application grant.
+                }
+                return Err("unknown membership grant");
+            };
+            let first = &routes[0];
+            if first.authority_id != m.authority_id
+                || first.grant_id != m.grant_id
                 || (!seen.insert(grant) && first.kind == GrantKind::Direct)
             {
                 return Err("conflicting directory membership, identity or date");
@@ -282,8 +333,12 @@ impl Grants {
             {
                 let entitlement = (email.clone(), a.license.clone());
                 // A second binding is a dependency even when its app is not in this audit.
-                let route = (routes.len() == 1 && !m.inherited && a.kind != GrantKind::Dynamic)
-                    .then_some((a.owner, a.kind));
+                if child {
+                    result.nested.insert(entitlement.clone());
+                }
+                let route =
+                    (routes.len() == 1 && !child && !m.inherited && a.kind != GrantKind::Dynamic)
+                        .then_some((a.owner, a.kind));
                 result
                     .directory_ids
                     .insert(entitlement.clone(), identity.clone());
@@ -297,7 +352,12 @@ impl Grants {
         if sources.is_empty() || seen.len() != sources.len() {
             return Err("incomplete directory membership coverage");
         }
+        links.validate()?;
         Ok(result)
+    }
+
+    pub(super) fn nested(&self, email: &UserEmail, license: &str) -> bool {
+        !self.nested.is_empty() && self.nested.contains(&(email.clone(), license.to_owned()))
     }
 
     /// Attach same-day, application-specific impact attestations for manual access-loss
