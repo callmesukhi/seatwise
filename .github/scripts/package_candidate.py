@@ -1134,13 +1134,21 @@ def smoke_test(directory, binary, version):
     if (blocked["ready"] or blocked["profiles"] != {"trial": "inbox_unavailable"}
             or blocked["scheduled_attention"] is not None):
         raise SystemExit("Missing delivery did not block the scheduled audit check")
-    stamp = str(datetime.now(timezone.utc).date())
+    day = datetime.now(timezone.utc).date()
+    stamp = str(day)
     delivery = inbox / f"people-{stamp}.csv"
     delivered = run("app", "deliver", "trial", "--csv", sample[0], "--as-of", stamp)
     if (delivery.read_bytes() != (directory / sample[0]).read_bytes()
             or "@" in delivered or inbox.name in delivered):
         raise SystemExit("Unexpected delivered inventory or disclosure")
-    checked = run(*check)
+    wrong_day = str(day - timedelta(days=1))
+    mismatch = json.loads(run(*check, "--expect-date", wrong_day, expected=3))
+    run("audit", "--all", "--scheduled", "--expect-date", wrong_day,
+        "--export", "wrong-day.json", expected=1)
+    if (mismatch["profiles"] != {"trial": "invalid_date"}
+            or (directory / "wrong-day.json").exists()):
+        raise SystemExit("A mismatched delivery date must block the scheduled report")
+    checked = run(*check, "--expect-date", stamp)
     result = json.loads(checked)
     if (not result["ready"] or not result["scheduled_attention"]
             or result["profiles"] != {"trial": "attention"} or "@" in checked or inbox.name in checked):

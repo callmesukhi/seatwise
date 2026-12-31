@@ -28,7 +28,7 @@ use crate::apps::portfolio::{PORTFOLIO_LIMIT, Proposal};
 use crate::apps::verification::{self, Status};
 use crate::cli::export_source;
 use crate::cli::managed::{hex_digest, read_artifact};
-use crate::people::{fresh_export, today};
+use crate::people::{InventoryWindow, fresh_export, today};
 
 /// Review selected proposals without connecting to an application.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -701,7 +701,7 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
     let code = portfolio::run(
         ui,
         &keys,
-        false,
+        InventoryWindow::Historical,
         None,
         Some(report),
         ReportDetails::Proposals,

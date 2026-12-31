@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Require a single fresh UTC inventory date with `--expect-date` on `app check --all` and `audit --scheduled`, or `Workspace::scheduled_for` in Rust. A missed refresh or newer delivery can no longer silently substitute a different day when requested.
 - [Configure and fill daily inboxes](docs/applications.md#deliver-an-inventory) in guided setup, subscription edits and `app deliver`. Seatwise checks a completed inventory offline before copying it, without replacing prior deliveries. `app check PROFILE --json` adds the saved inventory type without its path.
 - Catalog v41 adds [Mailchimp Marketing seat reviews](docs/applications.md#mailchimp-marketing-seats). Replace generic Mailchimp mappings with direct users, plan-specific roles and independently verified work. Remove seat pricing and change rules. Regenerate detailed audits and worklists.
 - [Compare assignment counts and forecasts](docs/applications.md#compare-portfolio-runs) with `app history`, `--json`, the HTML dashboard or `History::trends`. A changed set of priced subscriptions no longer needs to be spotted by hand.

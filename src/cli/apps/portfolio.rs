@@ -36,7 +36,7 @@ use crate::cli::{
     managed::read_artifact,
     parse_config, review,
 };
-use crate::people::{fresh_export, today};
+use crate::people::{InventoryWindow, fresh_export, today};
 use crate::report::{Report, Transition};
 
 pub(super) use crate::apps::portfolio::document::{VERSION, notice_deadline};
@@ -547,7 +547,7 @@ impl Inventory {
     fn read(
         p: &Profile,
         date: Date,
-        scheduled: bool,
+        window: InventoryWindow,
     ) -> std::result::Result<Self, (readiness::Status, Box<dyn std::error::Error>)> {
         use readiness::Status;
         let (path, as_of) =
@@ -562,12 +562,9 @@ impl Inventory {
                     ));
                 }
             };
-        if as_of > date || (scheduled && !fresh_export(as_of, date)) {
-            return Err((
-                Status::InvalidDate,
-                "future export or stale scheduled input; check the UTC export date".into(),
-            ));
-        }
+        window
+            .check(as_of, date)
+            .map_err(|e| (Status::InvalidDate, e.into()))?;
         let bytes = fs::read(&path)
             .map_err(|_| (Status::Unreadable, "cannot read saved inventory".into()))?;
         Ok(Self { path, as_of, bytes })
@@ -614,11 +611,12 @@ fn consolidate<'a>(summaries: impl Iterator<Item = &'a Summary> + Clone) -> Resu
 pub(in crate::cli) fn run(
     ui: &mut Terminal<'_>,
     only: &[String],
-    scheduled: bool,
+    window: InventoryWindow,
     show: Option<Show>,
     export: Option<&Path>,
     level: ReportDetails,
 ) -> Result<ExitCode> {
+    let scheduled = matches!(window, InventoryWindow::Fresh { .. });
     let date = today();
     let entries = if only.is_empty() {
         profiles()?
@@ -646,7 +644,7 @@ pub(in crate::cli) fn run(
     for (key, p) in entries {
         writeln!(screen.out, "\n{key} / {}", p.application)?;
         let inventory =
-            Inventory::read(&p, date, scheduled).map_err(|(_, e)| format!("profile {key}: {e}"))?;
+            Inventory::read(&p, date, window).map_err(|(_, e)| format!("profile {key}: {e}"))?;
         let entry = collect(
             (&key, &p),
             &mut coverage,

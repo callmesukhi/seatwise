@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let next_day = today.tomorrow()?;
     let mut history = History::new(next_day);
     history.add(&scheduled.summary_json)?;
-    history.add(&workspace.scheduled(next_day)?.summary_json)?;
+    history.add(&workspace.scheduled_for(next_day, today)?.summary_json)?;
     let trend = history.trends().next().ok_or("missing comparison")?;
     assert_eq!((trend.unchanged_dates, trend.proposals_delta), (2, 0));
     let review = workspace.review(today)?;

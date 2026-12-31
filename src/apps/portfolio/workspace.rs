@@ -16,7 +16,7 @@ use crate::Config;
 use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
 use crate::apps::{Profile, Source, grants::Grants, valid_key};
-use crate::people::{delivery_date, fresh_export, parse_export_date};
+use crate::people::{InventoryWindow, delivery_date, fresh_export, parse_export_date};
 
 pub(crate) const ROOT: &str = "seatwise.d";
 pub(crate) type Bindings = BTreeMap<String, (Profile, Option<Agreement>)>;
@@ -153,7 +153,7 @@ pub struct ScheduledAudit {
 
 enum Run<'a> {
     Audit,
-    Scheduled,
+    Scheduled(Option<Date>),
     Preview(BTreeMap<&'a str, &'a [usize]>),
     Review(
         &'a mut BySubscription,
@@ -251,7 +251,18 @@ impl<'a> Workspace<'a> {
     /// All inventories must be from today or yesterday UTC. Invalid inputs fail
     /// the whole run; no partial report or manual worklist is returned.
     pub fn scheduled(&self, today: Date) -> Result<ScheduledAudit, String> {
-        let portfolio = self.evaluate(today, Run::Scheduled)?;
+        self.scheduled_run(today, None)
+    }
+
+    /// Like [`Self::scheduled`], but every selected export must also match
+    /// `expected` (today or yesterday UTC). An inbox still selects its newest
+    /// fresh delivery; a mismatch never causes fallback to an older file.
+    pub fn scheduled_for(&self, today: Date, expected: Date) -> Result<ScheduledAudit, String> {
+        self.scheduled_run(today, Some(expected))
+    }
+
+    fn scheduled_run(&self, today: Date, expected: Option<Date>) -> Result<ScheduledAudit, String> {
+        let portfolio = self.evaluate(today, Run::Scheduled(expected))?;
         let report = self.summary_document(portfolio, today)?;
         let summary_json =
             serde_json::to_vec_pretty(&report).map_err(|_| "cannot encode portfolio summary")?;
@@ -389,9 +400,13 @@ impl<'a> Workspace<'a> {
     }
 
     fn evaluate(&self, today: Date, run: Run<'_>) -> Result<Portfolio, String> {
-        let require_fresh = !matches!(run, Run::Audit | Run::Review(_, None));
+        let window = match run {
+            Run::Audit | Run::Review(_, None) => InventoryWindow::Historical,
+            Run::Scheduled(expected) => InventoryWindow::Fresh { expected },
+            Run::Preview(_) | Run::Review(_, Some(_)) => InventoryWindow::Fresh { expected: None },
+        };
         let (selected, proposals, mut ids) = match run {
-            Run::Audit | Run::Scheduled => (None, None, None),
+            Run::Audit | Run::Scheduled(_) => (None, None, None),
             Run::Preview(records) => (Some(records), None, None),
             Run::Review(rows, ids) => (None, Some(rows), ids),
         };
@@ -401,11 +416,9 @@ impl<'a> Workspace<'a> {
             let (as_of, inventory) = self
                 .inventory(p, today)
                 .map_err(|e| format!("profile {key}: {e}"))?;
-            if require_fresh && !fresh_export(as_of, today) {
-                return Err(format!(
-                    "profile {key}: this operation needs today's or yesterday's UTC inventory"
-                ));
-            }
+            window
+                .check(as_of, today)
+                .map_err(|e| format!("profile {key}: {e}"))?;
             let records = selected
                 .as_ref()
                 .map(|s| s.get(key.as_str()).copied().unwrap_or_default());

@@ -12,10 +12,11 @@ use sha2::{Digest, Sha256};
 
 use super::credential::Credential;
 use super::managed::{hex_digest, read_artifact};
-use super::{Config, Result, Terminal, fresh_export, parse_date, today, write_private_file};
+use super::{Config, Result, Terminal, parse_date, today, write_private_file};
 use crate::config::valid_figma_id;
 use crate::directory::FileActivity;
 use crate::http;
+use crate::people::fresh_export;
 
 /// Separate, explicitly requested Figma Activity Logs operations.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]

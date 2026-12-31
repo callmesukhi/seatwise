@@ -98,6 +98,8 @@ exec /path/to/seatwise audit --scheduled people.csv \
 
 Supply the CSV and date together before the job starts. Never substitute the scheduler's clock or the file modification time. This example saves one report per export date; choose a different filename for a second run. On Windows, set the task's working directory and use the absolute path to `seatwise.exe`. Protect scheduler logs too.
 
+To prevent yesterday's file from standing in for a missed refresh, add `--expect-date YYYY-MM-DD` to `audit --scheduled` and [the portfolio check](applications.md#check-all-scheduled-audit-inputs). This compares the actual date of each selected inventory with the required batch date. It does not replace `--as-of`, change the freshness window or select an older inbox file. A mismatch exits 1 from the audit without saving a report.
+
 | Exit | Meaning for `audit --scheduled` |
 |---|---|
 | `0` | Summary saved. No findings need attention. |

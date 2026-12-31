@@ -38,6 +38,8 @@ Pass `(&str, &[u8])` pairs to `seatwise::apps::portfolio::Workspace::from_files`
 
 For an offline scheduled run, `let run = workspace.scheduled(today)?;` requires fresh inventories throughout. Save `run.summary_json` privately to a new file before reporting success. It matches `audit --all --scheduled` for the same inputs, date and build. `run.needs_attention` corresponds to exit 3 after a successful save, including overdue notices, deadlines within 90 days and shared invoices without an estimate. An error is not an empty run.
 
+Use `workspace.scheduled_for(today, expected)?` for a batch that must match one export day (`--expect-date`). Supply the actual UTC run date as `today`. A mismatched fixed date or newest delivery fails the whole run, even when both dates are fresh.
+
 Use `let mut history = seatwise::apps::portfolio::History::new(today);` and `history.add(&run.summary_json)?;` for each independently trusted [aggregate report](docs/applications.md#portfolio-audits). `history.runs()` yields dates and totals in date order. `history.subscriptions(date)` returns that day's local keys and summaries. Compare by application and workspace, not local filename. History checks consistency, not authenticity or realized savings. It does not read profiles, infer missing runs or reprice older invoices.
 
 `history.trends()` compares [consecutive supplied runs](docs/applications.md#compare-portfolio-runs), later minus earlier. A currency with changed pricing coverage has a `None` entry, not a zero change. Keep the `unchanged_dates` and `older_dates` counts visible to distinguish run dates from inventory dates.

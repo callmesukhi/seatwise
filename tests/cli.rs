@@ -12489,6 +12489,23 @@ fn all_profile_check_rehearses_the_same_mixed_inputs_and_attention_as_scheduling
         fs::read(dir.0.join("actual.json")).unwrap(),
         offline.summary_json
     );
+    let pinned = run_in(
+        &dir.0,
+        &[
+            "audit",
+            "--all",
+            "--scheduled",
+            "--expect-date",
+            &day,
+            "--export",
+            "pinned.json",
+        ],
+    );
+    assert_eq!(pinned.status.code(), Some(3));
+    assert_eq!(
+        fs::read(dir.0.join("pinned.json")).unwrap(),
+        workspace.scheduled_for(today, today).unwrap().summary_json
+    );
     let mut history = seatwise::apps::portfolio::History::new(today);
     history.add(&offline.summary_json).unwrap();
     assert_eq!(
@@ -12521,6 +12538,135 @@ fn all_profile_check_rehearses_the_same_mixed_inputs_and_attention_as_scheduling
     let invalid = check();
     assert_eq!(invalid.status.code(), Some(3));
     assert!(!text(&invalid.stdout).contains('@') && invalid.stderr.is_empty());
+}
+
+#[test]
+fn scheduled_date_checks_use_the_newest_delivery_and_never_redate_an_inventory() {
+    use serde_json::{Value, json};
+    let dir = Workspace::new("expected-day");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let day = today.to_string();
+    let prior = today.yesterday().unwrap().to_string();
+    let inbox = dir.0.join("private-box");
+    fs::create_dir(&inbox).unwrap();
+    let export = |date: &str| inbox.join(format!("people-{date}.csv"));
+    let csv =
+        "email,license,assigned_on,protected,last_active\nlee@example.com,pro,2020-01-01,true,\n";
+    fs::write(export(&prior), csv).unwrap();
+    fs::write(dir.0.join("fixed.csv"), csv.replace("lee@", "sam@")).unwrap();
+    for args in [
+        &[
+            "app",
+            "add",
+            "custom",
+            "--name",
+            "daily",
+            "--inbox",
+            "private-box",
+        ][..],
+        &[
+            "app",
+            "add",
+            "custom",
+            "--name",
+            "fixed",
+            "--csv",
+            "fixed.csv",
+            "--as-of",
+            &day,
+        ],
+    ] {
+        assert!(run(args).status.success());
+    }
+    let check =
+        |expected: &str| run(&["app", "check", "--all", "--json", "--expect-date", expected]);
+    let audit = |args: &[&str], expected: &str| {
+        run(&[
+            &[
+                "audit",
+                "--scheduled",
+                "--expect-date",
+                expected,
+                "--export",
+                "run.json",
+            ][..],
+            args,
+        ]
+        .concat())
+    };
+    assert!(run(&["app", "check", "--all"]).status.success());
+    for (expected, blocked) in [(&day, "daily"), (&prior, "fixed")] {
+        let failed = check(expected);
+        assert_eq!(failed.status.code(), Some(3));
+        let result: Value = serde_json::from_slice(&failed.stdout).unwrap();
+        assert_eq!(result["profiles"][blocked], "invalid_date");
+        assert_eq!(result["ready"], false);
+        assert_eq!(result["blocked_at"], "inputs");
+        assert!(result["scheduled_attention"].is_null());
+        assert!(!text(&failed.stdout).contains("private-box") && failed.stderr.is_empty());
+        for args in [&["--all"][..], &["--app", blocked]] {
+            let refused = audit(args, expected);
+            assert_eq!(refused.status.code(), Some(1));
+            assert!(text(&refused.stderr).contains("expected UTC export date"));
+            assert!(!dir.0.join("run.json").exists());
+        }
+    }
+    assert!(
+        audit(&["--all", "--only", "daily"], &prior)
+            .status
+            .success()
+    );
+    let report = dir.0.join("run.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    assert_eq!(saved["reports"]["daily"]["summary"]["as_of"], prior);
+    fs::remove_file(&report).unwrap();
+    fs::write(export(&day), csv).unwrap();
+    assert_eq!(audit(&["--app", "daily"], &prior).status.code(), Some(1));
+    let ready = check(&day);
+    assert!(ready.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ready.stdout).unwrap()["profiles"],
+        json!({"daily":"checked","fixed":"checked"})
+    );
+    assert!(audit(&["--all"], &day).status.success());
+    let original = fs::read(&report).unwrap();
+    for bad_day in ["2000-01-01", "9999-01-01"] {
+        let refused = audit(&["--all"], bad_day);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(text(&refused.stderr).contains("expected UTC export date"));
+    }
+    assert_eq!(fs::read(report).unwrap(), original);
+    for args in [
+        &["audit", "--all", "--expect-date", &day][..],
+        &["app", "check", "daily", "--expect-date", &day],
+        &[
+            "audit",
+            "--all",
+            "--expect-date",
+            &day,
+            "--show",
+            "summary",
+            "--export",
+            "skip.json",
+        ],
+        &[
+            "audit",
+            "--all",
+            "--expect-date",
+            &day,
+            "--report-details",
+            "emails",
+            "--export",
+            "skip.json",
+        ],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
+    }
+    assert!(!dir.0.join("skip.json").exists());
+    assert_eq!(check("2026-02-29").status.code(), Some(2));
 }
 
 #[test]
@@ -12621,6 +12767,13 @@ fn delivered_people_csv_uses_the_export_stamp_not_mtime_or_an_older_fallback() {
     fs::write(file(today), "truncated").unwrap();
     assert_eq!(run_in(&dir.0, &args).status.code(), Some(1));
     fs::copy(SAMPLE, file(today)).unwrap();
+    let prior = today.yesterday().unwrap().to_string();
+    let mut pinned = args.to_vec();
+    pinned.extend(["--expect-date", &prior]);
+    let mismatch = run_in(&dir.0, &pinned);
+    assert_eq!(mismatch.status.code(), Some(1));
+    assert!(text(&mismatch.stderr).contains("expected UTC export date"));
+    assert!(!dir.0.join("summary.json").exists());
     let result = run_in(&dir.0, &args);
     assert_eq!(result.status.code(), Some(3), "{}", text(&result.stderr));
     assert!(text(&result.stdout).contains(&today.to_string()));

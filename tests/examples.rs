@@ -164,6 +164,8 @@ fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
     ])
     .unwrap();
     assert_eq!(saved.audit(day).unwrap().totals.changes, 3);
+    assert!(saved.scheduled_for(day, day).is_ok());
+    assert!(saved.scheduled_for(day, day.yesterday().unwrap()).is_err());
     assert!(saved.decision_template(day).is_err());
     assert!(saved.decision_template_holding_figma(day).is_err());
     assert!(saved.audit(day.yesterday().unwrap()).is_err());
@@ -189,11 +191,17 @@ fn scheduled_summaries_require_fresh_inputs_and_include_the_notice_boundary() {
     let saved = workspace(&[("seatwise.d/product.toml", profile), ("paid.csv", csv)]).unwrap();
     let first = saved.scheduled(day).unwrap();
     let second = saved.scheduled(next).unwrap();
+    assert_eq!(
+        saved.scheduled_for(next, day).unwrap().summary_json,
+        second.summary_json
+    );
+    assert!(saved.scheduled_for(next, next).is_err());
     assert!(!first.needs_attention);
     assert!(second.needs_attention);
     let stale = next.tomorrow().unwrap();
     assert!(saved.audit(stale).is_ok());
     assert!(saved.scheduled(stale).is_err());
+    assert!(saved.scheduled_for(stale, day).is_err());
     assert!(saved.scheduled(day.yesterday().unwrap()).is_err());
     let raw = std::str::from_utf8(&first.summary_json).unwrap();
     for private in ["records", "review_id", "@", "2026-12-18", "paid.csv"] {

@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
+use jiff::civil::Date;
 use serde::Serialize;
 use serde_json::json;
 
 use super::{Coverage, Inventory, ReportDetails, Result, Terminal, collect, consolidate, load};
 use crate::apps::portfolio::ROOT;
 use crate::cli::apps::profile_keys;
-use crate::people::today;
+use crate::people::{InventoryWindow, today};
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,7 +39,7 @@ impl Status {
                 "Check inbox access and filenames. Deliver a fresh export with `seatwise app deliver {key} --csv FILE --as-of YYYY-MM-DD`."
             ),
             Self::InvalidDate => {
-                "Supply an export from today or yesterday UTC with its actual date."
+                "Supply an export from today or yesterday UTC that matches any required date."
             }
             Self::Unreadable => "Check the saved inventory file and read permissions.",
             Self::InvalidEvidence => {
@@ -49,7 +50,11 @@ impl Status {
     }
 }
 
-pub(in crate::cli::apps) fn check_all(ui: &mut Terminal<'_>, json: bool) -> Result<ExitCode> {
+pub(in crate::cli::apps) fn check_all(
+    ui: &mut Terminal<'_>,
+    json: bool,
+    expected: Option<Date>,
+) -> Result<ExitCode> {
     let date = today();
     let keys = profile_keys(Path::new(ROOT))?;
     if keys.is_empty() {
@@ -71,7 +76,7 @@ pub(in crate::cli::apps) fn check_all(ui: &mut Terminal<'_>, json: bool) -> Resu
     let mut can_evaluate = checks.is_empty();
     let mut summaries = Vec::new();
     for (key, profile) in profiles {
-        let inventory = match Inventory::read(&profile, date, true) {
+        let inventory = match Inventory::read(&profile, date, InventoryWindow::Fresh { expected }) {
             Ok(input) => input,
             Err((status, _)) => {
                 checks.insert(key, status);

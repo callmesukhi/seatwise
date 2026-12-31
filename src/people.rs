@@ -31,6 +31,27 @@ pub(crate) fn fresh_export(exported: Date, today: Date) -> bool {
     (0..=1).contains(&(today - exported).get_days())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum InventoryWindow {
+    Historical,
+    Fresh { expected: Option<Date> },
+}
+
+impl InventoryWindow {
+    pub(crate) fn check(self, exported: Date, today: Date) -> Result<(), &'static str> {
+        match self {
+            Self::Historical if exported > today => Err("future inventory date"),
+            Self::Fresh { .. } if !fresh_export(exported, today) => {
+                Err("use an inventory from today or yesterday (UTC)")
+            }
+            Self::Fresh {
+                expected: Some(day),
+            } if day != exported => Err("inventory does not match the expected UTC export date"),
+            _ => Ok(()),
+        }
+    }
+}
+
 pub(crate) fn parse_export_date(value: &str) -> Result<Date, &'static str> {
     value
         .parse::<Date>()

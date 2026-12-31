@@ -2048,6 +2048,15 @@ seatwise app check --all --json
 
 Unlike `app check PROFILE`, which checks settings only, `--all` reads the saved evidence. It uses the scheduled audit's UTC freshness rule (today or yesterday), inbox selection, policy, grant and linked inventory checks, duplicate detection and combined pricing. It never contacts a vendor, reads credentials, prompts, writes a report or changes access. It does not check an output path or whether the scheduler can run. The actual job checks the inputs again.
 
+If your batch requires a **single export day**, pass the same independently expected UTC date to both commands:
+
+```sh
+seatwise app check --all --expect-date YYYY-MM-DD --json &&
+seatwise audit --all --scheduled --expect-date YYYY-MM-DD --export reports/new.json
+```
+
+The date must still be today or yesterday UTC. The check reports `invalid_date` for a mismatch. The audit fails without writing a report, even if the check previously succeeded. Seatwise compares the saved date or newest delivery; it never relabels data or searches for an older match. Omit `--expect-date` if different subscriptions legitimately report on different days.
+
 **Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
 
 The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null`), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice.

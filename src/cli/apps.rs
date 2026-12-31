@@ -21,6 +21,7 @@ use crate::apps::portfolio::{
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
+use crate::people::InventoryWindow;
 
 pub(super) mod agreements;
 mod calendar;
@@ -79,11 +80,14 @@ pub enum AppCommand {
     /// Check one profile's settings or rehearse all scheduled audit inputs offline.
     Check {
         /// Local profile key. Checks settings without opening inventories.
-        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        #[arg(required_unless_present = "all", conflicts_with_all = ["all", "expect_date"])]
         profile: Option<String>,
         /// Check all saved inventories and dependencies. Exit 3 if blocked. No report written.
         #[arg(long)]
         all: bool,
+        /// Require all inventories to match this fresh UTC date, just like audit --scheduled.
+        #[arg(long, requires = "all", value_name = "YYYY-MM-DD", value_parser = parse_date)]
+        expect_date: Option<Date>,
         /// Print source requirements for one profile, or input status by key with --all.
         #[arg(long)]
         json: bool,
@@ -1295,12 +1299,17 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             dashboard,
             json,
         }) => portfolio::history(ui, files, dashboard.as_deref(), *json),
-        Some(AppCommand::Check { profile, json, .. }) => match profile {
+        Some(AppCommand::Check {
+            profile,
+            json,
+            expect_date,
+            ..
+        }) => match profile {
             Some(key) => check(ui, key, *json),
             None if config != Path::new(crate::config::DEFAULT_FILE_NAME) => {
                 return Err("portfolio checks use each profile's own configuration".into());
             }
-            None => return portfolio::check_all(ui, *json),
+            None => return portfolio::check_all(ui, *json, *expect_date),
         },
         Some(AppCommand::Deliver {
             profile,
@@ -1607,7 +1616,14 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             .all(|(_, p)| p.csv.is_some() || p.inbox.is_some())
         {
             ui.step("\nLicense and financial overview")?;
-            if let Err(err) = portfolio::run(ui, &[], false, None, None, ReportDetails::Summary) {
+            if let Err(err) = portfolio::run(
+                ui,
+                &[],
+                InventoryWindow::Historical,
+                None,
+                None,
+                ReportDetails::Summary,
+            ) {
                 writeln!(
                     ui.out,
                     "Overview unavailable: {err}\nChoose 28 to check scheduled audit inputs."
@@ -1649,7 +1665,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 let code = portfolio::run(
                     ui,
                     &[],
-                    false,
+                    InventoryWindow::Historical,
                     None,
                     dest.as_deref(),
                     ReportDetails::Summary,
@@ -1687,7 +1703,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 check(ui, &key, false)?;
             }
             "28" => {
-                let _ = portfolio::check_all(ui, false)?;
+                let _ = portfolio::check_all(ui, false, None)?;
             }
             "29" => portfolio::delivery::guided(ui)?,
             "10" => {
@@ -2032,6 +2048,7 @@ pub(super) fn audit_profile(
             directory: None,
             activity: None,
             command: Command::Audit {
+                expect_date: None,
                 all: key.is_none(),
                 only: vec![],
                 app: key,

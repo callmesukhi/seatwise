@@ -27,7 +27,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use jiff::civil::Date;
 
 use crate::config::DEFAULT_FILE_NAME;
-use crate::people::{HeaderError, fresh_export, parse_export_date as parse_date, today};
+use crate::people::{HeaderError, InventoryWindow, parse_export_date as parse_date, today};
 use crate::report::Report;
 use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
 
@@ -125,7 +125,9 @@ pub enum Command {
     },
     /// Audit a named application, or a standalone Figma People CSV, without changing seats.
     #[command(group(clap::ArgGroup::new("source").args(["csv","inbox","app","all"]).multiple(true)),
-              group(clap::ArgGroup::new("dated").args(["as_of","inbox","app","all"]).multiple(true)))]
+              group(clap::ArgGroup::new("dated").args(["as_of","inbox","app","all"]).multiple(true)),
+              group(clap::ArgGroup::new("batch").args(["scheduled","expect_date"]).multiple(true)
+                  .conflicts_with_all(["show","report_details","departments"])))]
     Audit {
         /// Audit saved profiles together, offline. Detailed or scheduled portfolios use JSON.
         #[arg(long, conflicts_with_all=["app","csv","inbox","as_of","departments","directory","activity"])]
@@ -154,12 +156,15 @@ pub enum Command {
         #[arg(long, value_enum, requires = "export")]
         report_details: Option<ReportDetails>,
         /// Include named department totals from the dated directory in the private report.
-        #[arg(long, requires_all = ["directory", "export"], conflicts_with = "scheduled")]
+        #[arg(long, requires_all = ["directory", "export"])]
         departments: bool,
         /// Run once offline for a scheduler. Save totals only; use today's or yesterday's UTC export.
         /// Exit 3 for findings or incomplete evidence, 0 for a clear audit.
-        #[arg(long, requires_all = ["source", "dated", "export"], conflicts_with_all = ["show", "report_details"])]
+        #[arg(long, requires_all = ["source", "dated", "export"])]
         scheduled: bool,
+        /// Require every selected inventory to match this fresh UTC day. Never overrides its date.
+        #[arg(long, requires = "scheduled", value_name = "YYYY-MM-DD", value_parser = parse_date)]
+        expect_date: Option<Date>,
     },
     /// Review a fresh export in a terminal. Offline unless you specify --live.
     Monthly(Monthly),
@@ -489,7 +494,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             return apps::portfolio::run(
                 ui,
                 only,
-                false,
+                InventoryWindow::Historical,
                 None,
                 export.as_deref(),
                 ReportDetails::Summary,
@@ -595,14 +600,20 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             report_details,
             departments,
             scheduled,
+            expect_date,
         } => {
-            if *scheduled {
+            let window = if *scheduled {
                 ui.input = None;
                 ui.color = false;
                 if export.is_none() || show.is_some() || report_details.is_some() || *departments {
                     return Err("--scheduled requires --export and only supports totals".into());
                 }
-            }
+                InventoryWindow::Fresh {
+                    expected: *expect_date,
+                }
+            } else {
+                InventoryWindow::Historical
+            };
             if *all {
                 if cli.directory.is_some() || cli.activity.is_some() {
                     return Err("use a single Figma audit with --directory or --activity".into());
@@ -613,7 +624,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 return apps::portfolio::run(
                     ui,
                     only,
-                    *scheduled,
+                    window,
                     *show,
                     export.as_deref(),
                     report_details.unwrap_or_default(),
@@ -639,11 +650,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                     return Err("Figma evidence flags cannot be used with mapped exports".into());
                 }
                 let (path, date) = export_source(ui, csv, as_of, inbox)?;
-                if date > today() || (*scheduled && !fresh_export(date, today())) {
-                    return Err(
-                        "future export or stale scheduled input; check the UTC export date".into(),
-                    );
-                }
+                window.check(date, today())?;
                 let summary = apps::audit(
                     ui,
                     profile,
@@ -671,10 +678,8 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             }
             ui.step("[2/3] Import Figma People")?;
             let (path, date) = export_source(ui, csv, as_of, inbox)?;
-            if *scheduled && !fresh_export(date, today()) {
-                return Err(
-                    "scheduled audits require an export from today or yesterday (UTC)".into(),
-                );
+            if *scheduled {
+                window.check(date, today())?;
             }
             activity::check_date(&config, date)?;
             let people = load_audit_people(&path, open_csv(&path)?)?;
