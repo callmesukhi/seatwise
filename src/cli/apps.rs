@@ -16,7 +16,8 @@ use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
 use crate::apps::portfolio::{
-    Agreements, Bindings, Notices, Proposal, ROOT, Summary, document::NOTICE_WINDOW, figma_tenant,
+    Agreements, Bindings, FollowUp, Notices, Proposal, ROOT, Summary, document::NOTICE_WINDOW,
+    figma_tenant,
 };
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
@@ -2581,20 +2582,6 @@ fn audit_record(row: &Finding, emails: bool) -> serde_json::Value {
     record
 }
 
-fn unresolved_activity(row: &Finding) -> impl Iterator<Item = &evidence::Observation> {
-    row.observations.iter().filter(|s| s.recent.is_none())
-}
-
-fn follow_up_record(row: &Finding) -> serde_json::Value {
-    let unresolved: Vec<_> = unresolved_activity(row)
-        .map(|s| json!({"kind":s.kind, "csv_column":s.csv_column}))
-        .collect();
-    json!({
-        "record": row.record, "license": row.license, "classification": row.classification,
-        "reason": row.reason, "unresolved_activity": unresolved,
-    })
-}
-
 fn audit_records(rows: &[Finding], level: ReportDetails) -> Option<Vec<serde_json::Value>> {
     match level {
         ReportDetails::Summary => None,
@@ -2606,8 +2593,8 @@ fn audit_records(rows: &[Finding], level: ReportDetails) -> Option<Vec<serde_jso
         ),
         ReportDetails::FollowUps => Some(
             rows.iter()
-                .filter(|row| row.outcome == Outcome::Review)
-                .map(follow_up_record)
+                .filter_map(FollowUp::mapped)
+                .map(|case| case.json())
                 .collect(),
         ),
         ReportDetails::Records | ReportDetails::Emails => Some(
@@ -2924,7 +2911,7 @@ fn display_rows(ui: &mut Terminal<'_>, rows: &[Finding], group: Show) -> Result<
                 "  Record {}: {} | {}",
                 row.record, row.license, row.reason
             )?;
-            for signal in unresolved_activity(row) {
+            for signal in row.unresolved_activity() {
                 let kind = match signal.kind {
                     evidence::SignalKind::Ordinary => "general",
                     evidence::SignalKind::Premium => "premium",

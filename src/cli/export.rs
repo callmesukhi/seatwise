@@ -9,9 +9,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::{ReportDetails, Result, gap_text, write_private_file};
+use super::{ReportDetails, Result, write_private_file};
 use crate::report::{Estimate, Impact, Report, Summary};
-use crate::{Decision, EvidenceGap, Recommendation, Seat};
+use crate::{Decision, Recommendation, Seat};
 
 const PROJECTION: &str = "Projections include all proposals, not just changes eligible for automation. Reviews and exclusions keep their seats.";
 const USAGE_NOTE: &str = "Active paid counts paid assignments with dated activity inside a product window, including views. It does not establish a need for a paid seat.";
@@ -161,35 +161,7 @@ impl<'a> Row<'a> {
                 Cow::Borrowed(rec.reason().as_str()),
             ),
             Decision::NeedsReview { gaps } => {
-                // The original reason can include a malformed cell or an arbitrary header.
-                let evidence = gaps
-                    .as_slice()
-                    .iter()
-                    .map(|gap| match gap {
-                        EvidenceGap::UnknownActivityColumn { .. } => {
-                            "unrecognized activity column".to_owned()
-                        }
-                        EvidenceGap::FutureDate { column, .. } if follow_up => {
-                            format!("verify future date in `{column}`")
-                        }
-                        EvidenceGap::FileActivity { .. } if follow_up => {
-                            "file created or duplicated; verify the product and required seat"
-                                .to_owned()
-                        }
-                        EvidenceGap::Directory
-                        | EvidenceGap::ActivityIdentity
-                        | EvidenceGap::NoActivity
-                        | EvidenceGap::FutureDate { .. }
-                        | EvidenceGap::FileActivity { .. }
-                        | EvidenceGap::ColumnMissing { .. }
-                        | EvidenceGap::ValueMissing { .. }
-                        | EvidenceGap::ValueInvalid { .. }
-                        | EvidenceGap::UnknownSeatRequirement { .. }
-                        | EvidenceGap::ConflictingRequirements => gap_text(gap),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                ("Review", None, Cow::Owned(evidence))
+                ("Review", None, Cow::Owned(gaps.report_text(follow_up)))
             }
         };
         Some(Self {

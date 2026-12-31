@@ -7,11 +7,11 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Agreement, CheckBlocker, EvaluationError, Figma, History, InputStatus, Mapped, Portfolio,
-    PortfolioOwnership, RequiredOwnership, Review, Schedule, ScheduledCheck, SubscriptionIndex,
+    Agreement, BySubscription, CheckBlocker, Details, EvaluationError, Figma, FollowUps, History,
+    InputStatus, Mapped, Portfolio, PortfolioOwnership, RequiredOwnership, Review, Schedule,
+    ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
-    proposals::BySubscription,
 };
 use crate::Config;
 use crate::apps::collector::Scope;
@@ -162,10 +162,7 @@ enum Run<'a> {
     Audit,
     Scheduled(Option<Date>, Option<&'a mut RequiredOwnership>),
     Preview(BTreeMap<&'a str, &'a [usize]>),
-    Review(
-        &'a mut BySubscription,
-        Option<&'a mut BTreeMap<String, String>>,
-    ),
+    Review(Details<'a>, Option<&'a mut BTreeMap<String, String>>),
 }
 
 impl<'a> Workspace<'a> {
@@ -485,25 +482,46 @@ impl<'a> Workspace<'a> {
         self.review_with_ids(today, None)
     }
 
+    /// Investigate manual reviews without exposing emails, IDs or activity dates.
+    /// Like [`Self::review`], allows historical fixed inventories. Correct the
+    /// source evidence and audit again; these cases cannot be selected.
+    pub fn follow_ups(&self, today: Date) -> Result<FollowUps, String> {
+        let mut by_scope = BySubscription::new();
+        let portfolio =
+            self.evaluate(today, Run::Review(Details::FollowUps(&mut by_scope), None))?;
+        Ok(FollowUps {
+            portfolio,
+            cases: self.by_profile(by_scope)?,
+        })
+    }
+
     fn review_with_ids(
         &self,
         today: Date,
         ids: Option<&mut BTreeMap<String, String>>,
     ) -> Result<Review, String> {
         let mut by_scope = BySubscription::new();
-        let portfolio = self.evaluate(today, Run::Review(&mut by_scope, ids))?;
-        let mut proposals = BTreeMap::new();
+        let portfolio =
+            self.evaluate(today, Run::Review(Details::Proposals(&mut by_scope), ids))?;
+        Ok(Review {
+            portfolio,
+            proposals: self.by_profile(by_scope)?,
+        })
+    }
+
+    fn by_profile<T>(
+        &self,
+        mut by_scope: BySubscription<T>,
+    ) -> Result<BTreeMap<String, Vec<T>>, String> {
+        let mut entries = BTreeMap::new();
         for (key, (profile, _)) in &self.profiles {
             let scope = (profile.application.clone(), profile.workspace.clone());
             let rows = by_scope
                 .remove(&scope)
                 .ok_or("missing reviewed subscription")?;
-            proposals.insert(key.clone(), rows);
+            entries.insert(key.clone(), rows);
         }
-        Ok(Review {
-            portfolio,
-            proposals,
-        })
+        Ok(entries)
     }
 
     /// Model only the specified proposals against **all** subscriptions, including
@@ -650,7 +668,7 @@ impl<'a> Workspace<'a> {
         inventories: &Inventories<'_>,
         run: Run<'_>,
     ) -> Result<Portfolio, EvaluationError> {
-        let (selected, proposals, mut ids, ownership) = match run {
+        let (selected, details, mut ids, ownership) = match run {
             Run::Audit => (None, None, None, None),
             Run::Scheduled(_, ownership) => (None, None, None, ownership),
             Run::Preview(records) => (Some(records), None, None, None),
@@ -735,7 +753,7 @@ impl<'a> Workspace<'a> {
                 selected: *records,
             })
             .collect();
-        super::evaluate(&inputs, &native, proposals, ownership)
+        super::evaluate(&inputs, &native, details, ownership)
     }
 
     fn summary_document(

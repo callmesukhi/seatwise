@@ -392,6 +392,11 @@ pub struct Finding {
 }
 
 impl Finding {
+    /// Signals whose recency cannot be established for this assignment.
+    pub fn unresolved_activity(&self) -> impl Iterator<Item = &Observation> {
+        self.observations.iter().filter(|s| s.recent.is_none())
+    }
+
     pub(super) fn corroborated_route(&self) -> Option<(Owner, GrantKind)> {
         self.owner.zip(self.grant)
     }

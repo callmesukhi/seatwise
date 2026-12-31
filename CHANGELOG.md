@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Offline Rust clients can investigate [manual reviews](docs/applications.md#investigate-manual-reviews) with `Workspace::follow_ups` without exposing emails, user IDs or activity dates. These cases remain separate from selectable proposals.
 - Candidate archives no longer record the builder's file times, permissions or local owner and group names. Identical staged files can be repacked consistently with the same toolchain.
 - Catalog v44 adds [JetBrains named-license reviews](docs/applications.md#jetbrains-named-licenses) for IntelliJ IDEA Ultimate. Replace old JetBrains template rules with the counted roster and independent work dates, remove pricing and change rules, and regenerate detailed reviews. License Vault analysis is unchanged.
 - Use [`--require-ownership`](docs/applications.md#check-all-scheduled-audit-inputs) on `app check --all` and `audit --all --scheduled`, or `Schedule::require_ownership` in Rust, to block a forecast unless every mapped assignment has independent evidence.

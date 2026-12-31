@@ -28,8 +28,9 @@ use jiff::civil::Date;
 
 use crate::config::DEFAULT_FILE_NAME;
 use crate::people::{HeaderError, InventoryWindow, parse_export_date as parse_date, today};
+use crate::recommendation::gap_text;
 use crate::report::Report;
-use crate::{Config, ConfigError, ConfigIssue, EvidenceGap, ImportError, People, read_people};
+use crate::{Config, ConfigError, ConfigIssue, ImportError, People, read_people};
 
 pub use activity::ActivityCommand;
 pub use apps::handoff::{Handoff, Snapshot, Verify};
@@ -874,13 +875,6 @@ fn write_private_file_as<T>(
         }
         format!("cannot write {name}: {error}").into()
     })
-}
-
-fn gap_text(gap: &EvidenceGap) -> String {
-    match gap {
-        EvidenceGap::ValueInvalid { column, .. } => format!("invalid value in `{column}`"),
-        other => other.to_string().escape_debug().to_string(),
-    }
 }
 
 #[cfg(test)]

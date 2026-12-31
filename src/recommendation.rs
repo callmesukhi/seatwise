@@ -123,6 +123,7 @@ impl fmt::Display for EvidenceGap {
             EvidenceGap::Directory => {
                 f.write_str("missing group or department evidence for this export date")
             }
+
             EvidenceGap::FileActivity { date } => write!(
                 f,
                 "Figma Activity Logs: file created or duplicated on {date}; verify the product and required seat"
@@ -151,6 +152,13 @@ impl fmt::Display for EvidenceGap {
                 f.write_str("no one seat covers all recorded activity")
             }
         }
+    }
+}
+
+pub(crate) fn gap_text(gap: &EvidenceGap) -> String {
+    match gap {
+        EvidenceGap::ValueInvalid { column, .. } => format!("invalid value in `{column}`"),
+        other => other.to_string().escape_debug().to_string(),
     }
 }
 
@@ -186,6 +194,33 @@ impl EvidenceGaps {
     #[must_use]
     pub fn as_slice(&self) -> &[EvidenceGap] {
         &self.0
+    }
+
+    // Never include arbitrary headers or malformed cells. Follow-ups also omit dates.
+    pub(crate) fn report_text(&self, follow_up: bool) -> String {
+        self.0
+            .iter()
+            .map(|gap| match gap {
+                EvidenceGap::UnknownActivityColumn { .. } => "unrecognized activity column".into(),
+                EvidenceGap::FutureDate { column, .. } if follow_up => {
+                    format!("verify future date in `{column}`")
+                }
+                EvidenceGap::FileActivity { .. } if follow_up => {
+                    "file created or duplicated; verify the product and required seat".into()
+                }
+                EvidenceGap::Directory
+                | EvidenceGap::ActivityIdentity
+                | EvidenceGap::NoActivity
+                | EvidenceGap::FutureDate { .. }
+                | EvidenceGap::FileActivity { .. }
+                | EvidenceGap::ColumnMissing { .. }
+                | EvidenceGap::ValueMissing { .. }
+                | EvidenceGap::ValueInvalid { .. }
+                | EvidenceGap::UnknownSeatRequirement { .. }
+                | EvidenceGap::ConflictingRequirements => gap_text(gap),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 }
 

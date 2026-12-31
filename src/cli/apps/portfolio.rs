@@ -488,6 +488,15 @@ impl FigmaAudit {
                     .map(|p| p.audit_record())
                     .collect(),
             )
+        } else if level == ReportDetails::FollowUps {
+            Some(
+                self.report
+                    .records
+                    .iter()
+                    .filter_map(|(n, r)| super::FollowUp::figma(*n, r))
+                    .map(|case| case.json())
+                    .collect(),
+            )
         } else {
             Some(
                 self.report

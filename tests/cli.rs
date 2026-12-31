@@ -6620,6 +6620,29 @@ fn follow_ups_isolate_manual_records_without_authorizing_handoffs_or_disclosing_
     let portfolio = read("follow.json");
     assert_eq!(portfolio["totals"], read("summary.json")["totals"]);
     assert_eq!(portfolio["detail_level"], "follow_ups");
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/training.toml",
+            "seatwise.d/figma.toml",
+            "examples/licenses.sample.csv",
+            "seatwise.toml",
+            "people.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let follow_ups = saved.follow_ups(jiff::civil::date(2026, 12, 20)).unwrap();
+    assert_eq!(portfolio["totals"], json!(follow_ups.portfolio.totals));
+    for key in ["figma", "training"] {
+        let cases: Vec<_> = follow_ups.cases[key]
+            .iter()
+            .map(|case| case.json())
+            .collect();
+        assert_eq!(portfolio["reports"][key]["records"], json!(cases));
+    }
     let mapped = &portfolio["reports"]["training"];
     assert_eq!(
         mapped["records"],

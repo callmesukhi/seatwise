@@ -8,8 +8,6 @@ use super::Portfolio;
 use crate::apps::evidence::{Action, Classification, Finding, Outcome, Owner};
 use crate::{Confidence, Decision, Recommendation, Seat};
 
-pub(super) type BySubscription = BTreeMap<(String, String), Vec<Proposal>>;
-
 /// A complete audit with a private list of proposals by local profile key.
 /// Record numbers can identify people when combined with the original CSV.
 pub struct Review {

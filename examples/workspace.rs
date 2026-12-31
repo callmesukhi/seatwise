@@ -10,7 +10,7 @@ use seatwise::{
         evidence::{Classification, Owner},
         grants::Blocker,
         portfolio::{
-            History, Proposal, Schedule, Workspace,
+            FollowUp, History, Proposal, Schedule, Workspace,
             decisions::{Decision, DecisionSheet},
         },
     },
@@ -134,6 +134,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (_, totals) = history.runs().next().ok_or("missing scheduled report")?;
     assert_eq!(*totals, report.totals);
     assert_eq!((report.totals.audited, report.totals.changes), (17, 5));
+    let follow_ups = workspace.follow_ups(today)?;
+    assert_eq!(follow_ups.portfolio.totals, report.totals);
+    assert_eq!(follow_ups.cases["design"].len(), 4);
+    assert!(matches!(
+        follow_ups.cases["training"].as_slice(),
+        [FollowUp::Mapped { record: 4, unresolved_activity, .. }]
+            if unresolved_activity[0].csv_column == Some(6)
+    ));
     // Choose two specific proposals from this synthetic snapshot, not row offsets.
     let training = review.proposals["training"]
         .iter()

@@ -1,8 +1,10 @@
 //! Local subscription audits. Results are aggregate-only unless you request
-//! a private [`Workspace::review`]. Estimates are never approval or proof of payment.
+//! a private [`Workspace::review`] or [`Workspace::follow_ups`]. Estimates are
+//! never approval or proof of payment.
 
 pub mod decisions;
 pub(crate) mod document;
+mod follow_ups;
 mod history;
 mod notices;
 mod ownership;
@@ -11,6 +13,7 @@ mod readiness;
 mod totals;
 mod workspace;
 
+pub use follow_ups::{FollowUp, FollowUps, UnresolvedActivity};
 pub(crate) use history::ScheduleGuard;
 pub use history::{CostChange, History, ScopeChange, Trend};
 pub use notices::{Notice, Notices};
@@ -150,10 +153,17 @@ pub fn audit(mapped: &[Mapped<'_>], people: &[Figma<'_>]) -> Result<Portfolio, &
     evaluate(mapped, people, None, None).map_err(|e| e.message)
 }
 
+type BySubscription<T> = BTreeMap<(String, String), Vec<T>>;
+
+enum Details<'a> {
+    Proposals(&'a mut BySubscription<Proposal>),
+    FollowUps(&'a mut BySubscription<FollowUp>),
+}
+
 fn evaluate(
     mapped: &[Mapped<'_>],
     people: &[Figma<'_>],
-    mut proposals: Option<&mut proposals::BySubscription>,
+    mut details: Option<Details<'_>>,
     mut ownership: Option<&mut RequiredOwnership>,
 ) -> Result<Portfolio, EvaluationError> {
     if mapped.is_empty() && people.is_empty() {
@@ -173,11 +183,16 @@ fn evaluate(
         if let Some(check) = &mut ownership {
             check.observe(m.scope, rows);
         }
-        if let Some(book) = &mut proposals {
-            book.insert(
-                (m.scope.application.to_owned(), m.scope.workspace.to_owned()),
-                rows.iter().filter_map(Proposal::mapped).collect(),
-            );
+        if let Some(details) = &mut details {
+            let scope = (m.scope.application.to_owned(), m.scope.workspace.to_owned());
+            match details {
+                Details::Proposals(book) => {
+                    book.insert(scope, rows.iter().filter_map(Proposal::mapped).collect());
+                }
+                Details::FollowUps(book) => {
+                    book.insert(scope, rows.iter().filter_map(FollowUp::mapped).collect());
+                }
+            }
         }
         Ok(summarize(
             m.scope,
@@ -212,15 +227,23 @@ fn evaluate(
             Some(records) => report::Summary::for_selection(&roster, f.config, f.as_of, records)?,
             None => {
                 let report = Report::audit(&roster, f.config, f.as_of, false);
-                if let Some(book) = &mut proposals {
-                    book.insert(
-                        ("figma".to_owned(), f.workspace.to_owned()),
-                        report
-                            .records
-                            .iter()
-                            .filter_map(|(n, r)| Proposal::figma(*n, r))
-                            .collect(),
-                    );
+                if let Some(details) = &mut details {
+                    let scope = ("figma".to_owned(), f.workspace.to_owned());
+                    let rows = report.records.iter();
+                    match details {
+                        Details::Proposals(book) => {
+                            book.insert(
+                                scope,
+                                rows.filter_map(|(n, r)| Proposal::figma(*n, r)).collect(),
+                            );
+                        }
+                        Details::FollowUps(book) => {
+                            book.insert(
+                                scope,
+                                rows.filter_map(|(n, r)| FollowUp::figma(*n, r)).collect(),
+                            );
+                        }
+                    }
                 }
                 report.summary
             }

@@ -796,6 +796,79 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
 }
 
 #[test]
+fn offline_follow_ups_minimize_untrusted_evidence_and_cannot_be_selected() {
+    use seatwise::apps::portfolio::FollowUp;
+    use serde_json::json;
+
+    let today = jiff::civil::date(2026, 12, 20);
+    let people = SAMPLE_PEOPLE
+        .replace("2026-12-16T08:31:00Z", "private@example.com")
+        .replace("2fa_enabled", "last_seen_private@example.com");
+    let mut files = [
+        (
+            "seatwise.d/design.toml",
+            "version=1\napplication='figma'\nworkspace='native'\n\
+            config='seatwise.toml'\ncsv='people.csv'\nas_of='2026-12-20'",
+        ),
+        ("seatwise.toml", EXAMPLE_CONFIG),
+        ("people.csv", &people),
+        (
+            "seatwise.d/training.toml",
+            include_str!("../examples/custom.toml"),
+        ),
+        (
+            "examples/licenses.sample.csv",
+            "last_premium,email,assigned_on,last_use,license,protected\n\
+            bad@example.com,lee@example.com,2025-01-01,2026-03-01,pro,false\n",
+        ),
+    ];
+    let saved = workspace(&files).unwrap();
+    let checks = saved.follow_ups(jiff::civil::date(2027, 1, 10)).unwrap();
+    assert_eq!(checks.portfolio.totals, saved.audit(today).unwrap().totals);
+    let mapped = &checks.cases["training"];
+    assert_eq!(mapped.len(), 1);
+    assert_eq!(mapped[0].record(), 2);
+    assert_eq!(
+        mapped[0].json()["unresolved_activity"],
+        json!([
+            {"kind":"ordinary","csv_column":null},{"kind":"premium","csv_column":1}
+        ])
+    );
+    let design = &checks.cases["design"];
+    assert!(!design.is_empty());
+    assert!(
+        design
+            .iter()
+            .all(|case| matches!(case, FollowUp::Figma { .. }))
+    );
+    assert!(
+        design
+            .windows(2)
+            .all(|pair| pair[0].record() < pair[1].record())
+    );
+    let private = format!("{:?}", checks.cases);
+    assert!(private.contains("unrecognized activity column") && private.contains("invalid value"));
+    for forbidden in ["@", "2099-09-17", "2026-03-01", "last_premium", "review_id"] {
+        assert!(!private.contains(forbidden));
+    }
+    for (key, cases) in &checks.cases {
+        assert!(
+            saved
+                .preview(today, &[(key, &[cases[0].record()])])
+                .is_err()
+        );
+    }
+    assert!(workspace(&files[..4]).unwrap().follow_ups(today).is_err());
+    let future = SAMPLE_PEOPLE.replace("2026-12-16T08:30:00Z", "2099-09-17T08:30:00Z");
+    files[2].1 = &future;
+    let checks = workspace(&files).unwrap().follow_ups(today).unwrap();
+    assert_eq!(
+        checks.cases["design"][0].json()["evidence"],
+        "verify future date in `last_seen_figma`"
+    );
+}
+
+#[test]
 fn saved_workspace_requires_the_named_addon_even_if_its_scope_exists() {
     let day = jiff::civil::date(2026, 12, 20);
     let base = (
@@ -827,6 +900,9 @@ fn saved_workspace_requires_the_named_addon_even_if_its_scope_exists() {
     assert!(review.proposals["base"].is_empty());
     assert_eq!(review.proposals["assistant"][0].record(), 2);
     assert_eq!(review.portfolio.totals.changes, 1);
+    let follow_ups = saved.follow_ups(day).unwrap();
+    assert_eq!(follow_ups.cases["base"][0].record(), 2);
+    assert!(follow_ups.cases["assistant"].is_empty());
     assert!(saved.preview(day, &[("base", &[2])]).is_err());
     files[1].0 = "seatwise.d/renamed.toml";
     assert!(workspace(&files).unwrap().audit(day).is_err());
