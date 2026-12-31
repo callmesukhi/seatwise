@@ -3296,6 +3296,33 @@ fn manual_verification_requires_explicit_source_destination_identity_and_retaine
         "queue.json",
     ]);
     assert!(review.status.success(), "{}", text(&review.stderr));
+    let template = |output: &str| {
+        run(&[
+            "verify",
+            "--app",
+            "training",
+            "--worklist",
+            "queue.json",
+            "--before",
+            "before.csv",
+            "--as-of",
+            &date,
+            "--template",
+            "--export",
+            output,
+        ])
+    };
+    let prepared = template("check.csv");
+    assert!(prepared.status.success(), "{}", text(&prepared.stderr));
+    assert!(!text(&prepared.stdout).contains("sample-id") && !text(&prepared.stdout).contains('@'));
+    let blank = fs::read_to_string(dir.0.join("check.csv")).unwrap();
+    assert_eq!(
+        blank.lines().skip(1).collect::<Vec<_>>(),
+        ["basic", "other", "pro"]
+            .map(|license| format!("custom,sample,,{date},sample-id,,{license},,,"))
+    );
+    assert!(!template("check.csv").status.success());
+    assert!(!template("bad.json").status.success());
     let observed = format!(
         "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
         custom,sample,,{date},sample-id,lee@example.com,pro,false,true,false\n\
@@ -3321,6 +3348,7 @@ fn manual_verification_requires_explicit_source_destination_identity_and_retaine
         ])
     };
     for invalid in [
+        blank,
         observed.replace("sample-id", "other-id"),
         observed.replace("lee@", "sam@"),
         observed.replace(",sample,", ",east,"),
@@ -3378,6 +3406,7 @@ fn manual_verification_requires_explicit_source_destination_identity_and_retaine
     let saved = fs::read_to_string(&queue).unwrap();
     fs::write(&queue, saved.replace("\"basic\"", "\"different\"")).unwrap();
     assert!(!verify(&observed, "bad.json").status.success());
+    assert!(!template("altered.csv").status.success() && !dir.0.join("altered.csv").exists());
     fs::write(&queue, saved).unwrap();
     fs::write(
         dir.0.join("before.csv"),
@@ -3468,8 +3497,60 @@ fn portfolio_verification_requires_complete_inputs_and_reports_unresolved_select
         args.extend_from_slice(scope);
         run(&args)
     };
-    for args in [&[][..], &["--all", "--app", "training"]] {
+    for args in [
+        &[][..],
+        &["--all", "--app", "training"],
+        &["--all", "--template"],
+    ] {
         assert_eq!(compare(args, "bad.json").status.code(), Some(2));
+    }
+    let template = |path: &str| {
+        run(&[
+            "verify",
+            "--all",
+            "--worklist",
+            "bundle.json",
+            "--before",
+            "before",
+            "--template",
+            "--as-of",
+            &date,
+            "--export",
+            path,
+        ])
+    };
+    let templates = dir.0.join("templates");
+    assert!(template("templates").status.success());
+    assert!(!template("templates").status.success());
+    assert_eq!(fs::read_dir(&templates).unwrap().count(), 2);
+    for key in ["training", "sales"] {
+        let file = templates.join(format!("{key}.csv"));
+        let blank = fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            blank.lines().skip(1).collect::<Vec<_>>(),
+            ["basic", "pro"].map(|tier| format!("custom,{key},,{date},id-{key},,{tier},,,"))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&templates, &file] {
+                assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
+    }
+    let last = before.join("training.csv");
+    let source = fs::read(&last).unwrap();
+    fs::write(&last, "incomplete").unwrap();
+    assert!(!template("partial").status.success() && !dir.0.join("partial").exists());
+    fs::write(&last, source).unwrap();
+    #[cfg(unix)]
+    {
+        let original = dir.0.join("original.csv");
+        fs::rename(&last, &original).unwrap();
+        std::os::unix::fs::symlink(&original, &last).unwrap();
+        assert!(!template("linked").status.success() && !dir.0.join("linked").exists());
+        fs::remove_file(&last).unwrap();
+        fs::rename(original, &last).unwrap();
     }
     let blocked = || {
         let result = compare(&["--all"], "bad.json");

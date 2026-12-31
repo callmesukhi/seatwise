@@ -286,6 +286,14 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
     assert_eq!(bill.inventory["pro"].projected, 1);
     assert_eq!(bill.inventory["basic"].projected, 1);
     assert_eq!(bill.next_month_savings_cents, 0);
+    let checklist = verification::template(&rows, scope, date).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&checklist).unwrap(),
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+         custom,sample,,2026-12-20,u1,,basic,,,\n\
+         custom,sample,,2026-12-20,u1,,pro,,,\n"
+    );
+    assert!(verification::compare(&rows, &checklist[..], "custom", "sample", None, date).is_err());
     let observed =
         b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
         custom,sample,,2026-12-20,u1,lee@example.com,pro,false,true,false\n\

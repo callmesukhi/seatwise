@@ -285,6 +285,22 @@ def check_manual_bundle(directory, run):
     if json.loads(preview)["totals"]["changes"] != 2 or "@" in preview:
         raise SystemExit("Unexpected manual selection preview")
     run(*review, "--export", "worklist.json")
+    output = run("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
+                 "--template", "--as-of", today, "--export", "templates")
+    if "No comparison performed" not in output or "user-" in output or "@" in output:
+        raise SystemExit("Unexpected verification template summary")
+    templates = directory / "templates"
+    for key in ("east", "west"):
+        path = templates / f"{key}.csv"
+        with path.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        if ([row["license"] for row in rows] != ["basic", "pro"]
+                or any(row["user_id"] != f"user-{key}" or row["workspace"] != key
+                       or any(row[field] for field in ("email", "assigned", "access_active", "admin"))
+                       for row in rows)):
+            raise SystemExit("Unexpected prefilled evidence or wrong verification scope")
+        if os.name != "nt" and (path.stat().st_mode | templates.stat().st_mode) & 0o077:
+            raise SystemExit("Unexpected public permissions on verification templates")
     result = run("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
                  "--observed", observed.name, "--as-of", today, "--export", "comparison.json")
     receipt = json.loads((directory / "comparison.json").read_bytes())

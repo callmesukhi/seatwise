@@ -1,6 +1,8 @@
 //! Export a manual review queue, never a provider plan or a source of authorization.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -13,7 +15,7 @@ use super::{
     Evaluation, Profile, Result, Summary, Terminal, detail, evaluate_bytes, export_json, load,
     parse_date,
     portfolio::{self, Coverage},
-    source, summarize,
+    source, summarize, write_private_file,
 };
 use crate::apps::evidence::{Finding, Outcome, Owner};
 use crate::apps::verification::{self, Status};
@@ -68,11 +70,12 @@ pub struct Handoff {
 /// Offline comparison of a manual selection, not approval or execution.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("scope").required(true).args(["app", "all"])))]
+#[command(group(clap::ArgGroup::new("mode").required(true).args(["observed", "template"])))]
 pub struct Verify {
     /// Original mapped profile key, including for a portfolio worklist.
     #[arg(long)]
     app: Option<String>,
-    /// Compare every profile in a manual portfolio bundle, using two directories of PROFILE.csv files.
+    /// Use every profile in a manual portfolio bundle, with one PROFILE.csv per profile.
     #[arg(long)]
     all: bool,
     /// Manual JSON worklist saved by review.
@@ -83,11 +86,14 @@ pub struct Verify {
     before: PathBuf,
     /// Independent effective entitlement CSV, or its directory with --all.
     #[arg(long)]
-    observed: PathBuf,
+    observed: Option<PathBuf>,
+    /// Prepare blank observations for selected users instead of comparing evidence.
+    #[arg(long)]
+    template: bool,
     /// UTC date of the observations.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
-    /// New private JSON comparison receipt without identities.
+    /// New private JSON receipt, or with --template a new .csv file (new directory for --all).
     #[arg(long)]
     export: PathBuf,
 }
@@ -625,8 +631,12 @@ fn select(
     }
 }
 
-pub(super) fn guided_verify(ui: &mut Terminal<'_>) -> Result<()> {
-    ui.step("Compare effective licenses offline. This does not authorize or apply changes.")?;
+pub(super) fn guided_verify(ui: &mut Terminal<'_>, template: bool) -> Result<()> {
+    ui.step(if template {
+        "Prepare private templates with stable user IDs. No observed states will be filled in."
+    } else {
+        "Compare effective licenses offline. This does not authorize or apply changes."
+    })?;
     let app =
         ui.prompt("Mapped profile key or * for an entire manual bundle (Enter to cancel):")?;
     if app.is_empty() {
@@ -645,15 +655,22 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>) -> Result<()> {
         } else {
             "Original roster CSV with stable user_id values:"
         })?.into(),
-        observed: ui.prompt(if all {
-            "Independent effective license directory (one PROFILE.csv per selected profile):"
+        template,
+        observed: if template {
+            None
         } else {
-            "Independent effective license CSV:"
-        })?.into(),
+            Some(ui.prompt(if all {
+                "Independent effective license directory (one PROFILE.csv per selected profile):"
+            } else {
+                "Independent effective license CSV:"
+            })?.into())
+        },
         as_of: parse_date(&ui.prompt("UTC observation date YYYY-MM-DD:")?)?,
-        export: ui
-            .prompt("New private comparison receipt (.json, Enter to cancel):")?
-            .into(),
+        export: ui.prompt(match (template, all) {
+            (true, true) => "New private template directory (Enter to cancel):",
+            (true, false) => "New private template (.csv, Enter to cancel):",
+            (false, _) => "New private comparison receipt (.json, Enter to cancel):",
+        })?.into(),
     };
     if !options.export.as_os_str().is_empty() && verify(ui, &options)? != ExitCode::SUCCESS {
         writeln!(
@@ -690,6 +707,48 @@ fn check_directory(dir: &Path, expected: &BTreeSet<String>) -> Result<()> {
     Ok(())
 }
 
+fn verification_entries<'a>(
+    options: &'a Verify,
+    saved: &'a Value,
+) -> Result<BTreeMap<&'a str, &'a Value>> {
+    let bundle = saved["kind"] == "manual_portfolio_review_only" && saved["version"] == 1;
+    if let Some(key) = &options.app {
+        if !crate::apps::valid_key(key) {
+            return Err("invalid profile key".into());
+        }
+        let work = if bundle {
+            &saved["worklists"][key]
+        } else {
+            saved
+        };
+        return Ok(BTreeMap::from([(key.as_str(), work)]));
+    }
+    let entries = saved["worklists"]
+        .as_object()
+        .filter(|entries| bundle && !entries.is_empty() && entries.len() <= PORTFOLIO_LIMIT)
+        .ok_or("expected a nonempty manual portfolio bundle")?;
+    let mut expected = BTreeSet::new();
+    let mut count = 0;
+    for (key, work) in entries {
+        if !crate::apps::valid_key(key) {
+            return Err("invalid bundle profile key".into());
+        }
+        expected.insert(format!("{key}.csv"));
+        count += work["items"].as_array().ok_or("missing selection")?.len();
+        if count > PORTFOLIO_LIMIT {
+            return Err("bundle exceeds the portfolio handoff limit".into());
+        }
+    }
+    check_directory(&options.before, &expected).map_err(|e| format!("original rosters: {e}"))?;
+    if let Some(observed) = &options.observed {
+        check_directory(observed, &expected).map_err(|e| format!("observations: {e}"))?;
+    }
+    Ok(entries
+        .iter()
+        .map(|(key, work)| (key.as_str(), work))
+        .collect())
+}
+
 pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<ExitCode> {
     let original = read_artifact(&options.worklist, "manual worklist", 64)?;
     let saved: Value = serde_json::from_slice(&original).map_err(|_| "invalid manual worklist")?;
@@ -697,51 +756,65 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     if !fresh_export(options.as_of, today()) {
         return Err("observations must be from today or yesterday UTC".into());
     }
-    let bundle = saved["kind"] == "manual_portfolio_review_only" && saved["version"] == 1;
+    let entries = verification_entries(options, &saved)?;
     let mut coverage = Coverage::default();
-    let (receipt, matched, pending) = if let Some(key) = &options.app {
-        let work = if bundle {
-            &saved["worklists"][key]
-        } else {
-            &saved
-        };
-        compare_entry(options, key, work, &digest, &mut coverage)?
-    } else {
-        let entries = saved["worklists"]
-            .as_object()
-            .filter(|entries| bundle && !entries.is_empty() && entries.len() <= PORTFOLIO_LIMIT)
-            .ok_or("expected a nonempty manual portfolio bundle")?;
-        let mut expected = BTreeSet::new();
-        let mut count = 0;
-        for (key, work) in entries {
-            if !crate::apps::valid_key(key) {
-                return Err("invalid bundle profile key".into());
-            }
-            expected.insert(format!("{key}.csv"));
-            count += work["items"].as_array().ok_or("missing selection")?.len();
-            if count > PORTFOLIO_LIMIT {
-                return Err("bundle exceeds the portfolio handoff limit".into());
-            }
-        }
-        check_directory(&options.before, &expected)
-            .map_err(|e| format!("original rosters: {e}"))?;
-        check_directory(&options.observed, &expected).map_err(|e| format!("observations: {e}"))?;
-        let mut receipts = BTreeMap::new();
-        let mut matched = 0;
-        let mut pending = 0;
-        for (key, work) in entries {
-            let (receipt, pass, review) = compare_entry(options, key, work, &digest, &mut coverage)
+    let mut templates = BTreeMap::new();
+    let mut receipts = BTreeMap::new();
+    let mut matched = 0;
+    let mut pending = 0;
+    for (key, work) in entries {
+        let (profile, evaluation, date) = rebuild_entry(options, key, work, &mut coverage)
+            .map_err(|e| format!("profile {key}: {e}"))?;
+        if options.template {
+            let csv = verification::template(&evaluation.rows, profile.scope(), options.as_of)
                 .map_err(|e| format!("profile {key}: {e}"))?;
-            matched += pass;
-            pending += review;
-            receipts.insert(key, receipt);
+            templates.insert(key, csv);
+            continue;
         }
-        let receipt = json!({
+        let path = options
+            .observed
+            .as_deref()
+            .ok_or("missing observation path")?;
+        let observed = fs::read(options.input(path, key))
+            .map_err(|_| format!("profile {key}: cannot open effective-access CSV"))?;
+        let results = verification::compare(
+            &evaluation.rows,
+            observed.as_slice(),
+            &profile.application,
+            &profile.workspace,
+            profile.account.as_deref(),
+            options.as_of,
+        )
+        .map_err(|e| format!("profile {key}: {e}"))?;
+        let pass = results.values().filter(|s| **s == Status::Matches).count();
+        let review = results.len() - pass;
+        matched += pass;
+        pending += review;
+        receipts.insert(key, json!({
+            "version":1, "kind":"manual_evidence_comparison", "profile":key, "review_id":evaluation.id,
+            "worklist_sha256":digest,
+            "observations_sha256":hex_digest(Sha256::digest(observed)),
+            "inventory_date":date.to_string(), "observed_date":options.as_of.to_string(),
+            "matched":pass, "needs_review":review, "records":results
+        }));
+    }
+    if options.template {
+        save_templates(options, &templates)?;
+        writeln!(
+            ui.out,
+            "Private templates saved: {}. Fill email, assigned, access_active and admin from independent evidence. No comparison performed.",
+            templates.len()
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let receipt = if options.all {
+        json!({
             "version":1, "kind":"manual_portfolio_comparison", "worklist_sha256":digest,
             "observed_date":options.as_of.to_string(), "matched":matched, "needs_review":pending,
             "profiles":receipts,
-        });
-        (receipt, matched, pending)
+        })
+    } else {
+        receipts.into_values().next().ok_or("missing comparison")?
     };
     export_json(&options.export, &receipt)?;
     writeln!(
@@ -755,13 +828,65 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     })
 }
 
-fn compare_entry(
+impl Verify {
+    fn input(&self, path: &Path, key: &str) -> PathBuf {
+        if self.all {
+            path.join(format!("{key}.csv"))
+        } else {
+            path.to_owned()
+        }
+    }
+}
+
+fn save_templates(options: &Verify, templates: &BTreeMap<&str, Vec<u8>>) -> Result<()> {
+    let save = |path: &Path, csv: &[u8]| {
+        write_private_file(path, "observation template", |mut file| {
+            file.write_all(csv)?;
+            file.sync_all()?;
+            Ok(())
+        })
+    };
+    if !options.all {
+        if !options.export.extension().is_some_and(|e| e == "csv") {
+            return Err("use a new .csv path for the observation template".into());
+        }
+        return save(
+            &options.export,
+            templates.values().next().ok_or("missing template")?,
+        );
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&options.export)
+        .map_err(|e| format!("choose a new private template directory: {e}"))?;
+    let mut written = Vec::new();
+    for (key, csv) in templates {
+        let path = options.export.join(format!("{key}.csv"));
+        if let Err(error) = save(&path, csv) {
+            for file in written {
+                fs::remove_file(file)
+                    .map_err(|e| format!("{error}; cannot remove partial template: {e}"))?;
+            }
+            fs::remove_dir(&options.export)
+                .map_err(|e| format!("{error}; cannot remove template directory: {e}"))?;
+            return Err(error);
+        }
+        written.push(path);
+    }
+    Ok(())
+}
+
+fn rebuild_entry(
     options: &Verify,
     key: &str,
     work: &Value,
-    digest: &str,
     coverage: &mut Coverage,
-) -> Result<(Value, usize, usize)> {
+) -> Result<(Profile, Evaluation, Date)> {
     if work["kind"] != "manual_review_only" || work["version"] != 1 || work["profile"] != key {
         return Err("expected a manual worklist for this mapped profile".into());
     }
@@ -800,15 +925,8 @@ fn compare_entry(
     {
         return Err("verification needs a dedicated user_id column".into());
     }
-    let input = |path: &Path| {
-        if options.all {
-            path.join(format!("{key}.csv"))
-        } else {
-            path.to_owned()
-        }
-    };
     let before =
-        std::fs::read(input(&options.before)).map_err(|_| "cannot open original roster")?;
+        fs::read(options.input(&options.before, key)).map_err(|_| "cannot open original roster")?;
     if options.all {
         coverage.check(&profile, profile.account.as_deref(), &before)?;
     }
@@ -827,26 +945,7 @@ fn compare_entry(
     if &rebuilt != work {
         return Err("worklist does not match the original profile, evidence and selection".into());
     }
-    let observed =
-        std::fs::read(input(&options.observed)).map_err(|_| "cannot open effective-access CSV")?;
-    let results = verification::compare(
-        &evaluation.rows,
-        observed.as_slice(),
-        &profile.application,
-        &profile.workspace,
-        profile.account.as_deref(),
-        options.as_of,
-    )?;
-    let matched = results.values().filter(|s| **s == Status::Matches).count();
-    let pending = results.len() - matched;
-    let receipt = json!({
-        "version":1, "kind":"manual_evidence_comparison", "profile":key, "review_id":evaluation.id,
-        "worklist_sha256":digest,
-        "observations_sha256":hex_digest(Sha256::digest(observed)),
-        "inventory_date":date.to_string(), "observed_date":options.as_of.to_string(),
-        "matched":matched, "needs_review":pending, "records":results
-    });
-    Ok((receipt, matched, pending))
+    Ok((profile, evaluation, date))
 }
 
 #[cfg(test)]

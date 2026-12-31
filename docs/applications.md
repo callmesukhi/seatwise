@@ -170,7 +170,20 @@ These are operator attestations, not certification. A separate contract setting 
 
 ### Compare the outcome of manual work
 
-Choose **Verify a manual worklist** in the terminal or run `seatwise verify` as below. Keep a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the profile and any grant and usage evidence unchanged. After separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log. Prepare one CSV per profile, with a row for each original and destination entitlement for each selected person. Example for a `pro` to `basic` move:
+Keep a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the profile and any grant and usage evidence unchanged. After separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log.
+
+To see which entitlements to check, choose **15** in the terminal or run one of these commands:
+
+```sh
+seatwise verify --app training --worklist queue.json --before original.csv \
+  --as-of YYYY-MM-DD --template --export effective.csv
+seatwise verify --all --worklist bundle.json --before before \
+  --as-of YYYY-MM-DD --template --export observed
+```
+
+`--template` rebuilds the original selection and writes a new private CSV or, with `--all`, a new directory of `PROFILE.csv` files. It lists each selected user's stable ID, all their original entitlements and any destination. It **does not verify a change**. Fill `email`, `assigned`, `access_active` and `admin` from the independent export. Never copy the proposed states. If evidence is missing, omit that observation rather than guessing. Check for unexpected additional licenses and include those observations too. Keep the files private and use a CSV parser, not a spreadsheet.
+
+Choose **11** or use `--observed` to compare the completed files. Example for a `pro` to `basic` move:
 
 ```csv
 application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin

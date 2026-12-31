@@ -1,13 +1,14 @@
 //! Compare a manual selection with an independent application export, never an IdP write result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+use super::collector::{Scope, identities};
 use super::evidence::{Action, Finding, Outcome};
-use super::{find, valid_key};
+use super::valid_key;
 use crate::UserEmail;
 
 /// Observations apply to a user's complete selected scenario, not just the source tier.
@@ -39,13 +40,113 @@ struct Observation {
     admin: bool,
 }
 
-#[derive(Default)]
 struct Scenario<'a> {
+    email: &'a UserEmail,
     expected: BTreeMap<&'a str, bool>,
     observed: BTreeMap<String, bool>,
     conflicting_access: bool,
     selected: Vec<usize>,
     access_loss: bool,
+}
+
+fn scenarios<'a>(
+    rows: &'a [Finding],
+    scope: Scope<'_>,
+) -> Result<BTreeMap<&'a str, Scenario<'a>>, &'static str> {
+    if scope.validate()?.id == "figma" {
+        return Err("expected a mapped application and workspace");
+    }
+    let mut scenarios = BTreeMap::new();
+    for (id, email) in identities(rows)? {
+        scenarios.insert(
+            id,
+            Scenario {
+                email,
+                expected: BTreeMap::new(),
+                observed: BTreeMap::new(),
+                conflicting_access: false,
+                selected: Vec::new(),
+                access_loss: false,
+            },
+        );
+    }
+    let mut records = BTreeSet::new();
+    for row in rows {
+        let id = row
+            .user_id
+            .as_deref()
+            .ok_or("original inventory needs stable user_id values")?;
+        let scenario = scenarios.get_mut(id).ok_or("unknown original identity")?;
+        let selected = matches!(row.outcome, Outcome::Propose(_));
+        if !valid_key(&row.license) || scenario.expected.insert(&row.license, !selected).is_some() {
+            return Err("conflicting original assignments");
+        }
+        if let Outcome::Propose(action) = row.outcome {
+            if matches!(action, Action::Keep | Action::Review)
+                || (action == Action::Downgrade) != row.target.is_some()
+            {
+                return Err("invalid proposed transition");
+            }
+            if !records.insert(row.record) {
+                return Err("duplicate verification record");
+            }
+            scenario.selected.push(row.record);
+            scenario.access_loss |= action.access_risk();
+            if let Some(target) = &row.target {
+                if !valid_key(target) || scenario.expected.insert(target, true).is_some() {
+                    return Err("conflicting destination assignments");
+                }
+            }
+        }
+    }
+    if records.is_empty() {
+        return Err("no selected proposals to compare");
+    }
+    Ok(scenarios)
+}
+
+/// Prepare a private CSV of the entitlements to check for each selected user.
+/// Supply the complete evaluated inventory, marking unselected proposals as kept.
+/// Email and effective states must come from an independent application export.
+pub fn template(rows: &[Finding], scope: Scope<'_>, as_of: Date) -> Result<Vec<u8>, &'static str> {
+    let scenarios = scenarios(rows, scope)?;
+    let stamp = as_of.to_string();
+    let mut csv = csv::Writer::from_writer(Vec::new());
+    let failed = "cannot write observation template";
+    csv.write_record([
+        "application",
+        "workspace",
+        "account",
+        "as_of",
+        "user_id",
+        "email",
+        "license",
+        "assigned",
+        "access_active",
+        "admin",
+    ])
+    .map_err(|_| failed)?;
+    for (id, scenario) in scenarios {
+        if scenario.selected.is_empty() {
+            continue;
+        }
+        for &license in scenario.expected.keys() {
+            csv.write_record([
+                scope.application,
+                scope.workspace,
+                scope.account.unwrap_or_default(),
+                &stamp,
+                id,
+                "",
+                license,
+                "",
+                "",
+                "",
+            ])
+            .map_err(|_| failed)?;
+        }
+    }
+    csv.into_inner().map_err(|_| failed)
 }
 
 /// Compare an evaluated roster with explicit post-change states for one mapped subscription.
@@ -59,53 +160,31 @@ pub fn compare(
     account: Option<&str>,
     as_of: Date,
 ) -> Result<BTreeMap<usize, Status>, &'static str> {
-    if application == "figma" || find(application).is_none() || !valid_key(workspace) {
-        return Err("expected a mapped application and workspace");
-    }
-    let identities = super::collector::identities(rows)?;
-    let mut scenarios = BTreeMap::<_, Scenario>::new();
-    for row in rows {
-        let id = row
-            .user_id
-            .as_deref()
-            .ok_or("original inventory needs stable user_id values")?;
-        let scenario = scenarios.entry(id).or_default();
-        let selected = matches!(row.outcome, Outcome::Propose(_));
-        if scenario.expected.insert(&row.license, !selected).is_some() {
-            return Err("conflicting original assignments");
-        }
-        if let Outcome::Propose(action) = row.outcome {
-            if matches!(action, Action::Keep | Action::Review)
-                || (action == Action::Downgrade) != row.target.is_some()
-            {
-                return Err("invalid proposed transition");
-            }
-            scenario.selected.push(row.record);
-            scenario.access_loss |= action.access_risk();
-            if let Some(target) = &row.target {
-                if scenario.expected.insert(target, true).is_some() {
-                    return Err("conflicting destination assignments");
-                }
-            }
-        }
-    }
+    let mut scenarios = scenarios(
+        rows,
+        Scope {
+            application,
+            workspace,
+            account,
+        },
+    )?;
     let stamp = as_of.to_string();
     let mut input = csv::Reader::from_reader(observations);
     for observation in input.deserialize::<Observation>() {
         let observed = observation.map_err(|_| "invalid effective-access evidence")?;
         let email = UserEmail::parse(&observed.email).map_err(|_| "invalid observed identity")?;
+        let scenario = scenarios
+            .get_mut(observed.user_id.as_str())
+            .ok_or("unknown observed identity")?;
         if observed.application != application
             || observed.workspace != workspace
             || observed.account != account.unwrap_or_default()
             || observed.as_of != stamp
             || !valid_key(&observed.license)
-            || identities.get(observed.user_id.as_str()).copied() != Some(&email)
+            || scenario.email != &email
         {
             return Err("effective-access evidence has a conflicting scope, date or identity");
         }
-        let scenario = scenarios
-            .get_mut(observed.user_id.as_str())
-            .ok_or("unknown observed identity")?;
         scenario.conflicting_access |= !observed.access_active || observed.admin;
         if scenario
             .observed
@@ -135,13 +214,8 @@ pub fn compare(
             } else {
                 Status::Matches
             };
-            if results.insert(record, status).is_some() {
-                return Err("duplicate verification record");
-            }
+            results.insert(record, status);
         }
-    }
-    if results.is_empty() {
-        return Err("no selected proposals to compare");
     }
     Ok(results)
 }

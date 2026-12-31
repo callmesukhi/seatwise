@@ -74,7 +74,7 @@ pub enum Command {
     App(AppMenu),
     /// Review a profile, preview a selection or export manual instructions. Never applies changes.
     Review(Handoff),
-    /// Compare a mapped worklist or portfolio bundle with independent application evidence offline.
+    /// Prepare a blank observation CSV or compare a manual worklist with independent evidence.
     Verify(Verify),
     /// List pricing, estimate peak overages or reconcile paid invoices.
     Contracts {
