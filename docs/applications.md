@@ -110,7 +110,9 @@ Here `gemini` in the table heading is the local profile key. The application and
 
 `app check` validates the linked settings without reading the inventories. Even `audit --app` and `audit --all --only` load the linked profile's saved CSV or fresh inbox delivery for the **same UTC export date**. A missing file, empty roster, unmatched assignment or conflicting identity stops the audit. A proposed change to a required base becomes a review, not a projected saving. The add-on's own findings and costs appear only when audited separately or included in the portfolio.
 
-Keep the original linked profile and inventory for verification. A changed link, profile or add-on CSV invalidates a base review or worklist. This protects declared dependencies only, not unreported assignments. After independently verifying the last add-on was removed or the requirement ended, unlink it with option **15** and re-audit. An empty file never clears protection.
+Keep the original linked profile and inventory for verification. A changed link, profile or add-on CSV invalidates a base review or worklist. When a profile appears more than once in a portfolio audit, selection or verification, its settings, UTC date and roster bytes must agree across all reads. A mismatch stops the run without a partial report. This checks repeated inputs, not changes after their last read.
+
+For `verify --all`, if the add-on is also selected in the bundle, its original `--before/PROFILE.csv` supplies both the add-on and its base dependency check. A newer delivery cannot replace that copy. Otherwise keep the original add-on evidence at its configured location. This protects declared dependencies only, not unreported assignments. After independently verifying the last add-on was removed or the requirement ended, unlink it with option **15** and re-audit. An empty file never clears protection.
 
 ### Manual handoff and ownership
 

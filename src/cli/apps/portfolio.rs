@@ -474,11 +474,20 @@ fn figma(p: &Profile, report: &Report) -> Result<Summary> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    date: Date,
+    pub(super) profile: [u8; 32],
+    pub(super) inventory: [u8; 32],
+}
+
 #[derive(Default)]
 pub(super) struct Coverage {
     workspaces: BTreeSet<(String, String)>,
     accounts: BTreeSet<(String, String)>,
     inventories: BTreeSet<(String, [u8; 32])>,
+    snapshots: BTreeMap<String, Snapshot>,
+    pub(super) originals: BTreeMap<String, PathBuf>,
 }
 
 impl Coverage {
@@ -494,11 +503,42 @@ impl Coverage {
         Ok(())
     }
 
-    pub(super) fn check(&mut self, p: &Profile, account: Option<&str>, bytes: &[u8]) -> Result<()> {
+    // A linked add-on can be read several times, but is only counted as a
+    // subscription when selected in its own right.
+    pub(super) fn snapshot(
+        &mut self,
+        key: &str,
+        p: &Profile,
+        date: Date,
+        bytes: &[u8],
+    ) -> Result<Snapshot> {
+        let current = Snapshot {
+            date,
+            profile: Sha256::digest(serde_json::to_vec(p)?).into(),
+            inventory: Sha256::digest(bytes).into(),
+        };
+        if *self.snapshots.entry(key.to_owned()).or_insert(current) != current {
+            return Err(format!(
+                "inconsistent snapshot for {key}; check linked profiles, inventory dates and CSVs"
+            )
+            .into());
+        }
+        Ok(current)
+    }
+
+    pub(super) fn check(
+        &mut self,
+        key: &str,
+        p: &Profile,
+        account: Option<&str>,
+        date: Date,
+        bytes: &[u8],
+    ) -> Result<()> {
         self.check_subscription(p, account)?;
+        let snapshot = self.snapshot(key, p, date, bytes)?;
         if !self
             .inventories
-            .insert((p.application.clone(), Sha256::digest(bytes).into()))
+            .insert((p.application.clone(), snapshot.inventory))
         {
             return Err("duplicate inventory; audit overlapping profiles separately".into());
         }
@@ -523,7 +563,7 @@ pub(super) fn figma_tenant(config: &crate::Config) -> Option<&str> {
 
 fn collect(
     ui: &mut Terminal<'_>,
-    p: &Profile,
+    (key, p): (&str, &Profile),
     coverage: &mut Coverage,
     date: Date,
     scheduled: bool,
@@ -543,7 +583,13 @@ fn collect(
     let emails = level == ReportDetails::Emails;
     let (summary, review_id, records) = if let Some(file) = &p.config {
         let config = load_config(file)?;
-        coverage.check(p, figma_tenant(&config).or(p.account.as_deref()), &bytes)?;
+        coverage.check(
+            key,
+            p,
+            figma_tenant(&config).or(p.account.as_deref()),
+            as_of,
+            &bytes,
+        )?;
         let people = load_audit_people(&path, bytes.as_slice())?;
         let report = Report::audit(&people, &config, as_of, false);
         review::details(ui, &report.records, show, false, None)?;
@@ -560,8 +606,8 @@ fn collect(
         };
         (figma(p, &report)?, None, records)
     } else {
-        coverage.check(p, p.account.as_deref(), &bytes)?;
-        let evaluation = evaluate_bytes(p, &bytes, as_of)?;
+        coverage.check(key, p, p.account.as_deref(), as_of, &bytes)?;
+        let evaluation = evaluate_bytes(p, &bytes, as_of, coverage)?;
         super::display_rows(ui, &evaluation.rows, show)?;
         (
             summarize(p, as_of, &evaluation),
@@ -628,7 +674,7 @@ pub(in crate::cli) fn run(
         writeln!(screen.out, "\n{key} / {}", p.application)?;
         let entry = collect(
             &mut screen,
-            &p,
+            (&key, &p),
             &mut coverage,
             date,
             scheduled,
@@ -757,4 +803,40 @@ pub(super) fn history(
         display(ui, p)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+
+    #[test]
+    fn linked_reads_and_counted_profiles_must_share_one_snapshot_in_either_order() {
+        let mut profile: Profile =
+            toml::from_str(include_str!("../../../examples/custom.toml")).unwrap();
+        let day = date(2026, 12, 20);
+        let mut coverage = Coverage::default();
+        coverage.snapshot("extra", &profile, day, b"first").unwrap();
+        coverage
+            .check("extra", &profile, None, day, b"first")
+            .unwrap();
+        assert!(
+            coverage
+                .snapshot("extra", &profile, day, b"second")
+                .is_err()
+        );
+        assert!(
+            coverage
+                .snapshot("extra", &profile, date(2026, 12, 19), b"first")
+                .is_err()
+        );
+        profile.policy.as_mut().unwrap().days = 60;
+        assert!(coverage.snapshot("extra", &profile, day, b"first").is_err());
+
+        let mut coverage = Coverage::default();
+        coverage
+            .check("extra", &profile, None, day, b"second")
+            .unwrap();
+        assert!(coverage.snapshot("extra", &profile, day, b"first").is_err());
+    }
 }

@@ -230,7 +230,7 @@ fn current_entry(
         return Err("save a dated inventory or inbox, or supply --csv and --as-of".into());
     }
     let (path, date) = export_source(ui, csv, date, inbox)?;
-    let evaluation = reviewed(&profile, &path, date, previous, coverage)?;
+    let evaluation = reviewed(key, &profile, &path, date, previous, coverage)?;
     Ok((profile, date, evaluation))
 }
 
@@ -248,6 +248,7 @@ fn prepare(
 }
 
 fn reviewed(
+    key: &str,
     profile: &Profile,
     path: &Path,
     date: Date,
@@ -258,8 +259,8 @@ fn reviewed(
         return Err("review requires today's or yesterday's UTC inventory".into());
     }
     let bytes = std::fs::read(path).map_err(|_| "cannot open assignment CSV")?;
-    coverage.check(profile, profile.account.as_deref(), &bytes)?;
-    let evaluation = evaluate_bytes(profile, &bytes, date)?;
+    coverage.check(key, profile, profile.account.as_deref(), date, &bytes)?;
+    let evaluation = evaluate_bytes(profile, &bytes, date, coverage)?;
     let original_emails = previous["detail_level"] == "emails";
     if previous["version"] != 1
         || previous["review_id"] != evaluation.id
@@ -395,7 +396,7 @@ pub(super) fn guided(
     }
     let saved = read_review(report)?;
     let profile = load(key)?;
-    let mut evaluation = reviewed(&profile, &path, date, &saved, &mut Coverage::default())?;
+    let mut evaluation = reviewed(key, &profile, &path, date, &saved, &mut Coverage::default())?;
     let limit = profile
         .policy
         .as_ref()
@@ -423,7 +424,14 @@ pub(super) fn guided(
     super::display_estimate(ui, &scenario)?;
     let dest = ui.prompt("New private worklist without emails (.json, Enter to cancel):")?;
     if !dest.is_empty() {
-        reviewed(&load(key)?, &path, date, &saved, &mut Coverage::default())?;
+        reviewed(
+            key,
+            &load(key)?,
+            &path,
+            date,
+            &saved,
+            &mut Coverage::default(),
+        )?;
         export_json(Path::new(&dest), &work)?;
         writeln!(ui.out, "Worklist saved. No changes authorized or applied.")?;
     }
@@ -758,6 +766,12 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     }
     let entries = verification_entries(options, &saved)?;
     let mut coverage = Coverage::default();
+    if options.all {
+        coverage.originals = entries
+            .keys()
+            .map(|&key| (key.to_owned(), options.input(&options.before, key)))
+            .collect();
+    }
     let mut templates = BTreeMap::new();
     let mut receipts = BTreeMap::new();
     let mut matched = 0;
@@ -928,9 +942,9 @@ fn rebuild_entry(
     let before =
         fs::read(options.input(&options.before, key)).map_err(|_| "cannot open original roster")?;
     if options.all {
-        coverage.check(&profile, profile.account.as_deref(), &before)?;
+        coverage.check(key, &profile, profile.account.as_deref(), date, &before)?;
     }
-    let mut evaluation = evaluate_bytes(&profile, &before, date)?;
+    let mut evaluation = evaluate_bytes(&profile, &before, date, coverage)?;
     let (rebuilt, _) = worklist(
         key,
         &profile,

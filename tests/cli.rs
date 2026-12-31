@@ -4560,6 +4560,59 @@ fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
         text(&scheduled.stderr)
     );
     assert!(text(&scheduled.stdout).contains("proposals: 1 | reviews: 1"));
+
+    let all = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "records",
+        "--export",
+        "both.json",
+    ]);
+    assert!(all.status.success(), "{}", text(&all.stderr));
+    let bundle = run(&[
+        "review",
+        "--all",
+        "--from",
+        "both.json",
+        "--select",
+        "training:3,assistant:2",
+        "--export",
+        "both-queue.json",
+    ]);
+    assert!(bundle.status.success(), "{}", text(&bundle.stderr));
+    let before = dir.0.join("before");
+    fs::create_dir(&before).unwrap();
+    fs::write(before.join("training.csv"), &seats).unwrap();
+    fs::write(
+        before.join("assistant.csv"),
+        extra.replace("2021-01-01", "2021-01-02"),
+    )
+    .unwrap();
+    let templates = || {
+        run(&[
+            "verify",
+            "--all",
+            "--worklist",
+            "both-queue.json",
+            "--before",
+            "before",
+            "--as-of",
+            &today.to_string(),
+            "--template",
+            "--export",
+            "pending",
+        ])
+    };
+    assert!(!templates().status.success());
+    assert!(!dir.0.join("pending").exists());
+    fs::write(before.join("assistant.csv"), &extra).unwrap();
+    // A later delivery must not replace the original roster in either side of the link.
+    fs::write(&path, extra.replace("2021-01-01", "2021-01-02")).unwrap();
+    let result = templates();
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(dir.0.join("pending/training.csv").is_file());
+    assert!(dir.0.join("pending/assistant.csv").is_file());
 }
 
 #[test]

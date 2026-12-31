@@ -1825,7 +1825,12 @@ pub(super) fn export_json(path: &Path, report: &impl Serialize) -> Result<()> {
     })
 }
 
-fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<Evaluation> {
+fn evaluate_bytes(
+    profile: &Profile,
+    bytes: &[u8],
+    date: Date,
+    coverage: &mut portfolio::Coverage,
+) -> Result<Evaluation> {
     let policy = profile
         .policy
         .as_ref()
@@ -1879,9 +1884,10 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<Evaluat
         let addon = load(key)?;
         let policy = profile.dependent_policy(link, &addon)?;
         let (csv, stamp, inbox) = source(Some(&addon), None, None, None)?;
-        let (path, stamp) = match (csv, stamp, inbox) {
-            (Some(path), Some(day), None) => (path.to_owned(), day),
-            (None, None, Some(dir)) => super::activity::pickup(dir, crate::people::today())?,
+        let (path, stamp) = match (coverage.originals.get(key), csv, stamp, inbox) {
+            (Some(original), _, _, _) => (original.clone(), stamp.unwrap_or(date)),
+            (None, Some(path), Some(day), None) => (path.to_owned(), day),
+            (None, None, None, Some(dir)) => super::activity::pickup(dir, crate::people::today())?,
             _ => return Err("save a dated add-on inventory or inbox first".into()),
         };
         if stamp != date {
@@ -1890,12 +1896,13 @@ fn evaluate_bytes(profile: &Profile, bytes: &[u8], date: Date) -> Result<Evaluat
             );
         }
         let input = fs::read(path).map_err(|_| "cannot read linked add-on inventory")?;
+        let snapshot = coverage.snapshot(key, &addon, stamp, &input)?;
         let assignments = addon
             .scope()
             .evaluate(input.as_slice(), policy, date, None)?;
         evidence::protect_base(&mut rows, link, &assignments)?;
-        digest.update(Sha256::digest(serde_json::to_vec(&addon)?));
-        digest.update(Sha256::digest(&input));
+        digest.update(snapshot.profile);
+        digest.update(snapshot.inventory);
     }
     let usage = profile
         .usage
@@ -1924,7 +1931,7 @@ pub(super) fn audit(
     level: ReportDetails,
 ) -> Result<bool> {
     let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
-    let evaluation = evaluate_bytes(profile, &bytes, date)?;
+    let evaluation = evaluate_bytes(profile, &bytes, date, &mut portfolio::Coverage::default())?;
     let summary = summarize(profile, date, &evaluation);
     let Evaluation {
         rows,
