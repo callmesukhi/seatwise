@@ -3386,6 +3386,7 @@ fn navigator_checks_activated_contract_seats_without_treating_permissions_as_usa
 
 const SUITE_ROSTER: &str = include_str!("../examples/microsoft-365.roster.csv");
 const SUITE_REPORT: &str = include_str!("../examples/microsoft-365.licenses.json");
+const SUITE_USAGE: &str = include_str!("../examples/microsoft-365.usage.csv");
 const SUITE_SCOPE: seatwise::apps::collector::Scope<'static> = seatwise::apps::collector::Scope {
     application: "microsoft-365",
     workspace: "productivity",
@@ -3491,6 +3492,105 @@ fn microsoft_suite_counts_people_not_paths_and_keeps_work_outside_graph() {
         policy.signals.pop();
         assert!(scope.validate_policy(&policy).is_err());
     }
+}
+
+#[test]
+fn microsoft_suite_joins_graph_workloads_without_losing_other_use_or_license_checks() {
+    use seatwise::apps::{NativeReport, SourceKind, evidence::Classification, find};
+    let day = jiff::civil::date(2026, 12, 20);
+    let profile = "version=1\napplication='microsoft-365'\nworkspace='productivity'\n\
+        account='10000000-0000-0000-0000-000000000001'\n\
+        [policy]\nplan='spe-e3'\ncoverage_days=180\nlicenses.seat.inactive='review'\n\
+        signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']";
+    let settings = workspace(&[("seatwise.d/office.toml", profile)]).unwrap();
+    let source = SourceKind::Native(NativeReport::MicrosoftLicenses);
+    let sources = settings.sources("office").unwrap();
+    let native = sources.iter().find(|s| s.kind == source).unwrap();
+    assert_eq!(native.graph_usage_periods, [90, 180]);
+    let service_dates = "2026-09-01,2026-09-02,2026-09-03,2026-09-04,";
+    let blank = SUITE_ROSTER.replace(service_dates, ",,,,");
+    let join = |roster: &str, licenses: &str, usage: &str, period| {
+        settings.import_microsoft_suite(
+            "office",
+            roster.as_bytes(),
+            licenses.as_bytes(),
+            usage.as_bytes(),
+            day,
+            period,
+        )
+    };
+    let original = settings
+        .import_report(
+            "office",
+            source,
+            SUITE_ROSTER.as_bytes(),
+            SUITE_REPORT.as_bytes(),
+            day,
+            180,
+        )
+        .unwrap();
+    for roster in [&blank[..], SUITE_ROSTER] {
+        assert_eq!(
+            join(roster, SUITE_REPORT, SUITE_USAGE, 180).unwrap(),
+            original
+        );
+    }
+    let extra = format!(
+        "{}\n{}\n",
+        SUITE_USAGE.trim_end(),
+        SUITE_USAGE.lines().nth(1).unwrap().replace("jo@", "other@")
+    );
+    assert_eq!(join(&blank, SUITE_REPORT, &extra, 180).unwrap(), original);
+    let mut policy = find("microsoft-365")
+        .unwrap()
+        .recommended_policy_for("spe-e3")
+        .unwrap();
+    policy.coverage_days = Some(180);
+    for unknown in [
+        SUITE_USAGE.replacen("True,True", "False,True", 1),
+        SUITE_USAGE.replacen("2025-01-01", "2026-09-10", 1),
+        SUITE_USAGE.replacen("2026-09-01", "", 1),
+        SUITE_USAGE.replacen("False,,", "True,,", 1),
+    ] {
+        let csv = join(&blank, SUITE_REPORT, &unknown, 180).unwrap();
+        let people = SUITE_SCOPE
+            .evaluate(csv.as_slice(), &policy, day, None)
+            .unwrap();
+        assert_eq!(
+            people[1].classification,
+            Classification::InsufficientEvidence
+        );
+        assert!(join(SUITE_ROSTER, SUITE_REPORT, &unknown, 180).is_err());
+    }
+    for bad in [
+        SUITE_USAGE.replace("lou@", "someone@"),
+        SUITE_USAGE.replace("lou@", "KIT@"),
+        SUITE_USAGE.replace("2026-12-20", "2026-12-19"),
+        SUITE_USAGE.replace("Teams License Assign Date", "Unknown"),
+        SUITE_USAGE.replace("Has Teams License", "Has OneDrive License"),
+    ] {
+        assert!(join(&blank, SUITE_REPORT, &bad, 180).is_err());
+    }
+    assert!(
+        join(
+            &blank,
+            &SUITE_REPORT.replace("SPE_E3", "SPE_E5"),
+            SUITE_USAGE,
+            180
+        )
+        .is_err()
+    );
+    for period in [30, 120, 365] {
+        assert!(join(&blank, SUITE_REPORT, SUITE_USAGE, period).is_err());
+    }
+    policy.signal_days.insert("last_other_use".into(), 181);
+    assert!(
+        SUITE_SCOPE
+            .sources(&policy)
+            .unwrap()
+            .iter()
+            .all(|s| s.graph_usage_periods.is_empty())
+    );
 }
 
 #[test]
@@ -3838,6 +3938,10 @@ fn microsoft_suite_rejects_ambiguous_or_partial_graph_assignments() {
         ("\"30000000-0000-0000-0000-000000000001\"", "null"),
         ("\"disabledPlans\": []", "\"disabledPlans\": [\"invalid\"]"),
         ("[\"40000000-0000-0000-0000-000000000001\"]", "[]"),
+        (
+            "[\"40000000-0000-0000-0000-000000000001\"]",
+            "[\"40000000-0000-0000-0000-000000000001\",\"40000000-0000-0000-0000-000000000001\"]",
+        ),
         (
             "{\"enabled\": 8, \"lockedOut\": 0, \"suspended\": 0, \"warning\": 0}",
             "[8,0,0,0]",

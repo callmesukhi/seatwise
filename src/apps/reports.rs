@@ -248,15 +248,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
     };
     let periods = match format {
         NativeReport::Graph => {
-            let monthly = if app.id == "microsoft-365-copilot" {
-                28
-            } else {
-                30
-            };
-            let choices: Vec<_> = [7, monthly, 90, 180]
-                .into_iter()
-                .filter(|d| *d >= minimum)
-                .collect();
+            let choices = graph::periods(app.id, minimum);
             if choices.is_empty() {
                 return Err("Graph imports cover at most 180 days");
             }

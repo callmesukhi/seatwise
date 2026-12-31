@@ -7,7 +7,7 @@ use super::{
     NativeReport, Periods,
     collector::{self, Scope},
     evidence::Policy,
-    reports,
+    graph, reports,
     usage::Adapter,
 };
 use super::{Profile, evidence::Owner, grants};
@@ -122,6 +122,10 @@ pub struct Source<'a> {
     pub license: Option<&'static str>,
     /// Applicable `--period` choices for file imports only.
     pub periods: Option<Periods>,
+    /// Accepted periods for an optional same-day Microsoft 365 activity CSV
+    /// accompanying the license import. Empty when unavailable.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub graph_usage_periods: Vec<u32>,
     /// Date to use for the roster and evidence.
     pub date: EvidenceDate,
     /// Limits on interpreting the dates supplied by this source.
@@ -140,6 +144,34 @@ impl Adapter<'_> {
 }
 
 impl Profile {
+    pub(crate) fn import_microsoft_suite(
+        &self,
+        roster: &[u8],
+        licenses: &[u8],
+        usage: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<Vec<u8>, &'static str> {
+        let policy = self
+            .policy
+            .as_ref()
+            .ok_or("expected a Microsoft 365 suite profile")?;
+        let source = SourceKind::Native(NativeReport::MicrosoftLicenses);
+        if !self
+            .sources()?
+            .iter()
+            .any(|s| s.kind == source && s.graph_usage_periods.contains(&period))
+        {
+            return Err(
+                "use a Microsoft 365 suite profile and a supported Graph period; see `seatwise app check PROFILE`",
+            );
+        }
+        let inventory = self.import_report(source, roster, licenses, date, period)?;
+        let joined = graph::supplement_suite(&inventory, policy, usage, date, period)?;
+        self.check_import(&joined, date)?;
+        Ok(joined)
+    }
+
     pub(crate) fn import_report(
         &self,
         kind: SourceKind,
@@ -317,6 +349,12 @@ impl Scope<'_> {
                 .collect();
             sources.push(Source {
                 kind,
+                graph_usage_periods: if kind == SourceKind::Native(NativeReport::MicrosoftLicenses)
+                {
+                    graph::periods(self.application, policy.required_days())
+                } else {
+                    Vec::new()
+                },
                 roster,
                 roster_activity,
                 collector_columns: (kind == SourceKind::Collector)

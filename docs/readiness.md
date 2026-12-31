@@ -140,6 +140,8 @@ Before **separately authorized** live read certification, use an isolated test s
 
 For [Microsoft 365 suites](applications.md#microsoft-365-suite-licenses), compare each SKU's consumed count to unique users, including sign-in-disabled accounts. Check a direct plus inherited grant, two groups, a disabled service and a protected admin. Drop one path, change the tenant, substitute an Office SKU and introduce an assignment error. None should produce a joined file. Check that an unrelated Entra group cannot corroborate ownership and recent desktop use prevents an inactivity finding. No prices or proposals.
 
+With [`--graph-usage`](applications.md#join-microsoft-365-service-activity), compare the joined service dates against a trusted independent roster. Try a stale refresh, a missing protected principal and a conflicting date. None should write a file. An event before the service assignment must not establish inactivity. Keep other suite activity independent.
+
 For [E3 and E5 in one tenant](applications.md#combine-e3-and-e5-in-one-tenant), compare separate same-day imports with the combined assignment counts. Repeat a protected user's ID or principal name in the other edition. Both the portfolio audit and scheduled report must stop. Reconcile the overlap independently, without omitting a license holder.
 
 For Microsoft 365 Copilot, compare **licensed add-ons only**, not unlicensed Chat activity or the base suite. Check the Graph refresh date rather than the download date. Try concealed or reassigned principals, a different tenant, mismatched object IDs, missing directory pages and delayed reports. Never substitute today's date or treat an unknown signal as inactivity.

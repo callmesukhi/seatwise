@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v53 adds [optional Graph service activity](docs/applications.md#join-microsoft-365-service-activity) to E3 and E5 imports. Use `--graph-usage CSV` or `Workspace::import_microsoft_suite` with the same day's license snapshot. Keep `last_other_use` independent. Regenerate detailed reviews.
 - Catalog v52 adds [Microsoft 365 suite license reviews](docs/applications.md#microsoft-365-suite-licenses). `spe-e3` and `spe-e5` require counted SKU assignments and five activity dates instead of custom change or pricing rules. Reconcile direct and inherited assignments with `microsoft-licenses`. Both editions can share a tenant with same-day, disjoint native inventories. Other profiles retain the `graph` activity import. Regenerate detailed reviews.
 - Run [`seatwise demo`](docs/first-audit.md#try-the-demo) or choose **32** to compare renewal scenarios for built-in sample data without setting up a workspace.
 - [Check an external review reply offline](docs/applications.md#check-a-reply-without-the-workspace) with `decide --check-against` or `DecisionSheet::check_response`. Compare both pinned files without disclosing individual decisions or changing the workspace.

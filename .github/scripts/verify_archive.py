@@ -42,6 +42,7 @@ FILES = (
     "examples/licenses.sample.csv",
     "examples/microsoft-365.roster.csv",
     "examples/microsoft-365.licenses.json",
+    "examples/microsoft-365.usage.csv",
     "examples/provider.rs",
     "examples/people.sample.csv",
     "examples/seatwise.toml",

@@ -220,6 +220,9 @@ pub enum AppCommand {
         /// Report for this roster and date. Use the CSV or JSON layout for the selected format.
         #[arg(long)]
         report: PathBuf,
+        /// With microsoft-licenses only, join a same-day Microsoft 365 active user detail CSV.
+        #[arg(long, value_name = "CSV")]
+        graph_usage: Option<PathBuf>,
         /// Check the join and mapped columns in memory without saving a CSV.
         #[arg(long)]
         check_only: bool,
@@ -270,7 +273,7 @@ pub enum ImportFormat {
     GithubCopilot,
     /// GitHub.com Enterprise licenses CSV. Activity comes from the roster.
     GithubLicenses,
-    /// Microsoft 365 E3/E5 SKU and user assignment JSON. Activity comes from the roster.
+    /// Microsoft 365 E3/E5 SKU and user assignment JSON. Optionally add --graph-usage.
     MicrosoftLicenses,
     /// LinkedIn Admin Center Sales Navigator licenses CSV. Activity comes from the roster.
     NavigatorLicenses,
@@ -879,7 +882,7 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
     } else if app.id == "microsoft-365" {
         writeln!(
             ui.out,
-            "microsoft-licenses checks SKU assignments, not usage. The graph CSV checks activity, not licenses."
+            "microsoft-licenses checks SKU assignments. Add --graph-usage for four service dates; supply other suite use independently."
         )?;
     } else if app.id == "linkedin-sales-navigator" {
         writeln!(
@@ -1211,6 +1214,18 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
             } => format!("at least {minimum}"),
         };
         writeln!(ui.out, "  --period: {days} days of actual coverage.")?;
+    }
+    if !source.graph_usage_periods.is_empty() {
+        let choices = source
+            .graph_usage_periods
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(" or ");
+        writeln!(
+            ui.out,
+            "  Optional --graph-usage CSV: --period {choices}. Match tenant and refresh date. Leave the four service dates blank or supply matching dates. Include last_other_use separately."
+        )?;
     }
     match source.history {
         ActivityHistory::OperatorDefined => {}
@@ -1658,12 +1673,13 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             write_roster(ui, path, out)
         }
         Some(AppCommand::Template { source, out }) => {
-            import(ui, source, None, ImportTarget::File(out))
+            import(ui, source, None, None, ImportTarget::File(out))
         }
         Some(AppCommand::Import {
             source,
             format,
             report,
+            graph_usage,
             check_only,
             deliver,
             out,
@@ -1679,7 +1695,13 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 (false, false, Some(path)) => ImportTarget::File(path),
                 _ => return Err("choose one of --out, --check-only or --deliver".into()),
             };
-            import(ui, source, Some((*format, report)), target)
+            import(
+                ui,
+                source,
+                Some((*format, report)),
+                graph_usage.as_deref(),
+                target,
+            )
         }
         Some(AppCommand::Login { profile }) => {
             reader::Reader::new(profile, &reader_profile(profile)?)?.login(ui)
@@ -1971,6 +1993,7 @@ fn import(
     ui: &mut Terminal<'_>,
     source: &ImportSource,
     input: Option<(ImportFormat, &Path)>,
+    graph_usage: Option<&Path>,
     target: ImportTarget<'_>,
 ) -> Result<()> {
     let ImportSource {
@@ -1981,6 +2004,9 @@ fn import(
     } = source;
     if *as_of > crate::people::today() {
         return Err("use a non-future refresh date".into());
+    }
+    if graph_usage.is_some() && !matches!(input, Some((ImportFormat::MicrosoftLicenses, _))) {
+        return Err("--graph-usage requires --format microsoft-licenses".into());
     }
     if let ImportTarget::File(path) = target {
         if !path.extension().is_some_and(|e| e == "csv") || path.try_exists()? {
@@ -1998,6 +2024,10 @@ fn import(
         let roster = fs::read(roster).map_err(|_| "cannot read trusted roster")?;
         if let Some((format, file)) = input {
             let report = fs::read(file).map_err(|_| "cannot read input report")?;
+            if let Some(path) = graph_usage {
+                let usage = fs::read(path).map_err(|_| "cannot read Graph usage CSV")?;
+                return Ok(p.import_microsoft_suite(&roster, &report, &usage, *as_of, *period)?);
+            }
             let native = format.native();
             let kind = native.map_or(SourceKind::Collector, SourceKind::Native);
             let csv = p.import_report(kind, &roster, &report, *as_of, *period)?;
@@ -2012,7 +2042,9 @@ fn import(
     let message = match target {
         ImportTarget::Inbox(original) => {
             let (_, file) = input.ok_or("only completed reports can be delivered")?;
-            portfolio::delivery::publish(profile, *as_of, &[roster, file], |current| {
+            let mut sources = vec![roster.as_path(), file];
+            sources.extend(graph_usage);
+            portfolio::delivery::publish(profile, *as_of, &sources, |current| {
                 if let Some(original) = original {
                     if serde_json::to_vec(original)? != serde_json::to_vec(current)? {
                         return Err("profile changed during setup; review the import again".into());
@@ -2347,9 +2379,24 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         _ => return Err("choose an available activity source".into()),
     };
     show_source(ui, source)?;
+    let graph_usage = if !source.graph_usage_periods.is_empty()
+        && ui.confirm(
+            "Include a Graph active user detail CSV from the same tenant and refresh date?",
+            false,
+        )? {
+        let path = ui.prompt("Active user detail CSV (Enter to cancel):")?;
+        if path.is_empty() {
+            return Ok(());
+        }
+        Some(PathBuf::from(path))
+    } else {
+        None
+    };
     let roster = ui
         .prompt(if format == Some(ImportFormat::SlackBilling) {
             "Trusted paid-role roster CSV with billing flags, access dates and independent human activity:"
+        } else if graph_usage.is_some() {
+            "Trusted roster CSV with Entra IDs, assignment paths, blank or matching service dates and independent last_other_use:"
         } else if format == Some(ImportFormat::MicrosoftLicenses) {
             "Trusted roster CSV with Entra IDs, assignment paths and all five activity dates:"
         } else if format == Some(ImportFormat::NavigatorLicenses) {
@@ -2417,13 +2464,16 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "UTC period end and roster date (YYYY-MM-DD):"
         } else if format == Some(ImportFormat::Docker) {
             "UTC Insights Last updated and inventory date (YYYY-MM-DD):"
-        } else if source.date == EvidenceDate::Refresh {
+        } else if source.date == EvidenceDate::Refresh || graph_usage.is_some() {
             "UTC Graph refresh and inventory date (YYYY-MM-DD):"
         } else {
             "UTC export date (YYYY-MM-DD):"
         },
     )?)?;
     let period = report_period(&ui.prompt("Continuous coverage in days:")?, source)?;
+    if graph_usage.is_some() && !source.graph_usage_periods.contains(&period) {
+        return Err("choose one of the displayed Graph coverage periods".into());
+    }
     let out = ui.prompt(if report.is_some() && p.inbox.is_some() {
         "New private CSV path, :check to validate or :deliver to send to the saved inbox (Enter to cancel):"
     } else if report.is_some() {
@@ -2458,6 +2508,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         report
             .as_ref()
             .map(|(format, path)| (*format, path.as_path())),
+        graph_usage.as_deref(),
         target,
     )
 }

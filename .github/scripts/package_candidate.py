@@ -661,6 +661,17 @@ def check_evidence(directory, run):
     if (directory / "reconciled.csv").exists():
         raise SystemExit("Incomplete Microsoft 365 assignment paths produced an inventory")
     run(*check, "--report", report)
+    usage = "examples/microsoft-365.usage.csv"
+    roster = (directory / "suite-users.csv").read_text(encoding="ascii")
+    blank = roster.replace("2026-09-01,2026-09-02,2026-09-03,2026-09-04,", ",,,,")
+    (directory / "empty-dates.csv").write_text(blank, encoding="ascii")
+    run("app", "import", "productivity", "--format", "microsoft-licenses", "--roster",
+        "empty-dates.csv", "--report", report, "--graph-usage", usage, "--as-of", "2026-12-20",
+        "--period", "180", "--out", "with-usage.csv")
+    result = (directory / "with-usage.csv").read_text(encoding="ascii")
+    expected = (directory / "reconciled.csv").read_text(encoding="ascii").replace(",120\n", ",180\n")
+    if blank == roster or result != expected:
+        raise SystemExit("Graph usage did not reconstruct the independent Microsoft 365 dates")
     audit = run("audit", "--app", "productivity", "reconciled.csv", "--as-of", "2026-12-20",
                 "--show", "follow-ups")
     if ("5 assigned of 8 enabled units | direct only: 2 | one group only: 2 | multiple paths: 1" not in audit

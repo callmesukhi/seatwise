@@ -686,7 +686,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v52 contains 60 named products and `custom`. **14 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v53 contains 60 named products and `custom`. **14 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -758,7 +758,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `onepassword` | Map [Business adoption](#1password-business) for active members only. Last login includes use. Count guests separately. |
 | `google-workspace` | [Reconcile an edition offline](#google-workspace-editions) or use the optional [Directory reader](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) for `last_login` only. Verify service activity separately. |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
-| `microsoft-365` | [SPE_E3 and SPE_E5 licensing JSON](#microsoft-365-suite-licenses) checks assignments, not usage. Other profiles can import [Graph usage CSV](#offline-microsoft-graph-reports). Do not guess anonymized identities. |
+| `microsoft-365` | [SPE_E3 and SPE_E5 licensing JSON](#microsoft-365-suite-licenses) checks assignments. Add [Graph usage CSV](#join-microsoft-365-service-activity) for four service dates. Other profiles can import [Graph usage alone](#offline-microsoft-graph-reports). Do not guess anonymized identities. |
 | `microsoft-365-copilot` | [Copilot usage detail](https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail). Track separately from the base subscription. |
 | `salesforce` | [Active User SOQL export](#salesforce-base-licenses) for base licenses. For mapped [Login History](https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5), filter successes, include API activity and check actual use. [Freezing](https://help.salesforce.com/s/articleView?id=users_freeze.htm&language=en_US&type=0) does not release a license. |
 | `github` | [Enterprise license CSV](#github-enterprise-cloud-licenses) for inventory only. [Enterprise dormancy](https://docs.github.com/en/enterprise-cloud@latest/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is a 30-day classification, not a last-use date. It can miss private Git operations, SSH, token and app access. Check actual usage separately. |
@@ -2359,6 +2359,23 @@ The selected SKU must be enabled for users with no [warning, suspended or locked
 For an independent [ownership check](#manual-handoff-and-ownership), use `--owner entra` and bound-flat or directory evidence. Set `authority_id` to the tenant GUID and use the same Entra user object ID. A group needs its exact GUID as `grant_id`; direct assignments need distinct direct grant IDs. An email-only grant or a single grant for overlapping paths cannot establish ownership, even for protected users.
 
 Mapped CSV and `signals-v1` are alternatives to the licensing import, not additional proof from Graph. Use only `keep` or `review`. Check group dependencies, device management, security controls, Extra Features, Copilot, mailbox retention and [data consequences](https://learn.microsoft.com/microsoft-365/admin/manage/assign-licenses-to-users) before considering any manual action. Enabled units may span subscriptions and do not establish pricing, renewal quantities or savings. No live suite reader or write path is enabled.
+
+#### Join Microsoft 365 service activity
+
+To avoid copying four dates per person, add the [Graph v1.0 active user detail CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0) to the license import. In guided setup choose **13**, the profile and **3**, then opt in to the additional CSV. With the fictional `productivity` profile above:
+
+```sh
+seatwise app import productivity --format microsoft-licenses \
+  --roster examples/microsoft-365.roster.csv --report examples/microsoft-365.licenses.json \
+  --graph-usage examples/microsoft-365.usage.csv --period 180 --as-of 2026-12-20 \
+  --out with-usage.csv
+```
+
+Use a period export, not the single-day report. Collect it separately with `Reports.Read.All` and the appropriate reporting role. Match **Report Refresh Date** to the license snapshot and roster, not the download date. Confirm the tenant and continuity of each principal independently: the report does not prove either tenant or Entra object ID. Include every licensed principal exactly once, including protected accounts. Other tenant users can appear but are not added to the inventory.
+
+Keep all five headers. Leave Exchange, Teams, SharePoint and OneDrive dates blank to fill them, or supply dates that agree exactly as in the [sample](../examples/microsoft-365.usage.csv). Each service needs its license flag, assignment date and last activity column. Deleted users, missing or invalid dates, unconfirmed licenses and activity before service assignment leave the affected dates unknown. Conflicting roster dates, missing users and duplicate principals stop the import. **Always supply `last_other_use` independently**, leaving it blank if unknown. Graph service dates cannot establish desktop, security or device use.
+
+Use the actual Graph period (30, 90 or 180 days), covering all policy windows. Check `app check PROFILE` for the available choices (`graph_usage_periods` in the native source's JSON); no choice is available beyond 180 days. Verify the period yourself when the CSV omits it. Keep `coverage_days` at the shortest confirmed continuous coverage across all workloads. The combined file contains normalized dates and the same licensing markers, not the original CSV or proof of its origin. Keep the inputs privately for replay.
 
 #### Combine E3 and E5 in one tenant
 

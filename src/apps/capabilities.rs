@@ -680,7 +680,7 @@ impl Application {
             Collection::Mapped if membership == Some(Membership::Microsoft365) => (
                 Unsupported,
                 Some(
-                    "Offline Graph v1.0: subscribedSkus (LicenseAssignment.Read.All) and complete user licenseAssignmentStates. Verify directory read access and activity coverage separately.",
+                    "Offline Graph v1.0: subscribedSkus (LicenseAssignment.Read.All) and complete user licenseAssignmentStates. Optional --graph-usage: active user detail CSV (Reports.Read.All) from the same tenant and date. Verify directory read access and other workloads separately.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::Jetbrains) => (
@@ -949,11 +949,12 @@ impl Application {
             } else {
                 Manual
             },
-            activity_import: if matches!(
+            activity_import: if native_format == Some(NativeReport::MicrosoftLicenses) {
+                Conditional
+            } else if matches!(
                 native_format,
                 Some(
                     NativeReport::GithubLicenses
-                        | NativeReport::MicrosoftLicenses
                         | NativeReport::NavigatorLicenses
                         | NativeReport::SlackBilling
                 )

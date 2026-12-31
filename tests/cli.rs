@@ -2526,6 +2526,45 @@ fn microsoft_suite_import_validates_every_assignment_before_writing() {
     for private in [tenant, "20000000-", "30000000-", "@", "2026-09-01"] {
         assert!(!totals.contains(private));
     }
+    let usage = include_str!("../examples/microsoft-365.usage.csv");
+    fs::write(dir.join("usage.csv"), usage).unwrap();
+    let combined = |format, dest: &[&str]| {
+        run(&[
+            &[
+                "app",
+                "import",
+                "productivity",
+                "--format",
+                format,
+                "--roster",
+                "roster.csv",
+                "--as-of",
+                "2026-12-20",
+                "--period",
+                "180",
+                "--report",
+                "reference.json",
+                "--graph-usage",
+                "usage.csv",
+            ][..],
+            dest,
+        ]
+        .concat())
+    };
+    let save = ["--out", "service-dates.csv"];
+    assert_eq!(combined("graph", &save).status.code(), Some(1));
+    let checked = combined("microsoft-licenses", &["--check-only"]);
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    assert!(!text(&checked.stdout).contains('@'));
+    fs::write(
+        dir.join("usage.csv"),
+        usage.replace("2026-09-01", "2026-12-18"),
+    )
+    .unwrap();
+    let blocked = combined("microsoft-licenses", &save);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(blocked.stdout.is_empty() && !text(&blocked.stderr).contains('@'));
+    assert!(!dir.join("service-dates.csv").exists());
 }
 
 #[test]

@@ -275,6 +275,24 @@ impl<'a> Workspace<'a> {
         Ok(csv)
     }
 
+    /// Reconcile a Microsoft 365 E3 or E5 license export and a Graph active
+    /// user detail CSV against one roster. Check tenant, principal continuity
+    /// and actual coverage independently. All three inputs must cover `date`.
+    /// Leave the four service dates blank or supply matching values. Other
+    /// suite use always comes from the roster. See [`Source::graph_usage_periods`].
+    pub fn import_microsoft_suite(
+        &self,
+        key: &str,
+        roster: &[u8],
+        licenses: &[u8],
+        usage: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<Vec<u8>, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        profile.import_microsoft_suite(roster, licenses, usage, date, period)
+    }
+
     /// Compare offline connector outputs for one profile against an independently
     /// trusted reference from the same snapshot. Supply the original roster and
     /// real UTC export date. Saved inventories, grant paths and other profiles

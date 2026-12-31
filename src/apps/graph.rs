@@ -19,14 +19,42 @@ const SUITE: &[(&str, Option<&str>)] = &[
     ),
     ("OneDrive Last Activity Date", Some("Has OneDrive License")),
 ];
+pub(super) const SUITE_SIGNALS: [&str; SUITE.len()] = [
+    "last_exchange",
+    "last_teams",
+    "last_sharepoint",
+    "last_onedrive",
+];
 const TEAMS: &[(&str, Option<&str>)] = &[("Last Activity Date", Some("Is Licensed"))];
 const COPILOT: &[(&str, Option<&str>)] = &[("Last Activity Date", None)];
+
+pub(super) fn periods(app: &str, minimum: u32) -> Vec<u32> {
+    let monthly = if app == "microsoft-365-copilot" {
+        28
+    } else {
+        30
+    };
+    [7, monthly, 90, 180]
+        .into_iter()
+        .filter(|d| *d >= minimum)
+        .collect()
+}
 
 pub(super) fn parse(
     app: &str,
     report: &[u8],
     date: Date,
     period: u32,
+) -> Result<BTreeMap<UserEmail, Usage>> {
+    read(app, report, date, period, false)
+}
+
+fn read(
+    app: &str,
+    report: &[u8],
+    date: Date,
+    period: u32,
+    check_service_assignments: bool,
 ) -> Result<BTreeMap<UserEmail, Usage>> {
     let columns = match app {
         "microsoft-365" => SUITE,
@@ -44,7 +72,7 @@ pub(super) fn parse(
     {
         return Err("missing or duplicate Graph headers");
     }
-    let index = |name| column(headers, name);
+    let index = |name: &str| column(headers, name);
     let upn = index("User Principal Name")?;
     let refresh = index("Report Refresh Date")?;
     let deletion = if copilot {
@@ -80,7 +108,15 @@ pub(super) fn parse(
     };
     let signals = columns
         .iter()
-        .map(|(activity, license)| Ok((index(activity)?, license.map(index).transpose()?)))
+        .map(|(activity, license)| {
+            let assigned = if check_service_assignments {
+                let name = activity.replace(" Last Activity Date", " License Assign Date");
+                Some(index(&name)?)
+            } else {
+                None
+            };
+            Ok((index(activity)?, license.map(index).transpose()?, assigned))
+        })
         .collect::<Result<Vec<_>>>()?;
     let stamp = date.to_string();
     let days = period.to_string();
@@ -98,8 +134,13 @@ pub(super) fn parse(
         });
         let dates = signals
             .iter()
-            .map(|&(activity, license)| {
+            .map(|&(activity, license, assigned)| {
                 let last = evidence::date(&row[activity], date)?;
+                if let Some(i) = assigned {
+                    if evidence::date(&row[i], date)? > last {
+                        return None;
+                    }
+                }
                 let consistent = feature_dates.iter().all(|&i| {
                     row[i].is_empty() || evidence::date(&row[i], date).is_some_and(|d| d <= last)
                 });
@@ -126,4 +167,43 @@ pub(super) fn parse(
         }
     }
     Ok(users)
+}
+
+// The license import already matched every UPN to an immutable Entra ID.
+// Graph usage covers the whole tenant, not just the selected SKU.
+pub(super) fn supplement_suite(
+    inventory: &[u8],
+    policy: &evidence::Policy,
+    report: &[u8],
+    date: Date,
+    period: u32,
+) -> Result<Vec<u8>> {
+    let usage = read("microsoft-365", report, date, period, true)?;
+    let mut input = csv::Reader::from_reader(inventory);
+    let fields = input.headers().map_err(|_| "invalid suite inventory")?;
+    let upn = column(fields, &policy.email)?;
+    let services = SUITE_SIGNALS
+        .iter()
+        .map(|name| column(fields, name))
+        .collect::<Result<Vec<_>>>()?;
+    let failed = "cannot encode Microsoft 365 activity";
+    let mut output = csv::Writer::from_writer(Vec::new());
+    output.write_record(fields).map_err(|_| failed)?;
+    for row in input.records() {
+        let row = row.map_err(|_| "invalid suite inventory")?;
+        let principal = UserEmail::parse(&row[upn]).map_err(|_| "invalid suite principal")?;
+        let user = usage
+            .get(&principal)
+            .ok_or("licensed principal missing from Graph usage")?;
+        let mut joined = row.iter().map(str::to_owned).collect::<Vec<_>>();
+        for (&i, date) in services.iter().zip(&user.dates) {
+            let value = date.map(|d| d.to_string()).unwrap_or_default();
+            if !row[i].is_empty() && row[i] != value {
+                return Err("Microsoft 365 roster activity conflicts with Graph usage");
+            }
+            joined[i] = value;
+        }
+        output.write_record(joined).map_err(|_| failed)?;
+    }
+    output.into_inner().map_err(|_| failed)
 }
