@@ -3189,6 +3189,178 @@ fn manual_verification_requires_explicit_source_destination_identity_and_retaine
 }
 
 #[test]
+fn portfolio_verification_requires_complete_inputs_and_reports_unresolved_selections() {
+    let dir = mapped_workspace("verify-bundle");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let date = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let before = dir.0.join("before");
+    let observed = dir.0.join("observed");
+    fs::create_dir(&before).unwrap();
+    fs::create_dir(&observed).unwrap();
+    let policy = fs::read_to_string("examples/custom.toml")
+        .unwrap()
+        .replace("2026-12-20", &date);
+    let effective = |profile: &str| {
+        format!(
+            "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,{profile},,{date},id-{profile},lee@example.com,pro,false,true,false\n\
+        custom,{profile},,{date},id-{profile},lee@example.com,basic,true,true,false\n"
+        )
+    };
+    for key in ["training", "sales"] {
+        fs::write(
+            dir.0.join(format!("seatwise.d/{key}.toml")),
+            policy
+                .replace("\"sample\"", &format!("\"{key}\""))
+                .replace("examples/licenses.sample.csv", &format!("before/{key}.csv")),
+        )
+        .unwrap();
+        fs::write(
+            before.join(format!("{key}.csv")),
+            format!(
+                "user_id,email,license,protected,assigned_on,last_login,last_use,last_premium\n\
+             id-{key},lee@example.com,pro,false,2020-01-01,2020-02-01,2020-03-01,2020-04-01\n"
+            ),
+        )
+        .unwrap();
+    }
+    for args in [
+        &[
+            "audit",
+            "--all",
+            "--report-details",
+            "records",
+            "--export",
+            "audit.json",
+        ][..],
+        &[
+            "review",
+            "--all",
+            "--from",
+            "audit.json",
+            "--select",
+            "training:2,sales:2",
+            "--emails",
+            "--export",
+            "bundle.json",
+        ],
+    ] {
+        let result = run(args);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let compare = |scope: &[&str], name: &str| {
+        let mut args = vec![
+            "verify",
+            "--worklist",
+            "bundle.json",
+            "--before",
+            "before",
+            "--observed",
+            "observed",
+            "--as-of",
+            &date,
+            "--export",
+            name,
+        ];
+        args.extend_from_slice(scope);
+        run(&args)
+    };
+    for args in [&[][..], &["--all", "--app", "training"]] {
+        assert_eq!(compare(args, "bad.json").status.code(), Some(2));
+    }
+    let blocked = || {
+        let result = compare(&["--all"], "bad.json");
+        assert_eq!(result.status.code(), Some(1), "{}", text(&result.stderr));
+        assert!(result.stdout.is_empty() && !dir.0.join("bad.json").exists());
+    };
+    fs::write(observed.join("sales.csv"), effective("sales")).unwrap();
+    blocked();
+    let training = observed.join("training.csv");
+    fs::write(&training, effective("sales")).unwrap();
+    blocked();
+    fs::write(&training, effective("training")).unwrap();
+    let extra = before.join("extra.csv");
+    fs::write(&extra, "").unwrap();
+    blocked();
+    fs::remove_file(extra).unwrap();
+    let bundle = dir.0.join("bundle.json");
+    let original = fs::read_to_string(&bundle).unwrap();
+    fs::write(
+        &bundle,
+        original.replace("\"training\":", "\"../training\":"),
+    )
+    .unwrap();
+    blocked();
+    fs::write(&bundle, original.replace("\"basic\"", "\"wrong\"")).unwrap();
+    blocked();
+    fs::write(&bundle, original).unwrap();
+    let mut hash = None;
+    for (data, outcome, status, matched) in [
+        (
+            effective("training").replace("basic,true", "basic,false"),
+            "differs",
+            3,
+            1,
+        ),
+        (effective("training"), "matches", 0, 2),
+    ] {
+        fs::write(&training, data).unwrap();
+        let file = format!("{outcome}.json");
+        let result = compare(&["--all"], &file);
+        assert_eq!(
+            result.status.code(),
+            Some(status),
+            "{}",
+            text(&result.stderr)
+        );
+        let raw = fs::read_to_string(dir.0.join(&file)).unwrap();
+        assert!(
+            !raw.contains('@')
+                && !raw.contains("id-training")
+                && !text(&result.stdout).contains('@')
+        );
+        let receipt: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(receipt["kind"], "manual_portfolio_comparison");
+        assert_eq!(receipt["matched"], matched);
+        assert_eq!(receipt["needs_review"], 2 - matched);
+        assert_eq!(receipt["profiles"]["training"]["records"]["2"], outcome);
+        assert_eq!(receipt["profiles"]["sales"]["records"]["2"], "matches");
+        assert_eq!(
+            receipt["profiles"]["sales"]["worklist_sha256"],
+            receipt["worklist_sha256"]
+        );
+        let digest = &receipt["profiles"]["training"]["observations_sha256"];
+        assert_ne!(hash.replace(digest.clone()).as_ref(), Some(digest));
+    }
+    let single = run(&[
+        "verify",
+        "--app",
+        "training",
+        "--worklist",
+        "bundle.json",
+        "--before",
+        "before/training.csv",
+        "--observed",
+        "observed/training.csv",
+        "--as-of",
+        &date,
+        "--export",
+        "single.json",
+    ]);
+    assert!(single.status.success(), "{}", text(&single.stderr));
+    let read = |path: &str| {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(dir.0.join(path)).unwrap()).unwrap()
+    };
+    assert_eq!(
+        read("single.json"),
+        read("matches.json")["profiles"]["training"]
+    );
+}
+
+#[test]
 fn renewal_alerts_use_notice_dates_without_reading_inventory_or_exposing_accounts() {
     let dir = Workspace::new("renewal-alerts");
     let run = |args: &[&str]| run_in(&dir.0, args);

@@ -47,6 +47,8 @@ Model [shared seat minimums and caps](docs/applications.md#shared-seat-commitmen
 
 The [sample renewal forecast](docs/applications.md#contracts-and-deadlines) shows why the breakdown matters. Of the USD 378 annual opportunity, USD 270 comes from dropping unused capacity without changing anyone's license. The two proposed downgrades account for the other USD 108. Choose **Review proposals across profiles** or use [`review --preview`](docs/applications.md#manual-handoff-and-ownership) to compare selected changes across subscriptions before saving instructions.
 
+After separately approved manual work, use [`verify --all`](docs/applications.md#compare-the-outcome-of-manual-work) to compare each selected subscription with independent license exports. One private receipt shows which records matched and which still need review.
+
 ## Quick start
 
 Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for prerelease downloads. To try one without Rust, [verify and extract the archive](docs/install.md#verify-a-prerelease-archive), then run the [sample audit](docs/first-audit.md#try-the-sample). Binaries are unsigned and not notarized.

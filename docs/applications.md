@@ -182,7 +182,16 @@ custom,sample,,2026-12-20,u1,lee@example.com,basic,true,true,false
 seatwise verify --app training --worklist queue.json --before original.csv --observed effective.csv --as-of YYYY-MM-DD --export comparison.json
 ```
 
-Use today's or yesterday's UTC observation date, not earlier than the original inventory. Confirm ordering independently for same-day changes. Supply `account` exactly as configured, otherwise leave it blank. A portfolio worklist is checked one profile at a time. Seatwise rebuilds the selection from the original inputs and requires matching IDs and emails. Include only original principals. Do not infer `assigned=false` from a missing row.
+Use today's or yesterday's UTC observation date, not earlier than the original inventory. Confirm ordering independently for same-day changes. Supply `account` exactly as configured, otherwise leave it blank. Seatwise rebuilds the selection from the original inputs and requires matching IDs and emails. Include only original principals. Do not infer `assigned=false` from a missing row.
+
+For a portfolio worklist, use `--app` to check one profile or `--all` to compare **every selected profile**. In the terminal choose **11** and enter `*` for the entire bundle. Prepare two private directories, each with exactly one `PROFILE.csv` per selected profile. For the example above, place the unmodified original `sales.csv` and `training.csv` in `before/` and the matching independent exports in `observed/`. Use the same observation day for all profiles. Don't use symlinks.
+
+```sh
+seatwise verify --all --worklist bundle.json --before before --observed observed \
+  --as-of YYYY-MM-DD --export comparisons.json
+```
+
+Missing or extra CSVs, overlapping subscriptions, changed original evidence or invalid observations stop the whole comparison without a partial receipt. A valid comparison writes one private `manual_portfolio_comparison` v1 receipt with aggregate counts and a `profiles` map of individual comparison receipts. Each binds the entire bundle and its own observation file. Exit 3 if any selected record still needs review.
 
 `matches` requires explicit release of the old entitlement, any destination present, other known licenses intact, and active non-admin access. `incomplete` means a state is missing; `differs` means conflicting evidence. Access loss always requires human review (`access_review`). Exit 3 means unresolved records, 1 means invalid inputs or another failure. The private receipt identifies records by original row number and binds the compared files by digest. It is not proof of approval, operator identity, causation, complete data, recovery or invoice reductions. A mismatch is a reason to investigate, never to retry a change automatically.
 

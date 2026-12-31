@@ -241,6 +241,48 @@ def check_evidence(directory, run):
                 raise SystemExit(f"Unexpected public permissions on {name}")
 
 
+def check_manual_bundle(directory, run):
+    today = datetime.now(timezone.utc).date().isoformat()
+    before = directory / "original rosters"
+    observed = directory / "effective licenses"
+    before.mkdir()
+    observed.mkdir()
+    policy = (directory / "examples/custom.toml").read_text(encoding="utf-8")
+    for key in ("east", "west"):
+        (directory / f"seatwise.d/{key}.toml").write_text(
+            policy.replace('"sample"', f'"{key}"').replace("2026-12-20", today)
+            .replace("examples/licenses.sample.csv", f"{before.name}/{key}.csv"),
+            encoding="utf-8"
+        )
+        (before / f"{key}.csv").write_text(
+            "user_id,email,license,protected,assigned_on,last_login,last_use,last_premium\n"
+            f"user-{key},lee@example.com,pro,false,2020-01-01,2020-02-02,2020-02-04,2020-02-01\n",
+            encoding="ascii"
+        )
+        (observed / f"{key}.csv").write_text(
+            "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n"
+            f"custom,{key},,{today},user-{key},lee@example.com,pro,false,true,false\n"
+            f"custom,{key},,{today},user-{key},lee@example.com,basic,true,true,false\n",
+            encoding="ascii"
+        )
+    run("audit", "--all", "--only", "east,west", "--report-details", "records", "--export", "records.json")
+    review = ("review", "--all", "--from", "records.json", "--select", "east:2,west:2")
+    preview = run(*review, "--preview", "--json")
+    if json.loads(preview)["totals"]["changes"] != 2 or "@" in preview:
+        raise SystemExit("Unexpected manual selection preview")
+    run(*review, "--export", "worklist.json")
+    result = run("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
+                 "--observed", observed.name, "--as-of", today, "--export", "comparison.json")
+    receipt = json.loads((directory / "comparison.json").read_bytes())
+    if (receipt["matched"] != 2 or receipt["needs_review"] != 0
+            or set(receipt["profiles"]) != {"east", "west"} or "@" in result):
+        raise SystemExit("Unexpected portfolio comparison")
+    for name in ("records.json", "worklist.json", "comparison.json"):
+        path = directory / name
+        if b"@" in path.read_bytes() or (os.name != "nt" and path.stat().st_mode & 0o077):
+            raise SystemExit(f"Unexpected disclosure in {name}")
+
+
 def check_peaks(directory, run):
     with (directory / "seatwise.d/demo.toml").open("a", encoding="utf-8") as profile:
         profile.write(
@@ -325,6 +367,7 @@ def smoke_test(directory, binary, version):
     if html != (directory / "history.html").read_text(encoding="utf-8"):
         raise SystemExit("Dashboard and portfolio summary disagree")
     check_evidence(directory, run)
+    check_manual_bundle(directory, run)
     check_peaks(directory, run)
     print(doctor, end="")
     print(output)

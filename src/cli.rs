@@ -74,7 +74,7 @@ pub enum Command {
     App(AppMenu),
     /// Review a profile, preview a selection or export manual instructions. Never applies changes.
     Review(Handoff),
-    /// Compare a mapped worklist with independent application evidence offline.
+    /// Compare a mapped worklist or portfolio bundle with independent application evidence offline.
     Verify(Verify),
     /// List pricing, estimate peak overages or reconcile paid invoices.
     Contracts {
@@ -459,7 +459,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         }
         Command::Verify(options) => {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {
-                return Err("verify uses the named profile, not --config".into());
+                return Err("verify uses the original mapped profiles, not --config".into());
             }
             return apps::handoff::verify(ui, options);
         }
