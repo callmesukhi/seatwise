@@ -48,7 +48,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 22;
+pub const CATALOG_VERSION: u32 = 23;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -100,6 +100,8 @@ const DESIGN: &str = "Design and collaboration";
 const SALES: &str = "Sales and intelligence";
 const COMMUNICATION: &str = "Communication";
 const PRODUCTIVITY: &str = "Productivity";
+const SMARTSHEET_PLANS: &[&str] = &["pro", "business", "enterprise", "advanced-work-management"];
+const SMARTSHEET_SIGNALS: &[&str] = &["last_activity", "last_paid_activity"];
 const GEMINI_EXPANDED: &[&str] = &[
     "business-standard",
     "business-plus",
@@ -151,7 +153,11 @@ const fn template(
 
 impl Application {
     pub(crate) fn can_price(&self, plan: &str) -> bool {
-        self.id != "gemini" || GEMINI_EXPANDED.contains(&plan)
+        match self.id {
+            "gemini" => GEMINI_EXPANDED.contains(&plan),
+            "smartsheet" => SMARTSHEET_PLANS.contains(&plan),
+            _ => true,
+        }
     }
 
     /// Evaluate the declared edition offline, separately from Seatwise's readers.
@@ -211,6 +217,11 @@ impl Application {
                 Conditional,
                 "Okta SCIM is separate from automatic license assignment. Check Directory Connector and group templates. Unassigning the app in Okta can deactivate the account.",
                 "https://help.webex.com/en-us/article/nmm9pzdb/Synchronize-Okta-users-into-Control-Hub",
+            ),
+            "smartsheet" if plan == "enterprise" => (
+                Conditional,
+                "Check Directory Integration first. Okta or Entra group assignments can override local seats. The most privileged group wins and app unassignment can deactivate the user.",
+                "https://help.smartsheet.com/articles/2482731-configure-Okta-SCIM",
             ),
             "confluence" | "jira" => (
                 Conditional,
@@ -784,13 +795,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.docusign.com/",
         "Check pending envelopes, templates and sender rights.",
     ),
-    template(
-        OPERATIONS,
-        "smartsheet",
-        "Smartsheet",
-        "https://www.smartsheet.com/",
-        "Check sheet ownership and automation.",
-    ),
+    Application {
+        id: "smartsheet",
+        category: OPERATIONS,
+        name: "Smartsheet",
+        collection: Collection::Mapped,
+        activity: "Current seat model only. The Seat type report separates general activity (including views) from paid activity. It can lag by a day and omit people who never signed in.",
+        actions: "Review paid Members only. Supply the current assigned_members total, excluding Provisional Members. Check asset ownership, automation and directory groups.",
+        source: "https://help.smartsheet.com/articles/2483201/User-type-report",
+        signals: SMARTSHEET_SIGNALS,
+    },
     template(
         OPERATIONS,
         "airtable",
@@ -957,13 +971,24 @@ impl Profile {
                 }
                 if let Some(contract) = &self.contract {
                     contract.validate()?;
-                    if !app.can_price(&policy.plan)
-                        || (app.id == "gemini"
-                            && contract.tiers.keys().any(|key| key != "expanded"))
-                    {
-                        return Err(
-                            "price only confirmed AI Expanded Access on an eligible plan; keep Workspace costs separate",
-                        );
+                    match app.id {
+                        "gemini"
+                            if !app.can_price(&policy.plan)
+                                || contract.tiers.keys().any(|key| key != "expanded") =>
+                        {
+                            return Err(
+                                "price only confirmed AI Expanded Access on an eligible plan; keep Workspace costs separate",
+                            );
+                        }
+                        "smartsheet"
+                            if !app.can_price(&policy.plan)
+                                || contract.tiers.keys().any(|key| key != "member") =>
+                        {
+                            return Err(
+                                "price only confirmed paid Smartsheet Members on the current seat model",
+                            );
+                        }
+                        _ => {}
                     }
                 }
             }

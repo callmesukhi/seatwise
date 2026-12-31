@@ -64,7 +64,14 @@ pub(super) fn configure(
     };
     p.owner = choose_owner(ui, p.owner)?;
     if recommended {
-        writeln!(ui.out, "Required activity dates: {}", p.signals.join(", "))?;
+        writeln!(
+            ui.out,
+            "Required activity dates: {}",
+            p.columns()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )?;
         if zoom {
             writeln!(
                 ui.out,
@@ -157,6 +164,8 @@ pub(super) fn configure(
             "Google customer ID beginning with C (required for offline activity JSON, Enter to skip):"
         } else if app.id == "webex" {
             "Site label before .webex.com (required for Suite CSV imports, Enter to skip):"
+        } else if app.id == "smartsheet" {
+            "Verified Smartsheet plan identifier (required for Seat type CSV, Enter to skip):"
         } else if matches!(app.id, "jira" | "confluence") {
             "Exact site label from the Cloud app access column (Enter to skip):"
         } else {
@@ -892,6 +901,8 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &Application) -> Result<()>
                 ui.prompt("Destination key (configure it separately with keep):")?
             };
             rule.target = Some(target);
+        }
+        if matches!(inactive, Action::Downgrade | Action::Review) {
             let premium = ui.prompt("Last premium use date column (Enter to skip):")?;
             if !premium.is_empty() {
                 rule.premium_activity = Some(premium);

@@ -185,6 +185,19 @@ def check_evidence(directory, run):
                 or "Inactive: 1 |" not in audit or "@" in audit):
             raise SystemExit(f"Unexpected {app} license count, activity classification or disclosure")
 
+    example = guide.split("### Smartsheet paid Members\n", 1)[1].split("\n### ", 1)[0]
+    members, seats = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    run("app", "add", "smartsheet", "--plan", "business", "--account", "team-1",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("smartsheet", "smartsheet", "sheet-members.csv", members)
+    (directory / "sheet-seats.csv").write_text(seats, encoding="ascii")
+    run("app", "import", "smartsheet", "--format", "smartsheet", "--roster", "sheet-members.csv",
+        "--report", "sheet-seats.csv", "--as-of", "2026-12-20", "--period", "120", "--out", "sheets.csv")
+    audit = run("audit", "--app", "smartsheet", "sheets.csv", "--as-of", "2026-12-20")
+    if ("proposals: 0 | reviews: 3 | keeps: 1" not in audit
+            or "Inactive: 1 | underutilized: 1 |" not in audit or "@" in audit):
+        raise SystemExit("Unexpected Smartsheet paid Member reviews or disclosure")
+
     example = guide.split("### Webex Suite\n", 1)[1].split("\n### ", 1)[0]
     seats, users = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     run("app", "add", "webex", "--plan", "suite", "--account", "studio",
@@ -346,7 +359,7 @@ def check_evidence(directory, run):
     if os.name != "nt":
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
                      "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv",
-                     "outreach.csv", "gemini.csv", "webex.csv"):
+                     "outreach.csv", "gemini.csv", "webex.csv", "sheets.csv"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 

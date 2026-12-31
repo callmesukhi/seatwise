@@ -69,7 +69,7 @@ Use `--show keeps` (or another detail group) to see each relevant column, its da
 
 `inactive` can be `keep`, `review`, `downgrade` (requires a different `target` with a keep rule), `unassign`, `remove_addon`, `remove_access`, `suspend` or `deactivate`, subject to the application's policy. All mapped actions are **manual recommendations only**. Never represent Figma with this schema. Use `app add figma --config seatwise.toml`; its typed seat changes, People CSV, protected users, per-product evidence and approvals stay separate.
 
-Use `review` to investigate inactivity without proposing any change. The assignment counts as inactive only when every relevant date is old and `coverage_days` covers each window. Missing dates or insufficient coverage need review as insufficient evidence. Neither kind of review is selectable for a worklist or frees any projected capacity.
+Use `review` to investigate usage without proposing any change. The assignment counts as inactive only when every relevant date is old and `coverage_days` covers each window. For example, `licenses.pro = { inactive = "review", premium_activity = "last_editor" }` flags active users with stale editing as underutilized, without naming a cheaper tier. Missing dates or insufficient coverage mean insufficient evidence. No review is selectable for a worklist or frees projected capacity.
 
 ### Bundles and add-ons
 
@@ -228,7 +228,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v22 contains 60 named products and `custom`. **36 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v23 contains 60 named products and `custom`. **35 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -271,6 +271,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
+| `smartsheet` | [Seat type CSV](#smartsheet-paid-members) separates general and paid use. Only paid Members count in the roster. |
 | `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
@@ -399,6 +400,45 @@ seatwise audit --app zoominfo sales.csv --as-of 2026-12-20
 With 120 confirmed days of coverage, recent activity retains the first seat despite an older login. The second needs inactivity review; the third lacks evidence. No seat is released. Count neither zero credits nor an empty [credit transactions report](https://www.zoominfo.com/release-notes-hub/unified-credit-report-dashboard) as inactivity. Price usage separately only if your agreement bills for it.
 
 ZoomInfo profiles allow `keep` and `review` only. Check [automatic provisioning](https://help.zoominfo.com/s/article/How-to-Set-Up-Auto-Provisioning-for-Admins) through SCIM or Salesforce subscription sets before relying on the admin console. [Deactivation](https://help.zoominfo.com/s/article/How-to-Manage-Users-from-the-Admin-Portal) removes access. Check every affected product, the user's saved lists, searches and tags, and actual reassignment rights separately.
+
+### Smartsheet paid Members
+
+For the current [seat model](https://help.smartsheet.com/articles/2483245-User-Subscription-Model-System-Admin-overview), use `pro`, `business`, `enterprise` or `advanced-work-management`. A System Admin can [download the Seat type report](https://help.smartsheet.com/articles/2483488-generate-seat-type-report). Don't use the legacy user type report. The file may omit people who never signed in and can lag seat changes by 24 hours. Check the plan, export date and latest activity refresh independently before declaring coverage.
+
+```sh
+seatwise app add smartsheet --plan business --account team-1 --recommended --coverage-days 120
+seatwise app roster smartsheet --source smartsheet --out members.csv
+```
+
+Fill `members.csv` from the complete current paid assignment list. Repeat the [currently assigned Member count](https://help.smartsheet.com/articles/2483246-Manage-users-User-Subscription-Model) from Admin Center on every row. Don't substitute the number purchased or count rows in the delayed report. All three sources (mapped, collector and native) require this count and numeric Smartsheet `UserID` on the listed plans. Use the date the current seat was assigned, not the date the user joined. Protect privileged accounts and people responsible for assets or automations.
+
+```csv
+email,license,assigned_on,protected,account,user_id,assigned_members
+lee@example.com,member,2025-01-01,false,team-1,101,4
+jo@example.com,member,2025-01-01,false,team-1,102,4
+kim@example.com,member,2025-01-01,false,team-1,103,4
+sam@example.com,member,2025-01-01,false,team-1,104,4
+```
+
+Synthetic `seats.csv` with the required [report fields](https://help.smartsheet.com/articles/2483201/User-type-report):
+
+```csv
+UserID,Email,User Status,Seat Type,Billing,System Admin,Group Admin,Last Activity (UTC),Last Paid Activity (UTC)
+101,lee@example.com,Active,Member,Paid,N,N,2026-12-10T14:00:00Z,2026-12-09T09:15:00Z
+102,jo@example.com,Active,Member,Paid,N,N,2026-12-10T15:30:00Z,2026-07-02T07:00:00Z
+103,kim@example.com,Active,Member,Paid,N,N,2026-08-10T10:30:00Z,2026-06-02T13:00:00Z
+104,sam@example.com,Active,Member,Paid,N,N,2026-05-01T11:00:00Z,
+105,pat@example.com,Active,Provisional Member,Converts this cycle,N,N,2026-12-18T09:00:00Z,
+```
+
+```sh
+seatwise app import smartsheet --format smartsheet --roster members.csv --report seats.csv --as-of 2026-12-20 --period 120 --out usage.csv
+seatwise audit --app smartsheet usage.csv --as-of 2026-12-20
+```
+
+Both ID and email must match every `Member` billed `Paid`. The CSV doesn't establish plan identity; `account` binds your roster to the profile. Verify the report came from that same plan. If the paid sets differ, refresh the report or use a complete mapped roster with missing dates blank. Don't drop unmatched assignments. Use UTC ISO timestamps (`Z`, `+00:00` or `YYYY-MM-DD HH:MM:SS` in the UTC columns). A missing date stays unknown. Only active users with both admin flags `N` supply dates.
+
+The preset keeps Lee, flags Jo as underutilized (recent general activity but stale paid use), flags Kim as inactive and sends Sam for missing-evidence review. Login and action counts are not substitutes. All four seats remain assigned. Price only `member`, not future provisional conversions, Guests or Contributors. Check [Okta](https://help.smartsheet.com/articles/2482731-configure-Okta-SCIM) or [Entra](https://help.smartsheet.com/articles/2479786-manage-smartsheet-users-through-azure-active-directory) group precedence on Enterprise. Unassigning the application can deactivate the account. Seatwise offers no changes.
 
 ### Webex Suite
 

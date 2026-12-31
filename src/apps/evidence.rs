@@ -123,7 +123,7 @@ pub struct Rule {
     pub inactive: Action,
     /// Required for downgrade. Must point to a different, retained tier.
     pub target: Option<String>,
-    /// If set, recent general use but stale use of this feature can justify downgrade.
+    /// Recent general use but stale use of this feature can trigger review or downgrade.
     pub premium_activity: Option<String>,
     /// Additional last-use columns for services lost on leaving this tier.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -282,8 +282,12 @@ impl Policy {
                 {
                     return Err("downgrade requires an independent target with a keep rule");
                 }
-            } else if rule.target.is_some() || rule.premium_activity.is_some() {
-                return Err("target and premium_activity require a downgrade rule");
+            } else if rule.target.is_some()
+                || (rule.premium_activity.is_some() && rule.inactive != Action::Review)
+            {
+                return Err(
+                    "only downgrades accept a target; premium activity requires downgrade or review",
+                );
             }
             let mut extra = BTreeSet::new();
             if rule.extra_signals().any(|h| {
@@ -550,6 +554,7 @@ pub(super) fn evaluate_for(
     let account = profile.and_then(|p| p.account);
     let interval = profile.and_then(|p| p.activity_interval(policy));
     let dropbox_team = profile.is_some_and(|p| p.dropbox_team(policy));
+    let smartsheet_members = profile.is_some_and(|p| p.smartsheet_members(policy));
     let mut licenses_used = None;
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
@@ -590,7 +595,20 @@ pub(super) fn evaluate_for(
         }
         let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;
         let license = get(&policy.license);
-        let status_review = if dropbox_team {
+        let status_review = if smartsheet_members {
+            let count = get("assigned_members").parse::<usize>().map_err(
+                |_| "include the current Smartsheet assigned_members total on every row",
+            )?;
+            if license != "member"
+                || !super::usage::numeric_id(get("user_id"))
+                || licenses_used.replace(count).is_some_and(|n| n != count)
+            {
+                return Err(
+                    "expected paid Smartsheet Members, numeric user IDs and one assigned_members total",
+                );
+            }
+            None
+        } else if dropbox_team {
             let used = get("licenses_used")
                 .parse::<usize>()
                 .map_err(|_| "include the Dropbox dashboard licenses_used total on every row")?;
@@ -755,7 +773,7 @@ pub(super) fn evaluate_for(
                     )
                 } else if premium_signal.is_some() {
                     (
-                        Outcome::Propose(Action::Downgrade),
+                        Outcome::Propose(r.inactive),
                         "active without recent premium activity",
                     )
                 } else {
@@ -828,6 +846,11 @@ pub(super) fn evaluate_for(
         return Err("empty assignment inventory");
     }
     if licenses_used.is_some_and(|n| n != result.len()) {
+        if smartsheet_members {
+            return Err(
+                "Smartsheet roster does not match assigned_members; reconcile current paid seats",
+            );
+        }
         return Err(
             "Dropbox roster does not match licenses_used; include pending invitations and suspended members",
         );
@@ -852,7 +875,7 @@ pub(super) fn evaluate_for(
             &result,
         )?;
     }
-    if !required_bases.is_empty() || collector {
+    if !required_bases.is_empty() || collector || smartsheet_members {
         super::collector::identities(&result)?;
     }
     for item in &mut result {
@@ -861,7 +884,9 @@ pub(super) fn evaluate_for(
                 item.outcome = Outcome::Review;
                 if policy.coverage_days.is_none() || policy.short_coverage(&item.license) {
                     item.classification = Classification::InsufficientEvidence;
-                    item.reason = "inactivity review requires coverage for every activity window";
+                    item.reason = "usage review requires coverage for every activity window";
+                } else if item.classification == Classification::Underutilized {
+                    item.reason = "active without recent premium activity; review license need";
                 } else {
                     item.reason = "inactive by policy; investigate without changing the license";
                 }
@@ -989,6 +1014,42 @@ mod tests {
             assert_eq!(rows[2].classification, Classification::InsufficientEvidence);
             assert_eq!(rows[3].outcome, Outcome::Keep);
         }
+    }
+
+    #[test]
+    fn reviewing_premium_use_does_not_offer_a_downgrade() {
+        let mut policy: Policy = toml::from_str(
+            "licenses.pro = { inactive='review', premium_activity='editor' }\nsignal_days.editor=120",
+        )
+        .unwrap();
+        let input = b"email,license,assigned_on,protected,last_active,editor\n\
+            lee@example.com,pro,2025-01-01,false,2025-12-30,2025-08-01\n\
+            jo@example.com,pro,2025-01-01,false,2025-12-30,2025-10-01\n\
+            kim@example.com,pro,2025-01-01,false,2025-12-30,\n";
+        let day = jiff::civil::date(2026, 1, 1);
+        for coverage in [None, Some(119), Some(120)] {
+            policy.coverage_days = coverage;
+            let rows = evaluate(&input[..], &policy, day).unwrap();
+            assert_eq!(rows[0].outcome, Outcome::Review);
+            assert_eq!(rows[0].target, None);
+            assert_eq!(
+                rows[0].classification,
+                if coverage == Some(120) {
+                    Classification::Underutilized
+                } else {
+                    Classification::InsufficientEvidence
+                }
+            );
+            assert_eq!(rows[1].outcome, Outcome::Keep);
+            assert_eq!(rows[2].classification, Classification::InsufficientEvidence);
+        }
+        let rule = policy.licenses.get_mut("pro").unwrap();
+        rule.target = Some("free".into());
+        assert!(policy.validate().is_err());
+        let rule = policy.licenses.get_mut("pro").unwrap();
+        rule.target = None;
+        rule.inactive = Action::Unassign;
+        assert!(policy.validate().is_err());
     }
 
     #[test]

@@ -181,10 +181,12 @@ impl Scope<'_> {
                 period_days: i.period_days,
                 interval_days: i.interval_days,
             });
-        let needs_id = policy
-            .licenses
-            .values()
-            .any(|rule| rule.requires.is_some() || rule.inactive.access_risk());
+        let members = self.smartsheet_members(policy);
+        let needs_id = members
+            || policy
+                .licenses
+                .values()
+                .any(|rule| rule.requires.is_some() || rule.inactive.access_risk());
         let team = self.dropbox_team(policy);
         let mut add = |kind, supplied: Vec<&'p str>, id, license, periods, date, history| {
             let mut roster = vec![
@@ -201,6 +203,8 @@ impl Scope<'_> {
             }
             if team {
                 roster.extend(["team_status", "licenses_used"]);
+            } else if members {
+                roster.push("assigned_members");
             }
             if let SourceKind::Native(format) = kind {
                 roster.extend(format.input_only());
@@ -215,7 +219,13 @@ impl Scope<'_> {
                 roster,
                 roster_activity,
                 supplied,
-                license: if team { Some("team") } else { license },
+                license: if team {
+                    Some("team")
+                } else if members {
+                    Some("member")
+                } else {
+                    license
+                },
                 periods,
                 date,
                 history,
@@ -254,17 +264,18 @@ impl Scope<'_> {
                 | NativeReport::GithubCopilot
                 | NativeReport::Outreach
                 | NativeReport::Webex
+                | NativeReport::Smartsheet
                 | NativeReport::Salesforce => EvidenceDate::Export,
             };
             let activity = format.activity(policy);
             let history = if format.bounded_events() {
-                ActivityHistory::events(policy.window_for(&activity[0]), &periods)
+                ActivityHistory::events(policy.window_for(activity[0]), &periods)
             } else {
                 ActivityHistory::LastSeen
             };
             add(
                 SourceKind::Native(format),
-                activity.iter().map(String::as_str).collect(),
+                activity,
                 format.needs_id(*self),
                 format.license(),
                 Some(periods),

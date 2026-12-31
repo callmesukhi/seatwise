@@ -19,6 +19,7 @@ mod github_copilot;
 mod notion;
 mod outreach;
 mod salesforce;
+pub(super) mod smartsheet;
 mod webex;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -55,6 +56,8 @@ pub enum NativeReport {
     Gemini,
     /// Webex Control Hub user management CSV, one site's Suite assignments.
     Webex,
+    /// Smartsheet Seat type report with separate general and paid activity.
+    Smartsheet,
 }
 
 pub(super) struct Usage {
@@ -140,7 +143,13 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         .capabilities(&policy.plan)
         .native_format
         .ok_or("no native activity import for this application and plan")?;
-    if policy.signals != app.signals {
+    if format == NativeReport::Smartsheet {
+        if scope.account.is_none() || !smartsheet::report_policy(policy) {
+            return Err(
+                "use the Smartsheet plan account and Member activity and paid activity columns",
+            );
+        }
+    } else if policy.signals != app.signals {
         return Err("use the exact catalog signals for native imports");
     }
     if policy
@@ -251,7 +260,10 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         NativeReport::Webex if scope.account.is_none() => {
             return Err("configure the Webex site label as the account before import");
         }
-        NativeReport::Chatgpt | NativeReport::Atlassian | NativeReport::Webex => Periods::Range {
+        NativeReport::Chatgpt
+        | NativeReport::Atlassian
+        | NativeReport::Webex
+        | NativeReport::Smartsheet => Periods::Range {
             minimum,
             maximum: None,
         },
@@ -278,9 +290,10 @@ pub(super) fn check_join(
     let format = validate(scope, policy, period)?;
     let supplied = format.supplied(scope, policy, fields, people)?;
     let offset = fields.len().saturating_sub(MARKERS.len() + supplied.len());
-    if !fields.iter().skip(offset).eq(MARKERS
-        .into_iter()
-        .chain(supplied.iter().map(String::as_str)))
+    if !fields
+        .iter()
+        .skip(offset)
+        .eq(MARKERS.into_iter().chain(supplied))
     {
         return Err("native report columns do not match the current profile; import again");
     }
@@ -324,6 +337,7 @@ impl NativeReport {
             Self::Outreach => "outreach",
             Self::Gemini => "gemini",
             Self::Webex => "webex",
+            Self::Smartsheet => "smartsheet",
         }
     }
 
@@ -335,8 +349,9 @@ impl NativeReport {
         }
     }
 
-    pub(super) fn activity(self, policy: &Policy) -> &[String] {
+    pub(super) fn activity(self, policy: &Policy) -> Vec<&str> {
         match self {
+            Self::Smartsheet => return super::SMARTSHEET_SIGNALS.to_vec(),
             Self::Graph => &policy.signals,
             Self::Chatgpt
             | Self::Notion
@@ -348,13 +363,16 @@ impl NativeReport {
             | Self::Webex
             | Self::Salesforce => &policy.signals[..1],
         }
+        .iter()
+        .map(String::as_str)
+        .collect()
     }
 
     pub(super) fn license(self) -> Option<&'static str> {
         match self {
             Self::Graph | Self::Salesforce => None,
             Self::Chatgpt => Some("chatgpt"),
-            Self::Notion => Some("member"),
+            Self::Notion | Self::Smartsheet => Some("member"),
             Self::Atlassian => Some("user"),
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
@@ -374,7 +392,8 @@ impl NativeReport {
         policy: &'a Policy,
         fields: &StringRecord,
         people: &[Finding],
-    ) -> Result<&'a [String]> {
+    ) -> Result<Vec<&'a str>> {
+        let supplied = self.activity(policy);
         if self.needs_id(scope) {
             let ids = identities(people)?;
             if self == Self::Salesforce {
@@ -384,10 +403,17 @@ impl NativeReport {
                 }
             }
             if let Some(license) = self.license() {
-                for independent in &policy.signals[1..] {
+                for independent in policy
+                    .signals
+                    .iter()
+                    .filter(|s| !supplied.contains(&s.as_str()))
+                {
                     column(fields, independent)?;
                 }
-                if matches!(self, Self::Outreach | Self::Gemini | Self::Webex) {
+                if matches!(
+                    self,
+                    Self::Outreach | Self::Gemini | Self::Webex | Self::Smartsheet
+                ) {
                     column(fields, &policy.assigned)?;
                     column(fields, &policy.protected)?;
                 }
@@ -407,7 +433,7 @@ impl NativeReport {
                 }
             }
         }
-        Ok(self.activity(policy))
+        Ok(supplied)
     }
 
     /// Import a vendor report using the roster's actual UTC evidence date. This
@@ -425,15 +451,17 @@ impl NativeReport {
         if validate(scope, policy, period)? != self {
             return Err("report format does not match the application");
         }
-        let people = evidence::evaluate(roster, policy, date)?;
         let mut input = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .from_reader(roster);
         let fields = input.headers().map_err(|_| "invalid roster")?;
-        let account = scope
-            .account
-            .map(|id| column(fields, "account").map(|index| (index, id)))
-            .transpose()?;
+        if fields
+            .iter()
+            .any(|h| MARKERS.contains(&h) || h == "seatwise_collector")
+        {
+            return Err("use the original roster without previously imported evidence");
+        }
+        let people = scope.evaluate(roster, policy, date, None)?;
         let supplied = self.supplied(scope, policy, fields, &people)?;
         let retained: Vec<_> = fields
             .iter()
@@ -446,6 +474,7 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
+            Self::Smartsheet => smartsheet::parse(report, date)?,
             Self::Webex => webex::parse(
                 report,
                 scope.account.ok_or("missing Webex site label")?,
@@ -486,11 +515,12 @@ impl NativeReport {
                 | Self::Salesforce
                 | Self::Outreach
                 | Self::Webex
+                | Self::Smartsheet
         ) && users.len() != people.len()
         {
             return Err("roster must match all workspace members in the report");
         }
-        if fields.iter().any(|h| supplied.iter().any(|s| s == h)) {
+        if fields.iter().any(|h| supplied.contains(&h)) {
             return Err("omit the activity columns supplied by the report from the roster");
         }
         let stamp = date.to_string();
@@ -503,14 +533,11 @@ impl NativeReport {
                     .iter()
                     .map(|&i| &fields[i])
                     .chain(MARKERS)
-                    .chain(supplied.iter().map(String::as_str)),
+                    .chain(supplied),
             )
             .map_err(|_| failed)?;
         for (row, person) in input.records().zip(people) {
             let row = row.map_err(|_| "invalid inventory")?;
-            if account.is_some_and(|(i, expected)| &row[i] != expected) {
-                return Err("inventory account does not match the configured account");
-            }
             let usage = users
                 .get(&person.email)
                 .ok_or("roster principal missing from usage report")?;
@@ -525,6 +552,7 @@ impl NativeReport {
                     | Self::Outreach
                     | Self::Gemini
                     | Self::Webex
+                    | Self::Smartsheet
                     | Self::GithubCopilot => stable == id,
                 });
                 if !matches {

@@ -86,6 +86,10 @@ impl Scope<'_> {
         self.application == "dropbox" && super::DROPBOX_TEAMS.contains(&policy.plan.as_str())
     }
 
+    pub(super) fn smartsheet_members(&self, policy: &Policy) -> bool {
+        self.application == "smartsheet" && super::SMARTSHEET_PLANS.contains(&policy.plan.as_str())
+    }
+
     pub(super) fn validate(&self) -> Result<&'static super::Application> {
         let app = find(self.application).ok_or("expected a catalog application")?;
         if !valid_key(self.workspace) {
@@ -131,18 +135,29 @@ impl Scope<'_> {
                 "Webex review requires last_service_access and independent last_paid_feature",
             );
         }
+        let mut mapped = policy.columns().chain([
+            &policy.email,
+            &policy.license,
+            &policy.assigned,
+            &policy.protected,
+        ]);
         if self.dropbox_team(policy)
-            && policy
-                .columns()
-                .chain([
-                    &policy.email,
-                    &policy.license,
-                    &policy.assigned,
-                    &policy.protected,
-                ])
-                .any(|name| matches!(name.as_str(), "team_status" | "licenses_used"))
+            && mapped.any(|name| matches!(name.as_str(), "team_status" | "licenses_used"))
         {
             return Err("reserve team_status and licenses_used for the Dropbox team roster");
+        }
+        if self.smartsheet_members(policy) {
+            if mapped.any(|name| name == "assigned_members") {
+                return Err("reserve assigned_members for the current Smartsheet Member total");
+            }
+            if policy
+                .licenses
+                .get("member")
+                .is_some_and(|rule| rule.inactive == evidence::Action::Review)
+                && !super::reports::smartsheet::report_policy(policy)
+            {
+                return Err("Smartsheet review requires last_activity and last_paid_activity");
+            }
         }
         if self.activity_interval(policy).is_some() {
             let account = self
@@ -336,6 +351,45 @@ mod tests {
     use super::*;
     use evidence::Action;
     use jiff::civil::date;
+
+    #[test]
+    fn smartsheet_collectors_recheck_member_count_and_paid_evidence() {
+        let scope = Scope {
+            application: "smartsheet",
+            workspace: "sheets",
+            account: Some("team-1"),
+        };
+        let mut policy = find("smartsheet")
+            .unwrap()
+            .recommended_policy_for("business")
+            .unwrap();
+        policy.coverage_days = Some(90);
+        let day = date(2026, 12, 20);
+        let roster = b"user_id,email,license,assigned_on,protected,account,assigned_members\n\
+                       111,lee@example.com,member,2025-01-01,false,team-1,1\n";
+        let template =
+            String::from_utf8(scope.template(&policy, roster, day, 90).unwrap()).unwrap();
+        let report = template.replace("member,,", "member,2026-12-01,2026-07-01");
+        let saved = scope
+            .import(&policy, roster, report.as_bytes(), day, 90)
+            .unwrap();
+        let rows = scope.evaluate(&saved[..], &policy, day, None).unwrap();
+        assert_eq!(rows[0].outcome, evidence::Outcome::Review);
+        assert_eq!(
+            rows[0].classification,
+            evidence::Classification::Underutilized
+        );
+        let drift = String::from_utf8(saved)
+            .unwrap()
+            .replace("team-1,1,", "team-1,2,");
+        assert!(
+            scope
+                .evaluate(drift.as_bytes(), &policy, day, None)
+                .is_err()
+        );
+        policy.licenses.get_mut("member").unwrap().premium_activity = None;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
 
     #[test]
     fn dropbox_counts_billed_members_before_collecting_and_after_import() {

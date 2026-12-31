@@ -140,6 +140,17 @@ impl Application {
                 },
             ],
             ("webex", _) => &[KEEP],
+            ("smartsheet", plan) if super::SMARTSHEET_PLANS.contains(&plan) => &[
+                ManualOption {
+                    license: Some("member"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("member"),
+                    ..REVIEW
+                },
+            ],
+            ("smartsheet", _) => &[KEEP],
             ("zoominfo", _) => &[KEEP, REVIEW],
             ("box", _) => &[
                 KEEP,
@@ -261,6 +272,7 @@ impl Application {
             "dropbox" => super::DROPBOX_TEAMS,
             "gemini" => super::GEMINI_EXPANDED,
             "webex" => &["suite"],
+            "smartsheet" => super::SMARTSHEET_PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["basic", "pro", "business", "education", "enterprise"],
@@ -392,6 +404,12 @@ impl Application {
                     "Control Hub administrator: full user management CSV with the exact site's WebEx Suite column; verify the roster email bindings separately",
                 ),
             ),
+            Collection::Mapped if self.id == "smartsheet" && plan_keys.contains(&plan) => (
+                Unsupported,
+                Some(
+                    "System Admin: current Seat type report CSV and independently verified paid Member roster for the same plan",
+                ),
+            ),
             Collection::Mapped if self.id == "notion" => (
                 Unsupported,
                 Some(
@@ -418,6 +436,7 @@ impl Application {
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "outreach" => Some(NativeReport::Outreach),
             "webex" if plan == "suite" => Some(NativeReport::Webex),
+            "smartsheet" if plan_keys.contains(&plan) => Some(NativeReport::Smartsheet),
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
@@ -445,6 +464,7 @@ impl Application {
                     | "github-copilot"
                     | "gemini"
                     | "webex"
+                    | "smartsheet"
                     | "salesforce"
             ) && plan == "unknown"
             {
@@ -478,6 +498,9 @@ impl Application {
                 "webex" if native_format.is_some() => Some(
                     "suite: review only, using last_service_access and independent last_paid_feature",
                 ),
+                "smartsheet" if native_format.is_some() => Some(
+                    "member: review only; include assigned_members from Admin Center and compare last_activity with last_paid_activity",
+                ),
                 "miro" if plan == "enterprise-flp" => Some(
                     "full or collaborate -> free-restricted: require last_miro_activity and last_active",
                 ),
@@ -492,7 +515,10 @@ impl Application {
                 ),
                 _ => None,
             },
-            changes: if matches!(self.id, "box" | "dropbox" | "zoominfo" | "gemini" | "webex") {
+            changes: if matches!(
+                self.id,
+                "box" | "dropbox" | "zoominfo" | "gemini" | "webex" | "smartsheet"
+            ) {
                 Unsupported
             } else if self.collection == Collection::People && plan == "enterprise" {
                 Conditional
@@ -520,6 +546,16 @@ impl Application {
             ..Policy::default()
         };
         match self.id {
+            "smartsheet" => {
+                policy.signals = vec!["last_activity".into()];
+                policy.licenses.insert(
+                    "member".into(),
+                    Rule {
+                        premium_activity: Some("last_paid_activity".into()),
+                        ..Rule::new(Action::Review)
+                    },
+                );
+            }
             "webex" => {
                 policy
                     .licenses

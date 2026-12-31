@@ -151,6 +151,8 @@ pub enum ImportFormat {
     Gemini,
     /// Webex Control Hub user management CSV for one Suite site.
     Webex,
+    /// Smartsheet Seat type report for current paid Members.
+    Smartsheet,
     /// External activity dates with exact account, user and entitlement matching.
     SignalsV1,
 }
@@ -168,6 +170,7 @@ impl ImportFormat {
             Self::Outreach => Some(NativeReport::Outreach),
             Self::Gemini => Some(NativeReport::Gemini),
             Self::Webex => Some(NativeReport::Webex),
+            Self::Smartsheet => Some(NativeReport::Smartsheet),
             Self::SignalsV1 => None,
         }
     }
@@ -473,6 +476,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Outreach => ImportFormat::Outreach,
         NativeReport::Gemini => ImportFormat::Gemini,
         NativeReport::Webex => ImportFormat::Webex,
+        NativeReport::Smartsheet => ImportFormat::Smartsheet,
     }
 }
 
@@ -541,6 +545,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Webex) => {
             "Webex Control Hub CSV (--format webex, site and email match, Suite review only)"
+        }
+        SourceKind::Native(NativeReport::Smartsheet) => {
+            "Smartsheet Seat type report (--format smartsheet, paid Member review only)"
         }
         SourceKind::Native(NativeReport::Salesforce) => {
             "Salesforce active users (--format salesforce, one base license per user, review only)"
@@ -761,6 +768,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             .any(|s| matches!(s.kind, SourceKind::Native(_)))
         {
             let guidance = match app.id {
+                "smartsheet" => {
+                    "Smartsheet import requires an eligible plan, account binding and the Member activity and paid activity signals."
+                }
                 "webex" => {
                     "Webex import requires the suite plan, site label as account and catalog signals."
                 }
@@ -1338,6 +1348,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             ImportFormat::Outreach => "Counted Outreach users JSON:",
             ImportFormat::Gemini => "Gemini Reports API activity pages JSON:",
             ImportFormat::Webex => "Control Hub user management CSV with site license columns:",
+            ImportFormat::Smartsheet => "Smartsheet Seat type report CSV for this plan:",
             _ => "Activity report CSV:",
         };
         Some((format, PathBuf::from(ui.prompt(prompt)?)))
@@ -1757,7 +1768,7 @@ fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Summary 
             underutilized: rows
                 .iter()
                 .filter(|r| {
-                    matches!(r.outcome, Outcome::Propose(_))
+                    r.outcome != Outcome::Keep
                         && r.classification == evidence::Classification::Underutilized
                 })
                 .count(),

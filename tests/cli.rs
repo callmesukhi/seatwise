@@ -2306,6 +2306,184 @@ fn github_copilot_report_matches_current_logins_and_never_infers_expired_activit
 }
 
 #[test]
+fn smartsheet_distinguishes_paid_use_from_views_without_projecting_recovery() {
+    let dir = Workspace::new("smartsheet");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |plan: &str| {
+        run(&[
+            "app",
+            "add",
+            "smartsheet",
+            "--plan",
+            plan,
+            "--account",
+            "example-plan",
+            "--recommended",
+            "--signal-days",
+            "last_paid_activity=120",
+            "--coverage-days",
+            "120",
+            "--csv",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    assert!(!add("legacy").status.success());
+    let result = add("business");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let profile = dir.0.join("seatwise.d/smartsheet.toml");
+    let settings = fs::read_to_string(&profile).unwrap()
+        + "\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.member={monthly_cents=1300,purchased=5}\n";
+    fs::write(&profile, &settings).unwrap();
+    let check = run(&["app", "check", "smartsheet", "--json"]);
+    assert!(check.status.success(), "{}", text(&check.stderr));
+    let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let source = info["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["format"] == "smartsheet")
+        .unwrap();
+    assert_eq!(
+        source["supplied"],
+        serde_json::json!(["last_activity", "last_paid_activity"])
+    );
+    assert_eq!(source["roster_activity"], serde_json::json!([]));
+    assert_eq!(source["periods"]["range"]["minimum"], 120);
+    let roster = "account,user_id,email,license,assigned_on,protected,assigned_members\n\
+        example-plan,101,jo@example.com,member,2025-01-01,false,5\n\
+        example-plan,102,lee@example.com,member,2025-01-01,false,5\n\
+        example-plan,103,kit@example.com,member,2025-01-01,false,5\n\
+        example-plan,104,sam@example.com,member,2025-01-01,false,5\n\
+        example-plan,105,kim@example.com,member,2025-01-01,false,5\n";
+    let users = "UserID,Email,User Status,Seat Type,Billing,System Admin,Group Admin,Last Activity (UTC),Last Paid Activity (UTC),Department\n\
+        101,JO@example.com,Active,Member,Paid,N,N,2026-12-01 10:00:00,2026-08-22T13:00:00Z,private\n\
+        102,lee@example.com,Active,Member,Paid,N,N,2026-03-01T10:10:00Z,2026-02-01T11:10:00Z,private\n\
+        103,kit@example.com,Active,Member,Paid,N,N,2026-12-04T13:00:00Z,2026-08-23T13:00:00Z,private\n\
+        104,sam@example.com,Active,Member,Paid,N,N,2026-06-01T12:00:00Z,,private\n\
+        105,kim@example.com,Active,Member,Paid,Y,N,2026-07-01T12:00:00Z,2026-06-01T12:00:00Z,private\n\
+        106,pat@example.com,Active,Provisional Member,Converts this cycle,N,N,,,private\n\
+        107,ash@example.com,Active,Contributor,Free,N,N,,,private\n\
+        108,max@example.com,Active,Guest,Free,N,N,,,private\n\
+        109,dev@example.com,Pending,,Free,N,N,,,private\n";
+    let path = dir.0.join("joined.csv");
+    let import = |roster: &str, report: &str, period: &str| {
+        fs::write(dir.0.join("seats.csv"), roster).unwrap();
+        fs::write(dir.0.join("users.csv"), report).unwrap();
+        run(&[
+            "app",
+            "import",
+            "smartsheet",
+            "--format",
+            "smartsheet",
+            "--roster",
+            "seats.csv",
+            "--report",
+            "users.csv",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            period,
+            "--out",
+            "joined.csv",
+        ])
+    };
+    assert!(!import(roster, users, "119").status.success());
+    for invalid in [
+        users.replace("106,", "101,"),
+        users.replace("pat@", "Jo@"),
+        users.replace("101,", "110,"),
+        users.replace("Member,Paid,Y", "Member,Free,Y"),
+        users.replace("Contributor,Free", "Contributor,Unknown"),
+        users.replace("Contributor,Free", "Contributor,Paid"),
+        users.replace("Provisional Member,Converts this cycle", "Member,Paid"),
+        users.replace("Member,Paid,Y", "Guest,Free,Y"),
+        users.replace("Last Paid Activity (UTC)", "Last Login (UTC)"),
+        users.replace("2026-08-22", "2026-12-21"),
+        users.replace("2026-08-22T13:00:00Z", "08/22/2026"),
+    ] {
+        let result = import(roster, &invalid, "120");
+        assert!(!result.status.success() && !text(&result.stderr).contains('@') && !path.exists());
+    }
+    for invalid in [
+        roster.replace("member,", "guest,"),
+        roster.replace("example-plan,", "another-plan,"),
+        roster.replace(",5\n", ",6\n"),
+        roster.replacen(",5\n", ",4\n", 1),
+        roster.replace("assigned_members", "purchased"),
+    ] {
+        assert!(!import(&invalid, users, "120").status.success() && !path.exists());
+    }
+    let saved = import(roster, users, "120");
+    assert!(saved.status.success(), "{}", text(&saved.stderr));
+    let csv = fs::read_to_string(&path).unwrap();
+    assert!(!csv.contains("private") && !csv.contains("pat@") && !csv.contains("ash@"));
+    let result = run(&[
+        "audit",
+        "--app",
+        "smartsheet",
+        "--export",
+        "report.json",
+        "--report-details",
+        "records",
+    ]);
+    assert!(
+        result.status.success() && !text(&result.stdout).contains('@'),
+        "{}",
+        text(&result.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("report.json")).unwrap()).unwrap();
+    let summary = &report["summary"];
+    assert_eq!(summary["changes"], 0);
+    assert_eq!(summary["reviews"], 4);
+    assert_eq!(summary["opportunities"]["underutilized"], 1);
+    assert_eq!(summary["opportunities"]["inactive"], 1);
+    assert_eq!(summary["billing"]["inventory"]["member"]["projected"], 5);
+    assert_eq!(summary["billing"]["renewal_annual_savings_cents"], 0);
+    assert_eq!(report["records"].as_array().unwrap().len(), 5);
+    let selection = run(&[
+        "review",
+        "--app",
+        "smartsheet",
+        "--from",
+        "report.json",
+        "--record",
+        "2",
+        "--export",
+        "work.json",
+    ]);
+    assert!(!selection.status.success() && !dir.0.join("work.json").exists());
+    for (record, expected) in report["records"].as_array().unwrap().iter().zip([
+        "underutilized",
+        "inactive",
+        "retained",
+        "insufficient_evidence",
+        "insufficient_evidence",
+    ]) {
+        assert_eq!(record["classification"], expected);
+        assert!(record["target"].is_null());
+    }
+    for invalid in [
+        csv.replace("last_paid_activity", "last_login"),
+        csv.replace(",120,", ",119,"),
+        csv.replace(",105,", ",0105,"),
+        csv.replace("false,5,", "false,6,"),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(!run(&["audit", "--app", "smartsheet"]).status.success());
+    }
+    for invalid in [
+        settings.replace("tiers.member", "tiers.provisional"),
+        settings.replace("\"review\"", "\"deactivate\""),
+    ] {
+        fs::write(&profile, invalid).unwrap();
+        assert!(!run(&["app", "check", "smartsheet"]).status.success());
+    }
+}
+
+#[test]
 fn webex_reconciles_one_sites_suite_users_without_confusing_access_with_paid_usage() {
     let dir = Workspace::new("webex");
     let run = |args: &[&str]| run_in(&dir.0, args);
