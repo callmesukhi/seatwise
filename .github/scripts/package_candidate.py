@@ -1464,6 +1464,11 @@ def check_connector(directory, run):
     if (directory / "joined.csv").exists():
         raise SystemExit("Collector accepted a changed protected identity")
     run(*join, signals, "--out", "joined.csv")
+    # Frozen signals-v1 output from the 1763e40 CLI, including roster order,
+    # the protected assignment and an unknown premium date.
+    if hashlib.sha256((directory / "joined.csv").read_bytes()).hexdigest() != (
+            "1f801363499291314b76e58779c7a8050991bd66ba4523588ca21bcb20ec893a"):
+        raise SystemExit("Workshop import no longer matches the original signals-v1 join")
     owners = ("app", "ownership", "--all", "--json")
     checked = json.loads(run(*owners))
     counts = checked["checked"]["workshop"]["counts"]
