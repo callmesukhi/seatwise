@@ -19,7 +19,8 @@ def write_winget(output, version, url, digest, root):
     directory.mkdir(parents=True)
 
     def write(kind, suffix, fields):
-        schema = f"https://aka.ms/winget-manifest.{kind.lower()}.{WINGET_SCHEMA}.schema.json"
+        # WinGet parses the type case-sensitively, even for the lowercase defaultLocale schema ID.
+        schema = f"https://aka.ms/winget-manifest.{kind}.{WINGET_SCHEMA}.schema.json"
         manifest = f'''# yaml-language-server: $schema={schema}
 
 PackageIdentifier: callmesukhi.Seatwise

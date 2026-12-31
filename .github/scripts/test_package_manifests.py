@@ -315,7 +315,10 @@ class PackageDrafts(unittest.TestCase):
             version, locale, self.installer,
         ], timeout=30)
         release, metadata, manifest = json.loads(parsed)
-        for record, kind in [(release, "version"), (metadata, "defaultLocale"), (manifest, "installer")]:
+        for path, record, kind in [(version, release, "version"), (locale, metadata, "defaultLocale"),
+                                   (self.installer, manifest, "installer")]:
+            self.assertEqual(path.read_text().splitlines()[0],
+                             f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{packages.WINGET_SCHEMA}.schema.json")
             self.assertEqual(record["PackageIdentifier"], "callmesukhi.Seatwise")
             self.assertEqual(record["PackageVersion"], self.version)
             self.assertEqual(record["ManifestType"], kind)
@@ -337,7 +340,7 @@ class PackageDrafts(unittest.TestCase):
         with zipfile.ZipFile(archive) as payload:
             self.assertEqual(payload.read(executable.as_posix()), self.headers[packages.WINDOWS] + bytes(8192))
 
-    @unittest.skipUnless(sys.platform == "win32" and shutil.which("winget"), "requires Windows and WinGet")
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows and WinGet")
     def test_winget_client_validates_the_manifest_directory(self):
         self.generate()
         subprocess.run(["winget", "validate", "--manifest", self.winget, "--disable-interactivity"],
