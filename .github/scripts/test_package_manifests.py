@@ -1,6 +1,7 @@
 """Synthetic archives and disposable test keys. No release downloads or publication."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import package_candidate as candidate
 import package_manifests as packages
 import release_checksums as release
 import verify_archive as review
+import verify_run
 from verify_download import archive_name
 
 
@@ -108,6 +110,74 @@ class PackageDrafts(unittest.TestCase):
     def generate(self, signers=None):
         with patch.object(packages, "reviewed_files", return_value=self.sources):
             packages.generate(self.root, self.version, self.revision, self.output, signers)
+
+    def run_inputs(self):
+        repo = {"id": 27, "full_name": "callmesukhi/seatwise"}
+        run = {
+            "id": 42, "path": ".github/workflows/release-candidate.yml", "event": "workflow_dispatch",
+            "run_attempt": 1, "head_branch": "main", "head_sha": self.revision,
+            "repository": repo, "head_repository": repo, "status": "completed", "conclusion": "success",
+        }
+        records = []
+        responses = {}
+        for index, (target, (archive, _)) in enumerate(self.archives.items(), 1):
+            wrapper = io.BytesIO()
+            with zipfile.ZipFile(wrapper, "w") as outer:
+                outer.write(archive, archive.name)
+                outer.write(str(archive) + ".sha256", archive.name + ".sha256")
+            data = wrapper.getvalue()
+            responses[f"artifacts/{index}/zip"] = data
+            records.append({
+                "id": index, "name": f"seatwise-{target}", "expired": False, "size_in_bytes": len(data),
+                "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                "workflow_run": {"id": 42, "head_sha": self.revision, "head_branch": "main",
+                                 "repository_id": 27, "head_repository_id": 27},
+            })
+        return run, records, responses
+
+    def collect(self, run, records, responses):
+        responses["runs/42"] = json.dumps(run)
+        responses["runs/42/artifacts"] = json.dumps({"total_count": len(records), "artifacts": records})
+        with patch.object(verify_run, "reviewed_files", return_value=self.sources), \
+                patch.object(verify_run, "fetch", side_effect=responses.__getitem__):
+            return verify_run.collect(42, self.revision, self.output)
+
+    def test_candidate_download_binds_four_outer_zips_to_one_reviewed_run(self):
+        run, records, responses = self.run_inputs()
+        for change in [{"path": ".github/workflows/ci.yml"}, {"event": "pull_request"},
+                       {"head_branch": "other"}, {"head_sha": "f" * 40}, {"run_attempt": 2},
+                       {"conclusion": "failure"}, {"head_repository": {"id": 19}}]:
+            with self.assertRaisesRegex(ValueError, "first-attempt"):
+                self.collect(run | change, records, responses)
+        last = records[-1]
+        for change in [{"expired": True}, {"id": records[0]["id"]}, {"name": records[0]["name"]},
+                       {"workflow_run": last["workflow_run"] | {"id": 43}},
+                       {"digest": "sha256:" + "0" * 64}]:
+            with self.assertRaises(ValueError):
+                self.collect(run, [*records[:-1], last | change], responses)
+        self.assertFalse(self.output.exists())
+        receipt = self.collect(run, records[::-1], responses)
+        self.assertEqual(len(list(self.output.iterdir())), 8)
+        for target, (archive, digest) in self.archives.items():
+            self.assertEqual(receipt["targets"][target]["archive_sha256"], digest)
+            self.assertEqual((self.output / archive.name).read_bytes(), archive.read_bytes())
+        with self.assertRaisesRegex(ValueError, "new output"):
+            self.collect(run, records, responses)
+
+    def test_matching_actions_digest_does_not_excuse_unexpected_files_or_invalid_payloads(self):
+        run, records, responses = self.run_inputs()
+        wrapper = io.BytesIO(responses["artifacts/4/zip"])
+        with zipfile.ZipFile(wrapper, "a") as outer:
+            outer.writestr("extra", b"unexpected")
+        data = wrapper.getvalue()
+        responses["artifacts/4/zip"] = data
+        records[-1].update(size_in_bytes=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest())
+        with self.assertRaisesRegex(ValueError, "only the archive"):
+            self.collect(run, records, responses)
+        self.bundle(packages.WINDOWS, modified=True)
+        with self.assertRaisesRegex(ValueError, "executable checksum"):
+            self.collect(*self.run_inputs())
+        self.assertFalse(self.output.exists())
 
     def test_repackaging_preserves_bytes_without_local_ownership_or_file_times(self):
         for target, (archive, _) in self.archives.items():

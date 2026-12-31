@@ -85,6 +85,20 @@ For a stable release, replace the development suffix only after compatibility re
 
 ## Verify each download
 
+### Check all four downloads together
+
+From a trusted checkout, use the [candidate verifier](../.github/scripts/verify_run.py) with Python 3.10+, Git and GitHub CLI. Independently review the source and select the numeric **run ID** from the Actions URL, not the workflow's display number. Supply a new output directory:
+
+```sh
+python3 -B .github/scripts/verify_run.py RUN_ID FULL_COMMIT_SHA NEW_DIRECTORY
+```
+
+This maintainer command reads GitHub.com metadata and downloads the four **outer** Actions ZIPs. It requires one successful manual `release-candidate.yml` run from `callmesukhi/seatwise` on the exact `main` revision. It rejects reruns because the artifact list doesn't distinguish attempts. Start a new run instead of mixing artifacts. Each unexpired ZIP must match the recorded size and SHA-256 and contain only the corresponding archive and sidecar. The tool inspects all four **inner** archives against Git before copying the eight files into the new directory. It doesn't run the downloads or extract the executables.
+
+Require exit 0 and retain the `candidate_download` JSON with the run URL. It records the revision, version, artifact IDs and separate outer, inner and executable digests. Check the inner digests against the packaging logs. This ties downloads to GitHub's run records, not to a trusted compiler or publisher. It is **not** a signature, a clean-machine rehearsal or an independent pin for final signed artifacts. If the command fails, discard any incomplete output. For individual checks instead, follow the steps below.
+
+### Download individually
+
 Download **one artifact per empty directory** from the trusted run. Unzip the **outer Actions ZIP** first. It contains `seatwise-<version>-<short-sha>-<target>` with the platform extension and a matching `.sha256` file. The checksum covers the **inner archive**, not the Actions ZIP. Compare it with the digest printed in the packaging step too. A checksum detects corruption, not who built the file.
 
 ### Inspect the inner archive without running it
