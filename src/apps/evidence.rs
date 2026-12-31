@@ -394,6 +394,8 @@ pub struct Finding {
     pub premium: Option<Date>,
     /// Only the activity columns relevant to this assignment.
     pub observations: Vec<Observation>,
+    /// Unresolved vendor billing state that prevents pricing the entire subscription.
+    pub billing_limitation: Option<&'static str>,
     /// Evidence-based result.
     pub outcome: Outcome,
     /// Explanation without personal information.
@@ -556,6 +558,12 @@ pub(super) fn evaluate_for(
     let dropbox_team = profile.is_some_and(|p| p.dropbox_team(policy));
     let smartsheet_members = profile.is_some_and(|p| p.smartsheet_members(policy));
     let hubspot = profile.is_some_and(|p| p.hubspot_seats(policy));
+    let mut business = profile
+        .filter(|p| p.onepassword_business(policy))
+        .map(|_| super::onepassword::Population::default());
+    if business.is_some() {
+        super::onepassword::check_headers(policy, headers.keys().map(String::as_str))?;
+    }
     let mut licenses_used = None;
     for (i, row) in csv.records().enumerate() {
         let row = row.map_err(|_| "malformed application CSV record")?;
@@ -596,7 +604,19 @@ pub(super) fn evaluate_for(
         }
         let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;
         let license = get(&policy.license);
-        let status_review = if smartsheet_members {
+        let status_review = if let Some(population) = &mut business {
+            if (license != "member" || get("team_status") != "active")
+                && !get("last_sign_in_or_use").is_empty()
+            {
+                return Err(super::onepassword::MEMBERS_ONLY);
+            }
+            population.record(
+                license,
+                get("team_status"),
+                get("member_count"),
+                get("guest_count"),
+            )?
+        } else if smartsheet_members {
             let count = get("assigned_members").parse::<usize>().map_err(
                 |_| "include the current Smartsheet assigned_members total on every row",
             )?;
@@ -853,6 +873,7 @@ pub(super) fn evaluate_for(
             last_active,
             premium,
             observations,
+            billing_limitation: business.as_ref().and(status_review),
             outcome,
             reason,
         });
@@ -890,8 +911,16 @@ pub(super) fn evaluate_for(
             &result,
         )?;
     }
-    if !required_bases.is_empty() || collector || smartsheet_members || hubspot {
-        super::collector::identities(&result)?;
+    if !required_bases.is_empty()
+        || collector
+        || smartsheet_members
+        || hubspot
+        || business.is_some()
+    {
+        let identities = super::collector::identities(&result)?;
+        if let Some(population) = business {
+            population.reconcile(identities.len())?;
+        }
     }
     for item in &mut result {
         if let Outcome::Propose(action) = item.outcome {

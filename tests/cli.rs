@@ -2306,6 +2306,116 @@ fn github_copilot_report_matches_current_logins_and_never_infers_expired_activit
 }
 
 #[test]
+fn onepassword_reconciles_each_population_and_withholds_uncertain_charges() {
+    let dir = Workspace::new("onepassword");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = [
+        "app",
+        "add",
+        "onepassword",
+        "--plan",
+        "business",
+        "--recommended",
+        "--coverage-days",
+        "120",
+    ];
+    assert!(!run(&add).status.success());
+    let mut bound = add.to_vec();
+    bound.extend(["--account", "demo"]);
+    let result = run(&bound);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let profile = dir.0.join("seatwise.d/onepassword.toml");
+    let settings = fs::read_to_string(&profile).unwrap()
+        + "\n[contract]\ncurrency='USD'\nmodel='per_assignment'\n\
+           tiers.member={monthly_cents=800}\ntiers.guest={monthly_cents=300,included=20}\n";
+    for invalid in [
+        settings.replace("included=20", "included=19"),
+        settings.replace("last_sign_in_or_use", "last_login"),
+        settings.replace("protected = \"protected\"", "protected = \"guest_count\""),
+        settings.replace("business", "teams"),
+    ] {
+        fs::write(&profile, invalid).unwrap();
+        assert!(!run(&["app", "check", "onepassword"]).status.success());
+    }
+    fs::write(&profile, &settings).unwrap();
+    let path = dir.0.join("members.csv");
+    let result = run(&["app", "roster", "onepassword", "--out", "members.csv"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let header = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        header.trim(),
+        "email,license,assigned_on,protected,account,user_id,team_status,member_count,guest_count,last_sign_in_or_use"
+    );
+    let mut roster = format!(
+        "{header}\
+        ali@example.com,member,2025-01-01,false,demo,m1,active,3,21,2026-12-15\n\
+        jo@example.com,member,2025-01-01,false,demo,m2,active,3,21,2026-03-01\n\
+        kim@example.com,member,2025-01-01,false,demo,m3,active,3,21,\n"
+    );
+    for i in 1..=21 {
+        roster.push_str(&format!(
+            "g{i}@example.com,guest,2025-01-01,true,demo,g{i},active,3,21,\n"
+        ));
+    }
+    let audit = |csv: &str, dest: &str| {
+        fs::write(&path, csv).unwrap();
+        run(&[
+            "audit",
+            "--app",
+            "onepassword",
+            "members.csv",
+            "--as-of",
+            "2026-12-20",
+            "--export",
+            dest,
+        ])
+    };
+    let result = audit(&roster, "audit.json");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let screen = text(&result.stdout);
+    assert!(screen.contains("proposals: 0 | reviews: 2 | keeps: 22") && !screen.contains('@'));
+    let summary = |file: &str| {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(dir.0.join(file)).unwrap()).unwrap()["summary"].clone()
+    };
+    let saved = summary("audit.json");
+    assert_eq!(saved["opportunities"]["inactive"], 1);
+    let bill = &saved["billing"];
+    assert_eq!(bill["inventory"]["guest"]["assigned"], 21);
+    assert_eq!(bill["current_monthly_cents"], 2700);
+    assert_eq!(bill["renewal_annual_savings_cents"], 0);
+    for (id, status, file) in [
+        ("m3", "pending", "pending.json"),
+        ("g21", "suspended", "suspended.json"),
+    ] {
+        let mixed = roster.replace(&format!("{id},active"), &format!("{id},{status}"));
+        assert!(audit(&mixed, file).status.success());
+        let report = summary(file);
+        assert!(report["billing"].is_null());
+        assert!(
+            report["limitation"]
+                .as_str()
+                .unwrap()
+                .contains("billing status")
+        );
+    }
+    for invalid in [
+        roster.replace(",3,21,", ",4,20,"),
+        roster.replace(
+            "g21@example.com,guest,2025-01-01,true,demo,g21,",
+            "ali@example.com,guest,2025-01-01,true,demo,m1,",
+        ),
+        roster.replace("m2,active", "m2,pending"),
+        roster.replace("m1,active", ",active"),
+        roster.replace("demo,m1", "other,m1"),
+        roster.replace("last_sign_in_or_use", "unrelated_data"),
+    ] {
+        let result = audit(&invalid, "invalid.json");
+        assert!(!result.status.success() && !text(&result.stderr).contains('@'));
+        assert!(!dir.0.join("invalid.json").exists());
+    }
+}
+
+#[test]
 fn hubspot_requires_independent_view_only_checks_and_reprices_only_at_renewal() {
     let dir = Workspace::new("hubspot");
     let run = |args: &[&str]| run_in(&dir.0, args);

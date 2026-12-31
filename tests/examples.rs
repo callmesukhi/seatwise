@@ -63,6 +63,39 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
     };
     for (application, plan, license, action, destination, allowed) in [
         (
+            "onepassword",
+            "business",
+            "member",
+            Action::Review,
+            None,
+            true,
+        ),
+        ("onepassword", "business", "guest", Action::Keep, None, true),
+        (
+            "onepassword",
+            "business",
+            "guest",
+            Action::Review,
+            None,
+            false,
+        ),
+        (
+            "onepassword",
+            "business",
+            "member",
+            Action::Suspend,
+            None,
+            false,
+        ),
+        (
+            "onepassword",
+            "unknown",
+            "member",
+            Action::Review,
+            None,
+            false,
+        ),
+        (
             "hubspot",
             "starter-seats",
             "core",
@@ -322,7 +355,7 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         let scope = Scope {
             application,
             workspace: "example",
-            account: None,
+            account: (application == "onepassword").then_some("demo"),
         };
         let mut policy = Policy {
             plan: plan.into(),

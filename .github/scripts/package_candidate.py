@@ -185,6 +185,19 @@ def check_evidence(directory, run):
                 or "Inactive: 1 |" not in audit or "@" in audit):
             raise SystemExit(f"Unexpected {app} license count, activity classification or disclosure")
 
+    example = guide.split("### 1Password Business\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "onepassword", "--plan", "business", "--account", "team-1",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("onepassword", "mapped", "team.csv", example.split("```csv\n")[1].split("```")[0])
+    with (directory / "seatwise.d/onepassword.toml").open("a", encoding="ascii") as profile:
+        profile.write("\n" + example.split("```toml\n")[1].split("```")[0])
+    audit = run("audit", "--app", "onepassword", "team.csv", "--as-of", "2026-12-20",
+                "--export", "adoption.json")
+    bill = json.loads((directory / "adoption.json").read_bytes())["summary"]["billing"]
+    if ("proposals: 0 | reviews: 2 | keeps: 2" not in audit or "Inactive: 1 |" not in audit or "@" in audit
+            or bill["current_monthly_cents"] != 2400 or bill["renewal_annual_savings_cents"] != 0):
+        raise SystemExit("Unexpected 1Password Business adoption reviews, guest charges or disclosure")
+
     example = guide.split("### HubSpot seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "hubspot", "--plan", "starter-seats", "--account", "1042",
         "--recommended", "--coverage-days", "120")

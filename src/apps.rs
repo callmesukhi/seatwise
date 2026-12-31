@@ -13,6 +13,7 @@ pub mod evidence;
 pub mod grants;
 pub(crate) mod graph;
 mod hubspot;
+pub(crate) mod onepassword;
 mod reports;
 pub use reports::{NativeReport, Periods};
 mod sources;
@@ -49,7 +50,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 24;
+pub const CATALOG_VERSION: u32 = 25;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -158,6 +159,7 @@ impl Application {
             "gemini" => GEMINI_EXPANDED.contains(&plan),
             "smartsheet" => SMARTSHEET_PLANS.contains(&plan),
             "hubspot" => hubspot::PLANS.contains(&plan),
+            "onepassword" => plan == "business",
             _ => true,
         }
     }
@@ -229,6 +231,11 @@ impl Application {
                 Conditional,
                 "Confirm product eligibility, SSO, verified domains and Okta role to permission-set mapping. SCIM may reassign a seat.",
                 "https://knowledge.hubspot.com/user-management/provision-hubspot-users-with-scim-through-okta",
+            ),
+            "onepassword" if plan == "business" => (
+                Documented,
+                "SCIM provisioning is separate from SSO and can suspend accounts. Check upstream ownership and recovery roles. Never use suspension to infer a seat release.",
+                "https://support.1password.com/provisioning/",
             ),
             "confluence" | "jira" => (
                 Conditional,
@@ -739,13 +746,16 @@ pub const CATALOG: &[Application] = &[
         "https://business.linkedin.com/talent-solutions/recruiter",
         "Review candidate projects and active conversations.",
     ),
-    template(
-        SECURITY,
-        "onepassword",
-        "1Password",
-        "https://support.1password.com/",
-        "Verify recovery, emergency access and offline use.",
-    ),
+    Application {
+        id: "onepassword",
+        category: SECURITY,
+        name: "1Password",
+        collection: Collection::Mapped,
+        activity: "Business: Adoption Report Last login means sign-in or use by an active team member. Check offline use separately. Never supply vault or item data.",
+        actions: "Review members only. Retain guests and protect recovery and emergency access. Do not suspend or remove users. Verify billing populations separately.",
+        source: "https://support.1password.com/reports/#create-an-account-adoption-report",
+        signals: &["last_sign_in_or_use"],
+    },
     template(
         SECURITY,
         "lastpass",
@@ -983,6 +993,7 @@ impl Profile {
                     contract.validate()?;
                     match app.id {
                         "hubspot" => hubspot::validate_pricing(app, &policy.plan, contract)?,
+                        "onepassword" => onepassword::validate_pricing(&policy.plan, contract)?,
                         "gemini"
                             if !app.can_price(&policy.plan)
                                 || contract.tiers.keys().any(|key| key != "expanded") =>

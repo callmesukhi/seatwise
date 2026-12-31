@@ -26,7 +26,7 @@ const FIELDS: [&str; 9] = [
     "email",
     "license",
 ];
-const MARKERS: [&str; 5] = [
+pub(super) const MARKERS: [&str; 5] = [
     "seatwise_collector",
     "seatwise_app",
     "seatwise_workspace",
@@ -94,6 +94,10 @@ impl Scope<'_> {
         self.application == "hubspot" && super::hubspot::PLANS.contains(&policy.plan.as_str())
     }
 
+    pub(super) fn onepassword_business(&self, policy: &Policy) -> bool {
+        self.application == "onepassword" && policy.plan == "business"
+    }
+
     pub(super) fn validate(&self) -> Result<&'static super::Application> {
         let app = find(self.application).ok_or("expected a catalog application")?;
         if !valid_key(self.workspace) {
@@ -145,6 +149,22 @@ impl Scope<'_> {
             &policy.assigned,
             &policy.protected,
         ]);
+        if self.onepassword_business(policy) {
+            if self.account.is_none() {
+                return Err("bind the 1Password Business account with --account");
+            }
+            if mapped.any(|name| super::onepassword::FIELDS.contains(&name.as_str()))
+                || policy.signals != app.signals
+                || policy
+                    .licenses
+                    .values()
+                    .any(|r| r.extra_signals().next().is_some() || r.requires.is_some())
+            {
+                return Err(
+                    "map only 1Password Adoption Report last_sign_in_or_use and reserve team_status, member_count and guest_count",
+                );
+            }
+        }
         if self.hubspot_seats(policy) {
             if mapped.any(|name| super::hubspot::FIELDS.contains(&name.as_str())) {
                 return Err(
@@ -307,6 +327,12 @@ impl Scope<'_> {
                     return Err("collector principal does not match the roster");
                 }
                 let dates = facts.iter().skip(FIELDS.len());
+                if self.onepassword_business(policy)
+                    && (row.license == "guest" || row.billing_limitation.is_some())
+                    && dates.clone().any(|date| !date.is_empty())
+                {
+                    return Err(super::onepassword::MEMBERS_ONLY);
+                }
                 if dates
                     .clone()
                     .any(|v| !v.is_empty() && evidence::date(v, date).is_none())
@@ -363,6 +389,59 @@ mod tests {
     use super::*;
     use evidence::Action;
     use jiff::civil::date;
+
+    #[test]
+    fn onepassword_collector_only_supplies_active_member_adoption_dates() {
+        let scope = Scope {
+            application: "onepassword",
+            workspace: "example",
+            account: Some("team-1"),
+        };
+        let mut policy = find("onepassword")
+            .unwrap()
+            .recommended_policy_for("business")
+            .unwrap();
+        policy.coverage_days = Some(90);
+        let day = date(2026, 12, 20);
+        let roster = b"user_id,email,license,assigned_on,protected,account,team_status,member_count,guest_count\n\
+                       a,lee@example.com,member,2025-01-01,false,team-1,active,2,1\n\
+                       b,pat@example.com,member,2025-01-01,true,team-1,suspended,2,1\n\
+                       c,jo@example.com,guest,2025-01-01,true,team-1,active,2,1\n";
+        let template =
+            String::from_utf8(scope.template(&policy, roster, day, 90).unwrap()).unwrap();
+        let report = template.replace(
+            "lee@example.com,member,",
+            "lee@example.com,member,2026-07-01",
+        );
+        let import = |csv: &str| scope.import(&policy, roster, csv.as_bytes(), day, 90);
+        let saved = import(&report).unwrap();
+        let rows = scope
+            .evaluate(saved.as_slice(), &policy, day, None)
+            .unwrap();
+        assert_eq!(rows[0].classification, evidence::Classification::Inactive);
+        assert_eq!(rows[0].outcome, evidence::Outcome::Review);
+        assert!(rows[1].billing_limitation.is_some());
+        assert_eq!(rows[2].outcome, evidence::Outcome::Keep);
+        for suffix in ["pat@example.com,member,", "jo@example.com,guest,"] {
+            assert!(import(&report.replace(suffix, &format!("{suffix}2026-07-01"))).is_err());
+        }
+        let drift = std::str::from_utf8(&saved)
+            .unwrap()
+            .replace("active,2,1,", "active,3,1,");
+        assert!(
+            scope
+                .evaluate(drift.as_bytes(), &policy, day, None)
+                .is_err()
+        );
+        policy.coverage_days = None;
+        let rows = scope
+            .evaluate(saved.as_slice(), &policy, day, None)
+            .unwrap();
+        assert_eq!(
+            rows[0].classification,
+            evidence::Classification::InsufficientEvidence
+        );
+    }
 
     #[test]
     fn smartsheet_collectors_recheck_member_count_and_paid_evidence() {

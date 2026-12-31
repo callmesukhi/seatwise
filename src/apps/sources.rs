@@ -183,7 +183,9 @@ impl Scope<'_> {
             });
         let members = self.smartsheet_members(policy);
         let hubspot = self.hubspot_seats(policy);
-        let needs_id = members
+        let onepassword = self.onepassword_business(policy);
+        let needs_id = onepassword
+            || members
             || hubspot
             || policy
                 .licenses
@@ -209,6 +211,8 @@ impl Scope<'_> {
                 roster.push("assigned_members");
             } else if hubspot {
                 roster.extend(super::hubspot::FIELDS);
+            } else if onepassword {
+                roster.extend(super::onepassword::FIELDS);
             }
             if let SourceKind::Native(format) = kind {
                 roster.extend(format.input_only());

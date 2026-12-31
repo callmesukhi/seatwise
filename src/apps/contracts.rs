@@ -479,6 +479,9 @@ impl Contract {
             .map(|name| (name.clone(), Stock::default()))
             .collect();
         for row in rows {
+            if let Some(reason) = row.billing_limitation {
+                return Err(reason);
+            }
             let tier = self.tiers.get(&row.license).ok_or("unpriced assignment")?;
             let stock = inventory.get_mut(&row.license).ok_or("unknown license")?;
             stock.assigned += 1;

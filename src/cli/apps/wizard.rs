@@ -165,6 +165,8 @@ pub(super) fn configure(
             "Verified Smartsheet plan identifier (required for Seat type CSV, Enter to skip):"
         } else if app.id == "hubspot" {
             "HubSpot account ID (required for View-Only proposals, Enter for review only):"
+        } else if app.id == "onepassword" && p.plan == "business" {
+            "Verified 1Password account label (required, never enter a Secret Key):"
         } else if matches!(app.id, "jira" | "confluence") {
             "Exact site label from the Cloud app access column (Enter to skip):"
         } else {
@@ -923,9 +925,16 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
         .prompt("Three-letter currency code:")?
         .to_ascii_uppercase();
     let hubspot = app.id == "hubspot";
+    let business = app.id == "onepassword";
     let model = if hubspot {
         ui.step("HubSpot uses prepaid stock. Include contracted minimums. Releasing a seat does not lower the current bill.")?;
         BillingModel::Prepaid
+    } else if business {
+        if !policy.licenses.contains_key("guest") || !policy.licenses.contains_key("member") {
+            return Err("configure both 1Password member and guest rules before pricing".into());
+        }
+        ui.step("Standard 1Password Business: each member is charged. Enter the guest rate for guests beyond the 20 included. Use monthly equivalents, not prorated amounts.")?;
+        BillingModel::PerAssignment
     } else {
         match ui
             .prompt("Billing model (prepaid or per_assignment):")?
@@ -955,7 +964,12 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
             ui.step("View-Only is free and unlimited.")?;
             0
         } else {
-            number(ui, "Monthly unit price in hundredths", None, 0..=u32::MAX)?
+            number(
+                ui,
+                "Monthly unit price in hundredths",
+                None,
+                u32::from(business)..=u32::MAX,
+            )?
         };
         let unlimited = view_only
             || (!hubspot
@@ -970,7 +984,9 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
         } else {
             None
         };
-        let minimum = if unlimited {
+        let included =
+            (business && key == "guest").then_some(crate::apps::onepassword::INCLUDED_GUESTS);
+        let minimum = if unlimited || business {
             0
         } else {
             number(
@@ -985,7 +1001,7 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
                 ui,
                 "Maximum seats",
                 None,
-                purchased.unwrap_or(minimum)..=u32::MAX,
+                purchased.or(included).unwrap_or(minimum)..=u32::MAX,
             )?)
         } else {
             None
@@ -994,7 +1010,7 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
             key.clone(),
             Tier {
                 monthly_cents,
-                included: None,
+                included,
                 unlimited,
                 bands: vec![],
                 planned_additions: 0,
@@ -1021,7 +1037,7 @@ fn pricing(ui: &mut Terminal<'_>, app: &Application, policy: &Policy) -> Result<
         "Configure spend floor, shared commitments, included seats, proration, volume bands or forecast growth?",
         false,
     )? {
-        advanced(ui, &mut contract)?;
+        advanced(ui, &mut contract, business)?;
     }
     contract.validate()?;
     Ok(contract)
@@ -1051,7 +1067,7 @@ fn meters(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
     }
 }
 
-fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
+fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract, fixed_allowances: bool) -> Result<()> {
     contract.minimum_monthly_cents = number(
         ui,
         "Minimum monthly seat charge after discount in hundredths",
@@ -1072,7 +1088,8 @@ fn advanced(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
             continue;
         }
         ui.step(&format!("Forecast and marginal rates / {key}"))?;
-        if contract.model == BillingModel::PerAssignment
+        if !fixed_allowances
+            && contract.model == BillingModel::PerAssignment
             && tier.minimum == 0
             && tier.monthly_cents > 0
             && tier.included.is_none()
@@ -1468,6 +1485,29 @@ mod tests {
         ));
         edit(&mut profile, "\njoined.csv\n\n\n");
         assert!(profile.access_checks.is_none());
+    }
+
+    #[test]
+    fn onepassword_pricing_separates_member_charges_and_guest_overages() {
+        let app = crate::apps::find("onepassword").unwrap();
+        let policy = app.recommended_policy_for("business").unwrap();
+        let mut answers = &b"USD\n0\n0\n300\nn\n800\nn\nn\n"[..];
+        let mut out = Vec::new();
+        let contract = pricing(
+            &mut Terminal {
+                input: Some(&mut answers),
+                out: &mut out,
+                color: false,
+            },
+            app,
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(contract.model, BillingModel::PerAssignment);
+        assert_eq!(contract.tiers["guest"].included, Some(20));
+        assert_eq!(contract.tiers["guest"].monthly_cents, 300);
+        assert_eq!(contract.tiers["member"].included, None);
+        assert_eq!(contract.tiers["member"].monthly_cents, 800);
     }
 
     #[test]

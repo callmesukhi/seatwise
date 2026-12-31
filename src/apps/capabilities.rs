@@ -156,6 +156,21 @@ impl Application {
                 },
             ],
             ("smartsheet", _) => &[KEEP],
+            ("onepassword", "business") => &[
+                ManualOption {
+                    license: Some("member"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("guest"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("member"),
+                    ..REVIEW
+                },
+            ],
+            ("onepassword", _) => &[KEEP],
             ("hubspot", "starter-seats") => &[KEEP, CORE_TO_VIEW],
             ("hubspot", "professional-seats" | "enterprise-seats") => &[
                 KEEP,
@@ -297,6 +312,7 @@ impl Application {
             "webex" => &["suite"],
             "smartsheet" => super::SMARTSHEET_PLANS,
             "hubspot" => super::hubspot::PLANS,
+            "onepassword" => &["business"],
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["basic", "pro", "business", "education", "enterprise"],
@@ -440,6 +456,12 @@ impl Application {
                     "Map a complete roster from Users & Teams / Seats with independent feature and permission evidence; no native import",
                 ),
             ),
+            Collection::Mapped if self.id == "onepassword" && plan == "business" => (
+                Unsupported,
+                Some(
+                    "Owner, administrator or View Administrative Sidebar: map Team and Adoption Reports; reconcile separate member and guest counts with the Overview Report",
+                ),
+            ),
             Collection::Mapped if self.id == "notion" => (
                 Unsupported,
                 Some(
@@ -531,6 +553,9 @@ impl Application {
                 "smartsheet" if native_format.is_some() => Some(
                     "member: review only; include assigned_members from Admin Center and compare last_activity with last_paid_activity",
                 ),
+                "onepassword" if plan == "business" => Some(
+                    "member: review only; guest: keep. Bind the account and include team_status, member_count and guest_count on every row",
+                ),
                 "hubspot" if plan == "starter-seats" => Some(
                     "core -> view-only: confirm account, coverage, active status, non-admin and view_only_ready",
                 ),
@@ -553,7 +578,7 @@ impl Application {
             },
             changes: if matches!(
                 self.id,
-                "box" | "dropbox" | "zoominfo" | "gemini" | "webex" | "smartsheet"
+                "box" | "dropbox" | "zoominfo" | "gemini" | "webex" | "smartsheet" | "onepassword"
             ) || (self.id == "hubspot" && !plan_keys.contains(&plan))
             {
                 Unsupported
@@ -583,6 +608,14 @@ impl Application {
             ..Policy::default()
         };
         match self.id {
+            "onepassword" => {
+                policy
+                    .licenses
+                    .insert("member".into(), Rule::new(Action::Review));
+                policy
+                    .licenses
+                    .insert("guest".into(), Rule::new(Action::Keep));
+            }
             "smartsheet" => {
                 policy.signals = vec!["last_activity".into()];
                 policy.licenses.insert(

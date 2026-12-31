@@ -112,7 +112,7 @@ Here `gemini` in the table heading is the local profile key. The application and
 
 Keep the original linked profile and inventory for verification. A changed link, profile or add-on CSV invalidates a base review or worklist. When a profile appears more than once in a portfolio audit, selection or verification, its settings, UTC date and roster bytes must agree across all reads. A mismatch stops the run without a partial report. This checks repeated inputs, not changes after their last read.
 
-For `verify --all`, if the add-on is also selected in the bundle, its original `--before/PROFILE.csv` supplies both the add-on and its base dependency check. A newer delivery cannot replace that copy. Otherwise keep the original add-on evidence at its configured location. This protects declared dependencies only, not unreported assignments. After independently verifying the last add-on was removed or the requirement ended, unlink it with option **15** and re-audit. An empty file never clears protection.
+For `verify --all`, if the add-on is also selected in the bundle, its original `PROFILE.csv` in the directory passed to `--before` supplies both the add-on and its base dependency check. A newer delivery cannot replace that copy. Otherwise keep the original add-on evidence at its configured location. This protects declared dependencies only, not unreported assignments. After independently verifying the last add-on was removed or the requirement ended, unlink it with option **15** and re-audit. An empty file never clears protection.
 
 ### Manual handoff and ownership
 
@@ -230,7 +230,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v24 contains 60 named products and `custom`. **34 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v25 contains 60 named products and `custom`. **33 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -275,6 +275,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
 | `smartsheet` | [Seat type CSV](#smartsheet-paid-members) separates general and paid use. Only paid Members count in the roster. |
 | `hubspot` | Map [current seats](#hubspot-seats), active status, eligibility for View-Only and dates for both general and paid use. |
+| `onepassword` | Map [Business adoption](#1password-business) for active members only. Last login includes use. Count guests separately. |
 | `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
@@ -403,6 +404,39 @@ seatwise audit --app zoominfo sales.csv --as-of 2026-12-20
 With 120 confirmed days of coverage, recent activity retains the first seat despite an older login. The second needs inactivity review; the third lacks evidence. No seat is released. Count neither zero credits nor an empty [credit transactions report](https://www.zoominfo.com/release-notes-hub/unified-credit-report-dashboard) as inactivity. Price usage separately only if your agreement bills for it.
 
 ZoomInfo profiles allow `keep` and `review` only. Check [automatic provisioning](https://help.zoominfo.com/s/article/How-to-Set-Up-Auto-Provisioning-for-Admins) through SCIM or Salesforce subscription sets before relying on the admin console. [Deactivation](https://help.zoominfo.com/s/article/How-to-Manage-Users-from-the-Admin-Portal) removes access. Check every affected product, the user's saved lists, searches and tags, and actual reassignment rights separately.
+
+### 1Password Business
+
+Use the [Team Report and Overview Report](https://support.1password.com/reports/#team-insight-reports) for one Business account. An owner, administrator or group with **View Administrative Sidebar** can access these reports. Map the full roster to `member` and `guest`, with stable IDs verified separately. Repeat the independently checked **Overview** counts on each row, including guests covered by the plan. Use a non-secret account label. This is a mapped CSV, not a native report reader.
+
+```sh
+seatwise app add onepassword --plan business --account team-1 --recommended --coverage-days 120
+seatwise app roster onepassword --out members.csv
+```
+
+For active members, map [Adoption Report](https://support.1password.com/reports/#create-an-account-adoption-report) **Last login** to the UTC date of last sign-in **or use**. Check the time zone, all pages and actual coverage. Leave uncertain dates blank. Don't substitute the Team Report's last sign-in, extension setup, device counts or failed sign-in attempts. Use only the generated columns. Never supply passwords, Secret Keys, vault details, item usage or security reports.
+
+```csv
+email,license,assigned_on,protected,account,user_id,team_status,member_count,guest_count,last_sign_in_or_use
+lee@example.com,member,2025-01-01,false,team-1,m1,active,3,1,2026-12-15
+jo@example.com,member,2025-01-01,false,team-1,m2,active,3,1,2026-04-01
+kim@example.com,member,2025-01-01,false,team-1,m3,active,3,1,
+pat@example.com,guest,2025-01-01,true,team-1,g1,active,3,1,
+```
+
+Normalize `team_status` to `active`, `pending` or `suspended`. Only active members can have an adoption date, including in `signals-v1`. Pending or suspended rows anywhere in the roster withhold the whole estimate, even for protected users. Include them in the counts rather than dropping them. Protect emergency access, owners and recovery administrators. Check [offline access](https://support.1password.com/add-remove-team-members/#remove-team-members) and [provisioning](https://support.1password.com/provisioning/) separately. No suspension, removal or guest conversion is proposed. Other plans allow only `keep` without pricing.
+
+For [standard self-managed Business billing](https://support.1password.com/membership-billing-policy/#1password-business), first confirm the actual billed populations. Add both rates to `seatwise.d/onepassword.toml`, even when there are no excess guests. These illustrative monthly equivalents are not vendor list prices:
+
+```toml
+[contract]
+currency = "USD"
+model = "per_assignment"
+tiers.member = { monthly_cents = 800 }
+tiers.guest = { monthly_cents = 300, included = 20 }
+```
+
+`seatwise audit --app onepassword members.csv --as-of 2026-12-20` retains Lee and Pat, flags Jo for inactivity review and Kim for missing evidence. The monthly estimate is USD 24.00, with no projected savings. The first 20 guests cost nothing extra; the 21st would add USD 3.00. Members and guests are not interchangeable. This is a recurring estimate, not a prorated invoice, refund or statement of contract terms. Omit pricing for other arrangements.
 
 ### HubSpot seats
 
