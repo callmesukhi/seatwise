@@ -682,8 +682,14 @@ def check_manual_bundle(directory, run):
         raise SystemExit("Unexpected manual selection preview")
     run("app", "add", "figma", "--name", "design", "--csv", "examples/people.sample.csv",
         "--config", "examples/seatwise.toml", "--as-of", today)
-    run("audit", "--all", "--only", "design,east", "--report-details", "records",
-        "--export", "mixed.json")
+    screen = run("audit", "--all", "--only", "design,east,west", "--show", "proposals",
+                 "--report-details", "proposals", "--export", "mixed.json")
+    private = (directory / "mixed.json").read_text(encoding="utf-8")
+    reports = json.loads(private)["reports"]
+    if (any([r["record"] for r in reports[k]["records"]] != [2] for k in ("east", "west"))
+            or "Record 6: Full -> View (preview only)" not in screen
+            or any(s in screen + private for s in ("@", "user-east", "last_login", "2020-02", "2026-05-04"))):
+        raise SystemExit("Incorrect proposal scope or personal evidence in minimized review")
     mixed = ("review", "--all", "--from", "mixed.json", "--select", "design:6,east:2")
     output = run(*mixed, "--preview", "--json")
     result = json.loads(output)
@@ -695,6 +701,12 @@ def check_manual_bundle(directory, run):
     run(*mixed, "--export", "partial.json", expected=1)
     if (directory / "partial.json").exists():
         raise SystemExit("A Figma selection must prevent the entire manual bundle")
+    run("review", "--all", "--from", "mixed.json", "--select", "east:2,west:2",
+        "--export", "minimized.json")
+    queue = (directory / "minimized.json").read_text(encoding="utf-8")
+    if json.loads(queue)["version"] != 2 or any(
+            s in queue for s in ("@", "user-east", "last_login", "last_active", "2020-02")):
+        raise SystemExit("Unexpected disclosure in proposal-only bundle")
     (directory / "seatwise.d/design.toml").unlink()
     run(*review, "--export", "worklist.json")
     output = run("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
@@ -727,6 +739,14 @@ def check_manual_bundle(directory, run):
     if (receipt["matched"] != 2 or receipt["needs_review"] != 0
             or set(receipt["profiles"]) != {"east", "west"} or "@" in result):
         raise SystemExit("Unexpected portfolio comparison")
+    run("verify", "--all", "--worklist", "minimized.json", "--before", before.name,
+        "--observed", observed.name, "--as-of", today, "--export", "minimized-comparison.json")
+    reduced = json.loads((directory / "minimized-comparison.json").read_bytes())
+    minimized_digest = hashlib.sha256((directory / "minimized.json").read_bytes()).hexdigest()
+    if (reduced["worklist_sha256"] != minimized_digest
+            or reduced["profiles"] != {k: dict(v, worklist_sha256=minimized_digest)
+                                       for k, v in receipt["profiles"].items()}):
+        raise SystemExit("Minimized worklists must verify the same effective assignments")
     check = ("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
              "--observed", observed.name, "--as-of", today)
     for key, assigned in (("east", "false"), ("west", "true")):
@@ -743,7 +763,8 @@ def check_manual_bundle(directory, run):
             or full["profiles"]["east"]["records"] != {"2": "matches", "3": "differs"}
             or "kept-" in output + str(full) or "@" in output):
         raise SystemExit("Whole-inventory comparison must flag a lost protected license privately")
-    for name in ("records.json", "worklist.json", "comparison.json", "whole.json"):
+    for name in ("records.json", "worklist.json", "comparison.json", "whole.json",
+                 "mixed.json", "minimized.json", "minimized-comparison.json"):
         path = directory / name
         if b"@" in path.read_bytes() or (os.name != "nt" and path.stat().st_mode & 0o077):
             raise SystemExit(f"Unexpected disclosure in {name}")

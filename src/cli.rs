@@ -137,7 +137,7 @@ pub enum Command {
         /// UTC date the CSV was exported. Prompted for in a terminal if omitted.
         #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
         as_of: Option<Date>,
-        /// Skip the menu. Summary and follow-ups omit emails and individual activity dates.
+        /// Skip the menu. Summary, proposals and follow-ups omit emails and individual activity dates.
         #[arg(long, value_enum)]
         show: Option<Show>,
         /// Save a new .json report. Portfolios support .html and .csv summaries; single Figma audits also support .md and .xlsx.
@@ -260,6 +260,8 @@ pub enum Show {
     Summary,
     /// Proposed seat changes.
     Changes,
+    /// Proposed changes by CSV record, without emails or activity dates.
+    Proposals,
     /// Cases that need manual review.
     Reviews,
     /// Manual reviews by CSV record, without emails or activity dates.
@@ -279,12 +281,29 @@ pub enum ReportDetails {
     /// Aggregate counts and any configured financial estimates.
     #[default]
     Summary,
+    /// Summary plus proposals by CSV record, without emails or activity dates.
+    Proposals,
     /// Summary plus manual review records and reasons, without emails or activity dates.
     FollowUps,
     /// Also include CSV record numbers, decisions and evidence.
     Records,
     /// Also include normalized email addresses.
     Emails,
+}
+
+impl ReportDetails {
+    fn selectable(self) -> bool {
+        matches!(self, Self::Proposals | Self::Records | Self::Emails)
+    }
+
+    fn review_level(entry: &serde_json::Value) -> Option<Self> {
+        match entry["detail_level"].as_str()? {
+            "proposals" => Some(Self::Proposals),
+            "records" => Some(Self::Records),
+            "emails" => Some(Self::Emails),
+            _ => None,
+        }
+    }
 }
 
 impl Command {
@@ -824,7 +843,7 @@ mod tests {
     fn guided_audit_retries_the_date_then_shows_only_the_chosen_group() {
         let cli = Cli::try_parse_from(["seatwise", "--config", "examples/seatwise.toml", "audit"])
             .unwrap();
-        let mut input = &b"examples/people.sample.csv\nbad date\n2026-12-20\nr\nq\n"[..];
+        let mut input = &b"examples/people.sample.csv\nbad date\n2026-12-20\np\nr\nq\n"[..];
         let mut out = Vec::new();
         let code = execute(
             &cli,
@@ -837,10 +856,13 @@ mod tests {
         .unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
         let screen = String::from_utf8(out).unwrap();
-        let (summary, details) = screen.split_once("Individual details").unwrap();
+        let (summary, rest) = screen.split_once("[p] Proposals").unwrap();
         assert!(summary.contains("enter the UTC export date"));
         assert!(summary.contains("[3/3]") && summary.contains('\x1b'));
         assert!(!summary.contains('@'));
+        let (proposals, details) = rest.split_once("[p] Proposals").unwrap();
+        assert!(proposals.contains("Record 4: Full -> Dev"));
+        assert!(!proposals.contains('@') && !proposals.contains("2026-12-16"));
         assert_eq!(details.matches('@').count(), 4);
         assert!(details.contains("jules@example.com"));
         assert!(details.contains("no dated product activity"));
@@ -877,7 +899,7 @@ mod tests {
         let saved = fs::read_to_string(&path).unwrap();
         fs::remove_file(path).unwrap();
         assert!(screen.contains("casey@example.com"));
-        assert!(screen.contains("No report written") && screen.contains("Choose s, f, r or e"));
+        assert!(screen.contains("No report written") && screen.contains("Choose s, p, f, r or e"));
         assert!(!saved.contains('@') && !saved.contains("recommendations"));
     }
 

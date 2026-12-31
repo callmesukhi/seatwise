@@ -124,10 +124,10 @@ impl<'a> Export<'a> {
     }
 
     fn detail_title(&self) -> &'static str {
-        if self.detail_level == ReportDetails::FollowUps {
-            "Manual follow-ups"
-        } else {
-            "Recommendations"
+        match self.detail_level {
+            ReportDetails::FollowUps => "Manual follow-ups",
+            ReportDetails::Proposals => "Proposals only",
+            _ => "Recommendations",
         }
     }
 }
@@ -139,14 +139,21 @@ impl<'a> Row<'a> {
         level: ReportDetails,
     ) -> Option<Self> {
         let follow_up = level == ReportDetails::FollowUps;
-        if level == ReportDetails::Summary || (follow_up && !rec.needs_human_review()) {
+        if level == ReportDetails::Summary
+            || (follow_up && !rec.needs_human_review())
+            || (level == ReportDetails::Proposals && rec.proposed_change().is_none())
+        {
             return None;
         }
         let (decision, confidence, evidence) = match rec.decision() {
             Decision::Change { confidence, .. } => (
                 "Change",
                 Some(confidence),
-                Cow::Borrowed(rec.reason().as_str()),
+                Cow::Borrowed(if level == ReportDetails::Proposals {
+                    "Activity details omitted. Check evidence before approving."
+                } else {
+                    rec.reason().as_str()
+                }),
             ),
             Decision::Keep { confidence } => (
                 "Keep",
@@ -264,6 +271,8 @@ fn csv_report(out: impl Write, data: &Export<'_>) -> Result<()> {
     metric("audit", "as_of", &s.as_of, "", "")?;
     if data.detail_level == ReportDetails::FollowUps {
         metric("audit", "detail_level", "follow_ups", "", "")?;
+    } else if data.detail_level == ReportDetails::Proposals {
+        metric("audit", "detail_level", "proposals", "", "")?;
     }
     metric("audit", "mapping_version", s.mapping_version, "", "")?;
     metric(

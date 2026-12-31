@@ -2,7 +2,14 @@
 
 #![forbid(unsafe_code)]
 
-use seatwise::apps::{contracts::invoices, portfolio::Workspace};
+use seatwise::{
+    Seat,
+    apps::{
+        contracts::invoices,
+        evidence::Classification,
+        portfolio::{Proposal, Workspace},
+    },
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let design = b"version=1\napplication='figma'\nworkspace='design'\n\
@@ -21,9 +28,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     ])?;
     let today = "2026-12-20".parse()?;
-    let report = workspace.audit(today)?;
+    let review = workspace.review(today)?;
+    let report = review.portfolio;
     assert_eq!((report.totals.audited, report.totals.changes), (17, 5));
-    let preview = workspace.preview(today, &[("training", &[3]), ("design", &[6])])?;
+    // Choose two specific proposals from this synthetic snapshot, not row offsets.
+    let training = review.proposals["training"]
+        .iter()
+        .find(|p| {
+            matches!(
+                p,
+                Proposal::Mapped {
+                    classification: Classification::Inactive,
+                    access_loss_review: false,
+                    ..
+                }
+            )
+        })
+        .ok_or("no inactive training proposal")?;
+    let design = review.proposals["design"]
+        .iter()
+        .find(|p| {
+            matches!(
+                p,
+                Proposal::Figma {
+                    current: Seat::Full,
+                    target: Seat::View,
+                    ..
+                }
+            )
+        })
+        .ok_or("no Full to View proposal")?;
+    let preview = workspace.preview(
+        today,
+        &[
+            ("training", &[training.record()]),
+            ("design", &[design.record()]),
+        ],
+    )?;
     assert_eq!(
         (preview.totals.changes, preview.totals.without_estimate),
         (2, 1)

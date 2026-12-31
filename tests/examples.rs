@@ -118,6 +118,13 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
     let later = jiff::civil::date(2027, 1, 1);
     let all = saved.audit(later).unwrap();
     assert_eq!(all.totals.currencies["USD"].next_month_savings_cents, 2000);
+    let historical = saved.review(later).unwrap();
+    assert_eq!(historical.proposals["first"][0].record(), 2);
+    assert_eq!(historical.proposals["second"][0].record(), 2);
+    assert_eq!(
+        serde_json::to_value(&historical.portfolio).unwrap(),
+        serde_json::to_value(&all).unwrap()
+    );
     assert!(saved.preview(later, &[("first", &[2])]).is_err());
     let selection = saved.preview(day, &[("first", &[2])]).unwrap();
     assert_eq!((selection.totals.changes, selection.totals.keeps), (1, 1));
@@ -163,9 +170,14 @@ fn saved_workspace_requires_the_named_addon_even_if_its_scope_exists() {
             .contains(&"user_id")
     );
     assert_eq!(saved.audit(day).unwrap().totals.reviews, 1);
+    let review = saved.review(day).unwrap();
+    assert!(review.proposals["base"].is_empty());
+    assert_eq!(review.proposals["assistant"][0].record(), 2);
+    assert_eq!(review.portfolio.totals.changes, 1);
     assert!(saved.preview(day, &[("base", &[2])]).is_err());
     files[1].0 = "seatwise.d/renamed.toml";
     assert!(workspace(&files).unwrap().audit(day).is_err());
+    assert!(workspace(&files).unwrap().review(day).is_err());
 }
 
 #[test]
@@ -213,6 +225,7 @@ fn saved_workspace_requires_grant_dependencies_and_meter_statements() {
     let saved = workspace(&files).unwrap();
     let sources = saved.sources("ops").unwrap();
     assert!(sources[0].roster.contains(&"directory_user_id"));
+    assert!(saved.review(day).unwrap().proposals["ops"].is_empty());
     let report = saved.audit(day).unwrap();
     assert_eq!((report.totals.reviews, report.totals.changes), (1, 0));
     assert_eq!(report.totals.currencies["USD"].current_monthly_cents, 1640);

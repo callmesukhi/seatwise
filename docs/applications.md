@@ -26,6 +26,23 @@ Expect five assignments, two manual proposals, one review and two keeps. For you
 
 Pass a new CSV and `--as-of YYYY-MM-DD` together or configure `inbox` for trusted `people-YYYY-MM-DD.csv` deliveries. A saved date is the **export date**, not a rolling override for a changing file. `audit --app sales --scheduled --export new.json` accepts only fresh inputs, has no network access and returns 3 for findings. Mapped reports are JSON. The screen and file default to totals independently. `--show changes|reviews|keeps|all` reveals personal data; `--report-details records|emails` opts into private detail in the file. A record number is not an identity.
 
+### Review proposals without activity dates
+
+Use `--show proposals` to see the original CSV record numbers, or `--report-details proposals` to save them. The screen and file choices are independent. Both keep the full totals but list **only proposed changes**. For the [sample](#first-mapped-audit), records 2 and 3 are proposals. Record 4 needs investigation and can't be selected.
+
+```sh
+seatwise audit --app training --show proposals
+seatwise audit --all --report-details proposals --export proposals.json
+seatwise review --all --from proposals.json --select training:3 --preview
+seatwise review --all --from proposals.json --select training:3 --export queue.json
+```
+
+The last two commands require a fresh inventory, not the historical sample. Choose records from the exact audited CSV, counting the header as record 1. Seatwise rechecks the original evidence, even for fields omitted from the report. No email, user or grant ID, activity column name or individual activity date is needed in these files. **Keep them private**: they still contain record numbers, export dates, local keys and any financial projections.
+
+Mapped proposals show the license, action, optional destination, owner type, classification, reason and access-loss warning in JSON. Figma portfolio proposals show the current seat, destination and confidence; they are [preview-only](#preview-figma-alongside-mapped-proposals). Access-loss selections still require `--include-access-loss`, even for a preview.
+
+A proposal-only report produces `manual_review_only` v2 worklists and `manual_portfolio_review_only` v2 bundles. They omit individual activity dates and signal names, including bundled headers. Check the private policy and original evidence before acting. For v1 worklists with activity details, optional `--emails` or a separate `--middleware` request, start with `--report-details records` or `emails`. `verify` checks both manual versions against the original inputs. Don't mix versions in one bundle. A verification template is a separate, more sensitive file containing application user IDs.
+
 ### Investigate manual reviews
 
 Choose **23** in the home menu, then a profile key or `*` for all saved inventories. Leave the output path blank to view the list without saving a file. For the same view in scripts:
@@ -192,12 +209,12 @@ seatwise review --app sales --from reviewed.json --record 2,8 --export queue.jso
 
 In the terminal home, choose **Review recommendations**, enter a mapped profile and save a new private `.json` audit. With fresh evidence you can list proposals by record number without showing emails, select a subset, preview the updated costs and save a manual worklist. Press Enter to cancel selection or skip the worklist. The original audit remains on disk. During profile setup, optional prompts cover grant evidence, handoff limits, volume bands, forecast additions, minimum spend and prepaid proration.
 
-For several profiles, choose **14 Review proposals across profiles**. Enter the profile keys in review order, separated by commas. The menu lists profiles with today's or yesterday's UTC inventory date or a configured inbox. Inboxes must contain a fresh delivery. Save one new detailed audit, then choose proposal numbers for each profile. Enter skips a profile. Declining access loss skips the entire selection for that profile. If you select a Figma proposal, the session ends after the forecast. For mapped-only selections, review the costs by currency before naming a new worklist bundle. Enter at the final prompt keeps only the private audit. Seatwise rechecks selected inputs before the preview and again before saving. Neither file includes emails.
+For one or more profiles, choose **14 Review proposals across profiles**. Enter the profile keys in review order, separated by commas. The menu lists profiles with today's or yesterday's UTC inventory date or a configured inbox. Inboxes must contain a fresh delivery. Save one new [proposal-only audit](#review-proposals-without-activity-dates), then choose proposal numbers for each profile. Enter skips a profile. Declining access loss skips the entire selection for that profile. If you select a Figma proposal, the session ends after the forecast. For mapped-only selections, review the costs by currency before naming a new worklist bundle. Enter at the final prompt keeps only the private audit. Seatwise rechecks selected inputs before the preview and again before saving. Neither file includes emails or individual activity dates.
 
 The equivalent scripted workflow is:
 
 ```sh
-seatwise audit --all --report-details records --export detailed.json
+seatwise audit --all --report-details proposals --export detailed.json
 seatwise review --all --from detailed.json --select sales:2,training:3 --preview
 seatwise review --all --from detailed.json --select sales:2,training:3 --export bundle.json
 ```
@@ -218,7 +235,7 @@ seatwise review --all --from mixed.json --select design:6,training:3 --preview
 seatwise review --app design --from mixed.json --record 6 --preview --json
 ```
 
-Only a portfolio with `records` or `emails` can supply Figma selections. Seatwise checks the profile key and settings, exact policy and People CSV bytes, export date, seat mapping, summary and individual decisions. Re-audit after edits, even a change that leaves the totals unchanged. This check detects drift, not the authenticity or completeness of the inputs. Use `--preview` only: a selection containing Figma cannot produce a manual or middleware worklist, even for its mapped subset.
+Only a portfolio with `proposals`, `records` or `emails` can supply Figma selections. Seatwise checks the profile key and settings, exact policy and People CSV bytes, export date, seat mapping, summary and exported decisions. Re-audit after edits, even a change that leaves the totals unchanged. This check detects drift, not the authenticity or completeness of the inputs. Use `--preview` only: a selection containing Figma cannot produce a manual or middleware worklist, even for its mapped subset.
 
 Preview JSON v4 keeps mapped `by_license` counts and gives Figma a `seat_transitions` list and `non_scim_changes` count. One Full seat can move to Dev while another moves to View. Both count toward `safety.max_changes_per_run` and the combined 500-record limit. The forecast keeps unselected seats in inventory and includes pending reviews. It does not check live eligibility, verify provisioning or authorize changes.
 
@@ -1651,7 +1668,7 @@ seatwise app history earlier.json portfolio.json --dashboard history.html
 
 Every profile needs its own saved dated CSV or trusted inbox. `--only` selects specific profile keys. Use a unique workspace per subscription. Duplicate workspaces, vendor accounts or byte-identical inventories within one application stop consolidation. Independently check for overlapping bundles and differently formatted copies: Seatwise cannot discover them. Use single-profile audits for overlapping subscriptions. Never price a bundled add-on twice.
 
-Counts are **assignments, not unique people**. Each entry retains its own evidence date and inventory. The portfolio shows only priced subscriptions in each currency subtotal and counts missing estimates separately. For per-assignment billing the annual equivalent is twelve next-month reductions, not additional savings. For prepaid billing next-month savings can be negative due to top-ups. Review deadlines within 90 days, including overdue notices. `--show changes` reveals individual proposals on screen. JSON defaults to totals. Use `--report-details follow-ups` for manual reviews only, or `records` or `emails` for all records. Only the latter two work as `review --from` inputs for mapped applications. Figma uses its own People engine; use a standalone Figma audit when supplying `--directory` or `--activity`.
+Counts are **assignments, not unique people**. Each entry retains its own evidence date and inventory. The portfolio shows only priced subscriptions in each currency subtotal and counts missing estimates separately. For per-assignment billing the annual equivalent is twelve next-month reductions, not additional savings. For prepaid billing next-month savings can be negative due to top-ups. Review deadlines within 90 days, including overdue notices. `--show changes` reveals emails and evidence; `--show proposals` omits them. JSON defaults to totals. Use `--report-details proposals` for proposed changes, `follow-ups` for manual reviews only, or `records` or `emails` for all records. Summaries and follow-ups cannot be selected with `review --from`. Figma uses its own People engine; use a standalone Figma audit when supplying `--directory` or `--activity`.
 
 **Prepaid capacity** counts each tier separately before adding the counts. In the `training` example, seven purchased seats include two already unused. The proposals free two pro seats but consume one unused basic seat and need one extra basic purchase. That leaves three reusable seats, not four. Surplus pro seats cannot offset the basic purchase. Blank capacity means no prepaid estimate, not zero. **Planned growth** shows the separate monthly cost avoidance only for subscriptions with forecast additions. Do not add it to invoice or renewal savings.
 

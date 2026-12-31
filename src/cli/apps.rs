@@ -15,7 +15,9 @@ use super::{ReportDetails, Show};
 use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
-use crate::apps::portfolio::{Agreements, Bindings, Notices, ROOT, Summary, figma_tenant};
+use crate::apps::portfolio::{
+    Agreements, Bindings, Notices, Proposal, ROOT, Summary, figma_tenant,
+};
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
@@ -2177,6 +2179,12 @@ fn follow_up_record(row: &Finding) -> serde_json::Value {
 fn audit_records(rows: &[Finding], level: ReportDetails) -> Option<Vec<serde_json::Value>> {
     match level {
         ReportDetails::Summary => None,
+        ReportDetails::Proposals => Some(
+            rows.iter()
+                .filter_map(Proposal::mapped)
+                .map(|p| json!(p))
+                .collect(),
+        ),
         ReportDetails::FollowUps => Some(
             rows.iter()
                 .filter(|row| row.outcome == Outcome::Review)
@@ -2415,7 +2423,7 @@ pub(super) fn audit(
     display_estimate(ui, &summary)?;
     if let Some(file) = export {
         let mut report = json!({"version":1,"summary":summary, "detail_level":level});
-        if matches!(level, ReportDetails::Records | ReportDetails::Emails) {
+        if level.selectable() {
             report["review_id"] = json!(review_id);
         }
         if let Some(records) = audit_records(&rows, level) {
@@ -2507,8 +2515,14 @@ fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
 }
 
 fn display_rows(ui: &mut Terminal<'_>, rows: &[Finding], group: Show) -> Result<()> {
+    if group == Show::Proposals {
+        for proposal in rows.iter().filter_map(Proposal::mapped) {
+            super::review::show_proposal(ui, &proposal)?;
+        }
+        return Ok(());
+    }
     for row in rows.iter().filter(|r| match group {
-        Show::Summary => false,
+        Show::Summary | Show::Proposals => false,
         Show::Changes => matches!(r.outcome, Outcome::Propose(_)),
         Show::Reviews | Show::FollowUps => r.outcome == Outcome::Review,
         Show::Keeps => r.outcome == Outcome::Keep,

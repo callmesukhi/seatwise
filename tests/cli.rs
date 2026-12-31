@@ -580,6 +580,7 @@ fn redirected_audits_show_totals_and_only_explicitly_requested_people() {
 
     for (group, count, evidence) in [
         ("changes", 3, "Dev Mode use on 2026-12-16"),
+        ("proposals", 0, "Record 4: Full -> Dev (preview only)"),
         ("reviews", 4, "no dated product activity"),
         ("keeps", 5, "Organization administrators are protected"),
         ("all", 12, "casey@example.com"),
@@ -5805,6 +5806,119 @@ fn mapped_workspace(label: &str) -> Workspace {
 }
 
 #[test]
+fn proposal_only_handoff_checks_hidden_inputs_and_does_not_restore_activity() {
+    use serde_json::{Value, json};
+    let dir = mapped_workspace("private-proposals");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let policy = include_str!("../examples/custom.toml")
+        .replace("2026-12-20", &day)
+        .replace("last_login", "private-header");
+    fs::write(dir.0.join("seatwise.d/training.toml"), policy).unwrap();
+    let roster = "user_id,email,license,protected,assigned_on,private-header,last_use,last_premium\n\
+        member-a,lee@example.com,pro,false,2020-01-01,2020-02-02,2020-02-04,2020-02-01\n\
+        member-b,jo@example.com,pro,true,2020-01-01,,,\n\
+        member-c,kim@example.com,pro,false,2020-01-01,,,\n";
+    let inventory = dir.0.join("examples/licenses.sample.csv");
+    fs::write(&inventory, roster).unwrap();
+    let audit = run(&[
+        "audit",
+        "--app",
+        "training",
+        "--show",
+        "proposals",
+        "--report-details",
+        "proposals",
+        "--export",
+        "audit.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let screen = text(&audit.stdout);
+    assert_eq!(screen.matches("  Record ").count(), 1);
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    let saved = read("audit.json");
+    let rows = saved["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["record"], 2);
+    assert_eq!(rows[0]["action"], "downgrade");
+    assert_eq!(rows[0]["target"], "basic");
+    assert_eq!(rows[0]["access_loss_review"], false);
+    let export = |file: &str, n: &str, extra: &[&str]| {
+        let args = [
+            "review",
+            "--app",
+            "training",
+            "--from",
+            file,
+            "--record",
+            n,
+            "--export",
+            "queue.json",
+        ];
+        run(&[&args[..], extra].concat())
+    };
+    for option in ["--emails", "--middleware"] {
+        let denied = export("audit.json", "2", &[option]);
+        assert!(text(&denied.stderr).contains("proposal-only"));
+    }
+    for record in ["3", "4", "2,2"] {
+        assert!(!export("audit.json", record, &[]).status.success());
+    }
+    let mut altered = saved.clone();
+    altered["records"][0]["target"] = json!("other");
+    fs::write(dir.0.join("altered.json"), altered.to_string()).unwrap();
+    assert!(!export("altered.json", "2", &[]).status.success());
+    fs::write(&inventory, roster.replace("member-b", "other-id")).unwrap();
+    assert!(!export("audit.json", "2", &[]).status.success());
+    assert!(!dir.0.join("queue.json").exists());
+    fs::write(&inventory, roster).unwrap();
+    let result = export("audit.json", "2", &[]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let mut queue = read("queue.json");
+    assert_eq!(queue["version"], 2);
+    assert_eq!(queue["items"][0]["target"], "basic");
+    for private in [
+        "@",
+        "member-",
+        "private-header",
+        "last_premium",
+        "last_active",
+        "2020-02",
+        "2020-01",
+    ] {
+        assert!(!screen.contains(private));
+        assert!(!saved.to_string().contains(private));
+        assert!(!queue.to_string().contains(private));
+    }
+    let verify = |path: &str| {
+        run(&[
+            "verify",
+            "--app",
+            "training",
+            "--worklist",
+            "queue.json",
+            "--before",
+            "examples/licenses.sample.csv",
+            "--template",
+            "--as-of",
+            &day,
+            "--export",
+            path,
+        ])
+    };
+    assert!(verify("valid.csv").status.success());
+    queue["items"][0]["action"] = json!("unassign");
+    fs::write(dir.0.join("queue.json"), queue.to_string()).unwrap();
+    assert!(!verify("invalid.csv").status.success());
+    assert!(!dir.0.join("invalid.csv").exists());
+}
+
+#[test]
 fn follow_ups_isolate_manual_records_without_authorizing_handoffs_or_disclosing_activity() {
     use serde_json::{Value, json};
     let dir = mapped_workspace("follow-ups");
@@ -6880,6 +6994,27 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     assert!(text(&audit("ids.json").stdout).contains("proposals: 0 | reviews: 2"));
     fs::write(&inventory, &roster).unwrap();
     assert!(text(&audit("new.json").stdout).contains("proposals: 1 | reviews: 1"));
+    let minimized = run_in(
+        &dir.0,
+        &[
+            "audit",
+            "--app",
+            "training",
+            "--show",
+            "proposals",
+            "--report-details",
+            "proposals",
+            "--export",
+            "proposals.json",
+        ],
+    );
+    assert!(minimized.status.success(), "{}", text(&minimized.stderr));
+    assert!(text(&minimized.stdout).contains("access loss: separate review required"));
+    let proposals = fs::read_to_string(dir.0.join("proposals.json")).unwrap();
+    assert!(!proposals.contains('@') && !proposals.contains("team1"));
+    let proposals: serde_json::Value = serde_json::from_str(&proposals).unwrap();
+    assert_eq!(proposals["records"][0]["access_loss_review"], true);
+    assert!(!review("proposals.json", "2", &[]).status.success());
     let routes = dir.0.join("routes.csv");
     let original_routes = fs::read_to_string(&routes).unwrap();
     fs::write(&routes, format!(
@@ -6898,6 +7033,11 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     assert!(!dir.0.join("queue.json").exists());
     fs::write(&routes, original_routes).unwrap();
     fs::write(&impact, format!("{checks}\n")).unwrap();
+    assert!(
+        !review("proposals.json", "2", &["--include-access-loss"])
+            .status
+            .success()
+    );
     assert!(
         !review("new.json", "2", &["--include-access-loss"])
             .status
@@ -10051,7 +10191,7 @@ fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
             "--json",
         ])
     };
-    for level in ["records", "emails", "follow-ups", "summary"] {
+    for level in ["records", "emails", "proposals", "follow-ups", "summary"] {
         let file = format!("{level}.json");
         let audit = run(&[
             "audit",
@@ -10062,6 +10202,44 @@ fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
             level,
         ]);
         assert!(audit.status.success(), "{}", text(&audit.stderr));
+        if level == "proposals" {
+            let contents = fs::read_to_string(dir.0.join(&file)).unwrap();
+            for restricted in ["@", "2026-05-04", "last_premium", "last_active", "Avery"] {
+                assert!(!contents.contains(restricted));
+            }
+            let saved: serde_json::Value = serde_json::from_str(&contents).unwrap();
+            let settings = fs::read_to_string(&training).unwrap();
+            let native = fs::read_to_string(dir.0.join("seatwise.d/figma.toml")).unwrap();
+            let workspace = seatwise::apps::portfolio::Workspace::from_files([
+                ("seatwise.d/training.toml", settings.as_bytes()),
+                ("seatwise.d/figma.toml", native.as_bytes()),
+                ("seatwise.toml", PREPAID.as_bytes()),
+                ("people.csv", roster.as_bytes()),
+                (
+                    "examples/licenses.sample.csv",
+                    include_bytes!("../examples/licenses.sample.csv"),
+                ),
+            ])
+            .unwrap();
+            let review = workspace.review(today.parse().unwrap()).unwrap();
+            for key in ["figma", "training"] {
+                let records = &saved["reports"][key]["records"];
+                assert_eq!(
+                    *records,
+                    serde_json::to_value(&review.proposals[key]).unwrap()
+                );
+                assert_eq!(
+                    records.as_array().unwrap().len() as u64,
+                    saved["reports"][key]["summary"]["changes"]
+                        .as_u64()
+                        .unwrap()
+                );
+            }
+            assert_eq!(
+                saved["totals"],
+                serde_json::to_value(&review.portfolio.totals).unwrap()
+            );
+        }
         let result = preview(&file, selection);
         if matches!(level, "follow-ups" | "summary") {
             assert!(!result.status.success() && result.stdout.is_empty());
@@ -10155,6 +10333,7 @@ fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
     mismatch("altered.json");
     fs::write(&people, roster.replace("Avery Example", "Avery Sample")).unwrap();
     mismatch("records.json");
+    mismatch("proposals.json");
     fs::write(people, roster).unwrap();
     fs::write(
         policy,
@@ -10746,6 +10925,7 @@ fn every_format_separates_terminal_and_file_consent() {
     for ext in ["json", "csv", "html", "md", "xlsx"] {
         for (level, flags) in [
             ("summary", ["--show", "all"]),
+            ("proposals", ["--report-details", "proposals"]),
             ("follow_ups", ["--report-details", "follow-ups"]),
             ("records", ["--report-details", "records"]),
             ("emails", ["--report-details", "emails"]),
@@ -10781,6 +10961,15 @@ fn every_format_separates_terminal_and_file_consent() {
                     assert_eq!(json["detail_level"], level);
                     if level == "summary" {
                         assert!(json.get("recommendations").is_none());
+                    } else if level == "proposals" {
+                        let rows = json["recommendations"].as_array().unwrap();
+                        assert_eq!(
+                            rows.iter()
+                                .map(|r| r["record"].as_u64().unwrap())
+                                .collect::<Vec<_>>(),
+                            [4, 6, 7]
+                        );
+                        assert!(rows.iter().all(|r| r["decision"] == "Change"));
                     } else if level == "follow_ups" {
                         let records: Vec<_> = json["recommendations"]
                             .as_array()
@@ -10820,7 +11009,10 @@ fn every_format_separates_terminal_and_file_consent() {
                 matches!(level, "records" | "emails"),
                 "{name}"
             );
-            if level == "follow_ups" {
+            if level == "proposals" {
+                assert!(saved.contains("Activity details omitted"), "{name}");
+                assert!(!saved.contains("2026-05-04") && !saved.contains("Figma Slides activity"));
+            } else if level == "follow_ups" {
                 assert!(saved.contains("Figma Slides activity"), "{name}");
                 assert!(
                     saved.contains("Manual follow-ups") || saved.contains("follow_ups"),

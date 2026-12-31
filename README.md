@@ -67,7 +67,7 @@ Compare [plan capabilities](docs/applications.md#compare-plans-before-setup) off
 
 If your organization already collects usage separately, use [`app template` and `app import --format signals-v1`](docs/applications.md#external-activity-collectors) to match those dates to a trusted assignment roster.
 
-To [investigate manual reviews](docs/applications.md#investigate-manual-reviews), choose **23** or use `--show follow-ups`. Find the affected records without displaying emails or individual activity dates. These findings are not proposals.
+To [review proposals](docs/applications.md#review-proposals-without-activity-dates) without emails or individual activity dates, choose **14** or use `--show proposals`. Save the same level of detail with `--report-details proposals`. To [investigate manual reviews](docs/applications.md#investigate-manual-reviews), choose **23** or use `--show follow-ups`. These findings are not selectable.
 
 For assignment data from a directory, application or script, run [`seatwise app grant-formats`](docs/applications.md#assignment-connector-files). It lists the CSV columns and can create blank files before you configure any profiles.
 
@@ -111,7 +111,7 @@ seatwise doctor people.csv
 seatwise audit
 ```
 
-The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group mappings, policies and optional billing. `init` defaults to offline audit only; use `init --defaults` to skip the prompts. Neither overwrites an existing policy. `doctor` checks local settings and the import. `audit` asks for the CSV path and its UTC export date. It shows totals first. Choose `f` for follow-ups. Other individual views include emails and activity.
+The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group mappings, policies and optional billing. `init` defaults to offline audit only; use `init --defaults` to skip the prompts. Neither overwrites an existing policy. `doctor` checks local settings and the import. `audit` asks for the CSV path and its UTC export date. It shows totals first. Choose `p` for proposals or `f` for follow-ups. Other individual views include emails and activity.
 
 | I want to... | Guide |
 |---|---|

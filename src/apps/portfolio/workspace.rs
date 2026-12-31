@@ -5,7 +5,10 @@ use std::path::{Component, Path};
 
 use jiff::civil::Date;
 
-use super::{Agreement, Figma, Mapped, Portfolio, SubscriptionIndex, figma_tenant};
+use super::{
+    Agreement, Figma, Mapped, Portfolio, Review, SubscriptionIndex, figma_tenant,
+    proposals::BySubscription,
+};
 use crate::Config;
 use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
@@ -213,7 +216,27 @@ impl<'a> Workspace<'a> {
     /// Audit every saved subscription. Fixed exports may be historical; inboxes
     /// require a delivery on the supplied UTC day or the preceding day.
     pub fn audit(&self, today: Date) -> Result<Portfolio, String> {
-        self.evaluate(today, None)
+        self.evaluate(today, None, None)
+    }
+
+    /// List proposals without exposing emails, user IDs or activity dates.
+    /// Historical audits are allowed. Only pass records to [`Self::preview`]
+    /// on this same snapshot; the preview checks freshness and selection limits.
+    pub fn review(&self, today: Date) -> Result<Review, String> {
+        let mut by_scope = BySubscription::new();
+        let portfolio = self.evaluate(today, None, Some(&mut by_scope))?;
+        let mut proposals = BTreeMap::new();
+        for (key, (profile, _)) in &self.profiles {
+            let scope = (profile.application.clone(), profile.workspace.clone());
+            let rows = by_scope
+                .remove(&scope)
+                .ok_or("missing reviewed subscription")?;
+            proposals.insert(key.clone(), rows);
+        }
+        Ok(Review {
+            portfolio,
+            proposals,
+        })
     }
 
     /// Model only the specified proposals against **all** subscriptions, including
@@ -230,7 +253,7 @@ impl<'a> Workspace<'a> {
                 return Err("select each known profile at most once".into());
             }
         }
-        self.evaluate(today, Some(selected))
+        self.evaluate(today, Some(selected), None)
     }
 
     fn file(&self, path: &Path) -> Result<&'a [u8], &'static str> {
@@ -304,6 +327,7 @@ impl<'a> Workspace<'a> {
         &self,
         today: Date,
         selected: Option<BTreeMap<&str, &[usize]>>,
+        proposals: Option<&mut BySubscription>,
     ) -> Result<Portfolio, String> {
         let mut mapped = Vec::new();
         let mut people = Vec::new();
@@ -365,6 +389,6 @@ impl<'a> Workspace<'a> {
                 selected: *records,
             })
             .collect();
-        Ok(super::audit(&inputs, &native)?)
+        Ok(super::evaluate(&inputs, &native, proposals)?)
     }
 }

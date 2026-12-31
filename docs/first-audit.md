@@ -30,10 +30,11 @@ Seat audit  |  2026-12-20 UTC  |  Read-only
 No seats changed.
 ```
 
-Remove `--show summary` to browse in a terminal. Type a letter and press Enter. **Individual views other than follow-ups show emails and activity.**
+Remove `--show summary` to browse in a terminal. Type a letter and press Enter. **Individual views other than proposals and follow-ups show emails and activity.**
 
 | Key | What to look for in the sample |
 |---|---|
+| `p` | Check proposed seat moves and confidence for records 4, 6 and 7 without emails or activity dates. In scripts, use `--show proposals`. |
 | `c` | Casey used Dev Mode recently but last edited a Design file outside the window. Seatwise proposes Full to Dev. Emery has dated but old activity, so Full to View is a medium-confidence proposal. |
 | `r` | Jules has no activity dates. That's missing evidence, not proof of inactivity. Devon edited Slides, but the export can't tell us which editing mode. |
 | `f` | Investigate the same four reviews by CSV record (5, 10, 11 and 13) without emails or activity dates. In scripts, use `--show follow-ups`. |

@@ -20,7 +20,7 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     find,
-    portfolio::{INVALID, Prepaid, Totals, figma, report_versions, totals},
+    portfolio::{INVALID, Prepaid, Proposal, Totals, figma, report_versions, totals},
     valid_key,
 };
 use crate::cli::{
@@ -431,6 +431,15 @@ impl FigmaAudit {
     fn entry(&self, profile: &Profile, level: ReportDetails) -> Result<Entry> {
         let records = if level == ReportDetails::Summary {
             None
+        } else if level == ReportDetails::Proposals {
+            Some(
+                self.report
+                    .records
+                    .iter()
+                    .filter_map(|(n, r)| Proposal::figma(*n, r))
+                    .map(serde_json::to_value)
+                    .collect::<std::result::Result<_, _>>()?,
+            )
         } else {
             Some(
                 self.report
@@ -451,20 +460,16 @@ impl FigmaAudit {
                 .map(|r| r.deadline())
                 .transpose()?
                 .map(|d| d.to_string()),
-            review_id: matches!(level, ReportDetails::Records | ReportDetails::Emails)
-                .then(|| self.review_id.clone()),
+            review_id: level.selectable().then(|| self.review_id.clone()),
             records,
         })
     }
 
     pub(super) fn check_review(&self, profile: &Profile, previous: &Value) -> Result<()> {
-        let level = match previous["detail_level"].as_str() {
-            Some("records") => ReportDetails::Records,
-            Some("emails") => ReportDetails::Emails,
-            _ => return Err("Figma preview requires a detailed portfolio with --report-details records or emails".into()),
-        };
+        let level = ReportDetails::review_level(previous)
+            .ok_or("Figma preview requires a detailed portfolio with --report-details records, proposals or emails")?;
         if previous != &serde_json::to_value(self.entry(profile, level)?)? {
-            return Err("Figma review mismatch; audit the current portfolio again with --report-details records".into());
+            return Err("Figma review mismatch; audit the current portfolio again with --report-details records or proposals".into());
         }
         Ok(())
     }
@@ -525,8 +530,7 @@ fn collect(
         summary,
         detail_level: level,
         notice_deadline,
-        review_id: matches!(level, ReportDetails::Records | ReportDetails::Emails)
-            .then_some(evaluation.id),
+        review_id: level.selectable().then_some(evaluation.id),
         records: audit_records(&evaluation.rows, level),
     })
 }

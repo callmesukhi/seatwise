@@ -12,14 +12,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Evaluation, Profile, Result, Summary, Terminal, detail, evaluate_bytes, export_json, load,
-    parse_date,
+    Evaluation, Profile, ReportDetails, Result, Summary, Terminal, detail, evaluate_bytes,
+    export_json, load, parse_date,
     portfolio::{self, Coverage},
     source, summarize, write_private_file,
 };
 use crate::apps::evidence::{Finding, Outcome, Owner, retain_proposals};
 use crate::apps::middleware;
-use crate::apps::portfolio::PORTFOLIO_LIMIT;
+use crate::apps::portfolio::{PORTFOLIO_LIMIT, Proposal};
 use crate::apps::verification::{self, Status};
 use crate::cli::export_source;
 use crate::cli::managed::{hex_digest, read_artifact};
@@ -41,7 +41,7 @@ pub struct Handoff {
     /// Recheck other profiles on the same agreement for pricing only (comma separated).
     #[arg(long, requires_all = ["all", "preview"], value_delimiter = ',')]
     unchanged: Vec<String>,
-    /// Private JSON audit with --report-details records or emails.
+    /// Private JSON audit with --report-details proposals, records or emails.
     #[arg(long, requires = "destination")]
     from: Option<PathBuf>,
     /// Select a proposal by CSV record number (repeat or separate with commas).
@@ -56,10 +56,10 @@ pub struct Handoff {
     /// Print aggregate selection estimates in JSON, without individual records.
     #[arg(long, requires = "preview", conflicts_with = "export")]
     json: bool,
-    /// Include emails in the new handoff. By default only record numbers identify people.
+    /// Include emails in the new handoff. Requires a records or emails audit.
     #[arg(long, requires = "export", conflicts_with = "preview")]
     emails: bool,
-    /// Save a dry-run review for one middleware authority, including private application and grant IDs.
+    /// Save private application and grant IDs for one workflow owner. Requires a records or emails audit.
     #[arg(long, requires_all = ["app", "export"], conflicts_with_all = ["all", "emails", "include_access_loss", "preview"])]
     middleware: bool,
     /// Include application access loss for additional human review, not execution.
@@ -143,8 +143,21 @@ fn read_review(path: &Path) -> Result<Value> {
         .map_err(|_| "cannot read the reviewed application report".into())
 }
 
-fn bundle(worklists: BTreeMap<&str, Value>) -> Value {
-    json!({"version":1, "kind":"manual_portfolio_review_only", "worklists":worklists})
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disclosure {
+    Proposals,
+    Records,
+    Emails,
+}
+
+impl Disclosure {
+    fn version(self) -> u8 {
+        if self == Self::Proposals { 2 } else { 1 }
+    }
+}
+
+fn bundle(worklists: BTreeMap<&str, Value>, disclosure: Disclosure) -> Value {
+    json!({"version":disclosure.version(), "kind":"manual_portfolio_review_only", "worklists":worklists})
 }
 
 pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()> {
@@ -156,6 +169,16 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         .as_deref()
         .ok_or("select a detailed audit with --from")?;
     let saved = read_review(path)?;
+    let disclosure = if ReportDetails::review_level(&saved) == Some(ReportDetails::Proposals) {
+        if options.emails || options.middleware {
+            return Err("proposal-only reports cannot export emails or middleware IDs; review a full records audit instead".into());
+        }
+        Disclosure::Proposals
+    } else if options.emails {
+        Disclosure::Emails
+    } else {
+        Disclosure::Records
+    };
     let portfolio = saved["kind"] == "portfolio"
         && saved["version"]
             .as_u64()
@@ -187,6 +210,9 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         } else {
             &saved
         };
+        if saved["detail_level"] != previous["detail_level"] {
+            return Err("portfolio review mismatch; check the report detail level".into());
+        }
         let (work, scenario) = prepare(
             ui,
             Some(options),
@@ -194,14 +220,13 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
             previous,
             Selection {
                 records: &records,
-                emails: options.emails,
+                disclosure,
                 include_access_loss: options.include_access_loss,
                 middleware: options.middleware,
             },
             &mut coverage,
         )?;
-        if scenario.is_figma() && (!portfolio || saved["detail_level"] != previous["detail_level"])
-        {
+        if scenario.is_figma() && !portfolio {
             return Err("use a detailed audit --all portfolio for a Figma preview".into());
         }
         if let Some(work) = work {
@@ -224,7 +249,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
             options.record.len(),
         )
     } else {
-        (bundle(worklists), options.select.len())
+        (bundle(worklists, disclosure), options.select.len())
     };
     let export = options
         .export
@@ -247,6 +272,9 @@ fn include_unchanged<'a>(
 ) -> Result<()> {
     if scenarios.contains_key(key) {
         return Err("select or hold a profile unchanged only once".into());
+    }
+    if saved["detail_level"] != saved["reports"][key]["detail_level"] {
+        return Err("portfolio review mismatch; check the report detail level".into());
     }
     let (profile, date, current) = current_entry(ui, None, key, &saved["reports"][key], coverage)?;
     let Current::Mapped(mut evaluation) = current else {
@@ -342,28 +370,21 @@ fn reviewed(
     let bytes = std::fs::read(path).map_err(|_| "cannot open assignment CSV")?;
     coverage.check(key, profile, profile.account.as_deref(), date, &bytes)?;
     let evaluation = evaluate_bytes(profile, &bytes, date, coverage)?;
-    let original_emails = previous["detail_level"] == "emails";
+    let level = ReportDetails::review_level(previous)
+        .ok_or("review mismatch; use --report-details records, proposals or emails")?;
     if previous["version"] != 1
         || previous["review_id"] != evaluation.id
         || previous["summary"] != serde_json::to_value(summarize(profile, date, &evaluation)?)?
-        || (!original_emails && previous["detail_level"] != "records")
-        || previous["records"]
-            != Value::Array(
-                evaluation
-                    .rows
-                    .iter()
-                    .map(|r| super::audit_record(r, original_emails))
-                    .collect(),
-            )
+        || previous["records"].as_array() != super::audit_records(&evaluation.rows, level).as_ref()
     {
-        return Err("review mismatch; audit the current profile and CSV again with --report-details records".into());
+        return Err("review mismatch; audit the current profile and CSV again with --report-details records or proposals".into());
     }
     Ok(evaluation)
 }
 
 struct Selection<'a> {
     records: &'a [usize],
-    emails: bool,
+    disclosure: Disclosure,
     include_access_loss: bool,
     middleware: bool,
 }
@@ -409,6 +430,7 @@ fn worklist(
             summarize(profile, date, evaluation)?,
         ));
     }
+    let minimized = options.disclosure == Disclosure::Proposals;
     let mut items = Vec::new();
     for row in &evaluation.rows {
         let Outcome::Propose(action) = row.outcome else {
@@ -419,7 +441,13 @@ fn worklist(
                 "application access loss requires --include-access-loss for separate review".into(),
             );
         }
-        let mut item = detail(row, options.emails);
+        let mut item = if minimized {
+            let mut item = json!(Proposal::mapped(row).ok_or("unresolved proposal owner")?);
+            item["grant"] = json!(row.grant);
+            item
+        } else {
+            detail(row, options.disclosure == Disclosure::Emails)
+        };
         let rule = policy
             .licenses
             .get(&row.license)
@@ -428,7 +456,11 @@ fn worklist(
             item["retain_base_license"] = json!(base);
         }
         if !rule.bundled_activity.is_empty() {
-            item["bundled_activity"] = json!(rule.bundled_activity);
+            if minimized {
+                item["bundled_signals_to_check"] = json!(rule.bundled_activity.len());
+            } else {
+                item["bundled_activity"] = json!(rule.bundled_activity);
+            }
         }
         item["route"] = if row.grant == Some(crate::apps::grants::GrantKind::Attribute) {
             json!(
@@ -443,8 +475,8 @@ fn worklist(
     let application = profile.validate()?;
     let scenario = summarize(profile, date, evaluation)?;
     let mut work = json!({
-        "version":1, "kind":"manual_review_only", "review_id":evaluation.id, "profile":key,
-        "plan":policy.plan, "inactivity_days":policy.days, "signals":policy.signals,
+        "version":options.disclosure.version(), "kind":"manual_review_only", "review_id":evaluation.id, "profile":key,
+        "plan":policy.plan,
         "selected_scenario":scenario, "items":items, "application_guidance":application.actions,
         "checks":[
             "Obtain approval. Recheck stable identity, current license, ownership, protections, billing and dependencies. Stop on drift.",
@@ -453,8 +485,12 @@ fn worklist(
             "Verify effective access and billing after synchronization. Record the outcome; reconcile before retrying."
         ]
     });
-    if !policy.signal_days.is_empty() {
-        work["signal_days"] = json!(policy.signal_days);
+    if !minimized {
+        work["inactivity_days"] = json!(policy.days);
+        work["signals"] = json!(policy.signals);
+        if !policy.signal_days.is_empty() {
+            work["signal_days"] = json!(policy.signal_days);
+        }
     }
     Ok((work, scenario))
 }
@@ -518,7 +554,7 @@ pub(super) fn guided(
         &mut evaluation,
         Selection {
             records: &records,
-            emails: false,
+            disclosure: Disclosure::Records,
             include_access_loss,
             middleware: false,
         },
@@ -615,7 +651,9 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
     if keys.is_empty() {
         return Ok(());
     }
-    let path = ui.prompt("New private portfolio audit without emails (.json, Enter to cancel):")?;
+    let path = ui.prompt(
+        "New private portfolio audit without emails or activity dates (.json, Enter to cancel):",
+    )?;
     if path.is_empty() {
         return Ok(());
     }
@@ -626,7 +664,7 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
         false,
         None,
         Some(report),
-        super::ReportDetails::Records,
+        ReportDetails::Proposals,
     )?;
     if code != ExitCode::SUCCESS {
         return Err("portfolio audit did not complete".into());
@@ -668,13 +706,8 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
                 }
                 let mut proposals = BTreeMap::new();
                 for (record, rec) in &audit.report.records {
-                    if let Some(change) = rec.proposed_change() {
-                        writeln!(
-                            ui.out,
-                            "  Record {record}: {} -> {} (preview only)",
-                            change.current(),
-                            change.target()
-                        )?;
+                    if let Some(proposal) = Proposal::figma(*record, rec) {
+                        crate::cli::review::show_proposal(ui, &proposal)?;
                         proposals.insert(*record, false);
                     }
                 }
@@ -702,7 +735,7 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
             &saved["reports"][key],
             Selection {
                 records: &records,
-                emails: false,
+                disclosure: Disclosure::Proposals,
                 include_access_loss,
                 middleware: false,
             },
@@ -747,7 +780,7 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
     for &key in scenarios.keys() {
         current_entry(ui, None, key, &saved["reports"][key], &mut coverage)?;
     }
-    export_json(Path::new(&dest), &bundle(worklists))?;
+    export_json(Path::new(&dest), &bundle(worklists, Disclosure::Proposals))?;
     writeln!(
         ui.out,
         "Worklist bundle saved. No changes authorized or applied."
@@ -769,18 +802,15 @@ fn select(
     limit: usize,
 ) -> Result<Option<(Vec<usize>, bool)>> {
     let mut proposals = BTreeMap::new();
-    for row in rows {
-        if let Outcome::Propose(action) = row.outcome {
-            proposals.insert(row.record, action.access_risk());
-            write!(
-                ui.out,
-                "  Record {}: {} | {action:?}",
-                row.record, row.license
-            )?;
-            if let Some(target) = &row.target {
-                write!(ui.out, " -> {target}")?;
-            }
-            writeln!(ui.out, " | {}", row.reason)?;
+    for proposal in rows.iter().filter_map(Proposal::mapped) {
+        if let Proposal::Mapped {
+            record,
+            access_loss_review,
+            ..
+        } = proposal
+        {
+            proposals.insert(record, access_loss_review);
+            crate::cli::review::show_proposal(ui, &proposal)?;
         }
     }
     choose_records(ui, &proposals, limit)
@@ -930,7 +960,17 @@ fn verification_entries<'a>(
     options: &'a Verify,
     saved: &'a Value,
 ) -> Result<BTreeMap<&'a str, &'a Value>> {
-    let bundle = saved["kind"] == "manual_portfolio_review_only" && saved["version"] == 1;
+    let bundle = saved["kind"] == "manual_portfolio_review_only";
+    if bundle
+        && (!matches!(saved["version"].as_u64(), Some(1 | 2))
+            || !saved["worklists"].as_object().is_some_and(|entries| {
+                entries
+                    .values()
+                    .all(|work| work["version"] == saved["version"])
+            }))
+    {
+        return Err("invalid or mixed manual bundle versions".into());
+    }
     if let Some(key) = &options.app {
         if !crate::apps::valid_key(key) {
             return Err("invalid profile key".into());
@@ -1189,7 +1229,7 @@ fn rebuild_entry(
 ) -> Result<(Profile, Evaluation, Date)> {
     let middleware = work["kind"] == middleware::REVIEW && options.app.is_some();
     if (!middleware && work["kind"] != "manual_review_only")
-        || work["version"] != 1
+        || !(work["version"] == 1 || (!middleware && work["version"] == 2))
         || work["profile"] != key
     {
         return Err("expected a manual worklist for this mapped profile".into());
@@ -1243,7 +1283,13 @@ fn rebuild_entry(
         &mut evaluation,
         Selection {
             records: &records,
-            emails: items.iter().any(|item| item.get("email").is_some()),
+            disclosure: if work["version"] == 2 {
+                Disclosure::Proposals
+            } else if items.iter().any(|item| item.get("email").is_some()) {
+                Disclosure::Emails
+            } else {
+                Disclosure::Records
+            },
             include_access_loss: !middleware,
             middleware,
         },

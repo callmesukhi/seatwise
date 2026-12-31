@@ -5,6 +5,7 @@ use std::path::Path;
 use jiff::civil::Date;
 
 use super::{AnsiColor, ReportDetails, Result, Show, Terminal, export, gap_text};
+use crate::apps::portfolio::Proposal;
 use crate::report::{Impact, Report, Summary};
 use crate::{Config, Decision, People, Recommendation};
 
@@ -118,7 +119,7 @@ impl Review<'_> {
             if first {
                 writeln!(
                     ui.out,
-                    "\nIndividual details include email addresses and activity except in follow-ups."
+                    "\nProposals and follow-ups omit emails and activity dates. Other individual views include them."
                 )?;
                 first = false;
             }
@@ -129,11 +130,12 @@ impl Review<'_> {
             };
             loop {
                 let answer = ui.prompt(&format!(
-                    "[c] Changes  [r] Reviews  [f] Follow-ups without emails  [k] Keeps  [i] Explain one\n    [x] Exclude  [u] Undo exclusions  [e] Export{select}  [q/Enter] Quit:"
+                    "[p] Proposals without emails  [f] Follow-ups without emails\n    [c] Changes  [r] Reviews  [k] Keeps  [i] Explain one\n    [x] Exclude  [u] Undo exclusions  [e] Export{select}  [q/Enter] Quit:"
                 ))?;
                 let group = match answer.to_ascii_lowercase().as_str() {
                     "" | "q" => return Ok(None),
                     "c" => Show::Changes,
+                    "p" => Show::Proposals,
                     "r" => Show::Reviews,
                     "f" => Show::FollowUps,
                     "k" => Show::Keeps,
@@ -332,18 +334,19 @@ fn guided_export(ui: &mut Terminal<'_>, report: &Report) -> Result<()> {
     }
     writeln!(
         ui.out,
-        "  Detailed reports include individual decisions and activity evidence."
+        "  Proposals and follow-ups omit emails and activity dates. Full records include activity evidence."
     )?;
     let level = loop {
         let choice = ui.prompt(
-            "[s/Enter] Totals only  [f] Follow-ups only  [r] CSV records  [e] Records with emails:",
+            "[s/Enter] Totals only  [p] Proposals only  [f] Follow-ups only  [r] CSV records  [e] Records with emails:",
         )?;
         match choice.to_ascii_lowercase().as_str() {
             "" | "s" => break ReportDetails::Summary,
+            "p" => break ReportDetails::Proposals,
             "f" => break ReportDetails::FollowUps,
             "r" => break ReportDetails::Records,
             "e" => break ReportDetails::Emails,
-            _ => writeln!(ui.out, "  Choose s, f, r or e.")?,
+            _ => writeln!(ui.out, "  Choose s, p, f, r or e.")?,
         }
     };
     match export::save(Path::new(&path), report, level) {
@@ -351,6 +354,39 @@ fn guided_export(ui: &mut Terminal<'_>, report: &Report) -> Result<()> {
         Err(error) => writeln!(ui.out, "  Report not saved: {error}")?,
     }
     Ok(())
+}
+
+pub(super) fn show_proposal(ui: &mut Terminal<'_>, proposal: &Proposal) -> io::Result<()> {
+    match proposal {
+        Proposal::Figma {
+            record,
+            current,
+            target,
+            confidence,
+        } => writeln!(
+            ui.out,
+            "  Record {record}: {current} -> {target} (preview only) | {confidence:?} confidence"
+        ),
+        Proposal::Mapped {
+            record,
+            license,
+            target,
+            action,
+            access_loss_review,
+            owner,
+            reason,
+            ..
+        } => {
+            write!(ui.out, "  Record {record}: {license} | {action:?}")?;
+            if let Some(target) = target {
+                write!(ui.out, " -> {target}")?;
+            }
+            if *access_loss_review {
+                write!(ui.out, " (access loss: separate review required)")?;
+            }
+            writeln!(ui.out, " | {owner:?} | {reason}")
+        }
+    }
 }
 
 pub(super) fn details(
@@ -362,6 +398,7 @@ pub(super) fn details(
 ) -> Result<()> {
     let title = match group {
         Show::Changes => "Proposed changes",
+        Show::Proposals => "Proposals without emails",
         Show::Reviews => "Manual reviews",
         Show::FollowUps => "Manual follow-ups",
         Show::Keeps => "Keep current seat",
@@ -371,7 +408,7 @@ pub(super) fn details(
     let selected: Vec<_> = records
         .iter()
         .filter(|(_, rec)| match group {
-            Show::Changes => rec.proposed_change().is_some(),
+            Show::Changes | Show::Proposals => rec.proposed_change().is_some(),
             Show::Reviews | Show::FollowUps => rec.needs_human_review(),
             Show::Keeps => matches!(rec.decision(), Decision::Keep { .. }),
             Show::All => true,
@@ -400,7 +437,11 @@ pub(super) fn details(
             ))?;
         }
         for (n, rec) in &selected[start..end] {
-            if group == Show::FollowUps {
+            if group == Show::Proposals {
+                if let Some(proposal) = Proposal::figma(*n, rec) {
+                    show_proposal(ui, &proposal)?;
+                }
+            } else if group == Show::FollowUps {
                 if let Some(row) = export::Row::for_report(*n, rec, ReportDetails::FollowUps) {
                     writeln!(ui.out, "  {}", row.follow_up())?;
                 }

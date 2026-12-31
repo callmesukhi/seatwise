@@ -53,7 +53,7 @@ impl fmt::Display for Reason {
 }
 
 /// How strongly the available evidence supports a decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 pub enum Confidence {
     /// Weak support; worth a closer look before approving.
     Low,

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Review proposals by CSV record](docs/applications.md#review-proposals-without-activity-dates) with `--show proposals`, `--report-details proposals`, option 14, Figma `p` or Rust `Workspace::review`. Proposal-only mapped worklists and bundles use v2 without emails, user IDs, activity dates or signal names. Verification also accepts existing v1 files.
 - [Reuse saved CLI workspaces in Rust](CONTRIBUTING.md#use-the-audit-library). Supply settings and evidence in memory to `apps::portfolio::Workspace` for source discovery, audits, selected forecasts, renewal notices and invoice scopes without a filesystem or network connection.
 - [Preview selected Figma and mapped proposals together](docs/applications.md#preview-figma-alongside-mapped-proposals) with `review --preview` or option 14. Figma requires a fresh detailed portfolio and stays out of manual worklists. Previews with Figma use JSON v4; mapped-only formats are unchanged.
 - [Forecast a mixed portfolio offline](CONTRIBUTING.md#use-the-audit-library) with Rust `apps::portfolio::audit`. Combine complete mapped and Figma inventories, model selected proposals, protect linked base licenses and price shared invoices once per currency. Aggregate results omit personal records.

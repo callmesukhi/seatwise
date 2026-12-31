@@ -1,11 +1,13 @@
-//! Local, aggregate-only subscription audits. Estimates are scenarios, never
-//! evidence of payment, approval or an effective change.
+//! Local subscription audits. Results are aggregate-only unless you request
+//! a private [`Workspace::review`]. Estimates are never approval or proof of payment.
 
 mod notices;
+mod proposals;
 mod totals;
 mod workspace;
 
 pub use notices::{Notice, Notices};
+pub use proposals::{Proposal, Review};
 pub use workspace::Workspace;
 #[cfg(feature = "cli")]
 pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
@@ -134,6 +136,14 @@ pub struct Portfolio {
 /// Pricing gaps such as insufficient prepaid stock leave decisions intact. Inspect
 /// [`Totals::without_estimate`] and [`Summary::limitation`] before using totals.
 pub fn audit(mapped: &[Mapped<'_>], people: &[Figma<'_>]) -> Result<Portfolio, &'static str> {
+    evaluate(mapped, people, None)
+}
+
+fn evaluate(
+    mapped: &[Mapped<'_>],
+    people: &[Figma<'_>],
+    mut proposals: Option<&mut proposals::BySubscription>,
+) -> Result<Portfolio, &'static str> {
     if mapped.is_empty() && people.is_empty() {
         return Err("expected at least one subscription");
     }
@@ -148,6 +158,12 @@ pub fn audit(mapped: &[Mapped<'_>], people: &[Figma<'_>]) -> Result<Portfolio, &
             .ok_or("selection exceeds the portfolio limit")?;
     }
     let mut subscriptions = evaluate_mapped(mapped, |m, rows| {
+        if let Some(book) = &mut proposals {
+            book.insert(
+                (m.scope.application.to_owned(), m.scope.workspace.to_owned()),
+                rows.iter().filter_map(Proposal::mapped).collect(),
+            );
+        }
         Ok(summarize(
             m.scope,
             m.as_of,
@@ -174,7 +190,20 @@ pub fn audit(mapped: &[Mapped<'_>], people: &[Figma<'_>]) -> Result<Portfolio, &
         }
         let summary = match f.selected {
             Some(records) => report::Summary::for_selection(&roster, f.config, f.as_of, records)?,
-            None => Report::audit(&roster, f.config, f.as_of, false).summary,
+            None => {
+                let report = Report::audit(&roster, f.config, f.as_of, false);
+                if let Some(book) = &mut proposals {
+                    book.insert(
+                        ("figma".to_owned(), f.workspace.to_owned()),
+                        report
+                            .records
+                            .iter()
+                            .filter_map(|(n, r)| Proposal::figma(*n, r))
+                            .collect(),
+                    );
+                }
+                report.summary
+            }
         };
         subscriptions
             .push(figma(f.workspace, &summary).map_err(|_| "Figma costs exceed supported amount")?);
@@ -191,7 +220,7 @@ pub fn audit(mapped: &[Mapped<'_>], people: &[Figma<'_>]) -> Result<Portfolio, &
 // return pricing errors; an audit keeps the decisions and reports the limitation.
 pub(super) fn evaluate_mapped<T>(
     mapped: &[Mapped<'_>],
-    aggregate: impl Fn(&Mapped<'_>, &[Finding]) -> Result<T, &'static str>,
+    mut aggregate: impl FnMut(&Mapped<'_>, &[Finding]) -> Result<T, &'static str>,
 ) -> Result<Vec<T>, &'static str> {
     Grants::check_coverage(mapped.iter().map(|m| (m.scope, m.grants)))?;
     let mut index = SubscriptionIndex::default();
