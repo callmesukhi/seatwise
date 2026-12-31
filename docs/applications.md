@@ -199,6 +199,7 @@ seatwise app grant-formats --template group-links --out links.csv
 | Template key | Populate from |
 |---|---|
 | `flat` | Complete assignment effects across applications, including direct and middleware grants |
+| `bound-flat` | The same effects with the application's account and immutable user IDs, not directory IDs |
 | `assignments` and `memberships` | Directory bindings and effective members with stable directory IDs |
 | `group-links` | Direct child-to-parent relationships for [nested groups](#nested-directory-groups) |
 | `access-checks` | Independent [impact evidence](#review-potential-access-loss) before considering loss of access |
@@ -207,6 +208,53 @@ seatwise app grant-formats --template group-links --out links.csv
 These are normalized Seatwise inputs for mapped applications, not native vendor exports. The `assignment_inputs` JSON (version 1) identifies `grants-v1` independently of the catalog. Read `files[].key`, `columns` and `trim`. Use UTF-8 CSV with each listed header once, in any order, no additional columns and **no version column**. Only `flat` trims surrounding whitespace. Use `YYYY-MM-DD` UTC dates and `true` or `false` for booleans. Empty templates cannot establish coverage or confirm a change.
 
 `flat_routes` maps owners to compatible manual grant kinds. `directory_owners` and `directory_kinds` describe separate exports. `indirect` identifies kinds that always require investigation. Compatibility doesn't establish exclusive control or authorize changes. Use `app check PROFILE --json` to see the configured `grant_inputs.files` keys without paths. An empty list means no independent grants were configured, not that no grants exist. Observations are separate from profile settings. For a checklist tied to a specific selection, use [`verify --template`](#compare-the-outcome-of-manual-work) instead.
+
+### Middleware reviews with stable identities
+
+An email address can be reassigned. The original `flat` format can check the email and license, but cannot detect a recycled address or a switch to another vendor account. Use `bound-flat` instead when your source independently supplies the exact application account and user IDs. Do not copy these from the roster to manufacture a match.
+
+```sh
+seatwise app grant-formats --template bound-flat --out workflow.csv
+seatwise app add custom --name ops --account orgA --owner middleware \
+  --bound-grants workflow.csv --coverage-days 180 --csv ops.csv --as-of 2026-12-20
+seatwise app roster ops --out ops.csv
+```
+
+Set a rule in `seatwise.d/ops.toml`, for example by adding this table:
+
+```toml
+[policy.licenses.pro]
+inactive = "unassign"
+```
+
+Complete `workflow.csv` from the workflow owner's export. Include all applications affected by each grant. Supply a single account per application/workspace and a stable `user_id` for each person. Preserve identifier case, including on accounts. Normalize email as usual.
+
+```csv
+as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id
+2026-12-20,custom,ops,orgA,app-1,lee@example.com,pro,middleware,middleware,workflow-A,rule-pro
+```
+
+Independently fill `ops.csv` from the application:
+
+```csv
+email,license,assigned_on,protected,account,user_id,last_active
+lee@example.com,pro,2025-01-01,false,orgA,app-1,2025-03-01
+```
+
+An account mismatch stops the audit. Conflicting user IDs or emails block all assignments for the affected identities, even across licenses, and withhold subscription pricing. Protected assignments stay protected. A profile configured with `grants = { bound = "workflow.csv" }` will not fall back to an email-only file. For [mixed sources](#mixed-assignment-sources), replace `--grants` with `--bound-grants` alongside the directory flags, or use `flat = { bound = "workflow.csv" }` inside the `grants` table. Keep directory IDs separate. In guided setup or `app edit` option **11** on an account-bound profile, confirm the bound layout when entering a flat export.
+
+For this example, replace the date in the profile and grant file with today's UTC date. For real reviews, use fresh exports from the same day (today or yesterday UTC). Confirm the activity coverage, run the audit and inspect the selected proposal:
+
+```sh
+seatwise app ownership ops
+seatwise audit --app ops --report-details records --export ops-audit.json
+seatwise review --app ops --from ops-audit.json --record 2 --preview
+seatwise review --app ops --from ops-audit.json --record 2 --middleware --export dry-run.json
+```
+
+`--middleware` creates a private `middleware_review_only` v1 JSON file for **one profile and one workflow authority**. It identifies the audit, account, workspace, workflow and date. Each selected item has the record number, application user ID, grant ID, license, proposed action and optional target. It omits email, activity and costs. Use opaque IDs, not addresses or secrets. Only confirmed middleware routes with declared coverage and no access loss qualify. Do not combine this option with `--all`, `--emails` or `--include-access-loss`. The single-profile guided review also offers this export; declining keeps the usual manual worklist without IDs.
+
+This file is **not approval**. Seatwise sends nothing and never runs the workflow. Ask its owner to check the mapping and dry run, independently approve any action, snapshot the original state and verify effective access. Keep the original files. Use [manual verification](#compare-the-outcome-of-manual-work) with `--app ops --worklist dry-run.json --before ops.csv` and independent observations. Seatwise rebuilds the selection and checks the exact identifiers before comparing results.
 
 ### Compare assignment owners
 

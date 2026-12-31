@@ -1189,6 +1189,9 @@ impl Profile {
         if self.access_checks.is_some() && self.grants.is_none() {
             return Err("access checks require independent assignment evidence");
         }
+        if self.account.is_none() && self.grants.as_ref().is_some_and(grants::Source::bound) {
+            return Err("bound-flat grants require a vendor account ID on the profile");
+        }
         if self
             .agreement
             .as_ref()

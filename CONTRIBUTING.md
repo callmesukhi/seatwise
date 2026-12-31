@@ -31,6 +31,8 @@ For [mixed assignments](docs/applications.md#mixed-assignment-sources), call `di
 
 Use `Grants::compare_records` with the same arguments as `Grants::compare` to return `(Ownership, OwnershipRecords)` for troubleshooting. Keep record numbers out of authority fingerprints: reordering CSV records changes their locations, not the assignments they describe.
 
+For [`bound-flat`](docs/applications.md#middleware-reviews-with-stable-identities), use `Grants::read_bound` or `directory.with_bound_flat_grants(reader)?`. Pass the independently configured account in `Scope` to `compare` and `evaluate`. `Grants::resolve` deliberately cannot resolve these grants by email alone. Keep application IDs distinct from directory IDs and exercise conflicting identities on protected assignments as well as proposals.
+
 Use `seatwise::apps::contracts::invoices::reconcile` with a complete slice of `Subscription`s, a [paid invoice CSV](docs/applications.md#reconcile-paid-invoices) reader, today's UTC date and either `None` or an inclusive month range such as `Some("2025-01"..="2025-03")`. Include unpriced subscriptions with no currency and supply identical `Agreement` terms on every shared member. The library validates scope without loading profiles or accessing credentials. Invoice evidence is independent of activity forecasts.
 
 For [changes in billing scope](docs/applications.md#when-invoices-change), use `invoices::Snapshot::capture(&subscriptions, today, "2025-01"..="2025-02")` for each verified interval and `invoices::reconcile_history(&snapshots, reader, today, "2025-01"..="2025-03")` for the full window. Snapshots serialize with Serde. Treat them as private, trusted inputs. Check the original vendor account identities at capture; replay cannot recover them.

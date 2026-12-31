@@ -6071,6 +6071,219 @@ fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
 }
 
 #[test]
+fn middleware_reviews_bind_one_authority_to_the_original_application_subjects() {
+    let dir = Workspace::new("bound-grants");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let add = run(&[
+        "app",
+        "add",
+        "custom",
+        "--name",
+        "ops",
+        "--account",
+        "orgA",
+        "--owner",
+        "hybrid",
+        "--bound-grants",
+        "rules.csv",
+        "--csv",
+        "roster.csv",
+        "--coverage-days",
+        "180",
+        "--as-of",
+        &today,
+    ]);
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    let profile = dir.0.join("seatwise.d/ops.toml");
+    let configured = format!(
+        "{}\n[policy.licenses.pro]\ninactive='unassign'\n\
+        [contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.pro.monthly_cents=2000\n",
+        fs::read_to_string(&profile).unwrap()
+    );
+    fs::write(&profile, &configured).unwrap();
+    let check = run(&["app", "check", "ops", "--json"]);
+    let settings: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(
+        settings["grant_inputs"]["files"],
+        serde_json::json!(["bound-flat"])
+    );
+    assert!(!text(&check.stdout).contains("orgA"));
+    let inventory = dir.0.join("roster.csv");
+    let roster = "account,user_id,email,license,assigned_on,protected,last_active\n\
+        orgA,app-1,lee@example.com,pro,2020-01-01,false,2020-03-01\n\
+        orgA,app-2,jo@example.com,pro,2020-01-01,false,2020-03-01\n\
+        orgA,app-3,kim@example.com,pro,2020-01-01,false,2020-03-01\n";
+    fs::write(&inventory, roster).unwrap();
+    let grants = dir.0.join("rules.csv");
+    let effects = format!(
+        "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        {today},custom,ops,orgA,app-1,LEE@example.com,pro,middleware,middleware,flowA,rule1\n\
+        {today},custom,ops,orgA,app-2,jo@example.com,pro,middleware,middleware,flowB,rule2\n\
+        {today},custom,ops,orgA,app-3,kim@example.com,pro,direct,direct,console,license3\n"
+    );
+    fs::write(&grants, &effects).unwrap();
+    let audit = |file| {
+        run(&[
+            "audit",
+            "--app",
+            "ops",
+            "--report-details",
+            "records",
+            "--export",
+            file,
+        ])
+    };
+    let review = |from, records, out, flags: &[&str]| {
+        let mut args = vec![
+            "review", "--app", "ops", "--from", from, "--record", records, "--export", out,
+        ];
+        args.extend_from_slice(flags);
+        run(&args)
+    };
+    let load = |name: &str| {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    let result = audit("audit.json");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(
+        review("audit.json", "2", "manual.json", &[])
+            .status
+            .success()
+    );
+    for info in [
+        text(&result.stdout),
+        load("audit.json").to_string(),
+        load("manual.json").to_string(),
+    ] {
+        assert!(
+            !["orgA", "app-1", "rule1", "flowA", "@"]
+                .iter()
+                .any(|s| info.contains(s))
+        );
+    }
+    for (selection, flags) in [
+        ("2,3", vec!["--middleware"]),
+        ("4", vec!["--middleware"]),
+        ("2", vec!["--middleware", "--emails"]),
+        ("2", vec!["--middleware", "--include-access-loss"]),
+    ] {
+        assert!(
+            !review("audit.json", selection, "rejected.json", &flags)
+                .status
+                .success()
+        );
+    }
+    let result = review("audit.json", "2", "work.json", &["--middleware"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(!text(&result.stdout).contains("app-1"));
+    let mut work = load("work.json");
+    assert_eq!(work["kind"], "middleware_review_only");
+    assert_eq!(work["authority_id"], "flowA");
+    assert_eq!(work["account"], "orgA");
+    assert_eq!(
+        work["items"],
+        serde_json::json!([{"record":2,"user_id":"app-1","grant_id":"rule1",
+        "license":"pro","target":null,"action":"unassign"}])
+    );
+    assert!(
+        !["@", "2020-03-01", "app-2", "billing", "flowB"]
+            .iter()
+            .any(|s| work.to_string().contains(s))
+    );
+    let verify = |file, out| {
+        run(&[
+            "verify",
+            "--app",
+            "ops",
+            "--worklist",
+            file,
+            "--before",
+            "roster.csv",
+            "--observed",
+            "observed.csv",
+            "--as-of",
+            &today,
+            "--export",
+            out,
+        ])
+    };
+    let observed = format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,ops,orgA,{today},app-1,lee@example.com,pro,false,true,false\n"
+    );
+    fs::write(dir.0.join("observed.csv"), observed).unwrap();
+    let result = verify("work.json", "receipt.json");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(load("receipt.json")["matched"], 1);
+    work["items"][0]["user_id"] = serde_json::json!("app-2");
+    fs::write(dir.0.join("edited.json"), work.to_string()).unwrap();
+    assert!(!verify("edited.json", "rejected.json").status.success());
+    fs::write(&grants, effects.replace("rule1", "another")).unwrap();
+    assert!(!verify("work.json", "rejected.json").status.success());
+    assert!(
+        !review("audit.json", "2", "rejected.json", &["--middleware"])
+            .status
+            .success()
+    );
+    fs::write(&grants, &effects).unwrap();
+    fs::write(&inventory, roster.replace("app-1", "app-new")).unwrap();
+    let compared = run(&["app", "ownership", "ops", "--json", "--show-records"]);
+    assert_eq!(compared.status.code(), Some(3));
+    let discrepancy: serde_json::Value = serde_json::from_slice(&compared.stdout).unwrap();
+    assert_eq!(
+        discrepancy["records"]["blocked"],
+        serde_json::json!([{
+        "inventory":2,"reason":"mismatch","source":{"grant":2}}])
+    );
+    assert!(audit("changed.json").status.success());
+    let changed = load("changed.json");
+    assert_eq!(changed["summary"]["changes"], 2);
+    assert!(changed["summary"]["billing"].is_null());
+    assert!(
+        !review("changed.json", "2", "rejected.json", &[])
+            .status
+            .success()
+    );
+    fs::write(&inventory, roster.replace("orgA", "orgB")).unwrap();
+    fs::write(&profile, configured.replace("orgA", "orgB")).unwrap();
+    assert!(!audit("rejected.json").status.success());
+    fs::write(&inventory, roster).unwrap();
+    let legacy = effects
+        .replace("account,user_id,", "")
+        .replace("orgA,app-1,", "")
+        .replace("orgA,app-2,", "")
+        .replace("orgA,app-3,", "");
+    fs::write(&grants, legacy).unwrap();
+    fs::write(&profile, &configured).unwrap();
+    assert!(!audit("rejected.json").status.success());
+    fs::write(
+        &profile,
+        format!(
+            "version=1\napplication='custom'\nworkspace='ops'\naccount='orgA'\n\
+         grants='rules.csv'\ncsv='roster.csv'\nas_of='{today}'\n[policy]\n\
+         owner='hybrid'\ncoverage_days=180\nlicenses.pro.inactive='unassign'"
+        ),
+    )
+    .unwrap();
+    assert!(audit("legacy.json").status.success());
+    assert!(
+        review("legacy.json", "2", "ordinary.json", &[])
+            .status
+            .success()
+    );
+    assert!(
+        !review("legacy.json", "2", "rejected.json", &["--middleware"])
+            .status
+            .success()
+    );
+    assert!(!dir.0.join("rejected.json").exists());
+}
+
+#[test]
 fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     let dir = mapped_workspace("handoff");
     let today = jiff::tz::TimeZone::UTC

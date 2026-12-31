@@ -1249,6 +1249,109 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 }
 
 #[test]
+fn bound_flat_joins_application_subjects_across_licenses_and_directory_routes() {
+    use seatwise::apps::{
+        collector::Scope,
+        evidence::{Action, Outcome, Owner, Policy},
+        grants::{Blocker, GrantKind, Grants, schema},
+    };
+
+    let scope = Scope {
+        application: "custom",
+        workspace: "ops",
+        account: Some("orgA"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let policy: Policy =
+        toml::from_str("owner='hybrid'\nlicenses.pro.inactive='unassign'").unwrap();
+    let effects = format!(
+        "{}\n{date},custom,ops,orgA,U1,LEE@example.com,pro,middleware,middleware,sync,rule1\n\
+        {date},custom,ops,orgA,U1,lee@example.com,extra,middleware,middleware,sync,rule2\n\
+        {date},custom,elsewhere,orgB,U1,pat@example.com,pro,middleware,middleware,sync,rule3\n",
+        schema::BOUND_FLAT.columns.join(",")
+    );
+    let read = |text: &str| Grants::read_bound(text.as_bytes(), "custom", "ops", date);
+    let grants = read(&effects).unwrap();
+    assert!(
+        grants
+            .resolve(
+                &seatwise::UserEmail::parse("lee@example.com").unwrap(),
+                "pro"
+            )
+            .is_none()
+    );
+    assert!(Grants::read(effects.as_bytes(), "custom", "ops", date).is_err());
+    for invalid in [
+        effects.replace("orgB,U1", "orgB,"),
+        effects.replace("orgA,U1", "orgA, U1"),
+        effects.replace("orgA,U1,lee", "orgB,U1,lee"),
+        effects.replace("orgA,U1", "orgA,lee@example.com"),
+        effects.replace("user_id", "account"),
+    ] {
+        assert!(read(&invalid).is_err());
+    }
+    let copy = read(&effects.replace("LEE@", "lee@")).unwrap();
+    Grants::check_consistency([&grants, &copy]).unwrap();
+    for changed in [
+        effects.replace("orgB", "orgC"),
+        effects.replace("orgB,U1", "orgB,U2"),
+    ] {
+        assert!(Grants::check_consistency([&grants, &read(&changed).unwrap()]).is_err());
+    }
+    let directory = || {
+        Grants::from_directory(
+            &b"as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-12-20,dir,group1,okta,group,custom,ops,pro\n"[..],
+            &b"as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-12-20,dir,group1,D1,jo@example.com,false\n"[..],
+            "custom",
+            "ops",
+            date,
+        )
+        .unwrap()
+    };
+    let mixed = directory()
+        .with_bound_flat_grants(effects.as_bytes())
+        .unwrap();
+    let csv = "account,user_id,email,license,assigned_on,protected,last_active,authority_id,directory_user_id\n\
+        orgA,U1,lee@example.com,pro,2025-01-01,false,2026-01-01,,\n\
+        orgA,U1,lee@example.com,extra,2025-01-01,true,,,\n\
+        orgA,U2,jo@example.com,pro,2025-01-01,false,2026-01-01,dir,D1\n";
+    let evaluate = |grants: &Grants| {
+        scope
+            .evaluate(csv.as_bytes(), &policy, date, Some(grants))
+            .unwrap()
+    };
+    let rows = evaluate(&mixed);
+    assert_eq!(rows[0].outcome, Outcome::Propose(Action::Unassign));
+    assert_eq!(rows[2].owner, Some(Owner::Okta));
+    assert_eq!(rows[2].grant, Some(GrantKind::Group));
+    for account in [None, Some("orga")] {
+        let wrong = Scope { account, ..scope };
+        assert!(Grants::check_coverage([(wrong, Some(&mixed))]).is_err());
+        assert!(mixed.compare(wrong, csv.as_bytes(), &policy, date).is_err());
+    }
+    // The protected add-on claims the directory user's application ID. Neither
+    // person's grants can now be correlated even though both emails still match.
+    let changed = effects.replace("orgA,U1,lee", "orgA,U2,lee");
+    let conflict = directory()
+        .with_bound_flat_grants(changed.as_bytes())
+        .unwrap();
+    let rows = evaluate(&conflict);
+    assert_eq!(rows[0].outcome, Outcome::Review);
+    assert_eq!(rows[1].outcome, Outcome::Keep);
+    assert_eq!(rows[2].outcome, Outcome::Review);
+    assert!(
+        rows.iter()
+            .all(|r| r.owner.is_none() && r.billing_limitation.is_some())
+    );
+    let counts = conflict
+        .compare(scope, csv.as_bytes(), &policy, date)
+        .unwrap();
+    assert_eq!(counts.blocked[&Blocker::Mismatch], 3);
+}
+
+#[test]
 fn flat_ownership_distinguishes_dedicated_groups_from_conflicting_grants() {
     use seatwise::apps::{
         collector::Scope,

@@ -25,15 +25,35 @@ use crate::UserEmail;
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum Source {
-    Flat(PathBuf),
+    Flat(FlatSource),
     Directory {
         assignments: PathBuf,
         memberships: PathBuf,
         #[serde(skip_serializing_if = "Option::is_none")]
         group_links: Option<PathBuf>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        flat: Option<PathBuf>,
+        flat: Option<FlatSource>,
     },
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum FlatSource {
+    Legacy(PathBuf),
+    Bound { bound: PathBuf },
+}
+
+impl Source {
+    pub(crate) fn bound(&self) -> bool {
+        matches!(
+            self,
+            Self::Flat(FlatSource::Bound { .. })
+                | Self::Directory {
+                    flat: Some(FlatSource::Bound { .. }),
+                    ..
+                }
+        )
+    }
 }
 
 /// How access reaches the application, independent of the directory vendor.
@@ -153,12 +173,22 @@ struct Binding {
     source: GrantRecord,
 }
 
+pub(crate) struct Subject {
+    pub(crate) user_id: String,
+    pub(crate) authority_id: String,
+    pub(crate) grant_id: String,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
     as_of: String,
     application: String,
     workspace: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_id: Option<String>,
     email: String,
     license: String,
     owner: Owner,
@@ -261,6 +291,8 @@ pub struct Grants {
     layout: Layout,
     application: String,
     workspace: String,
+    bound_account: Option<String>,
+    subjects: BTreeMap<Key, Subject>,
     assignments: BTreeMap<Key, Binding>,
     directory_ids: BTreeMap<Key, (String, String)>,
     checks: BTreeMap<Key, AccessCheck>,
@@ -273,7 +305,7 @@ impl Grants {
         super::collector::Scope {
             application: &self.application,
             workspace: &self.workspace,
-            account: None,
+            account: self.bound_account.as_deref(),
         }
     }
 
@@ -283,6 +315,8 @@ impl Grants {
             layout,
             application: application.to_owned(),
             workspace: workspace.to_owned(),
+            bound_account: None,
+            subjects: BTreeMap::new(),
             assignments: BTreeMap::new(),
             directory_ids: BTreeMap::new(),
             checks: BTreeMap::new(),
@@ -307,7 +341,34 @@ impl Grants {
         workspace: &str,
         date: Date,
     ) -> Result<Self, &'static str> {
-        let mut input = schema::FLAT.reader(reader)?;
+        Self::flat(reader, application, workspace, date, false)
+    }
+
+    /// Read a complete `bound-flat` export. Check the account against an independent
+    /// [`Scope`] and the application IDs against the roster with [`Self::compare`]
+    /// or [`Scope::evaluate`]. An email-only grant never satisfies this layout.
+    pub fn read_bound(
+        reader: impl Read,
+        application: &str,
+        workspace: &str,
+        date: Date,
+    ) -> Result<Self, &'static str> {
+        Self::flat(reader, application, workspace, date, true)
+    }
+
+    fn flat(
+        reader: impl Read,
+        application: &str,
+        workspace: &str,
+        date: Date,
+        bound: bool,
+    ) -> Result<Self, &'static str> {
+        let file = if bound {
+            schema::BOUND_FLAT
+        } else {
+            schema::FLAT
+        };
+        let mut input = file.reader(reader)?;
         let mut authorities = BTreeMap::new();
         let mut records = Records::default();
         let mut grants = BTreeMap::<GrantId, FlatGrant>::new();
@@ -327,6 +388,17 @@ impl Grants {
             }
             let email = UserEmail::parse(&row.email).map_err(|_| "invalid dependency principal")?;
             email.as_str().clone_into(&mut row.email);
+            if bound
+                && (!row
+                    .account
+                    .as_deref()
+                    .is_some_and(super::collector::valid_account)
+                    || !row.user_id.as_deref().is_some_and(valid_user_id))
+            {
+                return Err(
+                    "bound-flat requires a vendor account and application user_id on every grant",
+                );
+            }
             records.record(&row.authority_id, &row)?;
             result.claim(&row.application, &row.workspace, &row.authority_id);
             let key = grant_key(&row.authority_id, &row.grant_id);
@@ -340,12 +412,33 @@ impl Grants {
                 *authority = None;
             }
             if row.application == application && row.workspace == workspace {
-                selected.push((
-                    (email, row.license.clone()),
-                    key.clone(),
-                    row.route(),
-                    index + 2,
-                ));
+                let assignment = (email, row.license.clone());
+                if let (Some(account), Some(user_id)) = (row.account.take(), row.user_id.take()) {
+                    if result
+                        .bound_account
+                        .as_ref()
+                        .is_some_and(|prior| *prior != account)
+                    {
+                        return Err("bound grants disagree on the application account");
+                    }
+                    result.bound_account = Some(account);
+                    if result
+                        .subjects
+                        .get(&assignment)
+                        .is_some_and(|prior| prior.user_id != user_id)
+                    {
+                        return Err("conflicting application user_id values for one assignment");
+                    }
+                    result.subjects.insert(
+                        assignment.clone(),
+                        Subject {
+                            user_id,
+                            authority_id: row.authority_id.clone(),
+                            grant_id: row.grant_id.clone(),
+                        },
+                    );
+                }
+                selected.push((assignment, key.clone(), row.route(), index + 2));
             }
             let scope = (row.application, row.workspace, row.license);
             grants
@@ -558,10 +651,23 @@ impl Grants {
     /// from other authorities. Do this before attaching impact checks. A second
     /// route to the same entitlement blocks it, regardless of the owner.
     pub fn with_flat_grants(mut self, reader: impl Read) -> Result<Self, &'static str> {
+        self.supplement(reader, false)?;
+        Ok(self)
+    }
+
+    /// As [`Self::with_flat_grants`], requiring `bound-flat` identity evidence.
+    pub fn with_bound_flat_grants(mut self, reader: impl Read) -> Result<Self, &'static str> {
+        self.supplement(reader, true)?;
+        Ok(self)
+    }
+
+    fn supplement(&mut self, reader: impl Read, bound: bool) -> Result<(), &'static str> {
         if self.layout != Layout::Directory || !self.checks.is_empty() {
             return Err("add flat grants once to a directory snapshot before impact checks");
         }
-        let flat = Self::read(reader, &self.application, &self.workspace, self.date)?;
+        let flat = Self::flat(reader, &self.application, &self.workspace, self.date, bound)?;
+        self.bound_account = flat.bound_account;
+        self.subjects = flat.subjects;
         for (id, snapshot) in flat.authorities {
             if self.authorities.insert(id, snapshot).is_some() {
                 return Err("an authority cannot appear in both directory and flat grants");
@@ -574,7 +680,7 @@ impl Grants {
             self.bind(key, binding.route, binding.source);
         }
         self.layout = Layout::Mixed;
-        Ok(self)
+        Ok(())
     }
 
     /// Check that every occurrence of an authority comes from the same complete
@@ -760,10 +866,43 @@ impl Grants {
         }
     }
 
-    /// Return only a single unshared, non-dynamic authority for this entitlement.
-    pub fn resolve(&self, email: &UserEmail, license: &str) -> Option<(Owner, GrantKind)> {
+    pub(super) fn matches_scope(&self, scope: Scope<'_>) -> bool {
+        self.application == scope.application
+            && self.workspace == scope.workspace
+            && (self.bound_account.is_none() || self.bound_account.as_deref() == scope.account)
+    }
+
+    pub(super) fn subjects(&self) -> impl Iterator<Item = (&UserEmail, &str)> {
+        self.subjects
+            .iter()
+            .map(|((email, _), s)| (email, s.user_id.as_str()))
+    }
+
+    pub(crate) fn middleware_subject(&self, row: &Finding) -> Option<&Subject> {
+        let key = (row.email.clone(), row.license.clone());
+        let binding = self.assignments.get(&key)?;
+        let subject = self.subjects.get(&key)?;
+        (binding.route == Ok((Owner::Middleware, GrantKind::Middleware))
+            && row.owner == Some(Owner::Middleware)
+            && row.grant == Some(GrantKind::Middleware)
+            && row.user_id.as_deref() == Some(&subject.user_id))
+        .then_some(subject)
+    }
+
+    pub(super) fn route(&self, email: &UserEmail, license: &str) -> Option<(Owner, GrantKind)> {
         self.assignments
-            .get(&(email.clone(), license.to_owned()))
-            .and_then(|binding| binding.route.ok())
+            .get(&(email.clone(), license.to_owned()))?
+            .route
+            .ok()
+    }
+
+    /// Look up an unshared, non-dynamic route. An email alone cannot resolve a
+    /// bound assignment; use [`Self::compare`] or [`Scope::evaluate`] instead.
+    pub fn resolve(&self, email: &UserEmail, license: &str) -> Option<(Owner, GrantKind)> {
+        let key = (email.clone(), license.to_owned());
+        if self.subjects.contains_key(&key) {
+            return None;
+        }
+        self.assignments.get(&key)?.route.ok()
     }
 }

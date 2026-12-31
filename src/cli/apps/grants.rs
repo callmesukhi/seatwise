@@ -12,13 +12,30 @@ use sha2::{Digest, Sha256};
 
 use super::{Profile, ROOT, Result, Terminal, parse_date, path, profile_keys};
 use crate::apps::evidence::Owner;
-use crate::apps::grants::{Authorities, GrantRecord, Grants, OwnershipRecords, Source, schema};
+use crate::apps::grants::{
+    Authorities, FlatSource, GrantRecord, Grants, OwnershipRecords, Source, schema,
+};
+
+impl FlatSource {
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Legacy(_) => schema::FLAT.key,
+            Self::Bound { .. } => schema::BOUND_FLAT.key,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Legacy(path) | Self::Bound { bound: path } => path,
+        }
+    }
+}
 
 pub(super) fn inputs(profile: &Profile) -> serde_json::Value {
     let mut files = Vec::new();
     match &profile.grants {
         None => {}
-        Some(Source::Flat(_)) => files.push(schema::FLAT.key),
+        Some(Source::Flat(flat)) => files.push(flat.key()),
         Some(Source::Directory {
             group_links, flat, ..
         }) => {
@@ -26,8 +43,8 @@ pub(super) fn inputs(profile: &Profile) -> serde_json::Value {
             if group_links.is_some() {
                 files.push(schema::GROUP_LINKS.key);
             }
-            if flat.is_some() {
-                files.push(schema::FLAT.key);
+            if let Some(flat) = flat {
+                files.push(flat.key());
             }
         }
     }
@@ -64,7 +81,7 @@ pub(super) fn formats(ui: &mut Terminal<'_>, json: bool) -> Result<()> {
     }
     writeln!(
         ui.out,
-        "Use flat or pair assignments with memberships. Add group-links for nested groups.\nCombine formats only for separate authorities on the same UTC date.\nKeep all application dependencies. Access checks require independent evidence.\nFor verification, collect observations from the application after manual work.\nExample: seatwise app grant-formats --template flat --out grants.csv"
+        "Use bound-flat with --bound-grants for application account and user ID checks, or flat for email matching.\nPair assignments with memberships. Add group-links for nested groups.\nCombine formats only for separate authorities on the same UTC date.\nKeep all application dependencies. Access checks require independent evidence.\nFor verification, collect observations from the application after manual work.\nExample: seatwise app grant-formats --template bound-flat --out grants.csv"
     )?;
     Ok(())
 }
@@ -178,7 +195,7 @@ impl Exports {
             Ok(input)
         };
         let assignments = dependency(match source {
-            Source::Flat(path) => path,
+            Source::Flat(flat) => flat.path(),
             Source::Directory { assignments, .. } => assignments,
         })?;
         let (app, workspace, date) = match selected {
@@ -188,7 +205,10 @@ impl Exports {
         };
         let assignments = assignments.as_slice();
         Ok(match source {
-            Source::Flat(_) => Grants::read(assignments, app, workspace, date)?,
+            Source::Flat(FlatSource::Legacy(_)) => Grants::read(assignments, app, workspace, date)?,
+            Source::Flat(FlatSource::Bound { .. }) => {
+                Grants::read_bound(assignments, app, workspace, date)?
+            }
             Source::Directory {
                 memberships,
                 group_links,
@@ -214,7 +234,12 @@ impl Exports {
                     )?,
                 };
                 match flat {
-                    Some(path) => directory.with_flat_grants(dependency(path)?.as_slice())?,
+                    Some(FlatSource::Legacy(path)) => {
+                        directory.with_flat_grants(dependency(path)?.as_slice())?
+                    }
+                    Some(FlatSource::Bound { bound }) => {
+                        directory.with_bound_flat_grants(dependency(bound)?.as_slice())?
+                    }
                     None => directory,
                 }
             }

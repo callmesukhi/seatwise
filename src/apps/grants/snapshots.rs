@@ -66,7 +66,7 @@ impl Authorities {
         grants: Option<&Grants>,
     ) -> Result<(), &'static str> {
         if let Some(grants) = grants {
-            if grants.application != scope.application || grants.workspace != scope.workspace {
+            if !grants.matches_scope(scope) {
                 return Err("grant snapshot does not match the subscription");
             }
             if grants.authorities.iter().any(|(id, snapshot)| {

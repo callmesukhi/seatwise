@@ -522,10 +522,7 @@ pub(super) fn inspect(
 ) -> Result<(Vec<Finding>, InventoryKeys), &'static str> {
     if let Some(scope) = profile {
         scope.validate_policy(policy)?;
-        if dependencies.is_some_and(|g| {
-            let other = g.scope();
-            other.application != scope.application || other.workspace != scope.workspace
-        }) {
+        if dependencies.is_some_and(|g| !g.matches_scope(scope)) {
             return Err("grant evidence belongs to a different subscription");
         }
     } else {
@@ -799,7 +796,7 @@ pub(super) fn inspect(
                     get("directory_user_id"),
                 )
             })
-            .and_then(|map| map.resolve(&email, license));
+            .and_then(|map| map.route(&email, license));
         let declared = match policy.owner {
             Owner::Hybrid if !headers.contains_key("owner") => route.map(|(owner, _)| owner),
             Owner::Hybrid => get("owner")
@@ -1095,7 +1092,7 @@ pub(super) fn inspect(
             &result,
         )?;
     }
-    if !required_bases.is_empty()
+    let strict_ids = !required_bases.is_empty()
         || collector
         || docker
         || zendesk
@@ -1103,8 +1100,8 @@ pub(super) fn inspect(
         || smartsheet_members
         || hubspot
         || membership.is_some()
-        || business.is_some()
-    {
+        || business.is_some();
+    if strict_ids {
         let identities = super::collector::identities(&result)?;
         if let Some(population) = business {
             population.reconcile(identities.len())?;
@@ -1116,8 +1113,12 @@ pub(super) fn inspect(
                 }
             }
         }
-    } else if headers.contains_key("user_id") {
-        let unresolved = super::collector::index_identities(&result)?.unresolved;
+    }
+    if dependencies.is_some_and(|g| g.scope().account.is_some())
+        || (!strict_ids && headers.contains_key("user_id"))
+    {
+        let subjects = dependencies.into_iter().flat_map(Grants::subjects);
+        let unresolved = super::collector::index_identities(&result, subjects)?.unresolved;
         for item in result.iter_mut().filter(|r| unresolved.contains(&r.email)) {
             let reason = "missing or ambiguous application user_id; reconcile the inventory";
             item.billing_limitation = Some(reason);

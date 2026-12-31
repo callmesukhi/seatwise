@@ -59,6 +59,9 @@ pub struct Handoff {
     /// Include emails in the new handoff. By default only record numbers identify people.
     #[arg(long, requires = "export", conflicts_with = "preview")]
     emails: bool,
+    /// Save a dry-run review for one middleware authority, including private application and grant IDs.
+    #[arg(long, requires_all = ["app", "export"], conflicts_with_all = ["all", "emails", "include_access_loss", "preview"])]
+    middleware: bool,
     /// Include application access loss for additional human review, not execution.
     #[arg(long, requires = "from")]
     include_access_loss: bool,
@@ -163,6 +166,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
                 records,
                 emails: options.emails,
                 include_access_loss: options.include_access_loss,
+                middleware: options.middleware,
             },
             &mut coverage,
         )
@@ -318,6 +322,67 @@ struct Selection<'a> {
     records: &'a [usize],
     emails: bool,
     include_access_loss: bool,
+    middleware: bool,
+}
+
+const MIDDLEWARE: &str = "middleware_review_only";
+
+fn middleware_review(
+    key: &str,
+    profile: &Profile,
+    date: Date,
+    evaluation: &Evaluation,
+) -> Result<Value> {
+    let grants = evaluation
+        .grants
+        .as_ref()
+        .ok_or("middleware review requires bound-flat grants")?;
+    let account = profile
+        .account
+        .as_deref()
+        .ok_or("middleware review requires an application account")?;
+    if profile
+        .policy
+        .as_ref()
+        .and_then(|p| p.coverage_days)
+        .is_none()
+    {
+        return Err("confirm activity coverage before preparing a middleware review".into());
+    }
+    let mut authority = None;
+    let mut items = Vec::new();
+    for row in &evaluation.rows {
+        let Outcome::Propose(action) = row.outcome else {
+            continue;
+        };
+        if action.access_risk() {
+            return Err("access loss is not eligible for middleware review".into());
+        }
+        let subject = grants
+            .middleware_subject(row)
+            .ok_or("select only middleware assignments confirmed by bound-flat grants")?;
+        if authority
+            .replace(&subject.authority_id)
+            .is_some_and(|prior| prior != &subject.authority_id)
+        {
+            return Err("prepare a separate review for each middleware authority".into());
+        }
+        if subject.authority_id.contains('@') || subject.grant_id.contains('@') {
+            return Err(
+                "use opaque middleware authority and grant IDs, not email addresses".into(),
+            );
+        }
+        items.push(json!({
+            "record":row.record, "user_id":subject.user_id, "grant_id":subject.grant_id,
+            "license":row.license, "action":action, "target":row.target,
+        }));
+    }
+    Ok(json!({
+        "kind":MIDDLEWARE, "version":1, "review_id":evaluation.id, "profile":key,
+        "application":profile.application, "workspace":profile.workspace, "account":account,
+        "as_of":date.to_string(), "authority_id":authority, "items":items,
+        "instructions":instructions(Owner::Middleware)?,
+    }))
 }
 
 fn worklist(
@@ -332,6 +397,12 @@ fn worklist(
         return Err("select at least one proposed record".into());
     }
     retain_proposals(&mut evaluation.rows, options.records, policy.max_changes)?;
+    if options.middleware {
+        return Ok((
+            middleware_review(key, profile, date, evaluation)?,
+            summarize(profile, date, evaluation),
+        ));
+    }
     let mut items = Vec::new();
     for row in &evaluation.rows {
         let Outcome::Propose(action) = row.outcome else {
@@ -436,6 +507,7 @@ pub(super) fn guided(
             records: &records,
             emails: false,
             include_access_loss,
+            middleware: false,
         },
     )?;
     writeln!(
@@ -444,6 +516,24 @@ pub(super) fn guided(
         records.len()
     )?;
     super::display_estimate(ui, &scenario)?;
+    let work = if !include_access_loss
+        && profile
+            .grants
+            .as_ref()
+            .is_some_and(super::GrantSource::bound)
+        && evaluation
+            .rows
+            .iter()
+            .filter(|r| matches!(r.outcome, Outcome::Propose(_)))
+            .all(|r| r.owner == Some(Owner::Middleware))
+        && ui.confirm(
+            "Save a middleware dry-run review with private account, user and grant IDs instead?",
+            false,
+        )? {
+        middleware_review(key, &profile, date, &evaluation)?
+    } else {
+        work
+    };
     let dest = ui.prompt("New private worklist without emails (.json, Enter to cancel):")?;
     if !dest.is_empty() {
         reviewed(
@@ -577,6 +667,7 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
                 records: &records,
                 emails: false,
                 include_access_loss,
+                middleware: false,
             },
             &mut coverage,
         )?;
@@ -938,14 +1029,19 @@ fn rebuild_entry(
     work: &Value,
     coverage: &mut Coverage,
 ) -> Result<(Profile, Evaluation, Date)> {
-    if work["kind"] != "manual_review_only" || work["version"] != 1 || work["profile"] != key {
+    let middleware = work["kind"] == MIDDLEWARE && options.app.is_some();
+    if (!middleware && work["kind"] != "manual_review_only")
+        || work["version"] != 1
+        || work["profile"] != key
+    {
         return Err("expected a manual worklist for this mapped profile".into());
     }
-    let date = parse_date(
-        work["selected_scenario"]["as_of"]
-            .as_str()
-            .ok_or("missing original date")?,
-    )?;
+    let scenario = if middleware {
+        work
+    } else {
+        &work["selected_scenario"]
+    };
+    let date = parse_date(scenario["as_of"].as_str().ok_or("missing original date")?)?;
     if options.as_of < date {
         return Err("observations must not predate the inventory".into());
     }
@@ -990,7 +1086,8 @@ fn rebuild_entry(
         Selection {
             records: &records,
             emails: items.iter().any(|item| item.get("email").is_some()),
-            include_access_loss: true,
+            include_access_loss: !middleware,
+            middleware,
         },
     )?;
     if &rebuilt != work {

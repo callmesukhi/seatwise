@@ -224,6 +224,31 @@ def check_evidence(directory, run):
     } or "proposals: 1 | reviews: 2" not in run("audit", "--app", "meetings"):
         raise SystemExit("Mixed grant sources must preserve directory and independent blockers")
 
+    example = guide.split("### Middleware reviews with stable identities\n", 1)[1].split("\n### ", 1)[0]
+    today = datetime.now(timezone.utc).date().isoformat()
+    effects, roster = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    complete_grants("bound-flat", "workflow.csv", effects.replace("2026-12-20", today))
+    run("app", "add", "custom", "--name", "ops", "--account", "orgA", "--owner", "middleware",
+        "--bound-grants", "workflow.csv", "--coverage-days", "180", "--csv", "ops.csv", "--as-of", today)
+    with (directory / "seatwise.d/ops.toml").open("a", encoding="ascii") as profile:
+        profile.write("\n" + example.split("```toml\n", 1)[1].split("```", 1)[0])
+    complete_roster("ops", "mapped", "ops.csv", roster)
+    output = run("audit", "--app", "ops", "--report-details", "records", "--export", "ops-audit.json")
+    output += run("review", "--app", "ops", "--from", "ops-audit.json", "--record", "2",
+                  "--middleware", "--export", "dry-run.json")
+    private = directory / "dry-run.json"
+    work = json.loads(private.read_bytes())
+    if (work["kind"] != "middleware_review_only" or work["account"] != "orgA"
+            or work["authority_id"] != "workflow-A" or work["items"] != [
+                {"user_id": "app-1", "record": 2, "grant_id": "rule-pro", "license": "pro",
+                 "action": "unassign", "target": None}]
+            or any(value in output for value in ("@", "app-1", "orgA", "rule-pro"))
+            or b"@" in private.read_bytes() or (os.name != "nt" and private.stat().st_mode & 0o077)):
+        raise SystemExit("Unexpected middleware selection or disclosure")
+    (directory / "ops.csv").write_text(roster.replace("app-1", "app-2"), encoding="ascii")
+    if json.loads(run("app", "ownership", "ops", "--json", expected=3))["counts"]["blocked"] != {"mismatch": 1}:
+        raise SystemExit("Recycled email must not identify a middleware assignment")
+
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),
         ("zoominfo", "ZoomInfo Usage Insights", [], 2),

@@ -20,6 +20,8 @@ Before setup, compare the [assignment templates](applications.md#assignment-conn
 
 In an ordinary mapped inventory, reuse a protected person's application ID on another email. Confirm that ownership is unresolved for both, the affected proposal is withheld and the subscription cannot be priced. Restore distinct identities and check the result again.
 
+With [bound grants](applications.md#middleware-reviews-with-stable-identities), retain the email but replace the roster's application ID, then try changing the account on both profile and roster. Neither case should permit a handoff or estimate. Try a legacy grant file, two workflow authorities, an access-loss proposal and a changed grant ID. Reject those middleware exports. Recheck the private file against the original evidence and independent observations; altering a user ID must prevent verification.
+
 For [nested groups](applications.md#nested-directory-groups), follow one user through an intermediate group into a different application. Audit only the child application. The child grant must stay in review. Omit the parent membership, introduce a cycle and change the links after selection; none should produce a new worklist.
 
 Split one shared group between two configured exports of the same directory. Even `app ownership` and a single-profile audit must reject the disagreement without exposing identities. Restore the complete snapshot in both profiles: both assignments should require review, not show projected savings.

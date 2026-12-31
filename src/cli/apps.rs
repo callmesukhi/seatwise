@@ -14,7 +14,7 @@ use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, writ
 use super::{ReportDetails, Show};
 use crate::apps::contracts::agreement::{Agreement, Contribution};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
-use crate::apps::grants::Source as GrantSource;
+use crate::apps::grants::{FlatSource, Source as GrantSource};
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
@@ -82,7 +82,7 @@ pub enum AppCommand {
         /// Show input columns and manual routing rules as JSON.
         #[arg(long, conflicts_with = "template")]
         json: bool,
-        /// File to prepare: flat, assignments, memberships, group-links, access-checks or observations.
+        /// File to prepare: flat, bound-flat, assignments, memberships, group-links, access-checks or observations.
         #[arg(long, requires = "out")]
         template: Option<String>,
         /// New private .csv file, without any personal data or prefilled answers.
@@ -286,6 +286,9 @@ pub struct AddProfile {
     /// Complete flat grant CSV. With --assignments, include only separate authorities.
     #[arg(long)]
     grants: Option<PathBuf>,
+    /// Flat grants with application account and user_id bindings, instead of --grants.
+    #[arg(long, requires = "account", conflicts_with = "grants")]
+    bound_grants: Option<PathBuf>,
     /// Complete directory grant-to-application mappings, paired with --memberships.
     #[arg(long, requires = "memberships")]
     assignments: Option<PathBuf>,
@@ -1054,7 +1057,10 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             writeln!(ui.out, "  {column}: {days} days")?;
         }
         let source = match profile.grants {
-            Some(GrantSource::Flat(_)) => "joined grant export",
+            Some(GrantSource::Flat(FlatSource::Legacy(_))) => {
+                "joined grant export (email matching only)"
+            }
+            Some(GrantSource::Flat(FlatSource::Bound { .. })) => "joined grant export (bound-flat)",
             Some(GrantSource::Directory {
                 group_links: Some(_),
                 ..
@@ -1063,6 +1069,12 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             None => "declaration only (no independent grant export)",
         };
         writeln!(ui.out, "Ownership evidence: {source}")?;
+        if profile.grants.as_ref().is_some_and(GrantSource::bound) {
+            writeln!(
+                ui.out,
+                "  Bound-flat grants require the exact application account and user_id."
+            )?;
+        }
         writeln!(
             ui.out,
             "Use `seatwise app grant-formats` for blank assignment exports."
@@ -1329,6 +1341,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 plan,
                 owner,
                 grants,
+                bound_grants,
                 assignments,
                 memberships,
                 group_links,
@@ -1357,6 +1370,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     || protected_column.is_some()
                     || assigned_column.is_some()
                     || grants.is_some()
+                    || bound_grants.is_some()
                     || assignments.is_some()
                     || access_checks.is_some()
                     || *recommended
@@ -1419,6 +1433,10 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             {
                 policy.signals.push("last_active".into());
             }
+            let flat = bound_grants
+                .clone()
+                .map(|bound| FlatSource::Bound { bound })
+                .or_else(|| grants.clone().map(FlatSource::Legacy));
             save(
                 ui,
                 key,
@@ -1440,9 +1458,9 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                             assignments: assignments.clone(),
                             memberships: memberships.clone(),
                             group_links: group_links.clone(),
-                            flat: grants.clone(),
+                            flat,
                         }),
-                        _ => grants.clone().map(GrantSource::Flat),
+                        _ => flat.map(GrantSource::Flat),
                     },
                     usage: None,
                     required_by: Default::default(),
@@ -2194,6 +2212,7 @@ pub(super) struct Opportunities {
 
 struct Evaluation {
     rows: Vec<Finding>,
+    grants: Option<apps::grants::Grants>,
     id: String,
     usage: Option<Vec<u8>>,
     agreement: Option<Agreement>,
@@ -2479,6 +2498,7 @@ fn evaluate_bytes(
     digest.update(bytes);
     Ok(Evaluation {
         rows,
+        grants,
         id: super::managed::hex_digest(digest.finalize()),
         usage,
         agreement,

@@ -65,6 +65,8 @@ If your organization already collects usage separately, use [`app template` and 
 
 For assignment data from a directory, application or script, run [`seatwise app grant-formats`](docs/applications.md#assignment-connector-files). It lists the CSV columns and can create blank files before you configure any profiles.
 
+If a provisioning workflow manages access, [match grants by application account and user ID](docs/applications.md#middleware-reviews-with-stable-identities) before handing off a selection. `review --middleware` saves a private dry-run request for one workflow owner. It never sends or executes it.
+
 For subscriptions with [bundles and add-ons](docs/applications.md#bundles-and-add-ons), check use of every included service. [Link a separate add-on roster](docs/applications.md#protect-a-base-in-another-profile) to protect the base license even when auditing just the base subscription.
 
 Model [seat minimums and caps](docs/applications.md#shared-seat-commitments) across tiers of one subscription. If several subscriptions share one invoice, run `seatwise contracts agreement suite` to [group them under one agreement](docs/applications.md#shared-commercial-agreements) and count its fee, spending floor and renewal once. [Combined seat commitments](docs/applications.md#quantity-commitments-across-subscriptions) account for shortfall fees without pooling access. Add `--members` to change the group or split it into separate invoices. For standalone prepaid contracts, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods.

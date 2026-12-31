@@ -60,6 +60,26 @@ pub const FLAT: Input = Input {
     ],
 };
 
+/// Flat effects bound to the vendor account and immutable application user.
+/// This is a separate layout: ordinary flat exports cannot satisfy it.
+pub const BOUND_FLAT: Input = Input {
+    key: "bound-flat",
+    trim: false,
+    columns: &[
+        "as_of",
+        "application",
+        "workspace",
+        "account",
+        "user_id",
+        "email",
+        "license",
+        "owner",
+        "kind",
+        "authority_id",
+        "grant_id",
+    ],
+};
+
 /// Populated directory grants and their application bindings.
 pub const ASSIGNMENTS: Input = Input {
     key: "assignments",
@@ -146,6 +166,7 @@ pub const FILES: &[Input] = &[
     GROUP_LINKS,
     ACCESS_CHECKS,
     OBSERVATIONS,
+    BOUND_FLAT,
 ];
 
 /// Authorities accepted in separate directory exports.

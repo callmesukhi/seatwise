@@ -156,7 +156,10 @@ impl Profile {
             .ok_or("use the Figma People workflow")?;
         let mut sources = self.scope().sources(policy)?;
         for source in &mut sources {
-            if !self.required_by.is_empty() && !source.roster.contains(&"user_id") {
+            if (!self.required_by.is_empty()
+                || self.grants.as_ref().is_some_and(grants::Source::bound))
+                && !source.roster.contains(&"user_id")
+            {
                 source.roster.push("user_id");
             }
             source.roster.extend(self.ownership_columns());

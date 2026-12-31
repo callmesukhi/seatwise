@@ -3,7 +3,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{GrantSource, Policy, Profile, Result, Terminal, setup::number, write_private_file};
+use super::{
+    FlatSource, GrantSource, Policy, Profile, Result, Terminal, setup::number, write_private_file,
+};
 use crate::apps::contracts::{
     Band, Basis, Commitment, Contract, Frequency, Meter, PeakRate, Proration, Renewal, Tier, TrueUp,
 };
@@ -124,7 +126,7 @@ pub(super) fn configure(
         }
         let grants = ui.prompt("Complete assignment or dependency CSV (Enter to skip):")?;
         if !grants.is_empty() {
-            profile.grants = Some(grant_source(ui, grants, p.owner)?);
+            profile.grants = Some(grant_source(ui, grants, p.owner, true)?);
         }
         p.max_changes = number(ui, "Maximum records per worklist", Some(25), 1..=500)? as usize;
     }
@@ -229,6 +231,9 @@ pub(super) fn configure(
             }
         }
     }
+    if profile.grants.as_ref().is_some_and(GrantSource::bound) && profile.account.is_none() {
+        profile.account = Some(ui.prompt("Vendor account ID (required for bound-flat grants):")?);
+    }
     ui.step("Manual recommendations only. Unmapped licenses require review.")?;
     if !recommended {
         rules(ui, &mut p, app)?;
@@ -268,16 +273,40 @@ fn choose_owner(ui: &mut Terminal<'_>, current: Owner) -> Result<Owner> {
     }
 }
 
-fn grant_source(ui: &mut Terminal<'_>, grants: String, owner: Owner) -> Result<GrantSource> {
+fn flat_source(ui: &mut Terminal<'_>, path: String, can_bind: bool) -> Result<FlatSource> {
+    if can_bind
+        && ui.confirm(
+            "Does this use bound-flat with application account and user_id?",
+            false,
+        )?
+    {
+        Ok(FlatSource::Bound { bound: path.into() })
+    } else {
+        writeln!(
+            ui.out,
+            "Flat grants match by email only. For bound-flat, configure an account and select the bound layout."
+        )?;
+        Ok(FlatSource::Legacy(path.into()))
+    }
+}
+
+fn grant_source(
+    ui: &mut Terminal<'_>,
+    grants: String,
+    owner: Owner,
+    can_bind: bool,
+) -> Result<GrantSource> {
     let members = ui.prompt("Membership CSV (Enter for already joined dependencies):")?;
     Ok(if members.is_empty() {
-        GrantSource::Flat(grants.into())
+        GrantSource::Flat(flat_source(ui, grants, can_bind)?)
     } else {
         let links =
             ui.prompt("Child-to-parent group links CSV (Enter for no nesting evidence):")?;
         let flat = if owner == Owner::Hybrid {
             let path = ui.prompt("Flat grants CSV from separate authorities (Enter for none):")?;
-            (!path.is_empty()).then(|| path.into())
+            (!path.is_empty())
+                .then(|| flat_source(ui, path, can_bind))
+                .transpose()?
         } else {
             None
         };
@@ -299,7 +328,7 @@ fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     let changed = owner != p.owner || !grants.is_empty();
     p.owner = owner;
     if !grants.is_empty() {
-        profile.grants = Some(grant_source(ui, grants, owner)?);
+        profile.grants = Some(grant_source(ui, grants, owner, profile.account.is_some())?);
     }
     if changed && profile.access_checks.is_some() {
         profile.access_checks = None;
@@ -1648,8 +1677,11 @@ mod tests {
         );
         assert!(matches!(
             profile.grants,
-            Some(GrantSource::Directory { flat: Some(ref path), .. }) if path == Path::new("other.csv")
+            Some(GrantSource::Directory { flat: Some(FlatSource::Legacy(ref path)), .. }) if path == Path::new("other.csv")
         ));
+        profile.account = Some("sample".into());
+        edit(&mut profile, "\nroles.csv\nmembers.csv\n\nbound.csv\ny\n\n");
+        assert!(profile.grants.as_ref().unwrap().bound());
     }
 
     #[test]

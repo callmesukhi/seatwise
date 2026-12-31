@@ -115,11 +115,7 @@ impl Scope<'_> {
         if !valid_key(self.workspace) {
             return Err("expected a catalog application and a lowercase workspace key");
         }
-        if self.account.is_some_and(|id| {
-            id.is_empty()
-                || id.len() > 100
-                || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        }) {
+        if self.account.is_some_and(|id| !valid_account(id)) {
             return Err("invalid vendor account identifier");
         }
         Ok(app)
@@ -453,6 +449,10 @@ impl Scope<'_> {
     }
 }
 
+pub(super) fn valid_account(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 pub(super) struct IdentityIndex<'a> {
     users: BTreeMap<&'a str, &'a UserEmail>,
     pub(super) unresolved: BTreeSet<UserEmail>,
@@ -460,23 +460,24 @@ pub(super) struct IdentityIndex<'a> {
 
 // An application user can hold several licenses, but the ID and normalized
 // email must identify each other across the entire inventory, including keeps.
-pub(super) fn index_identities(rows: &[Finding]) -> Result<IdentityIndex<'_>> {
+pub(super) fn index_identities<'a>(
+    rows: &'a [Finding],
+    additional: impl Iterator<Item = (&'a UserEmail, &'a str)>,
+) -> Result<IdentityIndex<'a>> {
     let mut users = BTreeMap::new();
     let mut ids = BTreeMap::new();
     let mut unresolved = BTreeSet::new();
-    for row in rows {
-        let id = row
-            .user_id
-            .as_deref()
-            .ok_or("original inventory needs stable user_id values")?;
-        let previous = ids.insert(&row.email, id);
+    let inventory = rows.iter().map(|row| (&row.email, row.user_id.as_deref()));
+    for (email, id) in inventory.chain(additional.map(|(email, id)| (email, Some(id)))) {
+        let id = id.ok_or("original inventory needs stable user_id values")?;
+        let previous = ids.insert(email, id);
         if !valid_user_id(id) || previous.is_some_and(|prior| prior != id) {
-            unresolved.insert(row.email.clone());
+            unresolved.insert(email.clone());
         }
-        if let Some(other) = users.insert(id, &row.email) {
-            if other != &row.email {
+        if let Some(other) = users.insert(id, email) {
+            if other != email {
                 unresolved.insert(other.clone());
-                unresolved.insert(row.email.clone());
+                unresolved.insert(email.clone());
             }
         }
     }
@@ -484,7 +485,7 @@ pub(super) fn index_identities(rows: &[Finding]) -> Result<IdentityIndex<'_>> {
 }
 
 pub(super) fn identities(rows: &[Finding]) -> Result<BTreeMap<&str, &UserEmail>> {
-    let index = index_identities(rows)?;
+    let index = index_identities(rows, std::iter::empty())?;
     if !index.unresolved.is_empty() {
         return Err("missing or ambiguous original user_id");
     }
