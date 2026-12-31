@@ -91,6 +91,10 @@ pub struct Handoff {
     /// Save private application and grant IDs for one workflow owner. Requires a records or emails audit.
     #[arg(long, requires_all = ["app", "export"], conflicts_with_all = ["all", "emails", "include_access_loss", "preview"])]
     middleware: bool,
+    /// Export one workflow's accepted IDs from pinned decisions plus a separate single-profile records audit.
+    #[arg(long, value_name = "JSON", requires_all = ["all", "from", "decisions", "sheet_sha256", "export"],
+          conflicts_with_all = ["app", "record", "select", "decision_template", "collect_decisions", "middleware", "emails", "include_access_loss", "preview"])]
+    middleware_records: Option<PathBuf>,
     /// Include application access loss for additional human review, not execution.
     #[arg(long, requires = "from")]
     include_access_loss: bool,
@@ -161,6 +165,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         .ok_or("select a detailed audit with --from")?;
     if options.decision_template
         || options.decisions.is_some()
+        || options.middleware_records.is_some()
         || !options.collect_decisions.is_empty()
     {
         return decisions::run(ui, path, options);

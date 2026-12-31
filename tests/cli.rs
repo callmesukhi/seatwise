@@ -8120,6 +8120,148 @@ fn middleware_snapshot_requires_pinned_exact_effects_and_preserves_the_original_
 }
 
 #[test]
+fn middleware_request_uses_only_accepted_records_and_requires_the_private_audit() {
+    use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
+    let (dir, today, _) = middleware_simulation("middleware-request");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let read = |name: &str| fs::read(dir.0.join(name)).unwrap();
+    let save = |name: &str, data: &[u8]| fs::write(dir.0.join(name), data).unwrap();
+    let roster = format!(
+        "{}orgA,app-3,ren@example.com,pro,2020-01-01,false,2020-03-01\n",
+        text(&read("roster.csv"))
+    );
+    let grants = format!(
+        "{}{today},custom,ops,orgA,app-3,ren@example.com,pro,middleware,middleware,flowA,rule3\n",
+        text(&read("rules.csv"))
+    );
+    save("roster.csv", roster.as_bytes());
+    save("rules.csv", grants.as_bytes());
+    for args in [
+        vec![
+            "audit",
+            "--app",
+            "ops",
+            "--report-details",
+            "records",
+            "--export",
+            "records.json",
+        ],
+        vec![
+            "audit",
+            "--all",
+            "--report-details",
+            "proposals",
+            "--export",
+            "proposals.json",
+        ],
+        vec![
+            "review",
+            "--all",
+            "--from",
+            "proposals.json",
+            "--decision-template",
+            "--export",
+            "pending.json",
+        ],
+        vec![
+            "review",
+            "--app",
+            "ops",
+            "--from",
+            "records.json",
+            "--record",
+            "4",
+            "--middleware",
+            "--export",
+            "expected.json",
+        ],
+    ] {
+        let result = run(&args);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let export = |records: &str, extra: &[&str]| {
+        let mut args = vec![
+            "review",
+            "--all",
+            "--from",
+            "proposals.json",
+            "--decisions",
+            "reply.json",
+            "--middleware-records",
+            records,
+            "--export",
+            "request.json",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    };
+    let pending = read("pending.json");
+    save("reply.json", &pending);
+    assert_eq!(export("records.json", &[]).status.code(), Some(2));
+    assert_eq!(
+        export("records.json", &["--sheet-sha256", &sha256(&pending)])
+            .status
+            .code(),
+        Some(1)
+    );
+    let mut sheet = DecisionSheet::parse(&pending).unwrap();
+    sheet
+        .record("ops", 2, Decision::Declined, Some("case-2"))
+        .unwrap();
+    sheet
+        .record("ops", 4, Decision::Accepted, Some("case-4"))
+        .unwrap();
+    let (reply, pin) = sheet.export().unwrap();
+    save("reply.json", &reply);
+    let pinned = ["--sheet-sha256", &pin];
+    assert_eq!(
+        export("records.json", &["--sheet-sha256", &sha256(&pending)])
+            .status
+            .code(),
+        Some(1)
+    );
+    for flag in [
+        "--include-access-loss",
+        "--emails",
+        "--preview",
+        "--middleware",
+    ] {
+        assert_eq!(
+            export("records.json", &["--sheet-sha256", &pin, flag])
+                .status
+                .code(),
+            Some(2)
+        );
+    }
+    let altered = text(&read("records.json")).replacen("2020-03-01", "2020-02-01", 1);
+    save("altered.json", altered.as_bytes());
+    for invalid in [
+        "audit.json",
+        "proposals.json",
+        "pending.json",
+        "altered.json",
+    ] {
+        let result = export(invalid, &pinned);
+        assert_eq!(result.status.code(), Some(1), "{invalid}");
+        assert!(result.stdout.is_empty());
+    }
+    save("rules.csv", grants.replace("rule2", "other").as_bytes());
+    assert_eq!(export("records.json", &pinned).status.code(), Some(1));
+    assert!(!dir.0.join("request.json").exists());
+    save("rules.csv", grants.as_bytes());
+    let result = export("records.json", &pinned);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(read("request.json"), read("expected.json"));
+    let request = text(&read("request.json"));
+    for value in ["app-1", "app-2", "rule1", "rule2", "case-", "@"] {
+        assert!(!request.contains(value));
+    }
+    for value in ["app-", "rule3", "flowA", "case-", "@"] {
+        assert!(!text(&result.stdout).contains(value));
+    }
+}
+
+#[test]
 fn exact_middleware_effects_must_also_match_every_accepted_decision() {
     use seatwise::apps::{
         middleware::Simulation,
@@ -8160,6 +8302,22 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
     let dry_run = serde_json::to_vec(&effects).unwrap();
     let pin = sha256(&dry_run);
     fs::write(dir.0.join("effects.json"), &dry_run).unwrap();
+    let export = |digest: &str| {
+        run(&[
+            "review",
+            "--all",
+            "--from",
+            "proposals.json",
+            "--decisions",
+            "reply.json",
+            "--sheet-sha256",
+            digest,
+            "--middleware-records",
+            "audit.json",
+            "--export",
+            "workflow.json",
+        ])
+    };
     let capture = |sheet_pin: &str, extra: &[&str]| {
         let mut args = vec![
             "snapshot",
@@ -8209,6 +8367,7 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
         let (bytes, digest) = wrong.export().unwrap();
         fs::write(dir.0.join("reply.json"), &bytes).unwrap();
         assert_eq!(capture(&digest, &[]).status.code(), Some(1));
+        assert_eq!(export(&digest).status.code(), Some(1));
         assert!(archive(&bytes, &digest, &pin).is_err());
     }
     request
@@ -8231,8 +8390,12 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
     assert!(archive(&reply, &sheet_pin, &sheet_pin).is_err());
     fs::write(&other, roster.replace("app-8", "app-7")).unwrap();
     assert_eq!(capture(&sheet_pin, &[]).status.code(), Some(1));
+    assert_eq!(export(&sheet_pin).status.code(), Some(1));
+    assert!(!dir.0.join("workflow.json").exists());
     assert!(!dir.0.join("before.json").exists());
     fs::write(&other, roster).unwrap();
+    assert!(export(&sheet_pin).status.success());
+    assert_eq!(read("workflow.json"), worklist);
     let result = capture(&sheet_pin, &[]);
     assert!(result.status.success(), "{}", text(&result.stderr));
     let saved = read("before.json");

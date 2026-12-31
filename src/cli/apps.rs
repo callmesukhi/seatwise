@@ -2968,6 +2968,22 @@ fn audit_records(rows: &[Finding], level: ReportDetails) -> Option<Vec<serde_jso
     }
 }
 
+fn mapped_report(
+    summary: &Summary,
+    review_id: &str,
+    rows: &[Finding],
+    level: ReportDetails,
+) -> serde_json::Value {
+    let mut report = json!({"version":1,"summary":summary, "detail_level":level});
+    if level.selectable() {
+        report["review_id"] = json!(review_id);
+    }
+    if let Some(records) = audit_records(rows, level) {
+        report["records"] = serde_json::Value::Array(records);
+    }
+    report
+}
+
 fn decision_counts(changes: usize, reviews: usize, keeps: usize) -> String {
     format!("proposals: {changes} | reviews: {reviews} | keeps: {keeps}")
 }
@@ -3203,14 +3219,7 @@ pub(super) fn audit(
     }
     display_estimate(ui, &summary)?;
     if let Some(file) = export {
-        let mut report = json!({"version":1,"summary":summary, "detail_level":level});
-        if level.selectable() {
-            report["review_id"] = json!(review_id);
-        }
-        if let Some(records) = audit_records(&rows, level) {
-            report["records"] = serde_json::Value::Array(records);
-        }
-        export_json(file, &report)?;
+        export_json(file, &mapped_report(&summary, &review_id, &rows, level))?;
     }
     let group = if ui.input.is_some()
         && show.is_none()

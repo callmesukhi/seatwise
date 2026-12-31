@@ -266,6 +266,8 @@ The mapped preview (`manual_selection_preview` v5) lists counts and SHA-256 dige
 
 Unlike `--select`, this forecast includes the entire audited scope. If East is accepted and West declined, both remain on the invoice but only East changes. With no acceptances, existing unused capacity may still have renewal value; no worklist can be exported. Accepted items obey each profile's limit and a combined cap of 500. Don't combine a sheet with `--select`, `--unchanged`, `--emails` or `--middleware`.
 
+If a single workflow manages all accepted changes, you can [prepare its private request from the sheet](#prepare-a-workflow-request-from-decisions) instead of a manual bundle. This requires a separate records audit and a trusted response digest.
+
 The exported [manual bundle](#review-proposals-without-activity-dates) contains only accepted proposals, without review references. Keep the sheet and preview separately. Before acting, [check the bundle against the pinned decisions](#bind-a-snapshot-to-external-decisions). After independently approved manual work, [verify the actual result](#compare-the-outcome-of-manual-work) against the original rosters and independent observations.
 
 In the terminal, use **14** to save a mapped proposal audit and skip selection with Enter. Choose **24** (`?` shows all tasks), enter that audit and leave the decision sheet path blank to create a pending sheet. Run **24** again with the completed copy to preview and optionally save a bundle. Seatwise rechecks the files and evidence after the preview. Enter at the bundle prompt cancels the export.
@@ -409,6 +411,21 @@ seatwise review --app ops --from ops-audit.json --record 2 --middleware --export
 `--middleware` creates a private `middleware_review_only` v1 JSON file for **one profile and one workflow authority**. It identifies the audit, account, workspace, workflow and date. Each selected item has the record number, application user ID, grant ID, license, proposed action and optional target. It omits email, activity and costs. Use opaque IDs, not addresses or secrets. Only confirmed middleware routes with declared coverage and no access loss qualify. Do not combine this option with `--all`, `--emails` or `--include-access-loss`. The single-profile guided review also offers this export; declining keeps the usual manual worklist without IDs.
 
 This file is **not approval**. Seatwise sends nothing and never runs the workflow. Keep the original files. Even if the bound export only lists other applications, a mixed roster still needs the configured application account and `user_id` column. Don't pad either ID with whitespace.
+
+### Prepare a workflow request from decisions
+
+When a team has [reviewed a portfolio](#record-external-review-decisions), avoid retyping record numbers. Use the **full** response from your accepted-only preview and its independently confirmed SHA-256. Save a separate records audit for the accepted profile and inspect it privately. Then, instead of the `--record` command above, run:
+
+```sh
+seatwise audit --app ops --report-details records --export ops-audit.json
+seatwise review --all --from proposals.json \
+  --decisions reviewed.decisions.json --sheet-sha256 RESPONSE_SHA256 \
+  --middleware-records ops-audit.json --export dry-run.json
+```
+
+In **24**, preview the completed sheet and enter `:middleware` at the worklist prompt. Confirm the response digest and the export of private IDs. If the portfolio includes Figma, hold it unchanged (`--hold-figma` in scripts).
+
+Seatwise rechecks every subscription, including declined and pending cases. Use saved dated inventories or inboxes. The single-profile `records` file must match the current audit byte for byte, including unselected users. A proposal-only, edited or `emails` file won't work. All accepted changes must belong to one middleware authority on that profile and preserve access. Seatwise exports the same private request as an explicit selection, without reviewer references. Keep the review files for the [decision-bound snapshot](#check-a-simulation-against-external-decisions).
 
 ### Compare a middleware dry run
 

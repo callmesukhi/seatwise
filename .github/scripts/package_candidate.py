@@ -336,6 +336,14 @@ def check_evidence(directory, run):
             reply.write_bytes(json.dumps(sheet).encode("ascii"))
             binding = {"audit_sha256": hashlib.sha256((directory / "ops-proposals.json").read_bytes()).hexdigest(),
                        "sheet_sha256": hashlib.sha256(reply.read_bytes()).hexdigest()}
+            derived = directory / "ops-request.json"
+            output = run("review", "--all", "--from", "ops-proposals.json", "--decisions", reply.name,
+                         "--sheet-sha256", binding["sheet_sha256"], "--middleware-records", "ops-audit.json",
+                         "--export", derived.name)
+            if (derived.read_bytes() != private.read_bytes()
+                    or any(value in output for value in ("app-1", "rule-pro", "ops-case-42", "orgA", "@"))
+                    or (os.name != "nt" and derived.stat().st_mode & 0o077)):
+                raise SystemExit("Private middleware request differs from the accepted selection or disclosed IDs")
             run("snapshot", "--app", "ops", "--worklist", private.name, "--dry-run", "effects.json",
                 "--dry-run-sha256", dry_run_pin, "--from", "ops-proposals.json", "--decisions", reply.name,
                 "--sheet-sha256", binding["sheet_sha256"], "--export", "ops-linked.json")

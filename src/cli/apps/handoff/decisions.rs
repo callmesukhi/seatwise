@@ -94,9 +94,10 @@ pub(super) fn pinned_review(
     Ok((portfolio::Portfolio::proposals(&bytes)?, sheet))
 }
 
-struct Capture {
-    middleware: bool,
-    profiles: BTreeMap<String, snapshot::Entry>,
+enum Mode<'a> {
+    Review,
+    Snapshot { middleware: bool },
+    Request { records: &'a [u8] },
 }
 
 pub(super) fn capture_worklist(
@@ -106,19 +107,16 @@ pub(super) fn capture_worklist(
     include_access_loss: bool,
     saved: &Value,
 ) -> Result<BTreeMap<String, snapshot::Entry>> {
-    let mut capture = Capture {
-        middleware: saved["kind"] == crate::apps::middleware::REVIEW,
-        profiles: BTreeMap::new(),
-    };
+    let middleware = saved["kind"] == crate::apps::middleware::REVIEW;
     let checked = recheck(
         ui,
         audit,
         Some(sheet),
         include_access_loss,
         &mut Summary::default(),
-        Some(&mut capture),
+        Mode::Snapshot { middleware },
     )?;
-    if capture.middleware {
+    if middleware {
         if checked.worklists.len() != 1 || checked.worklists.values().next() != Some(saved) {
             return Err(
                 "middleware request must match all accepted decisions for one profile".into(),
@@ -129,7 +127,42 @@ pub(super) fn capture_worklist(
     {
         return Err("bundle does not match the accepted decisions; repeat the review".into());
     }
-    Ok(capture.profiles)
+    Ok(checked.profiles)
+}
+
+fn export_request(
+    ui: &mut Terminal<'_>,
+    audit: &portfolio::Portfolio,
+    sheet: &DecisionSheet,
+    pin: &str,
+    records: &Path,
+    dest: &Path,
+) -> Result<()> {
+    let mut summary = Summary {
+        audit_sha256: sheet.audit_sha256().into(),
+        sheet_sha256: pin.to_ascii_lowercase(),
+        ..Summary::default()
+    };
+    let bytes = read_artifact(records, "private records audit", 64)?;
+    let checked = recheck(
+        ui,
+        audit,
+        Some(sheet),
+        false,
+        &mut summary,
+        Mode::Request { records: &bytes },
+    )?;
+    let mut requests = checked.worklists.into_values();
+    let request = requests
+        .next()
+        .ok_or("no accepted proposals; no request saved")?;
+    export_json(dest, &request)?;
+    summary.display(ui)?;
+    writeln!(
+        ui.out,
+        "Private middleware request saved. No changes sent, authorized or applied."
+    )?;
+    Ok(())
 }
 
 pub(super) fn has_figma(audit: &portfolio::Portfolio) -> bool {
@@ -190,6 +223,18 @@ enum FigmaScope {
 }
 
 pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Result<()> {
+    if let Some(records) = &options.middleware_records {
+        let (Some(reply), Some(pin), Some(dest)) =
+            (&options.decisions, &options.sheet_sha256, &options.export)
+        else {
+            return Err("middleware export requires pinned decisions and a destination".into());
+        };
+        let (audit, sheet) = pinned_review(from, reply, pin)?;
+        if has_figma(&audit) != options.hold_figma {
+            return Err("use --hold-figma exactly when the proposal audit includes Figma".into());
+        }
+        return export_request(ui, &audit, &sheet, pin, records, dest);
+    }
     let sheet = options.decision_template || !options.collect_decisions.is_empty();
     let output = match (sheet, options.export.as_deref()) {
         (true, Some(path)) => Output::Sheet {
@@ -278,13 +323,14 @@ fn process(
         pending,
         scenarios,
         worklists,
+        ..
     } = recheck(
         ui,
         &audit,
         sheet.as_ref(),
         include_access_loss,
         &mut summary,
-        None,
+        Mode::Review,
     )?;
     let guided_path;
     let path = match output {
@@ -328,11 +374,60 @@ fn process(
             if worklists.is_empty() {
                 return Ok(());
             }
-            guided_path = ui.prompt("New private worklist bundle (.json, Enter to cancel):")?;
+            let can_request = worklists.len() == 1
+                && !include_access_loss
+                && sheet.as_ref().is_some_and(|s| {
+                    s.items()
+                        .iter()
+                        .filter(|i| i.decision == Decision::Accepted)
+                        .all(|i| i.proposal.owner == super::Owner::Middleware)
+                });
+            guided_path = ui.prompt(if can_request {
+                "New private worklist bundle (.json), :middleware for a workflow request, or Enter to cancel:"
+            } else {
+                "New private worklist bundle (.json, Enter to cancel):"
+            })?;
             if guided_path.is_empty() {
                 return Ok(());
             }
             let response = response.ok_or("missing decisions")?;
+            if guided_path == ":middleware" {
+                if !can_request {
+                    return Err(
+                        "accept only access-preserving changes for one middleware profile".into(),
+                    );
+                }
+                let pin =
+                    ui.prompt("Independently confirmed response SHA-256 (Enter to cancel):")?;
+                if pin.is_empty() {
+                    return Ok(());
+                }
+                if !summary.sheet_sha256.eq_ignore_ascii_case(&pin) {
+                    return Err("response SHA-256 differs from the preview".into());
+                }
+                let records = ui.prompt("Single-profile records audit JSON (Enter to cancel):")?;
+                if records.is_empty() {
+                    return Ok(());
+                }
+                let path = ui.prompt("New private middleware request (.json, Enter to cancel):")?;
+                if path.is_empty()
+                    || !ui.confirm(
+                        "Save application user and grant IDs for the workflow owner?",
+                        false,
+                    )?
+                {
+                    return Ok(());
+                }
+                let (audit, sheet) = pinned_review(from, response, &pin)?;
+                return export_request(
+                    ui,
+                    &audit,
+                    &sheet,
+                    &pin,
+                    Path::new(&records),
+                    Path::new(&path),
+                );
+            }
             if digest(&read_artifact(from, "proposal audit", 64)?) != summary.audit_sha256
                 || digest(&read_artifact(response, "decision sheet", 64)?) != summary.sheet_sha256
             {
@@ -364,6 +459,7 @@ struct Checked<'a> {
     pending: Vec<Item>,
     scenarios: BTreeMap<&'a str, portfolio::Scenario>,
     worklists: BTreeMap<&'a str, Value>,
+    profiles: BTreeMap<String, snapshot::Entry>,
 }
 
 fn recheck<'a>(
@@ -372,24 +468,24 @@ fn recheck<'a>(
     sheet: Option<&DecisionSheet>,
     include_access_loss: bool,
     summary: &mut Summary,
-    mut capture: Option<&mut Capture>,
+    mode: Mode<'_>,
 ) -> Result<Checked<'a>> {
     let mut coverage = Coverage::default();
     let mut checked = Checked::default();
     let mut index = 0;
     for (key, entry) in &audit.reports {
         let previous = serde_json::to_value(entry)?;
-        let (profile, date, current) = if capture.is_some() && entry.summary.application != "figma"
-        {
-            let profile = super::load(key)?;
-            let date = super::parse_date(&entry.summary.as_of)?;
-            let bytes = snapshot::current_roster(&profile, date, super::today())?;
-            let evaluated =
-                super::reviewed_bytes(key, &profile, &bytes, date, &previous, &mut coverage)?;
-            (profile, date, Current::Mapped(Box::new(evaluated)))
-        } else {
-            current_entry(ui, None, key, &previous, &mut coverage)?
-        };
+        let (profile, date, current) =
+            if !matches!(mode, Mode::Review) && entry.summary.application != "figma" {
+                let profile = super::load(key)?;
+                let date = super::parse_date(&entry.summary.as_of)?;
+                let bytes = snapshot::current_roster(&profile, date, super::today())?;
+                let evaluated =
+                    super::reviewed_bytes(key, &profile, &bytes, date, &previous, &mut coverage)?;
+                (profile, date, Current::Mapped(Box::new(evaluated)))
+            } else {
+                current_entry(ui, None, key, &previous, &mut coverage)?
+            };
         if entry.notice_deadline != portfolio::notice_deadline(&profile, &entry.summary)? {
             return Err("renewal deadline does not match the proposal audit".into());
         }
@@ -443,6 +539,23 @@ fn recheck<'a>(
             retain_proposals(&mut evaluation.rows, &[], 0)?;
             summarize(&profile, date, &evaluation)?
         } else {
+            if let Mode::Request { records } = mode {
+                if !checked.worklists.is_empty() {
+                    return Err(
+                        "all accepted proposals must belong to a single workflow profile".into(),
+                    );
+                }
+                // Compare the complete private audit before holding unselected proposals.
+                let report = super::super::mapped_report(
+                    &entry.summary,
+                    &evaluation.id,
+                    &evaluation.rows,
+                    super::ReportDetails::Records,
+                );
+                if serde_json::to_vec_pretty(&report)? != records {
+                    return Err("supply the original audit --app --report-details records for the single accepted profile".into());
+                }
+            }
             let (work, projection) = worklist(
                 key,
                 &profile,
@@ -452,13 +565,16 @@ fn recheck<'a>(
                     records: &selected,
                     disclosure: Disclosure::Proposals,
                     include_access_loss,
-                    middleware: capture.as_ref().is_some_and(|c| c.middleware),
+                    middleware: matches!(
+                        mode,
+                        Mode::Request { .. } | Mode::Snapshot { middleware: true }
+                    ),
                 },
             )?;
-            if let Some(capture) = capture.as_deref_mut() {
+            if matches!(mode, Mode::Snapshot { .. }) {
                 let baseline = snapshot::Entry::capture(&profile, &evaluation, date)
                     .map_err(|e| format!("profile {key}: {e}"))?;
-                capture.profiles.insert(key.clone(), baseline);
+                checked.profiles.insert(key.clone(), baseline);
             }
             checked.worklists.insert(key.as_str(), work);
             projection
