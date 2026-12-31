@@ -586,16 +586,19 @@ pub(super) fn evaluate_for(
     let dropbox_team = profile.is_some_and(|p| p.dropbox_team(policy));
     let smartsheet_members = profile.is_some_and(|p| p.smartsheet_members(policy));
     let zendesk = profile.is_some_and(|p| p.zendesk_agents(policy));
+    let freshdesk = profile.is_some_and(|p| p.freshdesk_agents(policy));
     let docker = profile.is_some_and(|p| p.docker_licenses(policy));
     let hubspot = profile.is_some_and(|p| p.hubspot_seats(policy));
     let mut business = profile
         .filter(|p| p.onepassword_business(policy))
         .map(|_| super::onepassword::Population::default());
-    if business.is_some() || zendesk || docker {
+    if business.is_some() || zendesk || freshdesk || docker {
         let fields: &[&str] = if docker {
             &["licenses_assigned", "desktop_coverage", "docker_id"]
         } else if zendesk {
             &["suspended", "seats_used"]
+        } else if freshdesk {
+            super::FRESHDESK_FIELDS
         } else {
             &super::onepassword::FIELDS
         };
@@ -618,6 +621,8 @@ pub(super) fn evaluate_for(
                     "unexpected Docker column; use only the starter roster"
                 } else if zendesk {
                     "unexpected Zendesk column; use only the starter roster, never ticket data"
+                } else if freshdesk {
+                    "unexpected Freshdesk column; use only the starter roster, never ticket data"
                 } else {
                     "unexpected 1Password column; use only the starter roster, never vault or item data"
                 });
@@ -690,6 +695,31 @@ pub(super) fn evaluate_for(
                 "false" => Some("Docker Desktop usage coverage is not verified"),
                 _ => return Err("expected true or false for Docker desktop_coverage"),
             }
+        } else if freshdesk {
+            let used = get("full_time_used")
+                .parse::<usize>()
+                .map_err(|_| "include the confirmed Freshdesk full_time_used count on every row")?;
+            if license != "full-time"
+                || get("agent_status") != "active"
+                || licenses_used.replace(used).is_some_and(|n| n != used)
+            {
+                return Err(
+                    "expected active full-time Freshdesk support agents and one full_time_used total",
+                );
+            }
+            match get("agent_role") {
+                "agent" => {}
+                "privileged" | "integration" if get(&policy.protected) == "true" => {}
+                "privileged" | "integration" => {
+                    return Err("protect privileged Freshdesk agents and integrations");
+                }
+                _ => {
+                    return Err(
+                        "expected agent, privileged or integration for the Freshdesk agent_role",
+                    );
+                }
+            }
+            None
         } else if zendesk {
             let used = get("seats_used")
                 .parse::<usize>()
@@ -1003,6 +1033,11 @@ pub(super) fn evaluate_for(
                 "Zendesk roster does not match seats_used; include suspended agents and all paid product roles",
             );
         }
+        if freshdesk {
+            return Err(
+                "Freshdesk roster does not match full_time_used; check the active support agent population",
+            );
+        }
         if smartsheet_members {
             return Err(
                 "Smartsheet roster does not match assigned_members; reconcile current paid seats",
@@ -1036,6 +1071,7 @@ pub(super) fn evaluate_for(
         || collector
         || docker
         || zendesk
+        || freshdesk
         || smartsheet_members
         || hubspot
         || business.is_some()

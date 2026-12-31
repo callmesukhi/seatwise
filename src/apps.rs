@@ -50,7 +50,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 27;
+pub const CATALOG_VERSION: u32 = 28;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -128,6 +128,8 @@ const ENGINEERING: &str = "Engineering";
 const DOCKER_PLANS: &[&str] = &["team", "business"];
 const PROJECTS: &str = "Project management";
 const SUPPORT: &str = "Customer support";
+const FRESHDESK_PLANS: &[&str] = &["growth", "pro", "enterprise"];
+const FRESHDESK_FIELDS: &[&str] = &["agent_status", "agent_role", "full_time_used"];
 const ZENDESK_PLANS: &[&str] = &["suite", "support"];
 const AI: &str = "AI tools";
 const HR: &str = "HR and recruiting";
@@ -163,6 +165,7 @@ impl Application {
             "smartsheet" => SMARTSHEET_PLANS.contains(&plan),
             "hubspot" => hubspot::PLANS.contains(&plan),
             "onepassword" => plan == "business",
+            "freshdesk" => FRESHDESK_PLANS.contains(&plan),
             "zendesk" => ZENDESK_PLANS.contains(&plan),
             _ => true,
         }
@@ -180,16 +183,25 @@ impl Application {
             }
             "hubspot" => hubspot::validate_pricing(self, plan, contract),
             "onepassword" => onepassword::validate_pricing(plan, contract),
-            "zendesk"
+            "freshdesk" | "zendesk" => {
+                let freshdesk = self.id == "freshdesk";
+                let tier = if freshdesk { "full-time" } else { "agent" };
                 if !self.can_price(plan)
                     || contract.model != crate::config::BillingModel::Prepaid
                     || contract.tiers.len() != 1
+                    || (freshdesk && !contract.meters.is_empty())
                     || contract
                         .tiers
-                        .get("agent")
-                        .is_none_or(|tier| tier.unlimited || tier.access_loss_releases_license) =>
-            {
-                Err("price only purchased Zendesk Suite or Support agent seats")
+                        .get(tier)
+                        .is_none_or(|tier| tier.unlimited || tier.access_loss_releases_license)
+                {
+                    return Err(if freshdesk {
+                        "price only purchased Freshdesk full-time seats, without day passes or add-ons"
+                    } else {
+                        "price only purchased Zendesk Suite or Support agent seats"
+                    });
+                }
+                Ok(())
             }
             "gemini"
                 if !self.can_price(plan) || contract.tiers.keys().any(|key| key != "expanded") =>
@@ -726,13 +738,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.intercom.com/",
         "Review inbox assignments and support coverage.",
     ),
-    template(
-        SUPPORT,
-        "freshdesk",
-        "Freshdesk",
-        "https://www.freshworks.com/freshdesk/",
-        "Check open tickets and occasional agents.",
-    ),
+    Application {
+        id: "freshdesk",
+        category: SUPPORT,
+        name: "Freshdesk",
+        collection: Collection::Mapped,
+        activity: "Map active full-time support agents, dated replies or notes they authored and independent other work. Ticket assignment is not activity.",
+        actions: "Review only. Occasional agents can consume day passes. Deactivation can unassign tickets and delete schedules without reducing purchased seats. Protect admins and integrations.",
+        source: "https://support.freshdesk.com/support/solutions/articles/37602-understand-full-time-vs-occasional-agents",
+        signals: &["last_reply_or_note", "last_other_work"],
+    },
     template(
         SUPPORT,
         "servicenow",

@@ -185,10 +185,12 @@ impl Scope<'_> {
         let hubspot = self.hubspot_seats(policy);
         let onepassword = self.onepassword_business(policy);
         let agents = self.zendesk_agents(policy);
+        let freshdesk = self.freshdesk_agents(policy);
         let docker = self.docker_licenses(policy);
         let needs_id = onepassword
             || docker
             || agents
+            || freshdesk
             || members
             || hubspot
             || policy
@@ -215,6 +217,8 @@ impl Scope<'_> {
                 roster.extend(["licenses_assigned", "desktop_coverage"]);
             } else if agents {
                 roster.extend(["suspended", "seats_used"]);
+            } else if freshdesk {
+                roster.extend(super::FRESHDESK_FIELDS);
             } else if members {
                 roster.push("assigned_members");
             } else if hubspot {
@@ -241,6 +245,8 @@ impl Scope<'_> {
                     Some("desktop")
                 } else if agents {
                     Some("agent")
+                } else if freshdesk {
+                    Some("full-time")
                 } else if members {
                     Some("member")
                 } else {

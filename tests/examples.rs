@@ -196,6 +196,38 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         ("zendesk", "suite", "agent", Action::Review, None, true),
         ("zendesk", "support", "agent", Action::Suspend, None, false),
         ("zendesk", "unknown", "agent", Action::Review, None, false),
+        (
+            "freshdesk",
+            "growth",
+            "full-time",
+            Action::Review,
+            None,
+            true,
+        ),
+        (
+            "freshdesk",
+            "pro",
+            "occasional",
+            Action::Review,
+            None,
+            false,
+        ),
+        (
+            "freshdesk",
+            "enterprise",
+            "full-time",
+            Action::Deactivate,
+            None,
+            false,
+        ),
+        (
+            "freshdesk",
+            "unknown",
+            "full-time",
+            Action::Review,
+            None,
+            false,
+        ),
         ("docker", "business", "desktop", Action::Review, None, true),
         ("docker", "team", "desktop", Action::Review, None, true),
         ("docker", "team", "desktop", Action::Unassign, None, false),
@@ -363,7 +395,11 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         let scope = Scope {
             application,
             workspace: "example",
-            account: matches!(application, "onepassword" | "zendesk" | "docker").then_some("demo"),
+            account: matches!(
+                application,
+                "onepassword" | "zendesk" | "freshdesk" | "docker"
+            )
+            .then_some("demo"),
         };
         let mut policy = Policy {
             plan: plan.into(),
@@ -389,6 +425,48 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
             "{application} / {plan}"
         );
     }
+}
+
+#[test]
+fn freshdesk_collector_checks_the_paid_roster_and_keeps_role_evidence_local() {
+    use seatwise::apps::{
+        SourceKind,
+        collector::Scope,
+        evidence::{Classification, Outcome},
+        find,
+    };
+    let scope = Scope {
+        application: "freshdesk",
+        workspace: "desk",
+        account: Some("help"),
+    };
+    let mut policy = find("freshdesk")
+        .unwrap()
+        .recommended_policy_for("enterprise")
+        .unwrap();
+    policy.coverage_days = Some(90);
+    let sources = scope.sources(&policy).unwrap();
+    assert_eq!(
+        sources.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [SourceKind::Mapped, SourceKind::Collector]
+    );
+    let date = jiff::civil::date(2026, 12, 20);
+    let roster = b"user_id,email,license,assigned_on,protected,account,agent_status,agent_role,full_time_used\n\
+        u1,jo@example.com,full-time,2025-01-01,false,help,active,agent,2\n\
+        u2,lee@example.com,full-time,2025-01-01,true,help,active,integration,2\n";
+    let template = String::from_utf8(scope.template(&policy, roster, date, 90).unwrap()).unwrap();
+    assert!(!template.contains("agent_role") && !template.contains("integration"));
+    let report = template.replace(",full-time,,", ",full-time,2026-01-01,2026-02-01");
+    let joined = scope
+        .import(&policy, roster, report.as_bytes(), date, 90)
+        .unwrap();
+    let rows = scope.evaluate(&joined[..], &policy, date, None).unwrap();
+    assert_eq!(rows[0].classification, Classification::Inactive);
+    assert_eq!(rows[0].outcome, Outcome::Review);
+    assert_eq!(rows[1].outcome, Outcome::Keep);
+    policy.coverage_days = Some(89);
+    let rows = scope.evaluate(&joined[..], &policy, date, None).unwrap();
+    assert_eq!(rows[0].classification, Classification::InsufficientEvidence);
 }
 
 #[test]

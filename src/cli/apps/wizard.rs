@@ -11,6 +11,11 @@ use crate::apps::evidence::{Action, Owner, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
+fn fixed_signals(app: &Application, policy: &Policy) -> bool {
+    matches!(app.id, "freshdesk" | "zendesk" | "docker" | "onepassword")
+        && app.capabilities(&policy.plan).preset.is_some()
+}
+
 fn choose_plan(ui: &mut Terminal<'_>, app: &Application, current: &str) -> Result<String> {
     let keys = app.capabilities("unknown").plan_keys;
     if !keys.is_empty() {
@@ -81,6 +86,13 @@ pub(super) fn configure(
             None,
             1..=u32::MAX,
         )?);
+    } else if fixed_signals(app, &p) {
+        p.signals = app.signals.iter().map(|s| s.to_string()).collect();
+        writeln!(
+            ui.out,
+            "Required activity dates: {}",
+            app.signals.join(", ")
+        )?;
     } else {
         let signals = ui.prompt(&format!(
             "Last-use date columns, comma separated [{}]:",
@@ -159,6 +171,8 @@ pub(super) fn configure(
             "Confirmed Outreach account label (required for offline users JSON, Enter to skip):"
         } else if app.id == "zendesk" && capabilities.native_format.is_some() {
             "Lowercase subdomain before .zendesk.com (required for paid seat review):"
+        } else if app.id == "freshdesk" && capabilities.preset.is_some() {
+            "Verified Freshdesk helpdesk label (required for full-time agent review):"
         } else if app.id == "docker" && capabilities.preset.is_some() {
             "Docker organization label (required for assigned product license review):"
         } else if app.id == "gemini" {
@@ -454,6 +468,7 @@ fn contract_terms(
 ) -> Result<(Contract, Option<PathBuf>)> {
     let mut contract = pricing(ui, app, policy, shared_currency)?;
     let usage = if shared_currency.is_none()
+        && app.id != "freshdesk"
         && ui.confirm("Include monthly active-user or consumption charges?", false)?
     {
         let path = ui.prompt("Usage CSV for the month before the inventory:")?;
@@ -535,7 +550,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         {
             writeln!(ui.out, "  6  Set or replace peak-seat true-up terms")?;
         }
-        if !policy.licenses.is_empty() {
+        if !policy.licenses.is_empty() && !fixed_signals(app, policy) {
             writeln!(
                 ui.out,
                 "  7  Configure bundled services or add-on requirements"
@@ -737,7 +752,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 }
             }
         }
-        "7" if profile.policy.is_some() => {
+        "7" if profile.policy.as_ref().is_some_and(|p| !fixed_signals(app, p)) => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
             let key = ui.prompt("License key (Enter to cancel):")?;
             if key.is_empty() {
@@ -774,16 +789,20 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "9" if profile.policy.is_some() => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
             map_roster(ui, p)?;
-            let names = ui.prompt(&format!(
-                "Ordinary activity columns, comma separated [{}]:",
-                p.signals.join(", ")
-            ))?;
-            if !names.is_empty() {
-                p.signals = names.split(',').map(|s| s.trim().to_owned()).collect();
-                writeln!(
-                    ui.out,
-                    "Recreate enriched files. Native reports require the original catalog signals."
-                )?;
+            if fixed_signals(app, p) {
+                writeln!(ui.out, "Required activity dates: {}", app.signals.join(", "))?;
+            } else {
+                let names = ui.prompt(&format!(
+                    "Ordinary activity columns, comma separated [{}]:",
+                    p.signals.join(", ")
+                ))?;
+                if !names.is_empty() {
+                    p.signals = names.split(',').map(|s| s.trim().to_owned()).collect();
+                    writeln!(
+                        ui.out,
+                        "Recreate enriched files. Native reports require the original catalog signals."
+                    )?;
+                }
             }
         }
         "10" if profile.policy.is_some() => {
@@ -937,7 +956,7 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &Application) -> Result<()>
             };
             rule.target = Some(target);
         }
-        if matches!(inactive, Action::Downgrade | Action::Review) {
+        if matches!(inactive, Action::Downgrade | Action::Review) && !fixed_signals(app, p) {
             let premium = ui.prompt("Last premium use date column (Enter to skip):")?;
             if !premium.is_empty() {
                 rule.premium_activity = Some(premium);
@@ -971,7 +990,11 @@ fn pricing(
     let hubspot = app.id == "hubspot";
     let business = app.id == "onepassword";
     let zendesk = app.id == "zendesk";
-    let model = if zendesk {
+    let freshdesk = app.id == "freshdesk";
+    let model = if freshdesk {
+        ui.step("Enter purchased full-time agent seats only. Exclude occasional day passes, service accounts and add-ons.")?;
+        BillingModel::Prepaid
+    } else if zendesk {
         ui.step("Enter purchased agent seats, not just seats used. Suspended agents still occupy seats.")?;
         BillingModel::Prepaid
     } else if hubspot {
@@ -1026,6 +1049,7 @@ fn pricing(
         let unlimited = view_only
             || (!hubspot
                 && !zendesk
+                && !freshdesk
                 && model == BillingModel::Prepaid
                 && monthly_cents == 0
                 && ui.confirm(
@@ -1550,6 +1574,28 @@ mod tests {
         ));
         edit(&mut profile, "\njoined.csv\n\n\n");
         assert!(profile.access_checks.is_none());
+    }
+
+    #[test]
+    fn freshdesk_pricing_asks_for_purchased_agent_seats_without_day_pass_charges() {
+        let app = crate::apps::find("freshdesk").unwrap();
+        let policy = app.recommended_policy_for("growth").unwrap();
+        let mut answers = &b"USD\n0\n0\n2300\n6\n3\nn\nn\n"[..];
+        let (terms, usage) = contract_terms(
+            &mut Terminal {
+                input: Some(&mut answers),
+                out: &mut Vec::new(),
+                color: false,
+            },
+            app,
+            &policy,
+            None,
+        )
+        .unwrap();
+        assert_eq!(terms.model, BillingModel::Prepaid);
+        assert_eq!(terms.tiers["full-time"].purchased, Some(6));
+        assert_eq!(terms.tiers["full-time"].minimum, 3);
+        assert!(terms.meters.is_empty() && usage.is_none());
     }
 
     #[test]

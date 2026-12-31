@@ -230,7 +230,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v27 contains 60 named products and `custom`. **31 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v28 contains 60 named products and `custom`. **30 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -271,6 +271,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
 | `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center and local Users API responses. A recent login can be token traffic. |
+| `freshdesk` | [Full-time support agents](#freshdesk-full-time-agents) with dated replies or notes and other verified work. Excludes occasional day passes. |
 | `docker` | [Team or Business product licenses](#docker-product-licenses), not organization seats. Optional Desktop Insights CSV on Business only. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
@@ -624,6 +625,40 @@ seatwise audit --app docker joined.csv --as-of 2026-12-20
 Jo qualifies for inactivity review. Lee's browser sign-in alone does not establish Desktop use, and Kim opted out of analytics. Both require evidence review. Pat has recent independent activity. No changes or savings are proposed.
 
 For `team`, or when Insights cannot cover the population or period, use `--source mapped` or `signals-v1`. Supply `last_desktop`, `last_browser_login` and `last_other_use` separately from trusted evidence. Keep `desktop_coverage=false` for gaps. Other plans allow only `keep`.
+
+### Freshdesk full-time agents
+
+Use `growth`, `pro` or `enterprise` for **current standalone Freshdesk**. This is a mapped CSV or [external collector](#external-activity-collectors) workflow, not a raw report parser or API reader. Other editions, including Omni and legacy plans, have no preset or pricing; use `keep` only.
+
+```sh
+seatwise app add freshdesk --plan pro --account help --recommended --coverage-days 120
+seatwise app roster freshdesk --out agents.csv
+```
+
+In **Admin > Agents**, [export active agents](https://support.freshdesk.com/support/solutions/articles/37591-add-support-agents). Independently reconcile all assigned **full-time support** seats for that helpdesk, including protected agents. Put that count, not purchased capacity, in `full_time_used` on every row. Verify immutable `user_id`, email and current assignment date separately. Map ordinary support staff to `agent`, [administrators, supervisors and privileged roles](https://support.freshdesk.com/support/solutions/articles/96909-manage-agent-roles) to `privileged` and paid agents used for automation to `integration`. The latter two require `protected=true`. Stop if the roster or role is uncertain.
+
+Exclude collaborators, deactivated users, [service accounts](https://support.freshdesk.com/support/solutions/articles/50000014480-service-accounts) and [occasional agents](https://support.freshdesk.com/support/solutions/articles/37602-understand-full-time-vs-occasional-agents). Occasional agents can consume day passes, but email replies can happen without a pass. Never infer inactivity or a free downgrade from pass history.
+
+Supply verified UTC dates for the last reply (including email) or public/private note **authored** by the agent, and other independent work such as an article update or voice interaction. On Pro and Enterprise, [Agent Performance](https://support.freshdesk.com/support/solutions/articles/50000000024-agent-performance-report-in-analytics) can help identify contributions. On Growth use independent records. Ticket assignment, resolution attributed to the current assignee and period totals are not dated evidence of the agent's work. Leave unknown dates blank. Never copy ticket contents or credentials.
+
+```csv
+email,license,assigned_on,protected,account,user_id,agent_status,agent_role,full_time_used,last_reply_or_note,last_other_work
+lee@example.com,full-time,2025-01-01,false,help,u1,active,agent,4,2026-02-11,2026-01-12
+jo@example.com,full-time,2025-01-01,false,help,u2,active,agent,4,2026-12-19,2026-03-01
+pat@example.com,full-time,2025-01-01,true,help,u3,active,privileged,4,,
+kim@example.com,full-time,2025-01-01,false,help,u4,active,agent,4,,2026-03-01
+```
+
+Optionally append this synthetic example to `seatwise.d/freshdesk.toml` for a separately priced full-time seat pool. Use the **purchased** quantity from **Plans and Billing**. Do not include day passes, metered charges or add-ons.
+
+```toml
+[contract]
+currency = "USD"
+model = "prepaid"
+tiers.full-time = { purchased = 5, monthly_cents = 2000 }
+```
+
+Run `seatwise audit --app freshdesk agents.csv --as-of 2026-12-20`. Expect two keeps and two reviews (one inactive, one missing evidence). All four assignments remain. Only the already unused fifth seat contributes to the USD 240 annual renewal opportunity. No current invoice reduction or worklist results. [Deactivation](https://support.freshdesk.com/support/solutions/articles/50000008338-deactivate-or-delete-support-agents) can unassign tickets and delete schedules without reducing the subscription. Check automations, add-ons, billing and upstream ownership separately.
 
 ### Zendesk agent seats
 

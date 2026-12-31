@@ -182,6 +182,17 @@ impl Application {
                 },
             ],
             ("docker", _) => &[KEEP],
+            ("freshdesk", plan) if super::FRESHDESK_PLANS.contains(&plan) => &[
+                ManualOption {
+                    license: Some("full-time"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("full-time"),
+                    ..REVIEW
+                },
+            ],
+            ("freshdesk", _) => &[KEEP],
             ("zendesk", plan) if super::ZENDESK_PLANS.contains(&plan) => &[
                 ManualOption {
                     license: Some("agent"),
@@ -335,6 +346,7 @@ impl Application {
             "smartsheet" => super::SMARTSHEET_PLANS,
             "hubspot" => super::hubspot::PLANS,
             "onepassword" => &["business"],
+            "freshdesk" => super::FRESHDESK_PLANS,
             "zendesk" => super::ZENDESK_PLANS,
             "docker" => super::DOCKER_PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
@@ -461,6 +473,14 @@ impl Application {
                 Some(
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
                 ),
+            ),
+            Collection::Mapped if self.id == "freshdesk" && plan_keys.contains(&plan) => (
+                Unsupported,
+                Some(if plan == "growth" {
+                    "Admin > Agents: map active full-time agents. Growth needs independent dated work evidence; do not assume the Agent Performance report is available."
+                } else {
+                    "Admin > Agents: map active full-time agents. Check Agent Performance and independently verify actual UTC work dates, not period totals."
+                }),
             ),
             Collection::Mapped if self.id == "zendesk" && plan_keys.contains(&plan) => (
                 Unsupported,
@@ -593,6 +613,9 @@ impl Application {
                 "zoominfo" => Some(
                     "seat: review only, using last_login and last_active for one confirmed package",
                 ),
+                "freshdesk" if plan_keys.contains(&plan) => Some(
+                    "full-time: review only. Bind the helpdesk, reconcile full_time_used and protect privileged or integration roles. Exclude occasional agents and service accounts.",
+                ),
                 "zendesk" if native_format.is_some() => Some(
                     "agent: review only. Bind the subdomain, count suspended agents and separate last_login_or_api from last_agent_work",
                 ),
@@ -637,6 +660,7 @@ impl Application {
                     | "webex"
                     | "smartsheet"
                     | "onepassword"
+                    | "freshdesk"
                     | "zendesk"
                     | "docker"
             ) || (self.id == "hubspot" && !plan_keys.contains(&plan))
@@ -668,6 +692,11 @@ impl Application {
             ..Policy::default()
         };
         match self.id {
+            "freshdesk" => {
+                policy
+                    .licenses
+                    .insert("full-time".into(), Rule::new(Action::Review));
+            }
             "docker" => {
                 policy
                     .licenses

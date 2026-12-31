@@ -26,6 +26,7 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 | Offline [active User query](docs/applications.md#salesforce-base-licenses) plus independent activity | Salesforce base licenses (review only) |
 | Offline [unlocked users JSON](docs/applications.md#outreach-unlocked-seats) plus independent activity | Outreach (review only) |
 | Offline [Show Many Users JSON](docs/applications.md#zendesk-agent-seats) plus independent agent work | Zendesk Suite and Support (paid agent review only) |
+| Mapped [full-time support agents](docs/applications.md#freshdesk-full-time-agents), replies, notes and other work | Freshdesk Growth, Pro and Enterprise (review only, no day passes) |
 | [Assigned product licenses](docs/applications.md#docker-product-licenses) with independent activity and optional Business Desktop Insights CSV | Docker Team and Business (review only, no seat pricing) |
 | Offline [Gemini Workspace events](docs/applications.md#gemini-in-workspace) plus independent activity | Google AI Expanded Access (paid add-on review only) |
 | Offline [Control Hub user management CSV](docs/applications.md#webex-suite) plus independent paid-feature activity | Webex Suite (one site, review only) |
@@ -35,7 +36,7 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | GitHub Enterprise Cloud, Claude |
-| Operator-supplied evidence; native capabilities unverified | 31 named CSV templates and custom applications |
+| Operator-supplied evidence; native capabilities unverified | 30 named CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

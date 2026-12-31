@@ -102,6 +102,10 @@ impl Scope<'_> {
         self.application == "zendesk" && super::ZENDESK_PLANS.contains(&policy.plan.as_str())
     }
 
+    pub(super) fn freshdesk_agents(&self, policy: &Policy) -> bool {
+        self.application == "freshdesk" && super::FRESHDESK_PLANS.contains(&policy.plan.as_str())
+    }
+
     pub(super) fn docker_licenses(&self, policy: &Policy) -> bool {
         self.application == "docker" && super::DOCKER_PLANS.contains(&policy.plan.as_str())
     }
@@ -151,29 +155,42 @@ impl Scope<'_> {
                 "Webex review requires last_service_access and independent last_paid_feature",
             );
         }
-        let mut mapped = policy.columns().chain([
-            &policy.email,
-            &policy.license,
-            &policy.assigned,
-            &policy.protected,
-        ]);
-        if self.docker_licenses(policy) {
-            if self.account.is_none() {
-                return Err("bind the Docker organization with --account");
-            }
-            if mapped.any(|name| {
-                matches!(
-                    name.as_str(),
-                    "licenses_assigned" | "desktop_coverage" | "docker_id"
-                )
-            }) || policy.signals != app.signals
+        let uses_reserved = |reserved: &[&str]| {
+            policy
+                .columns()
+                .chain([
+                    &policy.email,
+                    &policy.license,
+                    &policy.assigned,
+                    &policy.protected,
+                ])
+                .any(|name| reserved.contains(&name.as_str()))
+        };
+        let invalid_fixed_mapping = |reserved: &[&str]| {
+            uses_reserved(reserved)
+                || policy.signals != app.signals
                 || policy
                     .licenses
                     .values()
                     .any(|r| r.extra_signals().next().is_some() || r.requires.is_some())
-            {
+        };
+        if self.docker_licenses(policy) {
+            if self.account.is_none() {
+                return Err("bind the Docker organization with --account");
+            }
+            if invalid_fixed_mapping(&["licenses_assigned", "desktop_coverage", "docker_id"]) {
                 return Err(
                     "use last_desktop, last_browser_login and last_other_use; reserve licenses_assigned, desktop_coverage and docker_id for the Docker roster",
+                );
+            }
+        }
+        if self.freshdesk_agents(policy) {
+            if self.account.is_none() {
+                return Err("bind the Freshdesk helpdesk with --account");
+            }
+            if invalid_fixed_mapping(super::FRESHDESK_FIELDS) {
+                return Err(
+                    "use last_reply_or_note and last_other_work; reserve agent_status, agent_role and full_time_used for the Freshdesk roster",
                 );
             }
         }
@@ -186,13 +203,7 @@ impl Scope<'_> {
             }) {
                 return Err("bind the lowercase Zendesk subdomain with --account");
             }
-            if mapped.any(|name| matches!(name.as_str(), "suspended" | "seats_used"))
-                || policy.signals != app.signals
-                || policy
-                    .licenses
-                    .values()
-                    .any(|r| r.extra_signals().next().is_some() || r.requires.is_some())
-            {
+            if invalid_fixed_mapping(&["suspended", "seats_used"]) {
                 return Err(
                     "use last_login_or_api and last_agent_work; reserve suspended and seats_used for the Zendesk roster",
                 );
@@ -202,33 +213,25 @@ impl Scope<'_> {
             if self.account.is_none() {
                 return Err("bind the 1Password Business account with --account");
             }
-            if mapped.any(|name| super::onepassword::FIELDS.contains(&name.as_str()))
-                || policy.signals != app.signals
-                || policy
-                    .licenses
-                    .values()
-                    .any(|r| r.extra_signals().next().is_some() || r.requires.is_some())
-            {
+            if invalid_fixed_mapping(&super::onepassword::FIELDS) {
                 return Err(
                     "map only 1Password Adoption Report last_sign_in_or_use and reserve team_status, member_count and guest_count",
                 );
             }
         }
         if self.hubspot_seats(policy) {
-            if mapped.any(|name| super::hubspot::FIELDS.contains(&name.as_str())) {
+            if uses_reserved(&super::hubspot::FIELDS) {
                 return Err(
                     "reserve hubspot_status, super_admin and view_only_ready for HubSpot eligibility",
                 );
             }
             super::hubspot::validate_policy(app, policy)?;
         }
-        if self.dropbox_team(policy)
-            && mapped.any(|name| matches!(name.as_str(), "team_status" | "licenses_used"))
-        {
+        if self.dropbox_team(policy) && uses_reserved(&["team_status", "licenses_used"]) {
             return Err("reserve team_status and licenses_used for the Dropbox team roster");
         }
         if self.smartsheet_members(policy) {
-            if mapped.any(|name| name == "assigned_members") {
+            if uses_reserved(&["assigned_members"]) {
                 return Err("reserve assigned_members for the current Smartsheet Member total");
             }
             if policy

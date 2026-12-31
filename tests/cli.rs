@@ -3189,6 +3189,105 @@ fn docker_desktop_checks_product_assignments_and_analytics_not_organization_seat
 }
 
 #[test]
+fn freshdesk_counts_only_active_full_time_support_agents_and_never_releases_a_seat() {
+    let dir = Workspace::new("freshdesk");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = [
+        "app",
+        "add",
+        "freshdesk",
+        "--plan",
+        "pro",
+        "--recommended",
+        "--coverage-days",
+        "120",
+    ];
+    assert!(!run(&add).status.success());
+    assert!(
+        run(&[&add[..], &["--account", "help"]].concat())
+            .status
+            .success()
+    );
+    let profile = dir.0.join("seatwise.d/freshdesk.toml");
+    let config = format!(
+        "{}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.full-time={{purchased=5,monthly_cents=2000}}\n",
+        fs::read_to_string(&profile).unwrap()
+    );
+    for bad in [
+        config.replace("\"pro\"", "\"omni\""),
+        config.replace("last_reply_or_note", "last_login"),
+        config.replace("protected = \"protected\"", "protected = \"agent_role\""),
+        config.replace("review", "deactivate"),
+        config.replace("tiers.full-time", "tiers.occasional"),
+        config
+            .replace("prepaid", "per_assignment")
+            .replace("purchased=5,", ""),
+        config.replace(
+            "purchased=5",
+            "purchased=5,access_loss_releases_license=true",
+        ),
+    ] {
+        fs::write(&profile, &bad).unwrap();
+        assert!(
+            !run(&["app", "check", "freshdesk"]).status.success(),
+            "{bad}"
+        );
+    }
+    fs::write(&profile, config).unwrap();
+    let roster = "email,license,assigned_on,protected,account,user_id,agent_status,agent_role,full_time_used,last_reply_or_note,last_other_work\n\
+        lee@example.com,full-time,2025-01-01,false,help,u1,active,agent,4,2026-02-11,2026-01-12\n\
+        jo@example.com,full-time,2025-01-01,false,help,u2,active,agent,4,2026-12-19,2026-03-01\n\
+        pat@example.com,full-time,2025-01-01,true,help,u3,active,privileged,4,,\n\
+        kim@example.com,full-time,2025-01-01,false,help,u4,active,agent,4,,2026-03-01\n";
+    let audit = |csv: &str| {
+        fs::write(dir.0.join("agents.csv"), csv).unwrap();
+        run(&[
+            "audit",
+            "--app",
+            "freshdesk",
+            "agents.csv",
+            "--as-of",
+            "2026-12-20",
+            "--export",
+            "result.json",
+        ])
+    };
+    let path = dir.0.join("result.json");
+    for bad in [
+        roster.replace(",help,", ",other,"),
+        roster.replace("u2,", "u1,"),
+        roster.replace("u2,", ","),
+        roster.replace("jo@", "lee@"),
+        roster.replace("full-time", "occasional"),
+        roster.replace(",active,", ",deactivated,"),
+        roster.replace(",privileged,4", ",privileged,5"),
+        roster.replace(",4,", ",5,"),
+        roster.replace(",true,", ",false,"),
+        roster.replace(",agent,", ",integration,"),
+        roster.replace("last_other_work", "ticket_body"),
+    ] {
+        let rejected = audit(&bad);
+        assert!(!rejected.status.success() && !path.exists(), "{bad}");
+        assert!(!text(&rejected.stderr).contains('@'));
+    }
+    let result = audit(roster);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let output = text(&result.stdout);
+    assert!(!output.contains('@') && !output.contains("2026-12-19"));
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let summary = &report["summary"];
+    assert_eq!(summary["changes"], 0);
+    assert_eq!(summary["keeps"], 2);
+    assert_eq!(summary["reviews"], 2);
+    assert_eq!(summary["opportunities"]["inactive"], 1);
+    let bill = &summary["billing"];
+    assert_eq!(bill["inventory"]["full-time"]["projected"], 4);
+    assert_eq!(bill["next_month_savings_cents"], 0);
+    assert_eq!(bill["renewal_split"]["without_changes_cents"], 24000);
+    assert_eq!(bill["renewal_split"]["from_changes_cents"], 0);
+}
+
+#[test]
 fn zendesk_reconciles_paid_agents_and_distinguishes_token_access_from_work() {
     let dir = Workspace::new("zendesk");
     let run = |args: &[&str]| run_in(&dir.0, args);

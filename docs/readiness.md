@@ -28,6 +28,8 @@ For [Docker](applications.md#docker-product-licenses), compare the assigned prod
 
 For [Zendesk](applications.md#zendesk-agent-seats), reconcile used seats across product roles, including suspended users. Test an unprotected administrator, swapped notification emails, wrong subdomain, duplicate batch and missing user. Check that token-only access cannot establish recent agent work and that no review reduces assigned stock.
 
+For [Freshdesk](applications.md#freshdesk-full-time-agents), reconcile active full-time support agents separately from occasional agents, purchased stock and service accounts. Try an unprotected administrator, a paid integration, a recent email reply and a missing date. Verify that unused purchased capacity is the only source of renewal savings.
+
 For [Webex Suite](applications.md#webex-suite), verify the selected site, full `TRUE` population and email-to-ID bindings independently. Include two sites, a pending user, automatic service access and recent paid use despite an old service date. A partial roster must stop the import. No finding can release a license.
 
 For [Smartsheet](applications.md#smartsheet-paid-members), confirm the seat model, last daily refresh, plan, activity timestamp format and every paid Member against Admin Center. Check a provisional conversion, missing user, administrator and recent viewer with stale paid activity. Confirm underutilization never reduces projected assignments.

@@ -28,6 +28,7 @@ Ordinary CI runs the same checks with `--smoke-only` on a temporary debug archiv
 The extracted CLI generates header-only assignment rosters for mapped, external collector, native import and API paths. CI fills these with synthetic evidence before use. Dropbox, ZoomInfo and a two-page Gemini event import must each flag one inactive assignment without reclaiming a license. A filtered Workspace audit must protect all three linked Gemini users, including the one without an event. Webex must isolate a single site, and Smartsheet must distinguish inactivity from underuse without proposing a change. HubSpot must forecast a free View-Only destination without a purchase or current invoice reduction. The 1Password Business example must count the included guest without charging for it or proposing any changes. Invoice reconciliation covers an unpriced subscription, missing invoices, a pending month with no confirmed amounts and a confirmed month with zero savings.
 
 The Zendesk example must flag stale work despite recent API activity, count suspended agents and propose no changes.
+The Freshdesk example must retain four full-time assignments and attribute renewal opportunity only to the unused fifth seat.
 The Docker Business example must match the assigned product roster and distinguish inactivity from browser-only use and missing analytics without pricing the assignments.
 For explicit invoice periods, check a month with no records and a partial currency total. The shared invoice must count once per month and pending amounts must not enter the confirmed total.
 

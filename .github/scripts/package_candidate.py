@@ -208,6 +208,20 @@ def check_evidence(directory, run):
     if "proposals: 0 | reviews: 3 | keeps: 1" not in audit or "Inactive: 1 |" not in audit or "@" in audit:
         raise SystemExit("Unexpected Zendesk agent classification or disclosure")
 
+    example = guide.split("### Freshdesk full-time agents\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "freshdesk", "--plan", "pro", "--account", "help",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("freshdesk", "mapped", "full-time.csv", example.split("```csv\n")[1].split("```")[0])
+    with (directory / "seatwise.d/freshdesk.toml").open("a", encoding="ascii") as profile:
+        profile.write("\n" + example.split("```toml\n")[1].split("```")[0])
+    audit = run("audit", "--app", "freshdesk", "full-time.csv", "--as-of", "2026-12-20",
+                "--export", "full-time.json")
+    bill = json.loads((directory / "full-time.json").read_bytes())["summary"]["billing"]
+    if ("proposals: 0 | reviews: 2 | keeps: 2" not in audit or "Inactive: 1 |" not in audit or "@" in audit
+            or bill["inventory"]["full-time"]["projected"] != 4 or bill["next_month_savings_cents"] != 0
+            or bill["renewal_split"] != {"without_changes_cents": 24000, "from_changes_cents": 0}):
+        raise SystemExit("Unexpected Freshdesk agent reviews, charges or disclosure")
+
     example = guide.split("### 1Password Business\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "onepassword", "--plan", "business", "--account", "team-1",
         "--recommended", "--coverage-days", "120")
