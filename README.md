@@ -16,7 +16,8 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | Evidence path | Applications |
 |---|---|
 | Native People CSV, optional supplemental activity | Figma |
-| Mapped inventory with optional read-only API enrichment | Google Workspace, Slack, GitLab.com, [Gong daily call stats](docs/applications.md#gong-daily-call-activity), [Miro Enterprise](docs/applications.md#miro-enterprise) |
+| Mapped inventory with optional read-only API enrichment | Slack, GitLab.com, [Gong daily call stats](docs/applications.md#gong-daily-call-activity), [Miro Enterprise](docs/applications.md#miro-enterprise) |
+| [Paid edition reconciliation](docs/applications.md#google-workspace-editions) with offline Licensing and Directory JSON, or mapped inventory with optional Directory reads | Google Workspace Business and Enterprise Starter, Standard and Plus (offline import is review only) |
 | Mapped dates or optional [host report intervals](docs/applications.md#zoom-host-reports) plus independent paid-feature evidence | Zoom Pro, Business and Enterprise for the reader |
 | Offline [organization activity report](docs/applications.md#github-copilot-organization-activity) or optional seats API | GitHub Copilot Business and Enterprise (90-day retention) |
 | Mapped roster with offline Graph CSV import | Microsoft 365, Microsoft Teams |

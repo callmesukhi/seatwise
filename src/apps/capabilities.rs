@@ -74,6 +74,9 @@ pub struct Capabilities {
     pub activity_import: Support,
     /// Native usage format accepted by `app import --format` for this edition.
     pub native_format: Option<NativeReport>,
+    /// Vendor SKU required on every assignment in the native import, if applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_sku: Option<&'static str>,
     /// Versioned, operator-supplied evidence format, not a native vendor export.
     pub collector_format: Option<&'static str>,
     /// Optional network activity collection.
@@ -395,6 +398,7 @@ impl Application {
             "notion" => &["free", "plus", "business", "enterprise"],
             "box" => super::BOX_PLANS,
             "dropbox" => super::DROPBOX_TEAMS,
+            "google-workspace" => super::WORKSPACE_PLANS,
             "gemini" => super::GEMINI_EXPANDED,
             "webex" => &["suite"],
             "smartsheet" => super::SMARTSHEET_PLANS,
@@ -454,7 +458,14 @@ impl Application {
                 },
                 Some("Enterprise Activity Logs, supplemental only; internal OAuth app"),
             ),
-            Collection::Directory => (Conditional, Some("admin.directory.user.readonly")),
+            Collection::Directory => (
+                Conditional,
+                Some(if plan_keys.contains(&plan) {
+                    "Directory: admin.directory.user.readonly. Offline license export: apps.licensing is not read-only; never supply that credential to Seatwise."
+                } else {
+                    "admin.directory.user.readonly"
+                }),
+            ),
             Collection::ZoomHosts => (
                 match plan {
                     "pro" | "business" | "enterprise" => Conditional,
@@ -720,6 +731,7 @@ impl Application {
             "docker" if plan == "business" => Some(NativeReport::Docker),
             "webex" if plan == "suite" => Some(NativeReport::Webex),
             "smartsheet" if plan_keys.contains(&plan) => Some(NativeReport::Smartsheet),
+            "google-workspace" if plan_keys.contains(&plan) => Some(NativeReport::GoogleWorkspace),
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
@@ -740,6 +752,10 @@ impl Application {
         };
         Capabilities {
             native_format,
+            native_sku: match native_format {
+                Some(NativeReport::GoogleWorkspace) => super::workspace_sku(plan),
+                _ => None,
+            },
             manual_policy,
             collector_format: (self.collection != Collection::People)
                 .then_some(super::collector::FORMAT),
@@ -758,6 +774,7 @@ impl Application {
                     | "confluence"
                     | "box"
                     | "github-copilot"
+                    | "google-workspace"
                     | "gemini"
                     | "webex"
                     | "smartsheet"
@@ -832,6 +849,9 @@ impl Application {
                 ),
                 "zendesk" if native_format.is_some() => Some(
                     "agent: review only. Bind the subdomain, count suspended agents and separate last_login_or_api from last_agent_work",
+                ),
+                "google-workspace" if native_format.is_some() => Some(
+                    "Use the plan key as the license. Review only: match one Google-Apps SKU to Directory users and independent last_active service dates.",
                 ),
                 "gemini" if native_format.is_some() => Some(
                     "expanded: review only, using last_gemini_activity and independent last_other_ai_use",
@@ -924,6 +944,11 @@ impl Application {
                 policy
                     .licenses
                     .insert("suite".into(), Rule::new(Action::Review));
+            }
+            "google-workspace" => {
+                policy
+                    .licenses
+                    .insert(plan.into(), Rule::new(Action::Review));
             }
             "gemini" => {
                 policy

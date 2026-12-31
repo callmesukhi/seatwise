@@ -1351,6 +1351,102 @@ fn airtable_checks_every_permission_surface_and_separates_organization_seats() {
 }
 
 #[test]
+fn google_workspace_native_import_binds_each_edition_to_the_licensed_directory_population() {
+    use seatwise::apps::{
+        ActivityHistory, EvidenceDate, NativeReport, SourceKind,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    use serde_json::json;
+
+    let app = find("google-workspace").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "office",
+        account: Some("C123"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    let format = NativeReport::GoogleWorkspace;
+    assert!(app.recommended_policy_for("unknown").is_err());
+    assert!(app.capabilities("business").native_format.is_none());
+    for (plan, sku) in [
+        ("business-starter", "1010020027"),
+        ("business-standard", "1010020028"),
+        ("business-plus", "1010020025"),
+        ("enterprise-starter", "1010020029"),
+        ("enterprise-standard", "1010020026"),
+        ("enterprise-plus", "1010020020"),
+    ] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        policy.signal_days.insert("last_active".into(), 120);
+        assert_eq!(app.capabilities(plan).native_sku, Some(sku));
+        let native = SourceKind::Native(format);
+        let sources = scope.sources(&policy).unwrap();
+        assert!(sources.iter().any(|s| s.kind == SourceKind::Api));
+        let source = sources.iter().find(|s| s.kind == native).unwrap();
+        assert_eq!(source.license, Some(plan));
+        assert_eq!(source.supplied, ["last_login"]);
+        assert_eq!(source.roster_activity, ["last_active"]);
+        assert_eq!(source.date, EvidenceDate::Export);
+        assert_eq!(source.history, ActivityHistory::LastSeen);
+        assert!(!source.periods.as_ref().unwrap().accepts(119));
+        for account in [None, Some("C"), Some("workspace")] {
+            let sources = Scope { account, ..scope }.sources(&policy).unwrap();
+            assert!(!sources.iter().any(|s| s.kind == native));
+        }
+        let roster = format!(
+            "account,user_id,email,license,assigned_on,protected,licenses_assigned,last_active\n\
+             C123,101,lee@example.com,{plan},2025-01-01,false,1,2026-06-01\n"
+        );
+        let snapshot = json!({
+            "customer_id":"C123","as_of":"2026-12-20",
+            "pages":[{"items":[{"productId":"Google-Apps","skuId":sku,"userId":"LEE@example.com"}]}],
+            "users":[{"customerId":"C123","id":"101","primaryEmail":"lee@example.com",
+                "isAdmin":false,"isDelegatedAdmin":false,"suspended":false,"archived":false,
+                "lastLoginTime":"2026-01-01T00:30:00+02:00"}]
+        });
+        let report = serde_json::to_vec(&snapshot).unwrap();
+        let joined = format
+            .import(scope, &policy, roster.as_bytes(), &report, date, 120)
+            .unwrap();
+        let findings = scope.evaluate(&joined[..], &policy, date, None).unwrap();
+        assert_eq!(
+            findings[0].observations[0].last,
+            Some(jiff::civil::date(2025, 12, 31))
+        );
+        assert_eq!(findings[0].classification, Classification::Inactive);
+        assert_eq!(findings[0].outcome, Outcome::Review);
+        let other = if plan == "enterprise-plus" {
+            "business-plus"
+        } else {
+            "enterprise-plus"
+        };
+        let other_policy = app.recommended_policy_for(other).unwrap();
+        assert!(
+            scope
+                .evaluate(&joined[..], &other_policy, date, None)
+                .is_err()
+        );
+        assert!(
+            format
+                .import(scope, &policy, &joined, &report, date, 120)
+                .is_err()
+        );
+        policy.licenses.get_mut(plan).unwrap().inactive = Action::Unassign;
+        assert!(
+            !scope
+                .sources(&policy)
+                .unwrap()
+                .iter()
+                .any(|s| s.kind == native)
+        );
+        assert!(scope.evaluate(&joined[..], &policy, date, None).is_err());
+    }
+}
+
+#[test]
 fn cursor_counts_paid_people_not_roles_and_requires_independent_paid_work() {
     use seatwise::apps::{
         NativeReport, Support,

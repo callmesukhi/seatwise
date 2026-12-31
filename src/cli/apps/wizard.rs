@@ -166,6 +166,8 @@ pub(super) fn configure(
             "Numeric Zoom account number for host periods:"
         } else if app.collection == crate::apps::Collection::CopilotSeats {
             "GitHub organization login for the activity CSV or optional API (Enter for mapped CSV only):"
+        } else if app.collection == crate::apps::Collection::Directory {
+            "Google customer ID beginning with C for Workspace JSON or optional Directory reads (Enter for mapped CSV only):"
         } else {
             "Vendor account ID for optional activity reads (Enter for offline only):"
         })?;

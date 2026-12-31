@@ -604,7 +604,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v36 contains 60 named products and `custom`. **22 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v37 contains 60 named products and `custom`. **22 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -668,7 +668,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `smartsheet` | [Seat type CSV](#smartsheet-paid-members) separates general and paid use. Only paid Members count in the roster. |
 | `hubspot` | Map [current seats](#hubspot-seats), active status, eligibility for View-Only and dates for both general and paid use. |
 | `onepassword` | Map [Business adoption](#1password-business) for active members only. Last login includes use. Count guests separately. |
-| `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
+| `google-workspace` | [Reconcile an edition offline](#google-workspace-editions) or use the optional [Directory reader](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) for `last_login` only. Verify service activity separately. |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
 | `microsoft-365` | [Graph usage CSV](https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0). Include every relevant service. Do not guess anonymized user identities. |
 | `microsoft-365-copilot` | [Copilot usage detail](https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail). Track separately from the base subscription. |
@@ -938,6 +938,64 @@ seatwise audit --app webex usage.csv --as-of 2026-12-20
 Seatwise accepts one `studio - WebEx Suite` or `studio.webex.com - WebEx Suite` column. Its `TRUE` population must match the roster exactly. `FALSE` for this site never adds an assignment, even if another site is enabled. Active accounts supply the UTC service date; missing timestamps and other statuses leave the date unknown. Never substitute the days-since count. The sample keeps Lee, flags Jo for inactivity review and sends Kim for missing-evidence review. Nobody loses access.
 
 `--period` declares independently verified coverage, not a filter on the last-access snapshot. [Service access includes non-interactive token refreshes](https://help.webex.com/en-us/article/pf66vg/Log-and-analyze-user-sign-ins-and-sign-outs). Recent access with stale paid use goes to review, not a keep or an inactivity finding. Check [overlapping license assignments](https://help.webex.com/en-us/article/n3ijtao/) and contracts before pricing multiple sites. [Okta unassignment can deactivate Webex access](https://help.webex.com/en-us/article/nmm9pzdb/Synchronize-Okta-users-into-Control-Hub). No API calls or changes are offered.
+
+### Google Workspace editions
+
+Start with **one paid edition**, not everyone in Directory. `seatwise app plans google-workspace` lists the [Google-Apps SKU](https://developers.google.com/workspace/admin/licensing/v1/how-tos/products) for `business-starter`, `business-standard`, `business-plus`, `enterprise-starter`, `enterprise-standard` and `enterprise-plus`. Verify the commercial agreement independently: some nonprofit subscriptions use the same IDs. Audit different SKUs of the same customer separately. Don't count Cloud Identity, Archived User licenses or [AI Expanded Access](#gemini-in-workspace) as base seats.
+
+```sh
+seatwise app add google-workspace --name office --plan business-standard --account C123 --recommended --coverage-days 120
+seatwise app check office
+seatwise app roster office --source google-workspace --out paid.csv
+```
+
+Fill `paid.csv` from an independent assignment inventory. Use the edition key as `license`, the immutable Directory `id` as text, the current primary email and actual assignment date. Repeat the independently confirmed **assigned** count for this SKU, not the number purchased. Include protected people. Mark admins, delegated admins, suspended and archived accounts `true` if listed. Never assume suspension frees a license.
+
+```csv
+email,license,assigned_on,protected,account,user_id,licenses_assigned,last_active
+lee@example.com,business-standard,2025-01-01,false,C123,101,4,2026-12-18
+jo@example.com,business-standard,2025-01-01,false,C123,102,4,2026-08-05
+kim@example.com,business-standard,2025-01-01,false,C123,103,4,2026-08-06
+sam@example.com,business-standard,2025-01-01,true,C123,104,4,
+```
+
+Use `last_active` for the latest verified work across relevant services, not a copy of the login. [Gmail access](https://developers.google.com/workspace/admin/reports/v1/appendix/usage/user/gmail) can include incoming mail, and [Drive ownership metrics](https://developers.google.com/workspace/admin/reports/v1/appendix/usage/user/drive) can reflect someone else's work. Check [report time zones](https://developers.google.com/workspace/admin/reports/reference/rest/v1/userUsageReport/get) and coverage before supplying UTC dates. Leave unknown dates blank.
+
+Have an authorized administrator collect these inputs separately on the same UTC day:
+
+1. Retrieve every [listForProductAndSku](https://developers.google.com/workspace/admin/licensing/reference/rest/v1/licenseAssignments/listForProductAndSku) page for the actual customer, `Google-Apps` and the exact SKU (`1010020028` here). The `apps.licensing` scope is **not read-only**. Never give this credential to Seatwise. The optional `app fetch` reader uses Directory only and does not establish license ownership.
+2. For each licensed person, retrieve [Directory users.get](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/get) by ID using `admin.directory.user.readonly`. Keep only the fields below. [Licensing `userId`](https://developers.google.com/workspace/admin/licensing/reference/rest/v1/licenseAssignments) is a changeable email. Directory `primaryEmail`, Directory `id` and the roster must agree. Exclude unrelated Directory users, not licensed people with missing logins.
+
+Save `office.json` privately. This is a **Seatwise wrapper**, not a raw Google response. Record the request customer and actual export date. Keep nonempty license pages in order. Replace each continuation token with a distinct local label in both `nextPageToken` and the following request's `pageToken`. Omit the first request and final response markers. Don't include credentials, actual tokens or other fields.
+
+```json
+{
+  "customer_id": "C123", "as_of": "2026-12-20",
+  "pages": [
+    {"items": [
+      {"productId":"Google-Apps","skuId":"1010020028","userId":"jo@example.com"},
+      {"productId":"Google-Apps","skuId":"1010020028","userId":"lee@example.com"}
+    ], "nextPageToken":"second"},
+    {"pageToken":"second", "items": [
+      {"productId":"Google-Apps","skuId":"1010020028","userId":"kim@example.com"},
+      {"productId":"Google-Apps","skuId":"1010020028","userId":"sam@example.com"}
+    ]}
+  ],
+  "users": [
+    {"customerId":"C123","id":"101","primaryEmail":"lee@example.com","isAdmin":false,"isDelegatedAdmin":false,"suspended":false,"archived":false,"lastLoginTime":"2026-08-01T00:00:00Z"},
+    {"customerId":"C123","id":"102","primaryEmail":"jo@example.com","isAdmin":false,"isDelegatedAdmin":false,"suspended":false,"archived":false,"lastLoginTime":"2026-08-02T00:00:00Z"},
+    {"customerId":"C123","id":"103","primaryEmail":"kim@example.com","isAdmin":false,"isDelegatedAdmin":false,"suspended":false,"archived":false,"lastLoginTime":"2026-12-12T00:00:00Z"},
+    {"customerId":"C123","id":"104","primaryEmail":"sam@example.com","isAdmin":false,"isDelegatedAdmin":true,"suspended":false,"archived":false}
+  ]
+}
+```
+
+```sh
+seatwise app import office --format google-workspace --roster paid.csv --report office.json --as-of 2026-12-20 --period 120 --out office.csv
+seatwise audit --app office office.csv --as-of 2026-12-20 --show follow-ups
+```
+
+`--period` declares continuous coverage through the snapshot day for **both** signals, not a filter on the last-login timestamp. A missing or epoch login is unknown. The sample keeps Lee and protected Sam. Jo is inactive by policy. Kim's recent login alone doesn't establish service use. Both need review; neither releases capacity. The import supports only `keep` or `review` on this edition. Other mapped policies remain separate. Check [automatic licensing inherited from organizational units](https://knowledge.workspace.google.com/admin/billing/about-automatic-licensing-for-organizational-units), retention, ownership and dependent services before any manual action. Seatwise checks consistency, not the provenance of the exports, their timestamps or the declared count.
 
 ### Gemini in Workspace
 
@@ -1645,7 +1703,7 @@ Use only after authorizing the integration. No background reads. `app login` use
 In a terminal choose **13**, enter an account-bound profile, then choose **4** to see the reader's scope and permissions. Storing a token and fetching activity are separate operations. Check the account, independent signals and UTC date before confirming a fetch (default **no**). The reader may retrieve data for the whole account, not just the people in the roster. The output is a new file; audit it with the matching date or set it as the saved source in `app edit`. Use the equivalent commands for scripted collection:
 
 ```sh
-seatwise app add google-workspace --name office --account C123 --plan business
+seatwise app add google-workspace --name office --account C123 --plan business-standard --recommended --coverage-days 120
 seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --check-only
 seatwise app login office
 seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --out enriched.csv

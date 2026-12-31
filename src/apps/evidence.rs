@@ -598,6 +598,11 @@ pub(super) fn inspect(
         .map(super::usage::Adapter::account)
         .or_else(|| profile.and_then(|p| p.account));
     let interval = profile.and_then(|p| p.activity_interval(policy));
+    let workspace_import =
+        imported && !collector && profile.is_some_and(|p| p.application == "google-workspace");
+    let workspace_edition = profile.is_some_and(|p| p.application == "google-workspace")
+        && super::WORKSPACE_PLANS.contains(&policy.plan.as_str())
+        && policy.signals == super::WORKSPACE_SIGNALS;
     let dropbox_team = profile.is_some_and(|p| p.dropbox_team(policy));
     let smartsheet_members = profile.is_some_and(|p| p.smartsheet_members(policy));
     let zendesk = profile.is_some_and(|p| p.zendesk_agents(policy));
@@ -716,6 +721,14 @@ pub(super) fn inspect(
                 get("member_count"),
                 get("guest_count"),
             )?
+        } else if workspace_import {
+            let total = get("licenses_assigned")
+                .parse::<usize>()
+                .map_err(|_| "include the assigned Workspace edition total on every row")?;
+            if licenses_used.replace(total).is_some_and(|n| n != total) {
+                return Err("inconsistent Workspace edition totals");
+            }
+            None
         } else if docker {
             let total = get("licenses_assigned")
                 .parse::<usize>()
@@ -944,6 +957,17 @@ pub(super) fn inspect(
                         Outcome::Propose(r.inactive),
                         "all configured activity outside window",
                     )
+                } else if workspace_edition
+                    && license == policy.plan
+                    && r.inactive == Action::Review
+                    && observations
+                        .iter()
+                        .any(|s| s.column == "last_active" && s.recent == Some(false))
+                {
+                    (
+                        Outcome::Review,
+                        "recent Google login alone does not establish Workspace service use",
+                    )
                 } else if docker
                     && observations
                         .iter()
@@ -1074,6 +1098,9 @@ pub(super) fn inspect(
         return Err("empty assignment inventory");
     }
     if licenses_used.is_some_and(|n| n != result.len()) {
+        if workspace_import {
+            return Err("Workspace roster does not match the assigned edition total; import again");
+        }
         if docker {
             return Err(
                 "Docker roster must match assigned product licenses, not organization seats",

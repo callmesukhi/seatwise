@@ -27,6 +27,7 @@ mod postman;
 mod salesforce;
 pub(super) mod smartsheet;
 mod webex;
+mod workspace;
 mod zendesk;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -75,6 +76,9 @@ pub enum NativeReport {
     Docker,
     /// Google Admin SDK Reports v1 feature events for Gemini in Workspace apps.
     Gemini,
+    /// Google Workspace Licensing v1 assignments and Directory v1 user details.
+    #[serde(rename = "google-workspace")]
+    GoogleWorkspace,
     /// Webex Control Hub user management CSV, one site's Suite assignments.
     Webex,
     /// Smartsheet Seat type report with separate general and paid activity.
@@ -248,12 +252,21 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             Periods::OneOf(choices)
         }
         NativeReport::Gemini => {
-            if !scope.account.is_some_and(gemini::customer_id) || minimum > gemini::MAX_DAYS {
+            if !scope.account.is_some_and(super::usage::google_customer)
+                || minimum > gemini::MAX_DAYS
+            {
                 return Err("use a Google customer ID and at most 180 days of Gemini activity");
             }
             Periods::Range {
                 minimum,
                 maximum: Some(gemini::MAX_DAYS),
+            }
+        }
+        NativeReport::GoogleWorkspace => {
+            workspace::requirements(scope, policy)?;
+            Periods::Range {
+                minimum: policy.required_days(),
+                maximum: None,
             }
         }
         NativeReport::Notion => {
@@ -413,6 +426,7 @@ impl NativeReport {
             Self::Zendesk => "zendesk",
             Self::Docker => "docker",
             Self::Gemini => "gemini",
+            Self::GoogleWorkspace => "google-workspace",
             Self::Webex => "webex",
             Self::Smartsheet => "smartsheet",
         }
@@ -445,6 +459,7 @@ impl NativeReport {
             | Self::Postman
             | Self::Zendesk
             | Self::Gemini
+            | Self::GoogleWorkspace
             | Self::Webex
             | Self::Salesforce => &policy.signals[..1],
         }
@@ -453,9 +468,10 @@ impl NativeReport {
         .collect()
     }
 
-    pub(super) fn license(self) -> Option<&'static str> {
+    pub(super) fn license(self, plan: &str) -> Option<&'static str> {
         match self {
             Self::Graph | Self::Salesforce => None,
+            Self::GoogleWorkspace => super::WORKSPACE_PLANS.iter().copied().find(|p| *p == plan),
             Self::Chatgpt => Some("chatgpt"),
             Self::Notion | Self::Smartsheet => Some("member"),
             Self::Atlassian => Some("user"),
@@ -494,7 +510,7 @@ impl NativeReport {
                     return Err("expected one base license per 18-character Salesforce user ID");
                 }
             }
-            if let Some(license) = self.license() {
+            if let Some(license) = self.license(&policy.plan) {
                 for independent in policy
                     .signals
                     .iter()
@@ -513,6 +529,7 @@ impl NativeReport {
                         | Self::Zendesk
                         | Self::Docker
                         | Self::Gemini
+                        | Self::GoogleWorkspace
                         | Self::Webex
                         | Self::Smartsheet
                 ) {
@@ -521,6 +538,12 @@ impl NativeReport {
                 }
                 if self == Self::Gemini && !ids.keys().all(|id| gemini::profile_id(id)) {
                     return Err("expected individual Google profile IDs for AI Expanded Access");
+                }
+                if self == Self::GoogleWorkspace {
+                    workspace::check_fields(fields, policy)?;
+                    if !ids.keys().all(|id| super::usage::google_id(id)) {
+                        return Err("expected alphanumeric Google Directory user IDs");
+                    }
                 }
                 if self == Self::Notion && !ids.keys().all(|id| notion::valid_id(id)) {
                     return Err("expected lowercase Notion user UUIDs");
@@ -631,6 +654,13 @@ impl NativeReport {
                 date,
                 period,
             )?,
+            Self::GoogleWorkspace => workspace::parse(
+                report,
+                roster,
+                policy,
+                scope.account.ok_or("missing Google customer ID")?,
+                date,
+            )?,
             Self::Chatgpt => chatgpt::parse(
                 report,
                 scope.account.ok_or("missing workspace account")?,
@@ -665,6 +695,7 @@ impl NativeReport {
                 | Self::Postman
                 | Self::Zendesk
                 | Self::Docker
+                | Self::GoogleWorkspace
                 | Self::Webex
                 | Self::Smartsheet
         ) && users.len() != people.len()
@@ -709,6 +740,7 @@ impl NativeReport {
                     | Self::Zendesk
                     | Self::Docker
                     | Self::Gemini
+                    | Self::GoogleWorkspace
                     | Self::Webex
                     | Self::Smartsheet
                     | Self::GithubCopilot => stable == id,

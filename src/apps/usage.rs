@@ -76,6 +76,50 @@ pub(super) fn utc(t: Timestamp, today: Date) -> Result<Option<Date>> {
     Ok((date > jiff::civil::date(1970, 1, 1)).then_some(date))
 }
 
+pub(super) fn google_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+pub(super) fn google_customer(id: &str) -> bool {
+    id.strip_prefix('C').is_some_and(google_id)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DirectoryUser {
+    pub(super) id: String,
+    customer_id: String,
+    primary_email: String,
+    last_login_time: Option<String>,
+    is_admin: bool,
+    is_delegated_admin: bool,
+    suspended: bool,
+    archived: bool,
+}
+
+impl DirectoryUser {
+    pub(super) fn principal(&self, account: &str) -> Result<crate::UserEmail> {
+        if self.customer_id != account || !google_id(&self.id) {
+            return Err("invalid Directory user ID or mismatched Google customer");
+        }
+        crate::UserEmail::parse(&self.primary_email).map_err(|_| "invalid Directory primary email")
+    }
+
+    pub(super) fn protected(&self) -> bool {
+        self.is_admin || self.is_delegated_admin || self.suspended || self.archived
+    }
+
+    pub(super) fn login(&self, date: Date) -> Result<Option<Date>> {
+        match &self.last_login_time {
+            Some(t) => utc(
+                t.parse().map_err(|_| "invalid Directory login timestamp")?,
+                date,
+            ),
+            None => Ok(None),
+        }
+    }
+}
+
 pub(super) const COPILOT_RETENTION: u32 = 90;
 
 pub(super) fn github_org(name: &str) -> bool {
@@ -127,7 +171,7 @@ impl<'a> Adapter<'a> {
             return Err("no live reader for this application or plan; use a mapped CSV");
         }
         let adapter = match application.collection {
-            Collection::Directory if account.starts_with('C') => Self::Google(account),
+            Collection::Directory if google_customer(account) => Self::Google(account),
             Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
             Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
@@ -242,7 +286,8 @@ impl<'a> Adapter<'a> {
                 }
                 Self::Gong(_) => gong_id(id),
                 Self::Zoom(_) => zoom::valid_id(id),
-                Self::Slack(_) | Self::Google(_) => id.bytes().all(|b| b.is_ascii_alphanumeric()),
+                Self::Google(_) => google_id(id),
+                Self::Slack(_) => id.bytes().all(|b| b.is_ascii_alphanumeric()),
             };
             if !valid {
                 return Err("invalid vendor user ID");

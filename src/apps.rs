@@ -54,7 +54,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 36;
+pub const CATALOG_VERSION: u32 = 37;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -108,6 +108,29 @@ const COMMUNICATION: &str = "Communication";
 const PRODUCTIVITY: &str = "Productivity";
 const SMARTSHEET_PLANS: &[&str] = &["pro", "business", "enterprise", "advanced-work-management"];
 const SMARTSHEET_SIGNALS: &[&str] = &["last_activity", "last_paid_activity"];
+const WORKSPACE_SIGNALS: &[&str] = &["last_login", "last_active"];
+const WORKSPACE_PLANS: &[&str] = &[
+    "business-starter",
+    "business-standard",
+    "business-plus",
+    "enterprise-starter",
+    "enterprise-standard",
+    "enterprise-plus",
+];
+
+// https://developers.google.com/workspace/admin/licensing/v1/how-tos/products
+fn workspace_sku(plan: &str) -> Option<&'static str> {
+    match plan {
+        "business-starter" => Some("1010020027"),
+        "business-standard" => Some("1010020028"),
+        "business-plus" => Some("1010020025"),
+        "enterprise-starter" => Some("1010020029"),
+        "enterprise-standard" => Some("1010020026"),
+        "enterprise-plus" => Some("1010020020"),
+        _ => None,
+    }
+}
+
 const GEMINI_EXPANDED: &[&str] = &[
     "business-standard",
     "business-plus",
@@ -278,6 +301,11 @@ impl Application {
                 Conditional,
                 "Okta SCIM documented; confirm tenant entitlement and seat assignment rules.",
                 "https://help.gong.io/docs/okta-provisioning-setup",
+            ),
+            "google-workspace" if WORKSPACE_PLANS.contains(&plan) => (
+                Conditional,
+                "Check automatic licensing and inherited organizational unit settings. Directory access alone does not establish a Workspace assignment.",
+                "https://knowledge.workspace.google.com/admin/billing/about-automatic-licensing-for-organizational-units",
             ),
             "miro" => (
                 match plan {
@@ -557,10 +585,10 @@ pub const CATALOG: &[Application] = &[
         category: PRODUCTIVITY,
         name: "Google Workspace",
         collection: Collection::Directory,
-        activity: "Mapped CSV or opt-in Directory API last login (admin.directory.user.readonly). Login is not app-specific use.",
-        actions: "Manual only. Check automatic license assignment and data retention.",
+        activity: "Mapped CSV, optional Directory last login or offline Google-Apps SKU and Directory JSON. Verify actual service use independently of login.",
+        actions: "Native import is review only. Check automatic licensing, add-ons, retention and ownership. A Directory user is not proof of a paid seat.",
         source: "https://developers.google.com/workspace/admin/directory/reference/rest/v1/users",
-        signals: &["last_login", "last_active"],
+        signals: WORKSPACE_SIGNALS,
     },
     Application {
         id: "microsoft-365",

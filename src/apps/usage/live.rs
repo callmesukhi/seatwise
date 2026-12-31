@@ -84,21 +84,9 @@ fn google(agent: &Agent, auth: &HeaderValue, account: &str, today: Date) -> Resu
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Page {
-        users: Vec<User>,
+        users: Vec<super::DirectoryUser>,
         #[serde(default, deserialize_with = "http::present")]
         next_page_token: Option<String>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct User {
-        id: String,
-        customer_id: String,
-        primary_email: String,
-        last_login_time: Option<String>,
-        is_admin: bool,
-        is_delegated_admin: bool,
-        suspended: bool,
-        archived: bool,
     }
     let mut users = Users::new();
     pages(|token| {
@@ -114,19 +102,10 @@ fn google(agent: &Agent, auth: &HeaderValue, account: &str, today: Date) -> Resu
         }
         let page: Page = read(req.call().map_err(|_| TRANSPORT)?)?;
         for user in page.users {
-            if user.customer_id != account || user.id.is_empty() {
-                return Err(INVALID);
-            }
             let usage = Usage {
-                email: Some(UserEmail::parse(&user.primary_email).map_err(|_| INVALID)?),
-                last: match user.last_login_time {
-                    Some(t) => utc(t.parse().map_err(|_| INVALID)?, today)?,
-                    None => None,
-                },
-                protected: user.is_admin
-                    || user.is_delegated_admin
-                    || user.suspended
-                    || user.archived,
+                email: Some(user.principal(account)?),
+                last: user.login(today)?,
+                protected: user.protected(),
             };
             if users.insert(user.id, usage).is_some() {
                 return Err(INVALID);

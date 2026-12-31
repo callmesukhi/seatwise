@@ -236,6 +236,9 @@ impl Scope<'_> {
             }
             if let SourceKind::Native(format) = kind {
                 roster.extend(format.input_only());
+                if format == NativeReport::GoogleWorkspace {
+                    roster.push("licenses_assigned");
+                }
             }
             let roster_activity = columns
                 .iter()
@@ -303,6 +306,7 @@ impl Scope<'_> {
                 | NativeReport::Airtable
                 | NativeReport::Box
                 | NativeReport::GithubCopilot
+                | NativeReport::GoogleWorkspace
                 | NativeReport::Outreach
                 | NativeReport::Clickup
                 | NativeReport::Zendesk
@@ -320,7 +324,7 @@ impl Scope<'_> {
                 SourceKind::Native(format),
                 activity,
                 format.needs_id(*self),
-                format.license(),
+                format.license(&policy.plan),
                 Some(periods),
                 date,
                 history,

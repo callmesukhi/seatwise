@@ -80,6 +80,8 @@ For [HubSpot](applications.md#hubspot-seats), check the pricing model, purchased
 
 For [1Password Business](applications.md#1password-business), reconcile member and guest counts separately. Check the 20th and 21st guest, an offline user, a protected owner and a missing adoption date. A pending or suspended entry must suppress pricing. Use only synthetic membership metadata, never vault or item information.
 
+For a [Workspace edition](applications.md#google-workspace-editions), compare the independently counted roster with Licensing pages and Directory users. Try reassigning an email to another ID, mixing SKUs, skipping a page and omitting an admin protection. None should produce a CSV. Drop one row after import and confirm that the audit refuses the incomplete inventory. Check that a recent login without recent service use never produces a change.
+
 For [Gemini](applications.md#gemini-in-workspace), compare the organization-paid add-on roster with the customer, profile IDs and UTC event range. Include a bundled-only user, an assignment without events and out-of-order use across pages. Confirm that only the paid roster remains, missing dates are unknown and no recommendation releases capacity. Test partial pagination, failed events, impersonation and account drift separately.
 
 For [GitHub Copilot](applications.md#github-copilot-organization-activity), compare the organization activity export against the full billed roster, including pending cancellations. Check renamed logins, older assignments, missing IDE telemetry and the 90-day boundary. Authentication alone must not supply activity or release a seat.

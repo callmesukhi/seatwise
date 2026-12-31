@@ -3000,6 +3000,206 @@ fn webex_reconciles_one_sites_suite_users_without_confusing_access_with_paid_usa
 }
 
 #[test]
+fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
+    use serde_json::json;
+
+    let dir = Workspace::new("google-workspace");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "google-workspace",
+            "--name",
+            "office",
+            "--account",
+            "C123",
+            "--plan",
+            "business-standard",
+            "--recommended",
+            "--coverage-days",
+            "120",
+        ])
+        .status
+        .success()
+    );
+    let check = run(&["app", "check", "office", "--json"]);
+    assert!(check.status.success() && !text(&check.stdout).contains("C123"));
+    let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(info["capabilities"]["native_sku"], "1010020028");
+    assert!(
+        info["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["format"] == "google-workspace")
+    );
+
+    let roster = "email,license,assigned_on,protected,account,user_id,licenses_assigned,last_active\n\
+        lee@example.com,business-standard,2025-01-01,false,C123,101,5,2026-12-13\n\
+        jo@example.com,business-standard,2025-01-01,false,C123,102,5,2026-06-01\n\
+        kim@example.com,business-standard,2025-01-01,false,C123,103,5,2026-06-02\n\
+        sam@example.com,business-standard,2025-01-01,true,C123,104,5,2026-06-03\n\
+        pat@example.com,business-standard,2025-01-01,false,C123,105,5,2026-06-04\n";
+    let license = |name| json!({"productId":"Google-Apps","skuId":"1010020028","userId":format!("{name}@example.com")});
+    let user = |id, name, login| {
+        json!({
+            "id":id, "customerId":"C123", "primaryEmail":format!("{name}@example.com"),
+            "isAdmin":false,"isDelegatedAdmin":id=="104","suspended":false,"archived":false,"lastLoginTime":login
+        })
+    };
+    let old = "2026-08-01T00:00:00Z";
+    let snapshot = json!({
+        "customer_id":"C123", "as_of":"2026-12-20",
+        "pages":[{"items":[license("jo"),license("kim")],"nextPageToken":"marker"},
+                 {"pageToken":"marker","items":[license("sam"),license("lee"),license("pat")]}],
+        "users":[user("105","pat","2026-12-11T01:02:03Z"), user("104","sam",old),
+                 user("101","lee",old),user("103","kim","1970-01-01T00:00:00Z"),user("102","jo",old)]
+    });
+    let joined = dir.0.join("joined.csv");
+    let import = |csv: &str, report: &serde_json::Value| {
+        fs::write(dir.0.join("roster.csv"), csv).unwrap();
+        fs::write(dir.0.join("report.json"), report.to_string()).unwrap();
+        run(&[
+            "app",
+            "import",
+            "office",
+            "--format",
+            "google-workspace",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "report.json",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "120",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    for (path, value) in [
+        ("/customer_id", json!("C456")),
+        ("/as_of", json!("2026-12-19")),
+        ("/pages/0/items/0/productId", json!("101047")),
+        (
+            "/pages/0/items/0",
+            json!(["Google-Apps", "1010020028", "jo@example.com"]),
+        ),
+        ("/pages/1/items/0/skuId", json!("1010020025")),
+        ("/pages/1/items/0/userId", json!("JO@example.com")),
+        ("/pages/1/items/0/userId", json!("alias@example.com")),
+        ("/pages/1/pageToken", json!("skipped")),
+        ("/pages/0/nextPageToken", json!(null)),
+        ("/pages/1/items", json!([])),
+        ("/users/0/id", json!("999")),
+        (
+            "/users/0",
+            json!([
+                "105",
+                "C123",
+                "pat@example.com",
+                old,
+                false,
+                false,
+                false,
+                false
+            ]),
+        ),
+        ("/users/0/id", json!("104")),
+        ("/users/0/primaryEmail", json!("lee@example.com")),
+        ("/users/0/customerId", json!("C456")),
+        ("/users/0/isAdmin", json!(true)),
+        ("/users/0/archived", json!(true)),
+        ("/users/0/suspended", json!(true)),
+        ("/users/0/lastLoginTime", json!("2026-12-21T00:00:00Z")),
+    ] {
+        let mut bad = snapshot.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        let out = import(roster, &bad);
+        assert!(
+            !out.status.success() && !joined.exists() && !text(&out.stderr).contains('@'),
+            "{path}"
+        );
+    }
+    let mut extra = snapshot.clone();
+    extra["users"]
+        .as_array_mut()
+        .unwrap()
+        .push(user("106", "unlicensed", old));
+    let mut unfinished = snapshot.clone();
+    unfinished["pages"][1]["nextPageToken"] = json!("more");
+    let mut null_marker = snapshot.clone();
+    null_marker["pages"][1]["nextPageToken"] = json!(null);
+    let mut partial = snapshot.clone();
+    partial["pages"][1]["items"].as_array_mut().unwrap().pop();
+    let mut unknown = snapshot.clone();
+    unknown["users"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("archived");
+    for bad in [extra, unfinished, null_marker, partial, unknown] {
+        assert!(!import(roster, &bad).status.success() && !joined.exists());
+    }
+    for bad in [
+        roster.replace("true", "false"),
+        roster.replace('\n', ",notes\n"),
+        roster.replace("last_active", "last_access"),
+        roster.replace(",5,", ",4,"),
+        roster.replace("business-standard", "enterprise-standard"),
+        roster
+            .replace("101,", "temp,")
+            .replace("102,", "101,")
+            .replace("temp,", "102,"),
+    ] {
+        assert!(!import(&bad, &snapshot).status.success() && !joined.exists());
+    }
+    let out = import(roster, &snapshot);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let csv = fs::read_to_string(&joined).unwrap();
+    assert!(!csv.contains("marker") && !csv.contains("1970-01-01"));
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "office",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    let out = audit();
+    let summary = text(&out.stdout);
+    assert!(
+        out.status.success()
+            && summary.contains("proposals: 0 | reviews: 3 | keeps: 2")
+            && summary.contains("Inactive: 1 |")
+            && !summary.contains('@')
+            && !summary.contains("C123"),
+        "{summary}"
+    );
+    let follow = run(&[
+        "audit",
+        "--app",
+        "office",
+        "joined.csv",
+        "--as-of",
+        "2026-12-20",
+        "--show",
+        "follow-ups",
+    ]);
+    assert!(text(&follow.stdout).contains("recent Google login alone"));
+    for changed in [
+        csv.lines().take(5).collect::<Vec<_>>().join("\n"),
+        csv.replacen(",5,", ",4,", 1),
+        csv.replace("business-standard", "business-plus"),
+    ] {
+        fs::write(&joined, changed).unwrap();
+        assert!(!audit().status.success());
+    }
+}
+
+#[test]
 fn gemini_only_joins_individual_events_to_confirmed_expanded_assignments() {
     let dir = Workspace::new("gemini");
     let run = |args: &[&str]| run_in(&dir.0, args);

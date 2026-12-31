@@ -144,7 +144,7 @@ pub enum AppCommand {
         /// Native usage report or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Activity report for this roster and date (Airtable, Asana, ClickUp, Cursor, Outreach, Postman, Zendesk and Gemini: JSON, otherwise CSV).
+        /// Activity report for this roster and date (Airtable, Asana, ClickUp, Cursor, Outreach, Postman, Zendesk, Google Workspace and Gemini: JSON, otherwise CSV).
         #[arg(long)]
         report: PathBuf,
     },
@@ -206,6 +206,8 @@ pub enum ImportFormat {
     Docker,
     /// Google Reports API activity JSON for Gemini in Workspace apps.
     Gemini,
+    /// Redacted Google Workspace license pages and Directory users JSON.
+    GoogleWorkspace,
     /// Webex Control Hub user management CSV for one Suite site.
     Webex,
     /// Smartsheet Seat type report for current paid Members.
@@ -233,6 +235,7 @@ impl ImportFormat {
             Self::Zendesk => Some(NativeReport::Zendesk),
             Self::Docker => Some(NativeReport::Docker),
             Self::Gemini => Some(NativeReport::Gemini),
+            Self::GoogleWorkspace => Some(NativeReport::GoogleWorkspace),
             Self::Webex => Some(NativeReport::Webex),
             Self::Smartsheet => Some(NativeReport::Smartsheet),
             Self::SignalsV1 => None,
@@ -555,9 +558,16 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
         .max()
         .unwrap_or(0)
         .max("unknown".len());
+    let import_width = app
+        .plans()
+        .filter_map(|row| row.capabilities.native_format)
+        .map(|format| format.key().len())
+        .max()
+        .unwrap_or(0)
+        .max(14);
     writeln!(
         ui.out,
-        "{:width$}  {:14} {:11} {:11} {:11} Pricing",
+        "{:width$}  {:import_width$} {:11} {:11} {:11} Pricing",
         "Plan", "Import", "API", "Vendor", "Rules"
     )?;
     let mut notes = BTreeMap::<_, Vec<_>>::new();
@@ -588,7 +598,7 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
         };
         writeln!(
             ui.out,
-            "{:width$}  {:14} {:11} {:11} {:11} {}",
+            "{:width$}  {:import_width$} {:11} {:11} {:11} {}",
             row.plan,
             import,
             format!("{:?}", c.activity_api),
@@ -605,6 +615,9 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
                 .entry(("Evidence", access))
                 .or_default()
                 .push(row.plan);
+        }
+        if let Some(sku) = c.native_sku {
+            notes.entry(("SKU", sku)).or_default().push(row.plan);
         }
     }
     writeln!(
@@ -668,6 +681,9 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
         let key = format.key();
         writeln!(ui.out, "  Native report: `app import --format {key}`")?;
     }
+    if let Some(sku) = c.native_sku {
+        writeln!(ui.out, "  Required license SKU: {sku}")?;
+    }
     if let Some(access) = c.read_access {
         writeln!(ui.out, "  Reader prerequisites: {access}")?;
     }
@@ -722,6 +738,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Zendesk => ImportFormat::Zendesk,
         NativeReport::Docker => ImportFormat::Docker,
         NativeReport::Gemini => ImportFormat::Gemini,
+        NativeReport::GoogleWorkspace => ImportFormat::GoogleWorkspace,
         NativeReport::Webex => ImportFormat::Webex,
         NativeReport::Smartsheet => ImportFormat::Smartsheet,
     }
@@ -818,6 +835,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Gemini) => {
             "Gemini Workspace events JSON (--format gemini, AI Expanded Access review only)"
+        }
+        SourceKind::Native(NativeReport::GoogleWorkspace) => {
+            "Workspace SKU and Directory JSON (--format google-workspace, review only)"
         }
         SourceKind::Native(NativeReport::Webex) => {
             "Webex Control Hub CSV (--format webex, site and email match, Suite review only)"
@@ -1108,6 +1128,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "gemini" => {
                     "Gemini imports require an eligible Workspace plan, a Google customer ID, catalog signals and at most 180 days of Workspace activity."
+                }
+                "google-workspace" => {
+                    "Workspace JSON needs a listed edition, Google customer ID, last_login and last_active, and one keep or review rule named after the edition."
                 }
                 "outreach" => {
                     "Outreach users JSON requires an account, catalog signals and only keep or review rules for standalone seats."
@@ -1719,6 +1742,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                     | NativeReport::Postman
                     | NativeReport::Outreach
                     | NativeReport::Zendesk
+                    | NativeReport::GoogleWorkspace
                     | NativeReport::Gemini
             ) {
                 "JSON"
@@ -1787,6 +1811,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             ImportFormat::Zendesk => "Zendesk Show Many Users JSON for all paid seats:",
             ImportFormat::Docker => "Desktop Insights CSV for assigned Docker Business users:",
             ImportFormat::Gemini => "Gemini Reports API activity pages JSON:",
+            ImportFormat::GoogleWorkspace => {
+                "Redacted Google Workspace license pages and Directory users JSON:"
+            }
             ImportFormat::Webex => "Control Hub user management CSV with site license columns:",
             ImportFormat::Smartsheet => "Smartsheet Seat type report CSV for this plan:",
             _ => "Activity report CSV:",

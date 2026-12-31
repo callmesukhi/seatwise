@@ -503,6 +503,21 @@ def check_evidence(directory, run):
             or "Inactive: 1 |" not in audit or "@" in audit or "studio" in audit):
         raise SystemExit("Unexpected Webex site assignment, activity classification or disclosure")
 
+    example = guide.split("### Google Workspace editions\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "google-workspace", "--name", "office", "--plan", "business-standard",
+        "--account", "C123", "--recommended", "--coverage-days", "120")
+    complete_roster("office", "google-workspace", "office-paid.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    (directory / "office.json").write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    run("app", "import", "office", "--format", "google-workspace", "--roster", "office-paid.csv",
+        "--report", "office.json", "--as-of", "2026-12-20", "--period", "120", "--out", "office.csv")
+    audit = run("audit", "--app", "office", "office.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    with (directory / "office.csv").open(encoding="ascii", newline="") as f:
+        dates = [row["last_login"] for row in csv.DictReader(f)]
+    if (dates != ["2026-08-01", "2026-08-02", "2026-12-12", ""]
+            or "proposals: 0 | reviews: 2 | keeps: 2" not in audit or "Inactive: 1 |" not in audit
+            or "recent Google login alone" not in audit or "@" in audit or "C123" in audit):
+        raise SystemExit("Unexpected Google Workspace edition counts, login classification or disclosure")
+
     example = guide.split("### Gemini in Workspace\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "gemini", "--plan", "business-standard", "--account", "C123",
         "--recommended", "--coverage-days", "120", "--csv", "gemini.csv", "--as-of", "2026-12-20")

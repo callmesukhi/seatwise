@@ -10,10 +10,6 @@ use crate::{UserEmail, audit::recent};
 
 pub(super) const MAX_DAYS: u32 = 180;
 
-pub(super) fn customer_id(id: &str) -> bool {
-    id.starts_with('C') && id.len() > 1 && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
 pub(super) fn profile_id(id: &str) -> bool {
     // Reports API reserves this placeholder for actors without a Workspace profile.
     id != "105250506097979753968"
