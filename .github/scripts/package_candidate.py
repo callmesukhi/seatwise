@@ -108,6 +108,25 @@ def check_evidence(directory, run):
     if "activity on 1." not in check or "@" in check or "987654321" in check:
         raise SystemExit("Unexpected offline roster check or identity disclosure")
 
+    run("app", "add", "box", "--plan", "business", "--account", "12345",
+        "--recommended", "--coverage-days", "120")
+    (directory / "managed.csv").write_text(
+        "account,user_id,email,license,assigned_on,protected,last_active\n"
+        "12345,101,lee@example.com,managed,2025-01-01,false,2026-04-01\n"
+        "12345,102,jo@example.com,managed,2025-01-01,false,2026-07-01\n", encoding="ascii"
+    )
+    (directory / "details.csv").write_text(
+        "User ID,Email,User Type,Status,Co-admin Permissions,Group Admin Permissions,Last Activity\n"
+        "102,jo@example.com,Managed User,Inactive,,,2026-04-01\n"
+        "101,lee@example.com,Managed User,Active,,,2026-08-01\n", encoding="ascii"
+    )
+    run("app", "import", "box", "--format", "box", "--roster", "managed.csv",
+        "--report", "details.csv", "--as-of", "2026-12-20", "--period", "120", "--out", "box.csv")
+    audit = run("audit", "--app", "box", "box.csv", "--as-of", "2026-12-20")
+    if ("proposals: 0 | reviews: 2 | keeps: 0" not in audit
+            or "Inactive: 1 |" not in audit or "@" in audit):
+        raise SystemExit("Unexpected Box activity classification, recovery or disclosure")
+
     (directory / "roster.csv").write_text(
         "user_id,email,license,assigned_on,protected\n"
         "u1,lee@example.com,pro,2025-01-01,false\n"
@@ -197,7 +216,7 @@ def check_evidence(directory, run):
             raise SystemExit(f"Unexpected decisions or disclosure for {app}")
     if os.name != "nt":
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
-                     "deadlines.json", "portfolio.json"):
+                     "deadlines.json", "portfolio.json", "box.csv"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 

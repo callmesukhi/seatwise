@@ -18,6 +18,17 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
         find,
     };
     for (application, plan, license, action, destination, allowed) in [
+        ("box", "business", "managed", Action::Review, None, true),
+        (
+            "box",
+            "enterprise",
+            "managed",
+            Action::Deactivate,
+            None,
+            false,
+        ),
+        ("box", "unknown", "managed", Action::Unassign, None, false),
+        ("custom", "unknown", "user", Action::Review, None, true),
         ("jira", "premium", "user", Action::RemoveAccess, None, true),
         (
             "confluence",

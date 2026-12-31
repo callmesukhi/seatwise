@@ -166,7 +166,7 @@ impl Scope<'_> {
                 NativeReport::Graph => EvidenceDate::Refresh,
                 NativeReport::Notion => EvidenceDate::CompletedDay,
                 NativeReport::Chatgpt => EvidenceDate::PeriodEnd,
-                NativeReport::Atlassian => EvidenceDate::Export,
+                NativeReport::Atlassian | NativeReport::Box => EvidenceDate::Export,
             };
             add(
                 SourceKind::Native(format),

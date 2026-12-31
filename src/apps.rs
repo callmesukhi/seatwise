@@ -45,7 +45,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 12;
+pub const CATALOG_VERSION: u32 = 13;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -97,6 +97,13 @@ const DESIGN: &str = "Design and collaboration";
 const SALES: &str = "Sales and intelligence";
 const COMMUNICATION: &str = "Communication";
 const PRODUCTIVITY: &str = "Productivity";
+const BOX_PLANS: &[&str] = &[
+    "business",
+    "business-plus",
+    "enterprise",
+    "enterprise-plus",
+    "enterprise-advanced",
+];
 const ENGINEERING: &str = "Engineering";
 const PROJECTS: &str = "Project management";
 const SUPPORT: &str = "Customer support";
@@ -210,6 +217,11 @@ impl Application {
                 },
                 "GitLab.com group SCIM requires group SAML SSO. Deprovisioning can remove group access; it is not a seat downgrade.",
                 "https://docs.gitlab.com/user/group/saml_sso/scim_setup/",
+            ),
+            "box" if BOX_PLANS.contains(&plan) => (
+                Conditional,
+                "Confirm SAML just-in-time provisioning and any IdP-specific Box API sync separately. Sign-in can create an account.",
+                "https://docs.box.com/en/box-admin-tools/box-security/setting-up-single-sign-on-sso-for-your-organization",
             ),
             "notion" => (
                 match plan {
@@ -494,13 +506,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.dropbox.com/",
         "Check file transfers and shared links.",
     ),
-    template(
-        PRODUCTIVITY,
-        "box",
-        "Box",
-        "https://www.box.com/",
-        "Review folder ownership, sharing and legal holds.",
-    ),
+    Application {
+        id: "box",
+        category: PRODUCTIVITY,
+        name: "Box",
+        collection: Collection::Mapped,
+        activity: "Managed User Details CSV: Last Activity includes views, downloads, uploads and edits, not just logins. Check all pages and corroborate usage independently.",
+        actions: "Review only. Inactive managed users still consume paid seats. Check content ownership, collaborators, workflows and retention.",
+        source: "https://docs.box.com/en/box-admin-tools/reporting-and-insights/user-details-report",
+        signals: &["last_box_activity", "last_active"],
+    },
     Application {
         id: "gitlab",
         category: ENGINEERING,

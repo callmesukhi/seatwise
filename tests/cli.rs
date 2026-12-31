@@ -1760,6 +1760,201 @@ fn graph_import_binds_dates_period_and_identity_and_never_guesses_missing_use() 
 }
 
 #[test]
+fn box_user_details_keep_inactive_accounts_billable_and_never_offer_a_handoff() {
+    let dir = Workspace::new("box");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let today = day.to_string();
+    let roster = "account,user_id,email,license,protected,assigned_on,last_active\n\
+        12345,101,lee@example.com,managed,false,2024-01-01,2024-02-01\n\
+        12345,102,jo@example.com,managed,false,2024-01-01,2024-02-01\n\
+        12345,103,sam@example.com,managed,false,2024-01-01,2024-02-01\n";
+    let report = format!(
+        "User ID,Email,User Type,Status,Co-admin Permissions,Group Admin Permissions,Last Activity,Groups\n\
+        102,jo@example.com,Managed User,Active,,,{today}T00:00:00Z,private\n\
+        103,sam@example.com,Managed User,Inactive,,,2024-03-01,private\n\
+        101,LEE@example.com,Managed User,Active,,,2024-04-01,private\n"
+    );
+    let joined = dir.0.join("joined.csv");
+    let import = |seats: &str, users: &str| {
+        fs::write(dir.0.join("roster.csv"), seats).unwrap();
+        fs::write(dir.0.join("report.csv"), users).unwrap();
+        run(&[
+            "app",
+            "import",
+            "box",
+            "--format",
+            "box",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "report.csv",
+            "--as-of",
+            &today,
+            "--period",
+            "120",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    let added = run(&[
+        "app",
+        "add",
+        "box",
+        "--plan",
+        "business-plus",
+        "--account",
+        "12345",
+        "--recommended",
+        "--coverage-days",
+        "120",
+        "--csv",
+        "joined.csv",
+        "--as-of",
+        &today,
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let profile = dir.0.join("seatwise.d/box.toml");
+    let config = format!(
+        "{}\n[contract]\ncurrency='USD'\nmodel='prepaid'\ntiers.managed={{ monthly_cents=2000, purchased=3 }}\n",
+        fs::read_to_string(&profile).unwrap()
+    );
+    for bad in [
+        config.replace("business-plus", "starter"),
+        config.replace("12345", "site"),
+    ] {
+        fs::write(&profile, bad).unwrap();
+        let guide = run(&["app", "check", "box", "--json"]);
+        let data: serde_json::Value = serde_json::from_slice(&guide.stdout).unwrap();
+        assert!(
+            data["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["kind"] != "native")
+        );
+        assert!(!import(roster, &report).status.success() && !joined.exists());
+    }
+    fs::write(&profile, &config).unwrap();
+    let check = run(&["app", "check", "box", "--json"]);
+    assert!(!text(&check.stdout).contains("12345"));
+    let guide: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let native = guide["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "native")
+        .unwrap();
+    assert_eq!(native["format"], "box");
+    assert_eq!(native["license"], "managed");
+    assert_eq!(native["supplied"], serde_json::json!(["last_box_activity"]));
+    assert_eq!(
+        native["roster_activity"],
+        serde_json::json!(["last_active"])
+    );
+    assert_eq!(guide["capabilities"]["changes"], "unsupported");
+    for bad in [
+        report.replace("101,", "102,"),
+        report.replace("101,", "104,"),
+        report.replace("LEE@", "jo@"),
+        report.replace("Managed User", "Unmanaged User"),
+        report.replace("Groups", "User Email"),
+        report.replace("Group Admin Permissions", "Other"),
+        report.lines().take(3).collect::<Vec<_>>().join("\n"),
+        format!("{report}104,ali@example.com,Admin,Active,,,2024-03-01,private\n"),
+    ] {
+        let result = import(roster, &bad);
+        assert!(!result.status.success() && !joined.exists());
+        assert!(!text(&result.stderr).contains('@'));
+    }
+    for bad in [
+        roster.replace("12345", "12346"),
+        roster.replace("managed", "other"),
+        roster.replace("last_active", "other"),
+    ] {
+        assert!(!import(&bad, &report).status.success() && !joined.exists());
+    }
+    for unclear in [
+        report.replace("Managed User", "Admin"),
+        report.replace("Managed User", "Co-admin"),
+        report.replace("Active,,,", "Active,,group,"),
+        report.replace("Active,,,", "Active,admin,,"),
+        report.replace("2024-04-01", ""),
+        report.replace("2024-04-01", "04/01/2024"),
+        report.replace("2024-04-01", &day.tomorrow().unwrap().to_string()),
+    ] {
+        assert!(import(roster, &unclear).status.success());
+        assert!(
+            fs::read_to_string(&joined)
+                .unwrap()
+                .lines()
+                .nth(1)
+                .unwrap()
+                .ends_with("120,")
+        );
+        fs::remove_file(&joined).unwrap();
+    }
+    let result = import(roster, &report);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let contents = fs::read_to_string(&joined).unwrap();
+    assert!(!contents.contains("private") && !contents.contains("2024-03-01"));
+    let audit = run(&[
+        "audit",
+        "--app",
+        "box",
+        "--export",
+        "reviewed.json",
+        "--report-details",
+        "records",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    assert!(!text(&audit.stdout).contains('@'));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("reviewed.json")).unwrap()).unwrap();
+    assert_eq!(saved["summary"]["opportunities"]["inactive"], 1);
+    assert_eq!(saved["summary"]["changes"], 0);
+    assert_eq!(saved["summary"]["reviews"], 2);
+    assert_eq!(
+        saved["summary"]["billing"]["inventory"]["managed"]["projected"],
+        3
+    );
+    assert_eq!(
+        saved["summary"]["billing"]["renewal_annual_savings_cents"],
+        0
+    );
+    assert_eq!(saved["records"][0]["classification"], "inactive");
+    assert_eq!(saved["records"][0]["outcome"], "review");
+    assert_eq!(saved["records"][1]["outcome"], "keep");
+    assert_eq!(
+        saved["records"][2]["classification"],
+        "insufficient_evidence"
+    );
+    let selection = run(&[
+        "review",
+        "--app",
+        "box",
+        "--from",
+        "reviewed.json",
+        "--record",
+        "2",
+        "--preview",
+        "--json",
+    ]);
+    assert!(!selection.status.success() && selection.stdout.is_empty());
+    assert!(text(&selection.stderr).contains("only proposed records"));
+    for bad in [
+        contents.replace(",101,", ",00101,"),
+        contents.replace(",120,", ",89,"),
+        contents.replace(",managed,", ",guest,"),
+    ] {
+        fs::write(&joined, bad).unwrap();
+        assert!(!run(&["audit", "--app", "box"]).status.success());
+    }
+}
+
+#[test]
 fn atlassian_import_uses_only_the_selected_product_site_and_ordinary_active_users() {
     let dir = Workspace::new("atlassian");
     let run = |args: &[&str]| run_in(&dir.0, args);

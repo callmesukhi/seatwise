@@ -110,6 +110,13 @@ impl Application {
         ];
         let options: &[ManualOption] = match (self.id, plan) {
             ("figma", _) => return None,
+            ("box", _) => &[
+                KEEP,
+                ManualOption {
+                    license: Some("managed"),
+                    ..REVIEW
+                },
+            ],
             ("github-copilot" | "microsoft-365-copilot", _) => &[KEEP, ADDON],
             ("gitlab", _) => &[KEEP, DOWNGRADE, UNASSIGN, ADDON, ACCESS],
             ("miro", "enterprise-flp") => &[
@@ -198,6 +205,7 @@ impl Application {
             "miro" => &["enterprise", "enterprise-flp"],
             "chatgpt-enterprise" => &["enterprise", "edu"],
             "notion" => &["free", "plus", "business", "enterprise"],
+            "box" => super::BOX_PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
             "zoom" => &["business", "education", "enterprise"],
@@ -271,6 +279,12 @@ impl Application {
                     "Workspace analytics CSV: analytics viewer, admin or owner on Enterprise or Edu",
                 ),
             ),
+            Collection::Mapped if self.id == "box" => (
+                Unsupported,
+                Some(
+                    "Business or above: admin or authorized co-admin, unfiltered managed User Details export with group admin permissions",
+                ),
+            ),
             Collection::Mapped if self.id == "notion" => (
                 Unsupported,
                 Some(
@@ -293,6 +307,7 @@ impl Application {
                 Some(NativeReport::Chatgpt)
             }
             "notion" if plan == "enterprise" => Some(NativeReport::Notion),
+            "box" if plan_keys.contains(&plan) => Some(NativeReport::Box),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
         };
@@ -310,7 +325,7 @@ impl Application {
                 Supported
             } else if matches!(
                 self.id,
-                "chatgpt-enterprise" | "notion" | "jira" | "confluence"
+                "chatgpt-enterprise" | "notion" | "jira" | "confluence" | "box"
             ) && plan == "unknown"
             {
                 Unknown
@@ -322,6 +337,9 @@ impl Application {
             plan_keys,
             audit: Supported,
             preset: match self.id {
+                "box" if native_format.is_some() => Some(
+                    "managed: review inactivity only; deactivation does not release a paid seat",
+                ),
                 "miro" if plan == "enterprise-flp" => Some(
                     "full or collaborate -> free-restricted: require last_miro_activity and last_active",
                 ),
@@ -333,7 +351,9 @@ impl Application {
                 ),
                 _ => None,
             },
-            changes: if self.collection == Collection::People && plan == "enterprise" {
+            changes: if self.id == "box" {
+                Unsupported
+            } else if self.collection == Collection::People && plan == "enterprise" {
                 Conditional
             } else {
                 Manual
@@ -359,6 +379,11 @@ impl Application {
             ..Policy::default()
         };
         match self.id {
+            "box" => {
+                policy
+                    .licenses
+                    .insert("managed".into(), Rule::new(Action::Review));
+            }
             "miro" => {
                 let manual = capabilities.manual_policy.ok_or("missing Miro policy")?;
                 for option in manual.options {

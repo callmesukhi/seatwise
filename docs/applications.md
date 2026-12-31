@@ -186,7 +186,7 @@ Use today's or yesterday's UTC observation date, not earlier than the original i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v11 contains 60 named products and `custom`. **40 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v13 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -316,6 +316,36 @@ acct:1,lee@example.com,Active,None,User,9 Jul 2026,User,19 Dec 2026
 The Jira import adds `last_jira=2026-07-09`, not the Confluence date. A Confluence profile uses `last_confluence` instead. All export IDs and normalized emails must be unique, and every roster user must match both. Extra directory users do not create assignments. Only `Active` users with `Org role=None` and exactly the app role `User` contribute dates. Accept English `D Mon YYYY`, `DD Mon YYYY` or ISO `YYYY-MM-DD`. `Never accessed`, ambiguous or future dates and other roles leave the signal blank.
 
 [Last seen](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag 24 hours and miss API, email and automation use. Supply an independent `last_active` for the same product and verify coverage. Only `keep` and guarded paid `user` app access reviews (`remove_access`) are supported. Check [all groups that grant access](https://support.atlassian.com/user-management/docs/remove-product-access-for-users/): removing app access can change several memberships. Do not suspend the organization account or assume a subscription reduction. Without rules the example needs review.
+
+### Box managed accounts
+
+[Inactive managed accounts are still paid seats](https://docs.box.com/en/box-admin-tools/how-to-guides-for-admins/best-practice-terminating-employees). The Box preset flags inactivity for investigation only. No Box rule can propose a change. Review account ownership, content, collaborators, workflows, retention and [automatic provisioning](https://docs.box.com/en/box-admin-tools/box-security/setting-up-single-sign-on-sso-for-your-organization) separately.
+
+On [Business or above](https://docs.box.com/en/box-admin-tools/reporting-and-insights/running-reports), have an admin or [authorized co-admin](https://docs.box.com/en/box-admin-tools/reporting-and-insights/co-admin-permissions-required-to-run-reports) export [User Details](https://docs.box.com/en/box-admin-tools/reporting-and-insights/user-details-report) for **Managed** users, without group, user or last-login filters. Combine all pages from one run with one header. Include admins and inactive accounts. Use `business`, `business-plus`, `enterprise`, `enterprise-plus` or `enterprise-advanced` and the numeric enterprise ID. Confirm the enterprise, export day and actual continuous coverage independently: the file doesn't establish them. Report data can lag an hour and filenames use local time.
+
+```sh
+seatwise app add box --plan business --account 12345 --recommended --coverage-days 120
+seatwise app import box --format box --roster managed.csv --report details.csv --as-of 2026-12-20 --period 120 --out box.csv
+seatwise audit --app box box.csv --as-of 2026-12-20
+```
+
+`managed.csv` is an independent roster with one `managed` license per numeric user ID. Protect administrators in this roster. Supply `last_active` from separate usage evidence.
+
+```csv
+account,user_id,email,license,assigned_on,protected,last_active
+12345,101,lee@example.com,managed,2025-01-01,false,2026-04-01
+12345,102,jo@example.com,managed,2025-01-01,false,2026-07-01
+```
+
+`details.csv` must match the entire roster by ID and primary email (`Email` or `User Email`). The importer accepts the English columns below. Use UTC `YYYY-MM-DD` or ISO timestamps ending in `Z` or `+00:00`. Check the export's date format before importing. Normalize other formats independently rather than guessing at ambiguous dates.
+
+```csv
+User ID,Email,User Type,Status,Co-admin Permissions,Group Admin Permissions,Last Activity
+102,jo@example.com,Managed User,Active,,,2026-12-18
+101,lee@example.com,Managed User,Active,,,2026-08-01
+```
+
+Expect one inactive review, one keep and no proposals. `Last Activity` includes viewing, downloading, uploading and editing, not just credential entry. Box reports at least seven years of last activity; older values may be blank. Seatwise caps declared coverage at 2,555 days. Only active, ordinary managed users with blank admin permissions supply `last_box_activity`. Restricted or inactive accounts, admins, blank, future or unreadable dates supply no signal. Missing evidence never establishes inactivity.
 
 ### Notion member activity
 

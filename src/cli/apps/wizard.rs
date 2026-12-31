@@ -124,6 +124,8 @@ pub(super) fn configure(
             "Workspace account_id (required for native user reports, Enter to skip):"
         } else if app.id == "notion" {
             "Lowercase workspace UUID (required for native user reports, Enter to skip):"
+        } else if app.id == "box" {
+            "Numeric Box enterprise ID (required for User Details, Enter to skip):"
         } else if matches!(app.id, "jira" | "confluence") {
             "Exact site label from the Cloud app access column (Enter to skip):"
         } else {
@@ -131,7 +133,7 @@ pub(super) fn configure(
         })?;
         if !account.is_empty() {
             profile.account = Some(account);
-            if app.id == "notion"
+            if matches!(app.id, "notion" | "box")
                 && p.signals == app.signals
                 && capabilities.native_format.is_some()
                 && !profile
@@ -140,7 +142,11 @@ pub(super) fn configure(
                     .iter()
                     .any(|s| matches!(s.kind, crate::apps::SourceKind::Native(_)))
             {
-                return Err("Notion reports require a lowercase workspace UUID and at most 365 days of page activity".into());
+                return Err(if app.id == "box" {
+                    "Box reports require a numeric enterprise ID"
+                } else {
+                    "Notion reports require a lowercase workspace UUID and at most 365 days of page activity"
+                }.into());
             }
         }
     }

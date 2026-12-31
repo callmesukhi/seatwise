@@ -274,7 +274,7 @@ fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<
     Err("Copilot pagination limit exceeded; no partial output")
 }
 
-fn numeric_id(id: &str) -> bool {
+pub(super) fn numeric_id(id: &str) -> bool {
     id.parse::<u64>()
         .is_ok_and(|n| n != 0 && n.to_string() == id)
 }
