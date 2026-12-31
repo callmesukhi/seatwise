@@ -47,7 +47,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 17;
+pub const CATALOG_VERSION: u32 = 18;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -295,10 +295,10 @@ pub const CATALOG: &[Application] = &[
         category: SALES,
         name: "Outreach",
         collection: Collection::Mapped,
-        activity: "Mapped CSV. Admin user export and activity view. A 30-day email count alone cannot establish 90 days of inactivity.",
-        actions: "Manual only. Review sequences and mailbox ownership before locking a seat.",
-        source: "https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities",
-        signals: &["last_outreach_activity"],
+        activity: "Offline users JSON: currentSignInAt is the latest sign-in, not lastSignInAt. Corroborate with dated usage. A 30-day email count cannot establish 90 days of inactivity.",
+        actions: "Native import is review only. Check mailbox, prospect and sequence ownership before considering a seat lock.",
+        source: "https://developers.outreach.io/api/reference/user/paths/~1users/get",
+        signals: &["last_sign_in", "last_outreach_activity"],
     },
     Application {
         id: "zoominfo",

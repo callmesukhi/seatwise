@@ -210,7 +210,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v17 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v18 contains 60 named products and `custom`. **39 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -239,7 +239,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 |---|---|
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
 | `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
-| `outreach` | [User CSV and activity](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities). Supply `last_outreach_activity` from dated events; the admin summary alone is insufficient. |
+| `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
 | `zoominfo` | No verified native usage adapter. Supply your own authoritative `last_active` dates or leave blank for review. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
@@ -347,6 +347,42 @@ acct:1,lee@example.com,Active,None,User,9 Jul 2026,User,19 Dec 2026
 The Jira import adds `last_jira=2026-07-09`, not the Confluence date. A Confluence profile uses `last_confluence` instead. All export IDs and normalized emails must be unique, and every roster user must match both. Extra directory users do not create assignments. Only `Active` users with `Org role=None` and exactly the app role `User` contribute dates. Accept English `D Mon YYYY`, `DD Mon YYYY` or ISO `YYYY-MM-DD`. `Never accessed`, ambiguous or future dates and other roles leave the signal blank.
 
 [Last seen](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag 24 hours and miss API, email and automation use. Supply an independent `last_active` for the same product and verify coverage. Only `keep` and guarded paid `user` app access reviews (`remove_access`) are supported. Check [all groups that grant access](https://support.atlassian.com/user-management/docs/remove-product-access-for-users/): removing app access can change several memberships. Do not suspend the organization account or assume a subscription reduction. Without rules the example needs review.
+
+### Outreach unlocked seats
+
+Outreach [doesn't include sign-ins in its admin CSV](https://support.outreach.io/support/solutions/articles/159000425489-can-user-login-data-be-exported-from-outreach-). An authorized administrator can save the [REST v2 users response](https://developers.outreach.io/api/reference/user/paths/~1users/get) separately. Confirm API access for your agreement, `users.read` and visibility of **all** unlocked users. Seatwise reads local files only. It doesn't request credentials, follow page links or verify the tenant and capture date for you.
+
+Use `GET /api/v2/users` with `filter[locked]=false`, `count=true` and `fields[user]=userGuid,email,locked,currentSignInAt,lastSignInAt`. For [pagination](https://developers.outreach.io/api/making-requests), save each complete JSON response body in order, separated by newlines in one file. Don't include headers, credentials or a surrounding array. Each page needs the same untruncated `meta.count`, with `links.next` present and non-null only on nonfinal pages. Recollect if membership changed during capture.
+
+Build `seats.csv` independently for the same UTC day. Use `userGuid` for `user_id`, not the numeric resource ID. Confirm the vendor account, one `seat` per unlocked user and actual assignment dates. Protect privileged and integration accounts. Use dated work such as calls or sequence activity for `last_outreach_activity`, never the sign-in again.
+
+```csv
+account,user_id,email,license,protected,assigned_on,last_outreach_activity
+team-1,user-a,lee@example.com,seat,false,2025-01-01,2026-02-10
+team-1,user-b,jo@example.com,seat,false,2025-01-01,2026-12-18
+```
+
+Synthetic `users.json`:
+
+```json
+{
+  "meta": {"count": 2, "count_truncated": false},
+  "data": [
+    {"id": 102, "type": "user", "attributes": {"userGuid": "user-b", "email": "jo@example.com", "locked": false, "currentSignInAt": "2026-05-10T09:00:00Z", "lastSignInAt": null}},
+    {"id": 101, "type": "user", "attributes": {"userGuid": "user-a", "email": "lee@example.com", "locked": false, "currentSignInAt": "2026-03-01T00:00:00Z", "lastSignInAt": "2026-01-02T01:02:03Z"}}
+  ]
+}
+```
+
+```sh
+seatwise app add outreach --account team-1 --recommended --coverage-days 120
+seatwise app import outreach --format outreach --roster seats.csv --report users.json --as-of 2026-12-20 --period 120 --out outreach.csv
+seatwise audit --app outreach outreach.csv --as-of 2026-12-20
+```
+
+Expect one inactive review and one keep, not two inactive users. `currentSignInAt` supplies `last_sign_in` in UTC. `lastSignInAt` is the **previous** sign-in. An absent, malformed, conflicting, pre-assignment or future latest timestamp supplies no date. Confirm the actual continuous coverage separately; a snapshot doesn't establish retention.
+
+Only `keep` and `review` are accepted for this source, including saved imports. Other mapped policies require separate evidence. [Locking can free a seat](https://support.outreach.io/support/solutions/articles/159000426112-can-users-be-deleted-within-outreach-) but prevents sign-in. Check [prospect and task ownership, sequences and CRM sync](https://support.outreach.io/support/solutions/articles/159000425509-how-to-handle-rep-departures) and contract commitments independently.
 
 ### Salesforce base licenses
 

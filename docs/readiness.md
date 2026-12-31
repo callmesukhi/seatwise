@@ -14,6 +14,8 @@ For [Box](applications.md#box-managed-accounts), confirm the exact exported head
 
 For [Salesforce](applications.md#salesforce-base-licenses), reconcile active User counts by base license, verify the organization and check the relationship headers and timestamp format. Include a profile change, duplicate email, unverified email and recent CRM use despite an old login. Confirm the native path never offers a handoff or assumes all active accounts are paid.
 
+For [Outreach](applications.md#outreach-unlocked-seats), verify account, timestamp offsets, GUIDs, unlocked-seat counts and page boundaries. Include a missing current sign-in despite a known previous sign-in, a changed email, recent sequence activity and a truncated count. No user should be offered for a change from this source.
+
 For [GitHub Copilot](applications.md#github-copilot-organization-activity), compare the organization activity export against the full billed roster, including pending cancellations. Check renamed logins, older assignments, missing IDE telemetry and the 90-day boundary. Authentication alone must not supply activity or release a seat.
 
 Exercise [manual outcome comparison](applications.md#compare-the-outcome-of-manual-work) on synthetic data before relying on a worklist. Omit the old tier, then the new one. Simulate a changed ID, disabled access, another entitlement lost and an administrator role change. None may produce a matching receipt. Reconcile against the original roster, not a later export with reordered rows.

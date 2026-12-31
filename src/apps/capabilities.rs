@@ -324,6 +324,12 @@ impl Application {
                     "Offline SOQL export, API v63.0 or later: full User, Profile and UserLicense visibility; Professional requires API access add-on",
                 ),
             ),
+            Collection::Mapped if self.id == "outreach" => (
+                Unsupported,
+                Some(
+                    "Offline REST v2 users JSON: users.read and complete visibility of unlocked users; confirm API entitlement separately",
+                ),
+            ),
             Collection::Mapped if self.id == "notion" => (
                 Unsupported,
                 Some(
@@ -348,6 +354,7 @@ impl Application {
             "notion" if plan == "enterprise" => Some(NativeReport::Notion),
             "box" if plan_keys.contains(&plan) => Some(NativeReport::Box),
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
+            "outreach" => Some(NativeReport::Outreach),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
@@ -389,6 +396,9 @@ impl Application {
                 ),
                 "salesforce" if native_format.is_some() => Some(
                     "salesforce: review inactivity only, using successful login and independent activity",
+                ),
+                "outreach" => Some(
+                    "seat: review inactivity only, using last_sign_in and independent last_outreach_activity",
                 ),
                 "miro" if plan == "enterprise-flp" => Some(
                     "full or collaborate -> free-restricted: require last_miro_activity and last_active",
@@ -441,6 +451,11 @@ impl Application {
                 policy
                     .licenses
                     .insert("salesforce".into(), Rule::new(Action::Review));
+            }
+            "outreach" => {
+                policy
+                    .licenses
+                    .insert("seat".into(), Rule::new(Action::Review));
             }
             "miro" => {
                 let manual = capabilities.manual_policy.ok_or("missing Miro policy")?;

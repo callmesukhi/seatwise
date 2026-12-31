@@ -90,7 +90,7 @@ pub enum AppCommand {
         /// Native usage report or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Activity CSV corresponding to this roster and date.
+        /// Activity report for this roster and date (Outreach: JSON, otherwise CSV).
         #[arg(long)]
         report: PathBuf,
     },
@@ -134,6 +134,8 @@ pub enum ImportFormat {
     GithubCopilot,
     /// Salesforce active User SOQL export for base-license review.
     Salesforce,
+    /// Outreach REST v2 unlocked users JSON for seat review.
+    Outreach,
     /// External activity dates with exact account, user and entitlement matching.
     SignalsV1,
 }
@@ -148,6 +150,7 @@ impl ImportFormat {
             Self::Box => Some(NativeReport::Box),
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::Salesforce => Some(NativeReport::Salesforce),
+            Self::Outreach => Some(NativeReport::Outreach),
             Self::SignalsV1 => None,
         }
     }
@@ -450,6 +453,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Box => ImportFormat::Box,
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::Salesforce => ImportFormat::Salesforce,
+        NativeReport::Outreach => ImportFormat::Outreach,
     }
 }
 
@@ -472,6 +476,9 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
         SourceKind::Native(NativeReport::Notion) => "Notion member report (--format notion)",
         SourceKind::Native(NativeReport::Atlassian) => "Cloud directory (--format atlassian)",
         SourceKind::Native(NativeReport::Box) => "Box User Details (--format box)",
+        SourceKind::Native(NativeReport::Outreach) => {
+            "Outreach unlocked users JSON (--format outreach, one seat per user, review only)"
+        }
         SourceKind::Native(NativeReport::Salesforce) => {
             "Salesforce active users (--format salesforce, one base license per user, review only)"
         }
@@ -672,6 +679,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             .any(|s| matches!(s.kind, SourceKind::Native(_)))
         {
             let guidance = match app.id {
+                "outreach" => {
+                    "Outreach users JSON requires an account, catalog signals and only keep or review rules for standalone seats."
+                }
                 "salesforce" => {
                     "Salesforce imports require a listed edition, 18-character organization ID, catalog signals and only keep or review rules for base licenses."
                 }
@@ -1169,8 +1179,13 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     if let Some((format, _)) = native {
         writeln!(
             ui.out,
-            "3  Import a native {} CSV (--format {})",
+            "3  Import a native {} {} (--format {})",
             app.name,
+            if format == NativeReport::Outreach {
+                "JSON"
+            } else {
+                "CSV"
+            },
             format.key()
         )?;
     }
@@ -1198,7 +1213,12 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         .prompt("Trusted roster CSV without the supplied activity columns:")?
         .into();
     let report = if let Some(format) = format {
-        Some((format, PathBuf::from(ui.prompt("Activity report CSV:")?)))
+        let prompt = if format == ImportFormat::Outreach {
+            "Counted Outreach users JSON:"
+        } else {
+            "Activity report CSV:"
+        };
+        Some((format, PathBuf::from(ui.prompt(prompt)?)))
     } else {
         None
     };

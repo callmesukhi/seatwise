@@ -245,6 +245,7 @@ impl Scope<'_> {
                 NativeReport::Atlassian
                 | NativeReport::Box
                 | NativeReport::GithubCopilot
+                | NativeReport::Outreach
                 | NativeReport::Salesforce => EvidenceDate::Export,
             };
             let activity = format.activity(policy);

@@ -16,6 +16,7 @@ mod box_users;
 mod chatgpt;
 mod github_copilot;
 mod notion;
+mod outreach;
 mod salesforce;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -27,7 +28,7 @@ const MARKERS: [&str; 4] = [
     "seatwise_period",
 ];
 
-/// Native CSV formats, distinct from normalized external collector files.
+/// Native report formats, distinct from normalized external collector files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NativeReport {
@@ -46,6 +47,8 @@ pub enum NativeReport {
     GithubCopilot,
     /// Active Salesforce base licenses from a User SOQL query.
     Salesforce,
+    /// Counted Outreach REST v2 users JSON for unlocked seats.
+    Outreach,
 }
 
 pub(super) struct Usage {
@@ -212,6 +215,24 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
                 maximum: None,
             }
         }
+        NativeReport::Outreach => {
+            if scope.account.is_none()
+                || policy.licenses.values().any(|rule| {
+                    !matches!(
+                        rule.inactive,
+                        evidence::Action::Keep | evidence::Action::Review
+                    ) || rule.requires.is_some()
+                })
+            {
+                return Err(
+                    "Outreach imports require an account and only keep or review rules for standalone seats",
+                );
+            }
+            Periods::Range {
+                minimum,
+                maximum: None,
+            }
+        }
         NativeReport::Chatgpt | NativeReport::Atlassian => Periods::Range {
             minimum,
             maximum: None,
@@ -276,6 +297,7 @@ impl NativeReport {
             Self::Box => "box",
             Self::GithubCopilot => "github-copilot",
             Self::Salesforce => "salesforce",
+            Self::Outreach => "outreach",
         }
     }
 
@@ -295,6 +317,7 @@ impl NativeReport {
             | Self::Atlassian
             | Self::Box
             | Self::GithubCopilot
+            | Self::Outreach
             | Self::Salesforce => &policy.signals[..1],
         }
     }
@@ -307,6 +330,7 @@ impl NativeReport {
             Self::Atlassian => Some("user"),
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
+            Self::Outreach => Some("seat"),
         }
     }
 
@@ -330,7 +354,13 @@ impl NativeReport {
                 }
             }
             if let Some(license) = self.license() {
-                column(fields, "last_active")?;
+                for independent in &policy.signals[1..] {
+                    column(fields, independent)?;
+                }
+                if self == Self::Outreach {
+                    column(fields, &policy.assigned)?;
+                    column(fields, &policy.protected)?;
+                }
                 if self == Self::Notion && !ids.keys().all(|id| notion::valid_id(id)) {
                     return Err("expected lowercase Notion user UUIDs");
                 }
@@ -382,6 +412,7 @@ impl NativeReport {
             Self::Box => box_users::parse(report, date)?,
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
+            Self::Outreach => outreach::parse(report, roster, policy, date)?,
             Self::Chatgpt => chatgpt::parse(
                 report,
                 scope.account.ok_or("missing workspace account")?,
@@ -403,7 +434,12 @@ impl NativeReport {
         };
         if matches!(
             self,
-            Self::Chatgpt | Self::Notion | Self::Box | Self::GithubCopilot | Self::Salesforce
+            Self::Chatgpt
+                | Self::Notion
+                | Self::Box
+                | Self::GithubCopilot
+                | Self::Salesforce
+                | Self::Outreach
         ) && users.len() != people.len()
         {
             return Err("roster must match all workspace members in the report");
@@ -440,6 +476,7 @@ impl NativeReport {
                     | Self::Atlassian
                     | Self::Box
                     | Self::Salesforce
+                    | Self::Outreach
                     | Self::GithubCopilot => stable == id,
                 });
                 if !matches {

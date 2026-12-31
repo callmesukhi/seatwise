@@ -24,7 +24,8 @@ Run `seatwise` in a terminal to choose an application, or `seatwise app catalog`
 | Offline [directory user export](docs/applications.md#atlassian-cloud-directory) plus independent activity | Jira Cloud and Confluence Cloud (one product and site at a time) |
 | Offline [User Details report](docs/applications.md#box-managed-accounts) plus independent activity | Box Business and above (managed users, review only) |
 | Offline [active User query](docs/applications.md#salesforce-base-licenses) plus independent activity | Salesforce base licenses (review only) |
-| Mapped CSV with product-specific guidance | Outreach, GitHub Enterprise Cloud, Claude |
+| Offline [unlocked users JSON](docs/applications.md#outreach-unlocked-seats) plus independent activity | Outreach (review only) |
+| Mapped CSV with product-specific guidance | GitHub Enterprise Cloud, Claude |
 | Operator-supplied evidence; native capabilities unverified | ZoomInfo, 39 named CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.

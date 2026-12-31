@@ -2149,6 +2149,151 @@ fn github_copilot_report_matches_current_logins_and_never_infers_expired_activit
 }
 
 #[test]
+fn outreach_joins_only_complete_unlocked_users_and_never_falls_back_to_previous_sign_in() {
+    let dir = Workspace::new("outreach");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let roster = "account,user_id,email,license,protected,assigned_on,last_outreach_activity\n\
+        team-1,user-a,lee@example.com,seat,false,2025-01-01,2026-02-10\n\
+        team-1,user-b,jo@example.com,seat,false,2025-01-01,2026-01-11\n";
+    let first = r#"{"meta":{"count":2,"count_truncated":false},"links":{"next":"opaque"},"data":[
+        {"type":"user","id":102,"attributes":{"userGuid":"user-b","email":"JO@example.com","locked":false,
+        "currentSignInAt":"2026-12-18T23:05:00-05:00","lastSignInAt":"2026-01-02T01:02:03Z","title":"private"}}]}"#;
+    let last = r#"{"meta":{"count":2,"count_truncated":false},"links":{"next":null},"data":[
+        {"type":"user","id":101,"attributes":{"userGuid":"user-a","email":"lee@example.com","locked":false,
+        "currentSignInAt":"2026-03-01T00:00:00Z","lastSignInAt":null}}]}"#;
+    let pages = format!("{first}\n{last}");
+    let joined = dir.0.join("joined.csv");
+    let import = |roster: &str, json: &str| {
+        fs::write(dir.0.join("roster.csv"), roster).unwrap();
+        fs::write(dir.0.join("users.json"), json).unwrap();
+        run(&[
+            "app",
+            "import",
+            "outreach",
+            "--format",
+            "outreach",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "users.json",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "120",
+            "--out",
+            "joined.csv",
+        ])
+    };
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "outreach",
+            "--account",
+            "team-1",
+            "--recommended",
+            "--coverage-days",
+            "120"
+        ])
+        .status
+        .success()
+    );
+    let profile = dir.0.join("seatwise.d/outreach.toml");
+    let config = fs::read_to_string(&profile).unwrap();
+    let check = || {
+        let out = run(&["app", "check", "outreach", "--json"]);
+        assert!(out.status.success() && !text(&out.stdout).contains("team-1"));
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["format"] == "outreach")
+            .cloned()
+    };
+    let source = check().unwrap();
+    assert_eq!(source["supplied"], serde_json::json!(["last_sign_in"]));
+    assert_eq!(
+        source["roster_activity"],
+        serde_json::json!(["last_outreach_activity"])
+    );
+    assert_eq!(source["license"], "seat");
+    for bad in [
+        first.to_owned(),
+        last.to_owned(),
+        format!("{first}\n{first}"),
+        pages.replace("\"count\":2", "\"count\":1"),
+        pages.replace("truncated\":false", "truncated\":true"),
+        pages.replace("\"opaque\"", "null"),
+        pages.replace("\"next\":null", "\"next\":\"another-page\""),
+        pages.replace("locked\":false", "locked\":true"),
+        pages.replace("user-b", "user-a"),
+        pages.replace("user-a", "user-c"),
+        pages.replace(":101,", ":102,"),
+        pages.replace("JO@", "lee@"),
+        pages.replace("JO@", "other@"),
+        format!("{pages}\nnot-json"),
+    ] {
+        let out = import(roster, &bad);
+        assert!(!out.status.success() && !joined.exists() && !text(&out.stderr).contains('@'));
+    }
+    for bad in [
+        roster.replace("team-1", "team-2"),
+        roster.replace("last_outreach_activity", "last_login"),
+        roster.replace(",seat,", ",other,"),
+    ] {
+        assert!(!import(&bad, &pages).status.success() && !joined.exists());
+    }
+    for uncertain in [
+        "null",
+        "\"2024-12-31T00:00:00Z\"",
+        "\"2026-12-21T00:00:00Z\"",
+        "\"2025-12-31T00:00:00Z\"",
+        "\"bad\"",
+    ] {
+        let data = pages.replace("\"2026-12-18T23:05:00-05:00\"", uncertain);
+        assert!(import(roster, &data).status.success());
+        assert!(
+            fs::read_to_string(&joined)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with(",120,")
+        );
+        fs::remove_file(&joined).unwrap();
+    }
+    let out = import(roster, &pages);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let csv = fs::read_to_string(&joined).unwrap();
+    assert!(csv.lines().nth(1).unwrap().ends_with(",120,2026-03-01"));
+    assert!(csv.lines().nth(2).unwrap().ends_with(",120,2026-12-19"));
+    assert!(!csv.contains("private") && !csv.contains("opaque"));
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "outreach",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    let out = audit();
+    let screen = text(&out.stdout);
+    assert!(
+        out.status.success()
+            && screen.contains("proposals: 0 | reviews: 1 | keeps: 1")
+            && screen.contains("Inactive: 1")
+            && !screen.contains('@'),
+        "{screen}"
+    );
+    fs::write(profile, config.replace("review", "unassign")).unwrap();
+    assert!(check().is_none());
+    assert!(!audit().status.success());
+}
+
+#[test]
 fn salesforce_user_export_corroborates_base_licenses_and_only_flags_inactivity() {
     let dir = Workspace::new("salesforce");
     let run = |args: &[&str]| run_in(&dir.0, args);

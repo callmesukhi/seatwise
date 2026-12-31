@@ -161,6 +161,17 @@ def check_evidence(directory, run):
         raise SystemExit("Unexpected GitHub Copilot evidence or disclosure")
 
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
+    example = guide.split("### Outreach unlocked seats\n", 1)[1].split("\n### ", 1)[0]
+    for name, kind in (("outreach-seats.csv", "csv"), ("users.json", "json")):
+        contents = example.split(f"```{kind}\n", 1)[1].split("```", 1)[0]
+        (directory / name).write_text(contents, encoding="ascii")
+    run("app", "add", "outreach", "--account", "team-1", "--recommended", "--coverage-days", "120")
+    run("app", "import", "outreach", "--format", "outreach", "--roster", "outreach-seats.csv",
+        "--report", "users.json", "--as-of", "2026-12-20", "--period", "120", "--out", "outreach.csv")
+    audit = run("audit", "--app", "outreach", "outreach.csv", "--as-of", "2026-12-20")
+    if ("proposals: 0 | reviews: 1 | keeps: 1" not in audit or "Inactive: 1 |" not in audit
+            or "@" in audit or "2026-01-02" in (directory / "outreach.csv").read_text(encoding="ascii")):
+        raise SystemExit("Unexpected Outreach sign-in or activity classification")
     example = guide.split("### Salesforce base licenses\n", 1)[1].split("\n### ", 1)[0]
     roster, users = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     (directory / "crm-seats.csv").write_text(roster, encoding="ascii")
@@ -263,7 +274,8 @@ def check_evidence(directory, run):
             raise SystemExit(f"Unexpected decisions or disclosure for {app}")
     if os.name != "nt":
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
-                     "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv"):
+                     "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv",
+                     "outreach.csv"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 
