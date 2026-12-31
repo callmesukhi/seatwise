@@ -689,6 +689,8 @@ if __name__ == "__main__":
     parser.add_argument("--smoke-only", action="store_true", help="test a debug build without retaining an archive")
     parser.add_argument("--upgrade-from", type=Path, help="trusted v0.2.0 source with a local debug build")
     args = parser.parse_args()
+    if not args.smoke_only and args.upgrade_from is None:
+        parser.error("retained candidates require --upgrade-from for upgrade and rollback checks")
     metadata = json.load(sys.stdin.buffer)
     if args.smoke_only:
         with TemporaryDirectory() as scratch:
