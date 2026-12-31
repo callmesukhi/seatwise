@@ -212,8 +212,9 @@ mod tests {
     #[test]
     fn first_run_is_compact_but_keeps_advanced_shortcuts() {
         let mut out = Vec::new();
+        let mut input = &b"21\nmissing\n?\n22\n"[..];
         let mut ui = Terminal {
-            input: Some(&mut &b"21\nmissing\n?\n22\n"[..]),
+            input: Some(&mut input),
             out: &mut out,
             color: false,
         };

@@ -1425,8 +1425,9 @@ mod tests {
     #[test]
     fn guided_plan_comparison_does_not_overwrite_the_selection_or_guess_an_owner() {
         let mut screen = Vec::new();
+        let mut input = &b"?\n\n999\n3\n0\ninvalid\n\nEntra\n"[..];
         let mut ui = Terminal {
-            input: Some(&mut &b"?\n\n999\n3\n0\ninvalid\n\nEntra\n"[..]),
+            input: Some(&mut input),
             out: &mut screen,
             color: false,
         };
