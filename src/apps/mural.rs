@@ -80,6 +80,14 @@ impl Population {
                 "verify Mural activity through the inventory date; reports can lag 48 hours",
             ));
         }
+        if evidence::date(get("last_activity"), as_of)
+            .zip(evidence::date(get("last_full_work"), as_of))
+            .is_some_and(|(activity, full_work)| full_work > activity)
+        {
+            return Ok(Some(
+                "reconcile Mural Full-only work newer than the reported last activity",
+            ));
+        }
         Ok((get("limited_ready") != "true")
             .then_some("verify Limited Member eligibility, facilitation duties and ownership"))
     }

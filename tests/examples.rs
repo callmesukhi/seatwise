@@ -1970,7 +1970,9 @@ fn mural_counts_every_internal_member_and_requires_complete_full_feature_evidenc
     for incomplete in [
         joined.replace("2026-12-20,true,", "2026-12-18,true,"),
         joined.replace("2026-12-20,true,", "2026-12-20,false,"),
+        joined.replace("2026-12-15", "2026-06-30"),
         joined.replace("2026-07-01", ""),
+        joined.replace("2026-07-01", "2026-12-21"),
         joined.replace("2026-07-01", "2024-12-31"),
     ] {
         let held = &rows(&policy, incomplete.as_bytes())[0];

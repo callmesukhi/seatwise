@@ -2628,6 +2628,94 @@ fn onepassword_reconciles_each_population_and_withholds_uncertain_charges() {
 }
 
 #[test]
+fn mural_conflicting_work_dates_cannot_enter_a_handoff_or_renewal_savings() {
+    let dir = Workspace::new("mural");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let add = run(&[
+        "app",
+        "add",
+        "mural",
+        "--plan",
+        "enterprise-tiered",
+        "--recommended",
+        "--account",
+        "studio",
+        "--coverage-days",
+        "120",
+        "--csv",
+        "members.csv",
+        "--as-of",
+        &today,
+    ]);
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    let profile = dir.0.join("seatwise.d/mural.toml");
+    let settings = fs::read_to_string(&profile).unwrap()
+        + "\n[contract]\ncurrency='USD'\nmodel='prepaid'\nfixed_monthly_cents=5000\n\
+           tiers.full={monthly_cents=2000,purchased=3}\n\
+           tiers.limited={monthly_cents=0,unlimited=true}\n";
+    fs::write(profile, settings).unwrap();
+    let starter = run(&["app", "roster", "mural", "--out", "members.csv"]);
+    assert!(starter.status.success(), "{}", text(&starter.stderr));
+    let members = dir.0.join("members.csv");
+    let roster = fs::read_to_string(&members).unwrap();
+    fs::write(
+        members,
+        format!(
+            "{roster}\
+             lee@example.com,full,2020-01-01,false,studio,m1,enterprise-tiered,{today},active,member,false,0,3,0,{today},true,2021-01-01,2021-02-01\n\
+             sam@example.com,full,2020-01-01,false,studio,m2,enterprise-tiered,{today},active,member,false,0,3,0,{today},true,2021-02-01,2021-02-01\n\
+             pat@example.com,full,2020-01-01,true,studio,m3,enterprise-tiered,{today},active,company-admin,false,0,3,0,,false,,\n"
+        ),
+    ).unwrap();
+    let result = run(&[
+        "audit",
+        "--app",
+        "mural",
+        "--show",
+        "follow-ups",
+        "--report-details",
+        "proposals",
+        "--export",
+        "review.json",
+    ]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let output = text(&result.stdout);
+    assert!(output.contains("Record 2: full | reconcile Mural Full-only work"));
+    assert!(!output.contains('@') && !output.contains("2021-"));
+    let review: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("review.json")).unwrap()).unwrap();
+    assert_eq!(review["summary"]["changes"], 1);
+    assert_eq!(
+        review["summary"]["billing"]["renewal_split"]["from_changes_cents"],
+        24000
+    );
+    let select = |n: &str| {
+        run(&[
+            "review",
+            "--app",
+            "mural",
+            "--from",
+            "review.json",
+            "--record",
+            n,
+            "--export",
+            "manual.json",
+        ])
+    };
+    assert!(!select("2").status.success());
+    assert!(!dir.0.join("manual.json").exists());
+    let selected = select("3");
+    assert!(selected.status.success(), "{}", text(&selected.stderr));
+    let work: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("manual.json")).unwrap()).unwrap();
+    assert_eq!(work["items"][0]["target"], "limited");
+}
+
+#[test]
 fn hubspot_requires_independent_view_only_checks_and_reprices_only_at_renewal() {
     let dir = Workspace::new("hubspot");
     let run = |args: &[&str]| run_in(&dir.0, args);
