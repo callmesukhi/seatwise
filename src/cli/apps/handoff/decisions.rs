@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Coverage, Current, Disclosure, Handoff, Result, Selection, Terminal, bundle, current_entry,
-    export_json, portfolio, summarize, worklist,
+    export_json, portfolio, snapshot, summarize, worklist,
 };
 use crate::apps::evidence::retain_proposals;
 use crate::apps::portfolio::{
@@ -79,6 +79,48 @@ fn read_sheet(path: &Path, expected: Option<&str>) -> Result<(DecisionSheet, Str
         )),
         None => Ok((DecisionSheet::parse(&bytes)?, digest(&bytes))),
     }
+}
+
+pub(super) fn pinned_review(
+    from: &Path,
+    response: &Path,
+    pin: &str,
+) -> Result<(portfolio::Portfolio, DecisionSheet)> {
+    let (sheet, _) = read_sheet(response, Some(pin))?;
+    let bytes = read_artifact(from, "proposal audit", 64)?;
+    if sheet.audit_sha256() != digest(&bytes) {
+        return Err(MISMATCH.into());
+    }
+    Ok((portfolio::Portfolio::proposals(&bytes)?, sheet))
+}
+
+pub(super) fn capture_bundle(
+    ui: &mut Terminal<'_>,
+    audit: &portfolio::Portfolio,
+    sheet: &DecisionSheet,
+    include_access_loss: bool,
+    saved: &Value,
+) -> Result<BTreeMap<String, snapshot::Entry>> {
+    let mut profiles = BTreeMap::new();
+    let checked = recheck(
+        ui,
+        audit,
+        Some(sheet),
+        include_access_loss,
+        &mut Summary::default(),
+        Some(&mut profiles),
+    )?;
+    if checked.worklists.is_empty() || bundle(checked.worklists, Disclosure::Proposals) != *saved {
+        return Err("bundle does not match the accepted decisions; repeat the review".into());
+    }
+    Ok(profiles)
+}
+
+pub(super) fn has_figma(audit: &portfolio::Portfolio) -> bool {
+    audit
+        .reports
+        .values()
+        .any(|e| e.summary.application == "figma")
 }
 
 #[derive(Default)]
@@ -169,11 +211,7 @@ fn process(
 ) -> Result<()> {
     let bytes = read_artifact(from, "proposal audit", 64)?;
     let audit = portfolio::Portfolio::proposals(&bytes)?;
-    let has_figma = audit
-        .reports
-        .values()
-        .any(|e| e.summary.application == "figma");
-    match (has_figma, figma) {
+    match (has_figma(&audit), figma) {
         (true, FigmaScope::MappedOnly) => {
             return Err("Figma uses separate approvals; use --hold-figma to include its costs unchanged or audit only mapped profiles with --only".into());
         }
@@ -230,6 +268,7 @@ fn process(
         sheet.as_ref(),
         include_access_loss,
         &mut summary,
+        None,
     )?;
     let guided_path;
     let path = match output {
@@ -317,13 +356,24 @@ fn recheck<'a>(
     sheet: Option<&DecisionSheet>,
     include_access_loss: bool,
     summary: &mut Summary,
+    mut baselines: Option<&mut BTreeMap<String, snapshot::Entry>>,
 ) -> Result<Checked<'a>> {
     let mut coverage = Coverage::default();
     let mut checked = Checked::default();
     let mut index = 0;
     for (key, entry) in &audit.reports {
+        let previous = serde_json::to_value(entry)?;
         let (profile, date, current) =
-            current_entry(ui, None, key, &serde_json::to_value(entry)?, &mut coverage)?;
+            if baselines.is_some() && entry.summary.application != "figma" {
+                let profile = super::load(key)?;
+                let date = super::parse_date(&entry.summary.as_of)?;
+                let bytes = snapshot::current_roster(&profile, date, super::today())?;
+                let evaluated =
+                    super::reviewed_bytes(key, &profile, &bytes, date, &previous, &mut coverage)?;
+                (profile, date, Current::Mapped(Box::new(evaluated)))
+            } else {
+                current_entry(ui, None, key, &previous, &mut coverage)?
+            };
         if entry.notice_deadline != portfolio::notice_deadline(&profile, &entry.summary)? {
             return Err("renewal deadline does not match the proposal audit".into());
         }
@@ -389,6 +439,11 @@ fn recheck<'a>(
                     middleware: false,
                 },
             )?;
+            if let Some(profiles) = baselines.as_deref_mut() {
+                let baseline = snapshot::Entry::capture(&profile, &evaluation, date)
+                    .map_err(|e| format!("profile {key}: {e}"))?;
+                profiles.insert(key.clone(), baseline);
+            }
             checked.worklists.insert(key.as_str(), work);
             projection
         };

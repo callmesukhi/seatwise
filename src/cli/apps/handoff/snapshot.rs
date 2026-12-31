@@ -11,8 +11,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, Profile, Result, Terminal, Verify, fresh_export, hex_digest, parse_date,
-    read_artifact, rebuild_entry, source, today, verification_entries, write_private_file,
+    Coverage, Evaluation, Profile, Result, Terminal, Verify, decisions, fresh_export, hex_digest,
+    parse_date, read_artifact, rebuild_entry, source, today, verification_entries,
+    write_private_file,
 };
 use crate::apps::contracts::agreement::SubscriptionIndex;
 use crate::apps::middleware;
@@ -35,6 +36,8 @@ pub struct Snapshot {
     /// Original manual worklist, bundle or single middleware review, not a provider plan.
     #[arg(long)]
     pub(super) worklist: PathBuf,
+    #[command(flatten)]
+    pub(super) review: DecisionInputs,
     /// For middleware only: replay today's complete simulation, not its receipt.
     #[arg(long, requires_all = ["app", "dry_run_sha256"], conflicts_with = "all")]
     pub(super) dry_run: Option<PathBuf>,
@@ -51,6 +54,74 @@ pub struct Snapshot {
     pub(super) export: PathBuf,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+#[group(requires = "all", conflicts_with_all = ["app", "dry_run", "dry_run_sha256"])]
+pub(super) struct DecisionInputs {
+    /// Original proposal-only portfolio audit for the reviewed bundle.
+    #[arg(long, requires = "decisions")]
+    from: Option<PathBuf>,
+    /// Recheck the entire bundle against this full external decision sheet.
+    #[arg(long, requires_all = ["from", "sheet_sha256"])]
+    decisions: Option<PathBuf>,
+    /// Independently retained digest of the exact reviewed decision sheet.
+    #[arg(long, requires = "decisions", value_name = "SHA256")]
+    sheet_sha256: Option<String>,
+    /// Recheck Figma evidence but keep its assignments outside the decision sheet.
+    #[arg(long, requires = "decisions")]
+    hold_figma: bool,
+    /// Acknowledge separately reviewed access loss in the decision sheet.
+    #[arg(long, requires = "decisions")]
+    include_access_loss: bool,
+}
+
+impl DecisionInputs {
+    pub(super) fn prompt(ui: &mut Terminal<'_>) -> Result<Option<Self>> {
+        let from = ui.prompt("Original proposal-only portfolio JSON (Enter to cancel):")?;
+        if from.is_empty() {
+            return Ok(None);
+        }
+        let response = ui.prompt("Complete returned decision sheet JSON (Enter to cancel):")?;
+        if response.is_empty() {
+            return Ok(None);
+        }
+        let pin = ui.prompt("Separately reviewed decision sheet SHA-256 (Enter to cancel):")?;
+        if pin.is_empty() {
+            return Ok(None);
+        }
+        let (audit, sheet) =
+            decisions::pinned_review(Path::new(&from), Path::new(&response), &pin)?;
+        let hold_figma = decisions::has_figma(&audit);
+        if hold_figma && !ui.confirm("Recheck Figma but hold all its seats unchanged?", false)? {
+            return Ok(None);
+        }
+        let include_access_loss = sheet.items().iter().any(|item| {
+            item.decision == crate::apps::portfolio::decisions::Decision::AcceptedAccessLoss
+        });
+        if include_access_loss
+            && !ui.confirm(
+                "Include separately reviewed application access loss?",
+                false,
+            )?
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            from: Some(from.into()),
+            decisions: Some(response.into()),
+            sheet_sha256: Some(pin),
+            hold_figma,
+            include_access_loss,
+        }))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DecisionBinding {
+    pub(super) audit_sha256: String,
+    pub(super) sheet_sha256: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Archive {
@@ -60,6 +131,8 @@ pub(super) struct Archive {
     worklist_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) dry_run_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) decisions: Option<DecisionBinding>,
     all: bool,
     pub(super) profiles: BTreeMap<String, Entry>,
 }
@@ -81,8 +154,12 @@ impl Entry {
         before: Option<&Path>,
     ) -> Result<Self> {
         let (profile, evaluation, date) = rebuild_entry(key, work, coverage, as_of, before)?;
+        Self::capture(&profile, &evaluation, date)
+    }
+
+    pub(super) fn capture(profile: &Profile, evaluation: &Evaluation, date: Date) -> Result<Self> {
         Ok(Self {
-            review_id: evaluation.id,
+            review_id: evaluation.id.clone(),
             inventory_date: date.to_string(),
             baseline: Baseline::capture(&evaluation.rows, profile.scope())?,
         })
@@ -178,6 +255,7 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
     }
     let now = today();
     let middleware = saved["kind"] == middleware::REVIEW;
+    let review = &options.review;
     let dry_run_sha256 = match (middleware, &options.dry_run, &options.dry_run_sha256) {
         (false, None, None) => None,
         (true, Some(path), Some(pin)) if !options.all => {
@@ -194,23 +272,51 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
         (true, _, _) => return Err("middleware snapshots require --app, today's --dry-run and its reviewed --dry-run-sha256".into()),
         _ => return Err("only a middleware review accepts a dry run".into()),
     };
-    let mut coverage = Coverage::default();
+    let entries = verification_entries(options.app.as_deref(), &saved)?;
     let mut profiles = BTreeMap::new();
-    for (key, work) in verification_entries(options.app.as_deref(), &saved)? {
-        if !middleware && work["kind"] != "manual_review_only" {
-            return Err("snapshot requires a mapped manual worklist".into());
+    let decisions = match (&review.from, &review.decisions, &review.sheet_sha256) {
+        (None, None, None) if !review.hold_figma && !review.include_access_loss => {
+            let mut coverage = Coverage::default();
+            for (&key, &work) in &entries {
+                if !middleware && work["kind"] != "manual_review_only" {
+                    return Err("snapshot requires a mapped manual worklist".into());
+                }
+                let entry = Entry::rebuild(key, work, &mut coverage, now, None)
+                    .map_err(|e| format!("profile {key}: {e}"))?;
+                profiles.insert(key.to_owned(), entry);
+            }
+            None
         }
-        let entry = Entry::rebuild(key, work, &mut coverage, now, None)
-            .map_err(|e| format!("profile {key}: {e}"))?;
-        entry.check(key, work, now)?;
-        profiles.insert(key.to_owned(), entry);
+        (Some(from), Some(path), Some(pin)) if options.all && !middleware => {
+            let (audit, sheet) = decisions::pinned_review(from, path, pin)?;
+            if decisions::has_figma(&audit) != review.hold_figma {
+                return Err(
+                    "use --hold-figma exactly when the proposal audit includes Figma".into(),
+                );
+            }
+            profiles =
+                decisions::capture_bundle(ui, &audit, &sheet, review.include_access_loss, &saved)?;
+            Some(DecisionBinding {
+                audit_sha256: sheet.audit_sha256().into(),
+                sheet_sha256: pin.to_ascii_lowercase(),
+            })
+        }
+        _ => {
+            return Err(
+                "decision snapshots require --all, --from, --decisions and --sheet-sha256".into(),
+            );
+        }
+    };
+    for (key, work) in entries {
+        profiles.get(key).ok_or(MISMATCH)?.check(key, work, now)?;
     }
     let archive = Archive {
         kind: if middleware { MIDDLEWARE } else { KIND }.into(),
-        version: 1,
+        version: if decisions.is_some() { 2 } else { 1 },
         captured_on: now.to_string(),
         worklist_sha256: hex_digest(Sha256::digest(&bytes)),
         dry_run_sha256,
+        decisions,
         all: options.all,
         profiles,
     };
@@ -255,20 +361,32 @@ pub(super) fn read(
     let middleware = entries
         .values()
         .any(|work| work["kind"] == middleware::REVIEW);
-    let valid_binding = match archive.dry_run_sha256.as_deref() {
-        Some(pin) => {
-            middleware
-                && !options.all
-                && archive.kind == MIDDLEWARE
-                && pin.len() == 64
-                && pin
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    let valid_pin = |pin: &str| {
+        pin.len() == 64
+            && pin
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    let valid_binding = match (
+        archive.version,
+        archive.dry_run_sha256.as_deref(),
+        &archive.decisions,
+    ) {
+        (1, Some(pin), None) => {
+            middleware && !options.all && archive.kind == MIDDLEWARE && valid_pin(pin)
         }
-        None => !middleware && archive.kind == KIND,
+        (1, None, None) => !middleware && archive.kind == KIND,
+        (2, None, Some(review)) => {
+            !middleware
+                && options.all
+                && archive.kind == KIND
+                && entries.values().all(|entry| entry["version"] == 2)
+                && valid_pin(&review.audit_sha256)
+                && valid_pin(&review.sheet_sha256)
+        }
+        _ => false,
     };
     if !valid_binding
-        || archive.version != 1
         || archive.worklist_sha256 != worklist_sha256
         || archive.all != options.all
         || captured > options.as_of

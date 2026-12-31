@@ -940,6 +940,17 @@ def check_manual_bundle(directory, run):
     run(*checked, "--export", "mixed-bundle.json")
     if (directory / "mixed-bundle.json").read_text(encoding="utf-8") != queue:
         raise SystemExit("Holding Figma changed the mapped worklists")
+    binding = {key: forecast["decisions"][key] for key in ("sheet_sha256", "audit_sha256")}
+    capture = ("snapshot", "--all", "--worklist", "mixed-bundle.json", "--from", "mixed.json",
+               "--decisions", "mixed-reply.json", "--sheet-sha256", binding["sheet_sha256"])
+    run(*capture, "--export", "unconfirmed.json", expected=1)
+    if (directory / "unconfirmed.json").exists():
+        raise SystemExit("Mixed decision snapshots must explicitly hold Figma")
+    run(*capture, "--hold-figma", "--export", "linked.json")
+    linked = (directory / "linked.json").read_bytes()
+    if (json.loads(linked)["decisions"] != binding or b"case-42" in linked
+            or set(json.loads(linked)["profiles"]) != {"east", "west"}):
+        raise SystemExit("Incorrect decision snapshot scope or disclosure")
     run("audit", "--all", "--only", "east,west", "--report-details", "proposals",
         "--export", "proposals.json")
     decisions = ("review", "--all", "--from", "proposals.json")
@@ -981,6 +992,9 @@ def check_manual_bundle(directory, run):
     if (directory / "reviewed-bundle.json").read_text(encoding="utf-8") != queue:
         raise SystemExit("External decisions and explicit selections must produce the same private bundle")
     (directory / "seatwise.d/design.toml").unlink()
+    run(*capture, "--hold-figma", "--export", "unconfirmed.json", expected=1)
+    if (directory / "unconfirmed.json").exists():
+        raise SystemExit("Missing held Figma settings must stop snapshot capture")
     run(*review, "--export", "worklist.json")
     output = run("verify", "--all", "--worklist", "worklist.json", "--before", before.name,
                  "--template", "--as-of", today, "--export", "templates")
@@ -1055,6 +1069,9 @@ def check_manual_bundle(directory, run):
         run(*replay, "--snapshot-sha256", pin, "--template", "--export", "archived templates")
         run(*replay, "--snapshot-sha256", pin, "--observed", observed.name,
             "--export", "archived.json", expected=3)
+        run("verify", "--all", "--worklist", "mixed-bundle.json", "--snapshot", "linked.json",
+            "--as-of", today, "--whole-inventory", "--snapshot-sha256", hashlib.sha256(linked).hexdigest(),
+            "--observed", observed.name, "--export", "linked-result.json", expected=3)
     finally:
         saved_rosters.rename(before)
         saved_profiles.rename(profiles)
@@ -1064,8 +1081,12 @@ def check_manual_bundle(directory, run):
             or archived["matched"] != 3 or archived["needs_review"] != 1
             or any(archived["profiles"][k]["records"] != v["records"] for k, v in full["profiles"].items())):
         raise SystemExit("Pinned replay without profiles must retain every original comparison")
+    linked_result = json.loads((directory / "linked-result.json").read_bytes())
+    if (linked_result["version"] != 5 or linked_result["decisions"] != binding
+            or any(linked_result["profiles"][k]["records"] != v["records"] for k, v in full["profiles"].items())):
+        raise SystemExit("Decision replay lost the reviewed inputs or changed the comparison")
     for name in ("records.json", "worklist.json", "comparison.json", "whole.json",
-                 snapshot.name, "archived.json",
+                 snapshot.name, "archived.json", "linked.json", "linked-result.json",
                  "proposals.json", "pending.json", "reviewed-bundle.json", "reviewed-sheet.json",
                  "east.decisions.json", "west.decisions.json", "partial-sheet.json",
                  "mixed.json", "minimized.json", "minimized-comparison.json"):

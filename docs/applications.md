@@ -266,7 +266,7 @@ The mapped preview (`manual_selection_preview` v5) lists counts and SHA-256 dige
 
 Unlike `--select`, this forecast includes the entire audited scope. If East is accepted and West declined, both remain on the invoice but only East changes. With no acceptances, existing unused capacity may still have renewal value; no worklist can be exported. Accepted items obey each profile's limit and a combined cap of 500. Don't combine a sheet with `--select`, `--unchanged`, `--emails` or `--middleware`.
 
-The exported [manual bundle](#review-proposals-without-activity-dates) contains only accepted proposals, without review references. Keep the sheet and preview separately. After independently approved manual work, [verify the actual result](#compare-the-outcome-of-manual-work) against the original rosters and independent observations.
+The exported [manual bundle](#review-proposals-without-activity-dates) contains only accepted proposals, without review references. Keep the sheet and preview separately. Before acting, [check the bundle against the pinned decisions](#bind-a-snapshot-to-external-decisions). After independently approved manual work, [verify the actual result](#compare-the-outcome-of-manual-work) against the original rosters and independent observations.
 
 In the terminal, use **14** to save a mapped proposal audit and skip selection with Enter. Choose **24** (`?` shows all tasks), enter that audit and leave the decision sheet path blank to create a pending sheet. Run **24** again with the completed copy to preview and optionally save a bundle. Seatwise rechecks the files and evidence after the preview. Enter at the bundle prompt cancels the export.
 
@@ -596,6 +596,20 @@ seatwise verify --all --worklist bundle.json --snapshot before.assignments.json 
 ```
 
 Use today's or yesterday's UTC observation date, no earlier than capture. Verify the order separately for same-day events. Add `--whole-inventory` to both verification commands to check all original users. The v3 manual receipt identifies the snapshot digest and `selection` or `whole_inventory` coverage. It compares against the **archived** selection, not today's policy. A digest checks bytes against the value you saved; it doesn't authenticate the source. Never substitute a snapshot for a fresh middleware dry run, Figma provider verification or permission to make changes. [Middleware snapshots](#preserve-a-middleware-review) require the original simulation at capture.
+
+### Bind a snapshot to external decisions
+
+A valid manual worklist can still be the wrong selection. Ordinary `snapshot` checks the selected assignments, not whether a team accepted them. For a [returned decision sheet](#record-external-review-decisions), choose **27**, then **4**, or run the command below. Use the complete `review --all` bundle and the same trusted sheet digest you used at preview and export:
+
+```sh
+seatwise snapshot --all --worklist queue.json --from proposals.json \
+  --decisions reviewed.decisions.json --sheet-sha256 RESPONSE_SHA256 \
+  --export reviewed.assignments.json
+```
+
+Use the combined sheet if teams replied separately. Add `--hold-figma` if the original proposal audit includes Figma, and `--include-access-loss` only for separately reviewed access loss. The guided workflow asks for these confirmations when needed. Seatwise rechecks **every audited profile**, including declined, pending and held subscriptions. The whole bundle must match the accepted items. A different selection, an altered reference, stale evidence or a missing held profile stops capture. No single-profile or middleware requests qualify.
+
+Keep the printed snapshot digest separately. The `manual_assignment_snapshot` v2 contains only the selected profiles' baselines and adds `decisions.audit_sha256` and `decisions.sheet_sha256`, not reviewer references. Use `verify --all` as above with `queue.json`, `reviewed.assignments.json` and that snapshot digest. The v5 portfolio and profile receipts carry both review digests, even without the original workspace. Check them against your trusted records. They link the comparison to a selection, not to a reviewer's identity, permission to act or proof of execution.
 
 ### Compare the outcome of manual work
 

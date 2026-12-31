@@ -408,8 +408,19 @@ fn reviewed(
         return Err("review requires today's or yesterday's UTC inventory".into());
     }
     let bytes = std::fs::read(path).map_err(|_| "cannot open assignment CSV")?;
-    coverage.check(key, profile, profile.account.as_deref(), date, &bytes)?;
-    let evaluation = evaluate_bytes(profile, &bytes, date, coverage)?;
+    reviewed_bytes(key, profile, &bytes, date, previous, coverage)
+}
+
+fn reviewed_bytes(
+    key: &str,
+    profile: &Profile,
+    bytes: &[u8],
+    date: Date,
+    previous: &Value,
+    coverage: &mut Coverage,
+) -> Result<Evaluation> {
+    coverage.check(key, profile, profile.account.as_deref(), date, bytes)?;
+    let evaluation = evaluate_bytes(profile, bytes, date, coverage)?;
     let level = ReportDetails::review_level(previous)
         .ok_or("review mismatch; use --report-details records, proposals or emails")?;
     if previous["version"] != 1
@@ -908,15 +919,20 @@ pub(super) enum Check {
 
 pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     let archived = matches!(mode, Check::Snapshot);
+    let mut linked = false;
     let (capture, template) = match mode {
         Check::Snapshot => {
             ui.step("Private assignment snapshots. Use only your own snapshot and a separately retained digest.")?;
-            match ui.prompt("1 Save before changes, 2 Prepare blank observations, 3 Compare effective licenses (Enter to cancel):")?.as_str() {
+            match ui.prompt("1 Save without a decision sheet, 2 Prepare blank observations, 3 Compare effective licenses, 4 Save against pinned decisions (Enter to cancel):")?.as_str() {
                 "1" => (true, false),
                 "2" => (false, true),
                 "3" => (false, false),
+                "4" => {
+                    linked = true;
+                    (true, false)
+                }
                 "" => return Ok(()),
-                _ => return Err("choose 1, 2 or 3".into()),
+                _ => return Err("choose 1, 2, 3 or 4".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {
@@ -933,11 +949,13 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     } else {
         "Compare effective licenses offline. This does not authorize or apply changes."
     })?;
-    let app = ui.prompt(if dry_run {
-        "Middleware profile key (Enter to cancel):"
+    let app = if linked {
+        "*".to_owned()
+    } else if dry_run {
+        ui.prompt("Middleware profile key (Enter to cancel):")?
     } else {
-        "Mapped profile key or * for an entire manual bundle (Enter to cancel):"
-    })?;
+        ui.prompt("Mapped profile key or * for an entire manual bundle (Enter to cancel):")?
+    };
     if app.is_empty() {
         return Ok(());
     }
@@ -947,11 +965,23 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     }
     let app = (!all).then_some(app);
     if capture {
-        let worklist = ui.prompt("Manual worklist or middleware review JSON (Enter to cancel):")?;
+        let worklist = ui.prompt(if linked {
+            "Complete accepted worklist bundle JSON (Enter to cancel):"
+        } else {
+            "Manual worklist or middleware review JSON (Enter to cancel):"
+        })?;
         if worklist.is_empty() {
             return Ok(());
         }
         let worklist = PathBuf::from(worklist);
+        let review = if linked {
+            let Some(review) = snapshot::DecisionInputs::prompt(ui)? else {
+                return Ok(());
+            };
+            review
+        } else {
+            Default::default()
+        };
         let (dry_run, dry_run_sha256) = if !all
             && read_review(&worklist)?["kind"] == middleware::REVIEW
         {
@@ -981,6 +1011,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     app,
                     all,
                     worklist,
+                    review,
                     dry_run,
                     dry_run_sha256,
                     export: export.into(),
@@ -1203,7 +1234,10 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
     } else {
         verification::Coverage::Selection
     };
-    let version = if frozen.as_ref().is_some_and(|a| a.dry_run_sha256.is_some()) {
+    let decisions = frozen.as_mut().and_then(|a| a.decisions.take());
+    let version = if decisions.is_some() {
+        5
+    } else if frozen.as_ref().is_some_and(|a| a.dry_run_sha256.is_some()) {
         4
     } else if frozen.is_some() {
         3
@@ -1263,6 +1297,9 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
         if let Some(pin) = frozen.as_ref().and_then(|a| a.dry_run_sha256.as_ref()) {
             receipt["dry_run_sha256"] = json!(pin);
         }
+        if let Some(binding) = &decisions {
+            receipt["decisions"] = json!(binding);
+        }
         if options.whole_inventory {
             receipt["selected_records"] =
                 json!(entry.baseline.selection().into_keys().collect::<Vec<_>>());
@@ -1291,6 +1328,9 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
             "profiles":receipts,
         });
         options.describe_coverage(&mut bundle);
+        if let Some(binding) = decisions {
+            bundle["decisions"] = json!(binding);
+        }
         bundle
     } else {
         receipts.into_values().next().ok_or("missing comparison")?

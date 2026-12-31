@@ -8295,6 +8295,40 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
         text(&acknowledged.stderr)
     );
     assert!(text(&acknowledged.stdout).contains("access loss: separate review required"));
+    let pin = sha256(&fs::read(dir.0.join("external.json")).unwrap());
+    let reviewed = ["--decisions", "external.json", "--sheet-sha256", &pin];
+    assert!(
+        review_all(
+            &[
+                &reviewed[..],
+                &["--include-access-loss", "--export", "loss.json"]
+            ]
+            .concat()
+        )
+        .status
+        .success()
+    );
+    let capture = |flags: &[&str]| {
+        run(&[
+            &[
+                "snapshot",
+                "--all",
+                "--worklist",
+                "loss.json",
+                "--from",
+                "full.json",
+                "--export",
+                "loss-before.json",
+            ][..],
+            &reviewed,
+            flags,
+        ]
+        .concat())
+    };
+    assert_eq!(capture(&[]).status.code(), Some(1));
+    assert!(!dir.0.join("loss-before.json").exists());
+    let saved_loss = capture(&["--include-access-loss"]);
+    assert!(saved_loss.status.success(), "{}", text(&saved_loss.stderr));
     let files = review_inputs(
         &dir,
         [
@@ -10385,6 +10419,173 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
         read("bundle.json")["worklists"].as_object().unwrap().len(),
         1
     );
+}
+
+#[test]
+fn decision_snapshot_rejects_a_different_valid_bundle_and_drift_outside_the_selection() {
+    use serde_json::{Value, json};
+    let dir = shared_agreement("pinned-decisions");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let read = |name: &str| fs::read(dir.0.join(name)).unwrap();
+    for file in ["east.csv", "west.csv"] {
+        let roster: String = text(&read(file))
+            .lines()
+            .enumerate()
+            .map(|(n, row)| {
+                if n == 0 {
+                    format!("user_id,{row}\n")
+                } else {
+                    format!("id-{n},{row}\n")
+                }
+            })
+            .collect();
+        fs::write(dir.0.join(file), roster).unwrap();
+    }
+    let audit = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "proposals",
+        "--export",
+        "audit.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let review =
+        |args: &[&str]| run(&[&["review", "--all", "--from", "audit.json"][..], args].concat());
+    assert!(
+        review(&["--decision-template", "--export", "pending.json"])
+            .status
+            .success()
+    );
+    let mut sheet: Value = serde_json::from_slice(&read("pending.json")).unwrap();
+    for (i, decision) in ["accepted", "declined"].into_iter().enumerate() {
+        sheet["items"][i]["decision"] = json!(decision);
+        sheet["items"][i]["reference"] = json!("case-42");
+    }
+    fs::write(dir.0.join("reply.json"), sheet.to_string()).unwrap();
+    let pin = sha256(&read("reply.json"));
+    let decisions = ["--decisions", "reply.json", "--sheet-sha256", &pin];
+    assert!(
+        review(&[&decisions[..], &["--export", "accepted.json"]].concat())
+            .status
+            .success()
+    );
+    assert!(
+        review(&["--select", "west:2", "--export", "other.json"])
+            .status
+            .success()
+    );
+    let before = dir.0.join("before.json");
+    let capture = |file: &str, extra: &[&str]| {
+        run(&[
+            &[
+                "snapshot",
+                "--worklist",
+                file,
+                "--from",
+                "audit.json",
+                "--export",
+                "before.json",
+            ][..],
+            extra,
+        ]
+        .concat())
+    };
+    let checked = [&["--all"][..], &decisions].concat();
+    for flags in [
+        vec!["--all", "--decisions", "reply.json"],
+        [&["--app", "east"][..], &decisions].concat(),
+    ] {
+        assert_eq!(capture("accepted.json", &flags).status.code(), Some(2));
+    }
+    let swapped = capture("other.json", &checked);
+    assert_eq!(swapped.status.code(), Some(1));
+    assert!(text(&swapped.stderr).contains("accepted decisions"));
+    assert!(swapped.stdout.is_empty());
+    let mut full = sheet.clone();
+    full["items"][1]["decision"] = json!("accepted");
+    fs::write(dir.0.join("both.json"), full.to_string()).unwrap();
+    let omitted = capture(
+        "accepted.json",
+        &[
+            "--all",
+            "--decisions",
+            "both.json",
+            "--sheet-sha256",
+            &sha256(&read("both.json")),
+        ],
+    );
+    assert_eq!(omitted.status.code(), Some(1));
+    assert!(text(&omitted.stderr).contains("accepted decisions"));
+    let west = read("west.csv");
+    fs::write(dir.0.join("west.csv"), text(&west).replace("kim@", "new@")).unwrap();
+    assert_eq!(capture("accepted.json", &checked).status.code(), Some(1));
+    fs::write(dir.0.join("west.csv"), west).unwrap();
+    fs::write(
+        dir.0.join("reply.json"),
+        sheet.to_string().replace("case-42", "case-43"),
+    )
+    .unwrap();
+    assert_eq!(capture("accepted.json", &checked).status.code(), Some(1));
+    assert!(!before.exists());
+    fs::write(dir.0.join("reply.json"), sheet.to_string()).unwrap();
+    let saved = capture("accepted.json", &checked);
+    assert!(saved.status.success(), "{}", text(&saved.stderr));
+    let original = read("before.json");
+    let snapshot: Value = serde_json::from_slice(&original).unwrap();
+    let binding = json!({"sheet_sha256":pin, "audit_sha256":sha256(&read("audit.json"))});
+    assert_eq!(snapshot["version"], 2);
+    assert_eq!(snapshot["decisions"], binding);
+    assert!(snapshot["profiles"].get("west").is_none());
+    assert!(!text(&original).contains("case-42") && !text(&original).contains('@'));
+
+    let day = snapshot["captured_on"].as_str().unwrap();
+    let observed = dir.0.join("observed");
+    fs::create_dir(&observed).unwrap();
+    fs::write(observed.join("east.csv"), format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+         custom,east,,{day},id-1,jo@example.com,pro,false,true,false\n\
+         custom,east,,{day},id-1,jo@example.com,basic,true,true,false\n"
+    )).unwrap();
+    fs::rename(dir.0.join("seatwise.d"), dir.0.join("retired")).unwrap();
+    for name in ["audit.json", "reply.json", "east.csv", "west.csv"] {
+        fs::remove_file(dir.0.join(name)).unwrap();
+    }
+    let verify = |data: &[u8]| {
+        fs::write(&before, data).unwrap();
+        run(&[
+            "verify",
+            "--all",
+            "--worklist",
+            "accepted.json",
+            "--snapshot",
+            "before.json",
+            "--snapshot-sha256",
+            &sha256(data),
+            "--observed",
+            "observed",
+            "--as-of",
+            day,
+            "--export",
+            "receipt.json",
+        ])
+    };
+    for invalid in [
+        text(&original).replace(&pin, "invalid"),
+        text(&original).replace("\"version\":2", "\"version\":1"),
+    ] {
+        assert_eq!(verify(invalid.as_bytes()).status.code(), Some(1));
+        assert!(!dir.0.join("receipt.json").exists());
+    }
+    let compared = verify(&original);
+    assert!(compared.status.success(), "{}", text(&compared.stderr));
+    let receipt: Value = serde_json::from_slice(&read("receipt.json")).unwrap();
+    for result in [&receipt, &receipt["profiles"]["east"]] {
+        assert_eq!(result["version"], 5);
+        assert_eq!(result["decisions"], binding);
+        assert_eq!(result["snapshot_sha256"], sha256(&original));
+        assert_eq!(result["matched"], 1);
+    }
 }
 
 #[test]
