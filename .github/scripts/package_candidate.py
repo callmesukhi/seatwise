@@ -550,6 +550,22 @@ def check_evidence(directory, run):
             or bill["renewal_split"] != {"without_changes_cents": 24000, "from_changes_cents": 24000}):
         raise SystemExit("Unexpected Mural membership, activity coverage or renewal opportunity")
 
+    example = guide.split("### Zoom Workplace licenses\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "zoom", "--name", "workplace", "--plan", "pro-workplace",
+        "--account", "87654", "--recommended", "--coverage-days", "120")
+    complete_roster("workplace", "mapped", "calls.csv", example.split("```csv\n")[1].split("```")[0])
+    with (directory / "seatwise.d/workplace.toml").open("a", encoding="ascii") as profile:
+        profile.write("\n" + example.split("```toml\n")[1].split("```")[0])
+    audit = run("audit", "--app", "workplace", "calls.csv", "--as-of", "2026-04-30",
+                "--show", "follow-ups", "--export", "calls.json")
+    bill = json.loads((directory / "calls.json").read_bytes())["summary"]["billing"]
+    if ("proposals: 1 | reviews: 2 | keeps: 2" not in audit or "@" in audit
+            or "dependent Zoom licenses" not in audit or "Meetings Basic permission" not in audit
+            or bill["current_monthly_cents"] != 9600 or bill["next_month_savings_cents"] != 0
+            or bill["inventory"]["basic"]["projected"] != 1
+            or bill["renewal_split"] != {"without_changes_cents": 19200, "from_changes_cents": 19200}):
+        raise SystemExit("Unexpected Zoom Workplace eligibility, renewal opportunity or disclosure")
+
     example = guide.split("### Smartsheet paid Members\n", 1)[1].split("\n### ", 1)[0]
     members, seats = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     run("app", "add", "smartsheet", "--plan", "business", "--account", "team-1",

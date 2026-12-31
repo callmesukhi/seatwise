@@ -673,7 +673,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v50 contains 60 named products and `custom`. **14 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v51 contains 60 named products and `custom`. **14 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -736,7 +736,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `calendly` | [Organization seats](#calendly-organization-seats). Check host work separately from invitee bookings and pending invitations. |
 | `docker` | [Team or Business product licenses](#docker-product-licenses), not organization seats. Optional Desktop Insights CSV on Business only. |
 | `postman` | [Paid team roles](#postman-team-seats), not the sum of role counts. The Team members sign-in date is not workspace activity. |
-| `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
+| `zoom` | Reconcile [Workplace licenses](#zoom-workplace-licenses). Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with human `last_active`. [Fair Billing](#slack-fair-billing) checks eligibility separately. |
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
 | `smartsheet` | [Seat type CSV](#smartsheet-paid-members) separates general and paid use. Only paid Members count in the roster. |
@@ -2361,6 +2361,49 @@ GitLab's `last_gitlab_activity` takes `last_activity_on` or a later UTC `last_lo
 The Microsoft 365 Copilot reader needs `Reports.Read.All` plus `User.Read` and `User.ReadBasic.All` for delegated work/school access (with appropriate directory and reporting roles), or `Organization.Read.All` and `User.Read.All` alongside `Reports.Read.All` for application access. It reads directory-wide IDs and principal names, not just licensed users. If this is inappropriate, use a separate offline profile without `--account`. The reader rejects redirects and requires an exact refresh date, a report of at most 64 MiB and complete identity coverage. Only trusted roster fields and the activity date plus binding markers are written.
 
 No matching activity leaves the field blank, never proof of inactivity. Readers require an independent signal alongside the API column. Inconsistent tenant or identity, rate limiting, malformed responses or exceeding the 100-page limit fail without saving a partial roster. Audits recheck account, stable ID format and consistency, required protection and independent signal columns, and the exact `seatwise_app,seatwise_as_of,<API signal>` suffix. These are consistency checks, not proof of authenticity. Use a mapped export if the endpoint isn't available. No reader changes licenses.
+
+### Zoom Workplace licenses
+
+Use `pro-workplace`, `business-workplace` or `enterprise-workplace` for **one paid Workplace subscription**. These are Seatwise workflow keys, not separate Zoom editions. The existing `pro`, `business` and `enterprise` keys retain operator-defined policies, not these checks. They reject the four eligibility columns below rather than silently ignore them. Neither workflow changes licenses.
+
+```sh
+seatwise app add zoom --name calls --plan pro-workplace --account 87654 --recommended --coverage-days 120
+seatwise app roster calls --out calls.csv
+```
+
+Map [Users and Pending](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0061789) into the starter CSV. Confirm **all currently assigned paid licenses** independently, including protected users. Repeat that count in `licenses_assigned`, not purchased stock or the number of hosts in a usage report. Set `single_paid_plan=true` only after checking the subscription and ruling out trials or duplicate plans. Stop for pending invitations or non-active paid assignments. Exclude existing Basic and unassigned users. Use the numeric account number, stable 22-character Zoom user IDs and the actual license assignment date. Protect owners, administrators, privileged custom roles (map to `admin`), integrations and service accounts (`service`).
+
+Synthetic `calls.csv`:
+
+```csv
+email,license,assigned_on,protected,account,user_id,product_scope,single_paid_plan,snapshot_date,member_status,member_role,licenses_assigned,pending_invites,activity_through,basic_ready,dependent_addons,meetings_cleared,recordings_cleared,last_active,last_hosted,last_paid_feature
+lee@example.com,licensed,2025-01-01,false,87654,aaaaaaaaaaaaaaaaaaaaa1,pro-workplace,true,2026-04-30,active,member,5,0,2026-04-30,true,false,true,true,2026-04-25,2026-04-20,2026-01-05
+kim@example.com,licensed,2025-01-01,false,87654,aaaaaaaaaaaaaaaaaaaaa2,pro-workplace,true,2026-04-30,active,member,5,0,2026-04-30,true,true,true,true,2026-01-12,2026-01-10,2026-01-07
+sam@example.com,licensed,2025-01-01,false,87654,aaaaaaaaaaaaaaaaaaaaa3,pro-workplace,true,2026-04-30,active,member,5,0,2026-04-30,,false,true,true,2026-04-10,2026-04-10,2026-01-05
+jo@example.com,licensed,2025-01-01,false,87654,aaaaaaaaaaaaaaaaaaaaa4,pro-workplace,true,2026-04-30,active,member,5,0,2026-04-30,true,false,true,true,2026-04-25,2026-04-22,2026-04-21
+pat@example.com,licensed,2025-01-01,true,87654,aaaaaaaaaaaaaaaaaaaaa5,pro-workplace,true,2026-04-30,active,owner,5,0,2026-04-30,,,,,,,
+```
+
+Supply the latest general activity, actual hosting and independently verified paid-feature use since assignment. Include hosting and paid use in `last_active`. Confirm complete coverage through `snapshot_date` in `activity_through`. Missing evidence is not proof of disuse. Alternatively, supply the last three columns via `signals-v1`, or use `--host-periods` at setup and [host reports](#zoom-host-reports) for the interval instead of `last_hosted`. The reader supplies none of the eligibility checks.
+
+Before proposing `licensed` to `basic`, Seatwise requires all four checks on the same inventory. Leave unknowns blank for review.
+
+- `basic_ready=true`: confirm [Meetings Basic permissions](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0075916), the 40-minute limit, all other features lost and reassignment constraints. An unassigned user without Basic cannot host.
+- `dependent_addons=false`: check [license dependencies](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0064911), including Zoom Webinars and Large Meeting. Removing the base may also remove these entitlements.
+- `meetings_cleared=true`: confirm future meetings, recurring series, delegates and alternative hosts can continue as intended.
+- `recordings_cleared=true`: confirm [cloud recording access](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0067567), retention and ownership with the administrator. Never include meeting contents or recording URLs.
+
+Use [independent grants](#compare-assignment-owners) for upstream owners. Check SAML rules, group dependencies and renewal minimums separately. Optional fictional terms for `seatwise.d/calls.toml`, **only** for prepaid licenses with uncapped, no-cost Basic permissions. Supply the actual positive renewal minimum and purchased quantity. Leave pricing off if the agreement doesn't fit.
+
+```toml
+[contract]
+currency = "USD"
+model = "prepaid"
+tiers.licensed = { monthly_cents = 1600, purchased = 6, minimum = 3 }
+tiers.basic = { monthly_cents = 0, unlimited = true }
+```
+
+Run `seatwise audit --app calls calls.csv --as-of 2026-04-30 --show follow-ups`. Expect one underutilized host eligible for manual review of a downgrade, two blocked by add-on or Basic evidence and two kept. USD 96 monthly stays unchanged. The USD 384 potential annual reduction at renewal splits evenly between existing unused capacity and the proposal. Confirm [contract changes](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0065952) separately; an assignment change is not an invoice reduction.
 
 ### Zoom host reports
 

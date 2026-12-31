@@ -305,6 +305,16 @@ impl Scope<'_> {
                 );
             }
         }
+        if super::zoom_workplace(self.application, &policy.plan) {
+            if !self.account.is_some_and(super::usage::numeric_id)
+                || uses_reserved(super::usage::zoom::FIELDS)
+            {
+                return Err(
+                    "bind the numeric Zoom account number and reserve the Workplace roster fields",
+                );
+            }
+            super::usage::zoom::validate_workplace(policy)?;
+        }
         if self.mural_tiered(policy) {
             if self.account.is_none() || uses_reserved(super::mural::FIELDS) {
                 return Err(

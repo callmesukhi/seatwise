@@ -641,6 +641,20 @@ pub(super) fn inspect(
     let freshdesk = profile.is_some_and(|p| p.freshdesk_agents(policy));
     let docker = profile.is_some_and(|p| p.docker_licenses(policy));
     let hubspot = profile.is_some_and(|p| p.hubspot_seats(policy));
+    let workplace = profile.is_some_and(|p| super::zoom_workplace(p.application, &policy.plan));
+    if !workplace
+        && profile.is_some_and(|p| p.application == "zoom")
+        && [
+            "basic_ready",
+            "dependent_addons",
+            "meetings_cleared",
+            "recordings_cleared",
+        ]
+        .iter()
+        .any(|field| headers.contains_key(*field))
+    {
+        return Err("use a Zoom -workplace profile to evaluate Meetings Basic and add-on evidence");
+    }
     let membership =
         profile.and_then(|p| super::membership::Membership::for_plan(p.application, &policy.plan));
     let mut population = super::membership::Population::default();
@@ -656,9 +670,12 @@ pub(super) fn inspect(
         || docker
         || membership.is_some()
         || mural.is_some()
+        || workplace
     {
         let fields: &[&str] = if let Some(product) = membership {
             product.fields()
+        } else if workplace {
+            super::usage::zoom::FIELDS
         } else if mural.is_some() {
             super::mural::FIELDS
         } else if docker {
@@ -683,6 +700,7 @@ pub(super) fn inspect(
             ) && !mapped.contains(&header)
                 && !policy.signals.contains(header)
                 && !(mural.is_some() && header == "last_full_work")
+                && !(workplace && header == "last_paid_feature")
                 && !fields.contains(&header.as_str())
                 && !(membership == Some(super::membership::Membership::Github)
                     && !enriched
@@ -692,7 +710,9 @@ pub(super) fn inspect(
                     && header == "jetbrains_license_id")
                 && !super::collector::MARKERS.contains(&header.as_str())
             {
-                return Err(if mural.is_some() {
+                return Err(if workplace {
+                    "unexpected Zoom column; use only roster and activity fields, never meeting or recording details"
+                } else if mural.is_some() {
                     "unexpected Mural column; map only the required roster and activity evidence"
                 } else if membership.is_some() {
                     "unexpected workspace column; use only the starter roster, never issue or meeting contents"
@@ -767,6 +787,8 @@ pub(super) fn inspect(
                 as_of,
                 get,
             )?
+        } else if workplace {
+            super::usage::zoom::workplace_assignment(policy, as_of, &mut licenses_used, get)?
         } else if let Some(population) = &mut mural {
             population.record(license, get(&policy.protected), as_of, get)?
         } else if let Some(population) = &mut business {
@@ -1116,6 +1138,8 @@ pub(super) fn inspect(
                 get("super_admin"),
                 get("view_only_ready"),
             )
+        } else if workplace {
+            status_review
         } else if mural.is_some() {
             status_review.or_else(|| {
                 policy
@@ -1178,6 +1202,9 @@ pub(super) fn inspect(
         return Err("empty assignment inventory");
     }
     if licenses_used.is_some_and(|n| n != result.len()) {
+        if workplace {
+            return Err("Zoom roster must match licenses_assigned, including protected paid users");
+        }
         if workspace_import {
             return Err("Workspace roster does not match the assigned edition total; import again");
         }
@@ -1232,6 +1259,7 @@ pub(super) fn inspect(
         || zendesk
         || freshdesk
         || smartsheet_members
+        || workplace
         || hubspot
         || mural.is_some()
         || membership.is_some()
@@ -1288,13 +1316,15 @@ pub(super) fn inspect(
             // Never rely on another proposal being selected or successfully completed.
             let conflict = if hubspot && grant_counts[&item.email] > 1 {
                 Some("resolve multiple HubSpot seat assignments before considering View-Only")
-            } else if (hubspot || mural.is_some())
+            } else if (hubspot || mural.is_some() || workplace)
                 && dependencies.is_none()
                 && item
                     .owner
                     .is_some_and(|o| !matches!(o, Owner::Manual | Owner::Direct))
             {
-                Some(if hubspot {
+                Some(if workplace {
+                    "verify upstream Zoom grants and Basic permissions before a downgrade"
+                } else if hubspot {
                     "verify upstream HubSpot grants and permission sets before considering View-Only"
                 } else {
                     "verify upstream Mural grants before considering Limited membership"

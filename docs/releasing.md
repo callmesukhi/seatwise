@@ -44,6 +44,8 @@ The standalone JetBrains usage sample must count four All Products Pack sessions
 The separate JetBrains Account example must reject a server assignment, reconcile four named licenses, classify only one of two reviews as inactive and omit license IDs from the joined CSV.
 The Mural tiered example must keep the platform fee, hold a stale report for review and propose one Full to Limited conversion. Existing capacity and the proposal each contribute USD 240 at renewal, with no current invoice reduction.
 
+The Zoom Workplace example must reconcile five paid licenses, hold the add-on and unknown Basic cases for review, and propose one downgrade. Existing capacity and the proposal each contribute USD 192 at renewal, with no current invoice reduction.
+
 `app deliver` must copy the exact synthetic People CSV. `app check --all --json` must distinguish the empty inbox from that fresh delivery with findings, without printing the inbox path or personal details. A mismatched `--expect-date`, a new subscription outside `--expect-scope` or a truncated People export under `--expect-counts` must block both the check and the scheduled report.
 The `signals-v1` import with `--deliver` must publish an audit-ready joined inventory directly to a saved inbox and pass the exact-date check without exposing identities or the inbox path.
 Add `--require-ownership` to that check and scheduled job. Without independent grants the check must identify an ownership blocker and the job must produce neither forecast nor report.

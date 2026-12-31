@@ -81,6 +81,9 @@ pub(super) fn configure(
             false,
         )?;
     let zoom = app.collection == crate::apps::Collection::ZoomHosts;
+    if crate::apps::zoom_workplace(app.id, &plan) {
+        ui.step("Count every paid Workplace user. Confirm Meetings Basic permission, dependent add-ons, future meetings and cloud recordings separately. Unassigned is not Basic.")?;
+    }
     let host_periods = zoom
         && recommended
         && capabilities.activity_api == Support::Conditional
@@ -212,6 +215,8 @@ pub(super) fn configure(
             "Numeric JetBrains Account customer code (required, not a team or license ID):"
         } else if app.id == "mural" && capabilities.preset.is_some() {
             "Verified Mural company ID (required, not a workspace ID):"
+        } else if crate::apps::zoom_workplace(app.id, &p.plan) {
+            "Numeric Zoom account number (required even for offline Workplace review):"
         } else if app.id == "intercom" && capabilities.preset.is_some() {
             "Verified Intercom workspace app ID (required, not the contract ID):"
         } else if app.id == "mailchimp" && capabilities.preset.is_some() {
@@ -592,6 +597,7 @@ fn contract_terms(
     let mut contract = pricing(ui, app, policy, shared_currency)?;
     let usage = if shared_currency.is_none()
         && !matches!(app.id, "freshdesk" | "linear" | "calendly" | "mural")
+        && !crate::apps::zoom_workplace(app.id, &policy.plan)
         && ui.confirm("Include monthly active-user or consumption charges?", false)?
     {
         let path = ui.prompt("Usage CSV for the month before the inventory:")?;
@@ -1130,6 +1136,7 @@ fn pricing(
     };
     let hubspot = app.id == "hubspot";
     let mural = app.id == "mural";
+    let workplace = crate::apps::zoom_workplace(app.id, &policy.plan);
     let business = app.id == "onepassword";
     let zendesk = app.id == "zendesk";
     let freshdesk = app.id == "freshdesk";
@@ -1142,6 +1149,19 @@ fn pricing(
         ui.step("Enter purchased full-time agent seats only. Exclude occasional day passes, service accounts and add-ons.")?;
     } else if zendesk {
         ui.step("Enter purchased agent seats, not just seats used. Suspended agents still occupy seats.")?;
+    } else if workplace {
+        if !policy.licenses.contains_key("licensed") || !policy.licenses.contains_key("basic") {
+            return Err(
+                "configure both licensed and basic rules before pricing Zoom Workplace".into(),
+            );
+        }
+        if !ui.confirm(
+            "Does this prepaid contract allow uncapped Meetings Basic permissions at no extra cost?",
+            false,
+        )? {
+            return Err("leave Zoom Workplace unpriced until Basic terms are confirmed".into());
+        }
+        ui.step("Enter prepaid Workplace stock and the actual minimum at renewal.")?;
     } else if mural {
         if shared_currency.is_some()
             || !policy.licenses.contains_key("full")
@@ -1183,6 +1203,7 @@ fn pricing(
         ui.step(&format!("Terms / {key}"))?;
         let view_only = hubspot && key == "view-only";
         let limited = mural && key == "limited";
+        let basic = workplace && key == "basic";
         if hubspot
             && !view_only
             && !ui.confirm(
@@ -1192,7 +1213,10 @@ fn pricing(
         {
             continue;
         }
-        let monthly_cents = if limited {
+        let monthly_cents = if basic {
+            ui.step("Meetings Basic has no additional charge or purchased stock.")?;
+            0
+        } else if limited {
             ui.step("Limited Members are covered by the platform fee.")?;
             0
         } else if view_only {
@@ -1203,11 +1227,12 @@ fn pricing(
                 ui,
                 "Monthly unit price in hundredths",
                 None,
-                u32::from(business || membership || mural)..=u32::MAX,
+                u32::from(business || membership || mural || workplace)..=u32::MAX,
             )?
         };
         let unlimited = view_only
             || limited
+            || basic
             || (!hubspot
                 && !zendesk
                 && !freshdesk
@@ -1218,7 +1243,12 @@ fn pricing(
                     false,
                 )?);
         let purchased = if model == BillingModel::Prepaid && !unlimited {
-            Some(number(ui, "Purchased", None, 0..=u32::MAX)?)
+            Some(number(
+                ui,
+                "Purchased",
+                None,
+                u32::from(workplace)..=u32::MAX,
+            )?)
         } else {
             None
         };
@@ -1230,8 +1260,8 @@ fn pricing(
             number(
                 ui,
                 "Minimum commitment",
-                Some(0),
-                0..=purchased.unwrap_or(u32::MAX),
+                (!workplace).then_some(0),
+                u32::from(workplace)..=purchased.unwrap_or(u32::MAX),
             )?
         };
         let maximum = if !unlimited && ui.confirm("Is there an allocation cap?", false)? {
@@ -1890,6 +1920,35 @@ mod tests {
         assert_eq!(contract.tiers["guest"].monthly_cents, 300);
         assert_eq!(contract.tiers["member"].included, None);
         assert_eq!(contract.tiers["member"].monthly_cents, 800);
+    }
+
+    #[test]
+    fn zoom_pricing_requires_confirmed_basic_terms_and_an_explicit_paid_minimum() {
+        let app = crate::apps::find("zoom").unwrap();
+        let policy = app.recommended_policy_for("pro-workplace").unwrap();
+        let terms = |mut answers: &[u8]| {
+            contract_terms(
+                &mut Terminal {
+                    input: Some(&mut answers),
+                    out: &mut Vec::new(),
+                    color: false,
+                },
+                app,
+                &policy,
+                None,
+            )
+        };
+        assert!(
+            terms(b"USD\nn\n")
+                .unwrap_err()
+                .to_string()
+                .contains("unpriced")
+        );
+        let (contract, usage) = terms(b"USD\ny\n0\n0\n1600\n6\n3\nn\nn\n").unwrap();
+        assert!(usage.is_none());
+        assert!(contract.tiers["basic"].unlimited);
+        assert_eq!(contract.tiers["licensed"].minimum, 3);
+        assert_eq!(contract.tiers["licensed"].purchased, Some(6));
     }
 
     #[test]

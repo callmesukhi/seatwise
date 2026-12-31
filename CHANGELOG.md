@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v51 adds [counted Zoom Workplace licenses](docs/applications.md#zoom-workplace-licenses), Basic eligibility checks and prepaid forecasts. Use `pro-workplace`, `business-workplace` or `enterprise-workplace` with the new eligibility columns. Existing Zoom profiles reject these columns rather than ignore them. Regenerate detailed reviews.
 - Maintainers can [check four candidate downloads together](docs/releasing.md#check-all-four-downloads-together) against one successful Actions run and reviewed revision, without executing the downloads. Publisher signatures and installation checks remain separate.
 - Catalog v50 adds [Creative Cloud named-user reconciliation](docs/applications.md#adobe-creative-cloud). Replace generic Adobe pricing and change rules with a counted `teams-pro` or `enterprise-named` roster. Regenerate detailed reviews. Rust callers can use `Scope::evaluate_inventory` for allocation counts alongside individual findings.
 - Catalog v49 adds opt-in [Slack Fair Billing](docs/applications.md#slack-fair-billing) reviews for `pro-fair` and `business-plus-fair`. `slack-billing` checks periodic eligibility, not activity or invoice amounts. Existing `pro` and `business-plus` profiles retain custom rules. Regenerate detailed reviews after upgrading.

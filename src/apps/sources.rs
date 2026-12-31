@@ -250,6 +250,7 @@ impl Scope<'_> {
         let members = self.smartsheet_members(policy);
         let hubspot = self.hubspot_seats(policy);
         let mural = self.mural_tiered(policy);
+        let workplace = super::zoom_workplace(self.application, &policy.plan);
         let onepassword = self.onepassword_business(policy);
         let agents = self.zendesk_agents(policy);
         let freshdesk = self.freshdesk_agents(policy);
@@ -263,6 +264,7 @@ impl Scope<'_> {
             || members
             || hubspot
             || mural
+            || workplace
             || policy
                 .licenses
                 .values()
@@ -297,6 +299,8 @@ impl Scope<'_> {
                 roster.extend(super::hubspot::FIELDS);
             } else if mural {
                 roster.extend(super::mural::FIELDS);
+            } else if workplace {
+                roster.extend(super::usage::zoom::FIELDS);
             } else if onepassword {
                 roster.extend(super::onepassword::FIELDS);
             }
@@ -320,6 +324,8 @@ impl Scope<'_> {
                 supplied,
                 license: if membership.is_some() {
                     Some("seat")
+                } else if workplace {
+                    Some("licensed")
                 } else if team {
                     Some("team")
                 } else if docker {

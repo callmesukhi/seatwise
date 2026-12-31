@@ -58,7 +58,15 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 50;
+pub const CATALOG_VERSION: u32 = 51;
+
+pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
+    application == "zoom"
+        && matches!(
+            plan,
+            "pro-workplace" | "business-workplace" | "enterprise-workplace"
+        )
+}
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -198,6 +206,7 @@ impl Application {
         match self.id {
             "slack" if membership::SLACK_FAIR.contains(&plan) => &[],
             "gong" if plan == "foundation" => &[],
+            "zoom" if zoom_workplace(self.id, plan) => &[Prepaid],
             "mural" if plan == mural::TIERED => &[Prepaid],
             "mural" => &[],
             "github" if self.plan_keys().contains(&plan) => &[],
@@ -242,6 +251,7 @@ impl Application {
             "gong" if plan == "foundation" => Err(
                 "reconcile Gong Foundation, application seats and renewal allowances separately",
             ),
+            "zoom" if zoom_workplace(self.id, plan) => usage::zoom::validate_pricing(contract),
             "github" if !self.can_price(plan) => {
                 Err("a GitHub license snapshot cannot establish full-cycle billable seats")
             }
@@ -342,7 +352,11 @@ impl Application {
             ),
             "zoom" => (
                 match plan {
-                    "business" | "education" | "enterprise" => Conditional,
+                    "business"
+                    | "education"
+                    | "enterprise"
+                    | "business-workplace"
+                    | "enterprise-workplace" => Conditional,
                     _ => Unknown,
                 },
                 "Okta SCIM plan assignment requires an approved vanity URL and configured licensed app assignments.",
@@ -667,7 +681,7 @@ pub const CATALOG: &[Application] = &[
         name: "Zoom",
         collection: Collection::ZoomHosts,
         activity: "Mapped hosting dates or optional Zoom v2 host reports. The last positive 24-day period end is an upper bound, not a meeting date. Confirm paid features separately.",
-        actions: "Manual only. Verify Meetings Basic permission, the 40-minute limit, add-ons, recordings and scheduled meetings. Unassigned is not Basic.",
+        actions: "Manual only. Use the -workplace policies to check paid counts, Meetings Basic permission, the 40-minute limit, add-ons, recordings and scheduled meetings. Unassigned is not Basic.",
         source: "https://developers.zoom.us/docs/api/meetings/#tag/reports/GET/report/users",
         signals: &["last_hosted"],
     },

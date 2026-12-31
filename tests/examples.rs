@@ -2244,6 +2244,165 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
 }
 
 #[test]
+fn zoom_workplace_reconciles_paid_assignments_before_recommending_basic() {
+    use seatwise::apps::{
+        SourceKind,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome, Owner},
+        find,
+        portfolio::{Mapped, audit},
+    };
+    let app = find("zoom").unwrap();
+    let day = jiff::civil::date(2026, 4, 30);
+    let scope = Scope {
+        application: "zoom",
+        workspace: "meetings",
+        account: Some("12345"),
+    };
+    let roster = "account,user_id,email,license,protected,assigned_on,product_scope,single_paid_plan,snapshot_date,member_status,member_role,licenses_assigned,pending_invites,activity_through,basic_ready,dependent_addons,meetings_cleared,recordings_cleared\n\
+        12345,aaaaaaaaaaaaaaaaaaaaa1,lee@example.com,licensed,false,2025-01-01,pro-workplace,true,2026-04-30,active,member,2,0,2026-04-30,true,false,true,true\n\
+        12345,aaaaaaaaaaaaaaaaaaaaa2,pat@example.com,licensed,true,2025-01-01,pro-workplace,true,2026-04-30,active,owner,2,0,2026-04-30,,,,\n";
+    let mut policy = app.recommended_policy_for("pro-workplace").unwrap();
+    let report = String::from_utf8(
+        scope
+            .template(&policy, roster.as_bytes(), day, 120)
+            .unwrap(),
+    )
+    .unwrap()
+    .replace(
+        "lee@example.com,licensed,,,",
+        "lee@example.com,licensed,2026-04-25,2026-04-20,2025-12-15",
+    );
+    let joined = scope
+        .import(&policy, roster.as_bytes(), report.as_bytes(), day, 120)
+        .unwrap();
+    let check = |policy: &_, csv: &[u8]| scope.evaluate(csv, policy, day, None);
+    assert_eq!(check(&policy, &joined).unwrap()[0].outcome, Outcome::Review);
+    policy.coverage_days = Some(120);
+    let rows = check(&policy, &joined).unwrap();
+    assert_eq!(rows[0].classification, Classification::Underutilized);
+    assert_eq!(rows[0].outcome, Outcome::Propose(Action::Downgrade));
+    assert_eq!(rows[0].target.as_deref(), Some("basic"));
+    assert_eq!(rows[1].outcome, Outcome::Keep);
+    let csv = String::from_utf8(joined).unwrap();
+    for (old, new) in [
+        ("true,false,true,true", "false,false,true,true"),
+        ("true,false,true,true", "true,true,true,true"),
+        ("true,false,true,true", "true,,true,true"),
+        ("true,false,true,true", "true,false,false,true"),
+        ("true,false,true,true", "true,false,true,"),
+        ("2026-04-30,true,false", "2026-04-29,true,false"),
+        ("2026-04-25", "2026-04-19"),
+        ("2025-12-15", ""),
+    ] {
+        let held = check(&policy, csv.replace(old, new).as_bytes()).unwrap();
+        assert_eq!(held[0].outcome, Outcome::Review, "{new}");
+        assert!(held[0].target.is_none());
+    }
+    for bad in [
+        csv.lines().take(2).collect::<Vec<_>>().join("\n"),
+        csv.replace("member,2", "member,1"),
+        csv.replace("owner,2,0", "owner,2,1"),
+        csv.replace("licensed,true", "licensed,false"),
+        csv.replace("active,member", "pending,member"),
+        csv.replace("pro-workplace,true", "pro-workplace,false"),
+        csv.replace("pro-workplace", "business-workplace"),
+        csv.replace("2026-04-30,active", "2026-04-29,active"),
+        csv.replace("aaaaaaaaaaaaaaaaaaaaa1", "bad-id"),
+        csv.replace("aaaaaaaaaaaaaaaaaaaaa2", "aaaaaaaaaaaaaaaaaaaaa1"),
+        csv.replace("licensed,true", "basic,true"),
+    ] {
+        assert!(check(&policy, bad.as_bytes()).is_err());
+    }
+    let mut modified = app.recommended_policy_for("pro-workplace").unwrap();
+    modified.coverage_days = Some(120);
+    modified.owner = Owner::Okta;
+    assert_eq!(
+        check(&modified, csv.as_bytes()).unwrap()[0].outcome,
+        Outcome::Review
+    );
+    modified
+        .licenses
+        .get_mut("licensed")
+        .unwrap()
+        .premium_activity = None;
+    assert!(scope.validate_policy(&modified).is_err());
+    modified.licenses.get_mut("licensed").unwrap().inactive = Action::Unassign;
+    modified.licenses.get_mut("licensed").unwrap().target = None;
+    assert!(scope.validate_policy(&modified).is_err());
+    assert!(
+        Scope {
+            account: None,
+            ..scope
+        }
+        .validate_policy(&policy)
+        .is_err()
+    );
+    assert!(check(&app.recommended_policy_for("pro").unwrap(), csv.as_bytes()).is_err());
+
+    let terms = "currency='USD'\nmodel='prepaid'\n\
+        tiers.licensed={monthly_cents=1600,purchased=3,minimum=1}\n\
+        tiers.basic={monthly_cents=0,unlimited=true}";
+    let forecast = |terms: &str, data: &[u8], selected: Option<&[usize]>| {
+        let contract = toml::from_str(terms).unwrap();
+        let mut member = Mapped::new(scope, day, data, &policy);
+        member.contract = Some(&contract);
+        member.selected = selected;
+        audit(&[member], &[])
+    };
+    let projected = forecast(terms, csv.as_bytes(), None).unwrap();
+    let bill = projected.subscriptions[0].billing.as_ref().unwrap();
+    assert_eq!(bill.next_month_savings_cents, 0);
+    assert_eq!(bill.renewal_annual_savings_cents, 38400);
+    let blocked = csv.replace("true,false,true,true", "true,true,true,true");
+    assert!(forecast(terms, blocked.as_bytes(), Some(&[2])).is_err());
+    let held = forecast(terms, blocked.as_bytes(), None).unwrap();
+    assert_eq!(
+        held.subscriptions[0]
+            .billing
+            .as_ref()
+            .unwrap()
+            .renewal_annual_savings_cents,
+        19200
+    );
+    for invalid in [
+        terms.replace("minimum=1", "minimum=0"),
+        terms.replace("unlimited=true", "purchased=1"),
+    ] {
+        assert!(forecast(&invalid, csv.as_bytes(), None).is_err());
+    }
+
+    for plan in [
+        "pro-workplace",
+        "business-workplace",
+        "enterprise-workplace",
+    ] {
+        let mut host = app.host_period_policy(plan).unwrap();
+        host.coverage_days = Some(120);
+        let reader = scope
+            .sources(&host)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == SourceKind::Api)
+            .unwrap();
+        assert!(reader.roster.contains(&"basic_ready"));
+        let dated = csv
+            .replace("pro-workplace", plan)
+            .replace("last_hosted", "last_host_period_end")
+            .replace("2026-04-20", "2026-04-30");
+        assert_eq!(
+            check(&host, dated.as_bytes()).unwrap()[0].outcome,
+            Outcome::Propose(Action::Downgrade)
+        );
+        let inconsistent = dated.replace("2026-04-25", "2026-04-06");
+        assert_eq!(
+            check(&host, inconsistent.as_bytes()).unwrap()[0].outcome,
+            Outcome::Review
+        );
+    }
+}
+
+#[test]
 fn mural_counts_every_internal_member_and_requires_complete_full_feature_evidence() {
     use seatwise::apps::{
         collector::Scope,

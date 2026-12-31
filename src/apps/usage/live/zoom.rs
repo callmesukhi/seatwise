@@ -297,6 +297,41 @@ mod tests {
     }
 
     #[test]
+    fn workplace_checks_the_paid_roster_before_requests_and_keeps_eligibility_after_join() {
+        let mut p = policy();
+        p.plan = "business-workplace".into();
+        let adapter = Adapter::for_policy("zoom", "12345", &p).unwrap();
+        let requests = Requests::default();
+        let client = agent(
+            "api.zoom.us",
+            "Bearer sample",
+            reports().into_iter().map(|page| response(200, page)),
+            &requests,
+        );
+        let mut roster = ROSTER.lines().next().unwrap().to_owned();
+        roster.push_str(",product_scope,single_paid_plan,snapshot_date,member_status,member_role,licenses_assigned,pending_invites,activity_through,basic_ready,dependent_addons,meetings_cleared,recordings_cleared\n");
+        for row in ROSTER.lines().skip(1) {
+            roster.push_str(&row.replace("2025-12-01", "2026-04-29"));
+            roster.push_str(",business-workplace,true,2026-04-30,active,member,6,0,2026-04-30,true,false,true,true\n");
+        }
+        let fetch = |s: &str| adapter.enrich(&client, "sample", &p, s.as_bytes(), DATE);
+        assert!(fetch(&roster.replace("member,6", "member,7")).is_err());
+        assert!(requests.lock().unwrap().is_empty());
+        let joined =
+            fetch(&roster.replacen("true,false,true,true", "true,true,true,true", 1)).unwrap();
+        let scope = Scope {
+            application: "zoom",
+            workspace: "calls",
+            account: Some("12345"),
+        };
+        let rows = scope.evaluate(&joined[..], &p, DATE, None).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Review);
+        assert!(rows[0].reason.contains("dependent Zoom licenses"));
+        assert_eq!(rows[2].outcome, Outcome::Propose(Action::Downgrade));
+        assert_eq!(rows[5].reason, "protected assignment");
+    }
+
+    #[test]
     fn mapped_and_collected_zoom_periods_keep_the_same_bounds_and_policy_checks() {
         let mut p = policy();
         let scope = Scope {

@@ -292,6 +292,21 @@ impl Application {
                 },
             ],
             ("mural", _) => &[KEEP],
+            ("zoom", plan) if super::zoom_workplace(self.id, plan) => &[
+                ManualOption {
+                    license: Some("basic"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("licensed"),
+                    ..KEEP
+                },
+                ManualOption {
+                    license: Some("licensed"),
+                    target: Some("basic"),
+                    ..DOWNGRADE
+                },
+            ],
             ("zoominfo", _) => &[KEEP, REVIEW],
             ("box", _) => &[
                 KEEP,
@@ -480,7 +495,16 @@ impl Application {
             "docker" => super::DOCKER_PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
             "claude" => &["team", "enterprise"],
-            "zoom" => &["basic", "pro", "business", "education", "enterprise"],
+            "zoom" => &[
+                "basic",
+                "pro",
+                "business",
+                "education",
+                "enterprise",
+                "pro-workplace",
+                "business-workplace",
+                "enterprise-workplace",
+            ],
             "salesforce" => &[
                 "professional",
                 "enterprise",
@@ -528,6 +552,7 @@ impl Application {
             ),
             Collection::ZoomHosts => (
                 match plan {
+                    _ if super::zoom_workplace(self.id, plan) => Conditional,
                     "pro" | "business" | "enterprise" => Conditional,
                     "basic" => Unsupported,
                     _ => Unknown,
@@ -1070,6 +1095,9 @@ impl Application {
                 "github-copilot" | "microsoft-365-copilot" => {
                     Some("copilot: review removal of the add-on only")
                 }
+                "zoom" if super::zoom_workplace(self.id, plan) => Some(
+                    "licensed -> basic: reconcile all paid Workplace users and Basic eligibility. Supply last_active, last_paid_feature and last_hosted (or --host-periods).",
+                ),
                 "zoom" if activity_api == Conditional => Some(
                     "licensed -> basic: last_active, last_paid_feature and last_hosted (use --host-periods for last_host_period_end instead)",
                 ),
