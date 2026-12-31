@@ -34,6 +34,7 @@ The Zendesk example must flag stale work despite recent API activity, count susp
 The Intercom example must exclude the Lite teammate, retain four Full assignments and identify two reviews, only one inactive, without prices or changes.
 The Mailchimp Standard example must count five direct users, flag one inactive Author and send the Viewer with missing evidence to review without exposing individual dates or estimating savings.
 The Salesloft Advanced example must reject a mixed package and distinguish one inactive seller from login-only and onboarding reviews. Confirm no changes or pricing.
+The Canva Enterprise example must reconcile two user pages against five paid assignments and one exclusion. Expect one inactive user, two additional reviews, no proposals and no pricing.
 The Gong Foundation sample must count five core seats, exclude two free Collaborators and reject inconsistent company totals. Only one review is inactive; separate application seats and incomplete coverage require investigation.
 The Slack Fair Billing example must reject a billing-eligible exclusion. Expect four eligible members across five paid roles, two reviews, one inactive finding and no savings estimate.
 The Creative Cloud Enterprise example must reconcile five named users to seven used licenses, identify an overlapping profile and reject a missing API allocation.

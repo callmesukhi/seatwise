@@ -1332,7 +1332,14 @@ mod tests {
 
         let day = date(2026, 12, 20);
         let mut files = Vec::new();
-        for app in ["canva", "apollo", "datadog", "lever", "jamf", "workday"] {
+        for app in [
+            "greenhouse",
+            "apollo",
+            "datadog",
+            "lever",
+            "jamf",
+            "workday",
+        ] {
             files.push((format!("seatwise.d/{app}.toml"), format!(
                 "version=1\napplication='{app}'\nworkspace='private'\ncsv='{app}.csv'\nas_of='{day}'\n\
                  policy.licenses.pro.inactive='unassign'\npolicy.coverage_days=120"

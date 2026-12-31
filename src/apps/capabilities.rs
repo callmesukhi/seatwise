@@ -165,6 +165,7 @@ impl Application {
                 | "docusign"
                 | "jetbrains"
                 | "adobe-creative-cloud"
+                | "canva"
                 | "salesloft"
                 | "linkedin-sales-navigator",
                 _,
@@ -446,6 +447,7 @@ impl Application {
             "intercom" => super::membership::INTERCOM,
             "jetbrains" => super::membership::JETBRAINS,
             "adobe-creative-cloud" => super::membership::ADOBE,
+            "canva" => &["enterprise"],
             "mailchimp" => super::membership::MAILCHIMP,
             "salesloft" => super::membership::SALESLOFT,
             "linkedin-sales-navigator" => super::membership::NAVIGATOR,
@@ -709,6 +711,12 @@ impl Application {
                     "Admin Console: verify one named-user bundle across all product profiles, including API credential allocations. Map independent work, not peak assignment reports. No live reader."
                 }),
             ),
+            Collection::Mapped if membership == Some(Membership::Canva) => (
+                Unsupported,
+                Some(
+                    "Offline Admin API 2026-08-18 List users JSON: admin:user:read, all pages. Confirm organization and paid seats separately. Activity can lag. No live reader.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Salesloft) => (
                 Unsupported,
                 Some(
@@ -901,6 +909,7 @@ impl Application {
             }
             "jetbrains" if membership.is_some() => Some(NativeReport::JetbrainsLicenses),
             "intercom" if membership.is_some() => Some(NativeReport::Intercom),
+            "canva" if membership.is_some() => Some(NativeReport::Canva),
             "docusign" if membership.is_some() => Some(NativeReport::Docusign),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
@@ -980,6 +989,7 @@ impl Application {
                     | "postman"
                     | "cursor"
                     | "intercom"
+                    | "canva"
                     | "docusign"
                     | "jetbrains"
                     | "airtable"
@@ -1012,6 +1022,9 @@ impl Application {
                 ),
                 "adobe-creative-cloud" if membership.is_some() => Some(
                     "seat: one row per active named user. Protect admins, services and integration owners. Reconcile Used licenses independently of users. No pricing or changes.",
+                ),
+                "canva" if membership.is_some() => Some(
+                    "seat: count paid organization users once across teams. Protect privileged accounts and integration owners. Check both activity and login. No pricing or changes.",
                 ),
                 "salesloft" if membership.is_some() => Some(
                     "seat: count active paid users of one package, including unregistered users. Protect Admin, custom roles, services and integration owners. No pricing or changes.",

@@ -58,7 +58,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 53;
+pub const CATALOG_VERSION: u32 = 54;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -223,6 +223,7 @@ impl Application {
             | "docusign"
             | "jetbrains"
             | "adobe-creative-cloud"
+            | "canva"
             | "salesloft"
             | "linkedin-sales-navigator" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
@@ -266,6 +267,9 @@ impl Application {
             "adobe-creative-cloud" => Err(
                 "Creative Cloud profile allocations do not establish contract or renewal savings",
             ),
+            "canva" => {
+                Err("Canva organization activity does not establish billable seats or savings")
+            }
             "salesloft" => {
                 Err("reconcile Salesloft package commitments and available invitations separately")
             }
@@ -403,6 +407,11 @@ impl Application {
                 Conditional,
                 "SCIM licensing and locking documented. Confirm access and CRM ownership; locking prevents sign-in.",
                 "https://support.outreach.io/support/solutions/articles/159000426344-outreach-scim-protocol",
+            ),
+            "canva" if plan == "enterprise" => (
+                Conditional,
+                "Canva documents SCIM for single-team Enterprise, not multi-team organizations. Verify the actual authority separately from Admin API access.",
+                "https://www.canva.dev/docs/scim/",
             ),
             "salesloft" if membership::SALESLOFT.contains(&plan) => (
                 Conditional,
@@ -804,13 +813,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://support.mural.co/s/article/Upgrade-or-downgrade-Limited-Members-and-Full-Members",
         signals: &["last_activity", "last_full_work"],
     },
-    template(
-        DESIGN,
-        "canva",
-        "Canva",
-        "https://www.canva.com/",
-        "Review shared designs and brand assets.",
-    ),
+    Application {
+        id: "canva",
+        category: DESIGN,
+        name: "Canva",
+        collection: Collection::Mapped,
+        activity: "Enterprise: check both last activity and last login. Sign-in is not design activity. Login history expires after 270 days; missing dates are unknown.",
+        actions: "Review only. Verify paid assignments across teams, shared designs, brand assets and upstream provisioning. Organization roles do not prove billing.",
+        source: "https://www.canva.dev/docs/admin/api-reference/users/list-users/",
+        signals: &["last_active", "last_login"],
+    },
     template(
         DESIGN,
         "lucidchart",

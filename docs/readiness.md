@@ -98,6 +98,8 @@ For [Intercom](applications.md#intercom-full-seats), compare the confirmed Full 
 
 For [Creative Cloud](applications.md#adobe-creative-cloud), compare the named users, distinct product profiles and API allocations with independent Used licenses. Reject repeated aliases, product drift and unprotected admins. Recent offline work should keep a seat; overlapping profiles and incomplete activity coverage require review without changes or savings.
 
+For [Canva Enterprise](applications.md#canva-enterprise), confirm separate organization and paid counts across all teams. Reconcile organization roles and team privileges. Try a missing page, a changed protected ID and an omitted login. The first two must block import; the last must not count as inactivity. Verify coverage through the activity reporting lag. No pricing or changes.
+
 For [Salesloft](applications.md#salesloft-package-seats), confirm the team, snapshot, active paid assignments by package and zero pending invitations. Mix packages, drop a protected user or substitute a buyer identifier for a seller in a collector response. Each must block reconciliation. Check unregistered accounts, login-only activity and automated sends separately. No change or pricing should be offered.
 
 For [Mailchimp Marketing](applications.md#mailchimp-marketing-seats), reconcile direct seats with the Users page, not audience contacts. Try an agency connection, an unprotected integration owner and a Manager on Standard. Each must block the audit. A Viewer with no verified work date needs review, not revocation or an estimate.

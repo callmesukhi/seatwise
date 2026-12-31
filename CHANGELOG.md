@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v54 adds [Canva Enterprise](docs/applications.md#canva-enterprise) paid roster reviews and optional offline Admin API JSON. Reconcile all teams and check both activity and login. Replace older Canva template change rules and pricing with the counted `seat` policy, then regenerate detailed audits and worklists.
 - The interactive home screen now groups workspaces by application, shows the largest review queues first and distinguishes a higher next bill from a lower renewal estimate. Use `:list` for profiles or `:refresh` to reread local files.
 - [Compare saved application forecasts](docs/applications.md#compare-portfolio-runs) with `app history --by-application`, task 8 (`:apps`) or `History::application_history`. See offsetting price changes without showing local names or comparing different sets of priced subscriptions.
 - [Group subscriptions by application](docs/applications.md#compare-applications) with task 33 or `report --all --by-application`. Compare assignment counts, prepaid capacity and renewal forecasts without splitting multi-product invoices. Available in JSON, portfolio dashboards and offline Rust audits, selections and history.

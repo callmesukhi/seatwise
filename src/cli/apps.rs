@@ -293,6 +293,8 @@ pub enum ImportFormat {
     JetbrainsLicenses,
     /// Intercom v2.19 redacted teammate list and successful login pages.
     Intercom,
+    /// Canva Enterprise Admin API List users JSON with activity and login dates.
+    Canva,
     /// Docusign eSignature User Activity CSV with Sender User ID.
     Docusign,
     /// Salesforce active User SOQL export for base-license review.
@@ -340,6 +342,7 @@ impl ImportFormat {
             Self::SlackBilling => Some(NativeReport::SlackBilling),
             Self::JetbrainsLicenses => Some(NativeReport::JetbrainsLicenses),
             Self::Intercom => Some(NativeReport::Intercom),
+            Self::Canva => Some(NativeReport::Canva),
             Self::Docusign => Some(NativeReport::Docusign),
             Self::Salesforce => Some(NativeReport::Salesforce),
             Self::Outreach => Some(NativeReport::Outreach),
@@ -1053,6 +1056,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::SlackBilling => ImportFormat::SlackBilling,
         NativeReport::JetbrainsLicenses => ImportFormat::JetbrainsLicenses,
         NativeReport::Intercom => ImportFormat::Intercom,
+        NativeReport::Canva => ImportFormat::Canva,
         NativeReport::Docusign => ImportFormat::Docusign,
         NativeReport::Salesforce => ImportFormat::Salesforce,
         NativeReport::Outreach => ImportFormat::Outreach,
@@ -1146,6 +1150,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Intercom) => {
             "Redacted Intercom teammates and successful logins (--format intercom, independent Full-seat work required)"
+        }
+        SourceKind::Native(NativeReport::Canva) => {
+            "Canva Enterprise users JSON (--format canva, separate paid roster required)"
         }
         SourceKind::Native(NativeReport::Docusign) => {
             "Docusign User Activity CSV (--format docusign, independent account work required)"
@@ -1525,6 +1532,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "intercom" => {
                     "Intercom imports need one paid workspace, its app ID and at most 365 completed UTC days of logins."
+                }
+                "canva" => {
+                    "Canva imports need Enterprise, a verified organization label and windows of at most 270 days."
                 }
                 "docusign" => {
                     "Docusign imports require Standard or Business Pro, the API account GUID and independent last_other_work."
@@ -2400,6 +2410,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                     | NativeReport::Airtable
                     | NativeReport::Asana
                     | NativeReport::Intercom
+                    | NativeReport::Canva
                     | NativeReport::Postman
                     | NativeReport::Outreach
                     | NativeReport::Zendesk
@@ -2501,6 +2512,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             ImportFormat::Asana => "Redacted Asana login pages JSON (never raw audit logs):",
             ImportFormat::Intercom => {
                 "Redacted Intercom teammates and login pages JSON (no IP addresses or metadata):"
+            }
+            ImportFormat::Canva => {
+                "Minimized Canva List users JSON for the entire organization (no names or SAML details):"
             }
             ImportFormat::Docusign => {
                 "Six-column User Activity CSV with Sender User ID and User Status (verify account and UTC range):"

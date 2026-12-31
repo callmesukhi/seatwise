@@ -4371,6 +4371,225 @@ fn creative_cloud_counts_profile_allocations_separately_from_people_and_activity
     }
 }
 
+fn canva_evidence() -> (&'static str, &'static str) {
+    let section = include_str!("../docs/applications.md")
+        .split_once("### Canva Enterprise\n")
+        .unwrap()
+        .1;
+    let example = |marker: &str| {
+        section
+            .split_once(marker)
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0
+    };
+    (example("```csv\n"), example("```json\n"))
+}
+
+#[test]
+fn canva_only_flags_inactivity_with_two_dated_signals_and_independent_coverage() {
+    use seatwise::apps::{
+        NativeReport, SourceKind,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("canva").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "brand",
+        account: Some("studio"),
+    };
+    let mut policy = app.recommended_policy_for("enterprise").unwrap();
+    policy.coverage_days = Some(120);
+    let day = jiff::civil::date(2026, 12, 20);
+    let (paid, pages) = canva_evidence();
+    let joined = NativeReport::Canva
+        .import(scope, &policy, paid.as_bytes(), pages.as_bytes(), day, 120)
+        .unwrap();
+    let csv = String::from_utf8(joined).unwrap();
+    assert!(!csv.contains("U105") && !csv.contains("second"));
+    let audit = |text: &str| scope.evaluate(text.as_bytes(), &policy, day, None);
+    let rows = audit(&csv).unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0].outcome, Outcome::Keep);
+    assert_eq!(rows[1].outcome, Outcome::Review);
+    assert_eq!(rows[1].classification, Classification::Inactive);
+    assert_eq!(rows[2].outcome, Outcome::Keep);
+    assert!(rows[3].reason.contains("login alone"));
+    assert_eq!(rows[4].classification, Classification::InsufficientEvidence);
+    for bad in [
+        csv.replace("2026-09-01,2026-09-02", ",2026-09-02"),
+        csv.replace("2026-09-01", "2025-01-09"),
+        csv.replace(",0,2026-12-20", ",0,2026-12-19"),
+    ] {
+        assert_eq!(
+            audit(&bad).unwrap()[1].classification,
+            Classification::InsufficientEvidence
+        );
+    }
+    assert!(audit(&csv.replace("2026-09-02", "2026-03-25")).is_err());
+    let template =
+        String::from_utf8(scope.template(&policy, paid.as_bytes(), day, 120).unwrap()).unwrap();
+    let external = template.replace(
+        "ren@example.com,seat,,",
+        "ren@example.com,seat,2026-09-01,2026-09-02",
+    );
+    let collected = scope
+        .import(&policy, paid.as_bytes(), external.as_bytes(), day, 120)
+        .unwrap();
+    assert_eq!(
+        scope
+            .evaluate(collected.as_slice(), &policy, day, None)
+            .unwrap()[1]
+            .classification,
+        Classification::Inactive
+    );
+    for invalid in [
+        paid.lines().take(5).collect::<Vec<_>>().join("\n"),
+        paid.replacen(",5,6,", ",4,6,", 1),
+        paid.replace(",5,6,0,", ",5,4,0,"),
+        paid.replace(",5,6,0,", ",5,6,1,"),
+        paid.replace(",true,5,", ",false,5,"),
+        paid.replace("studio", "team"),
+        paid.replace("enterprise", "pro"),
+        paid.replace("U100", "U101"),
+        paid.replace(",member,", ",admin,"),
+        paid.replace(",member,", ",brand_designer,"),
+        paid.replace(",member,", ",designer,"),
+        paid.replace(",member,false,", ",member,true,"),
+        paid.replace(",member,false,false,", ",member,false,true,"),
+        paid.replace(",member,false,false,false,", ",member,false,false,true,"),
+    ] {
+        assert!(audit(&invalid).is_err(), "{invalid}");
+    }
+    policy.coverage_days = Some(60);
+    assert_eq!(
+        scope.evaluate(csv.as_bytes(), &policy, day, None).unwrap()[1].classification,
+        Classification::InsufficientEvidence
+    );
+    policy.days = 271;
+    assert!(
+        !scope
+            .sources(&policy)
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s.kind, SourceKind::Native(_)))
+    );
+    policy.days = 90;
+    assert!(
+        Scope {
+            account: None,
+            ..scope
+        }
+        .validate_policy(&policy)
+        .is_err()
+    );
+    policy.signals.remove(0);
+    assert!(scope.validate_policy(&policy).is_err());
+    policy.signals.insert(0, "last_active".into());
+    for plan in ["enterprise", "unknown", "pro"] {
+        policy.plan = plan.into();
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Unassign;
+        assert!(scope.validate_policy(&policy).is_err());
+        assert!(app.capabilities(plan).pricing_models.is_empty());
+    }
+}
+
+#[test]
+fn canva_import_reconciles_all_pages_and_protected_users_before_comparing_dates() {
+    use seatwise::apps::{ConnectorInput, NativeReport, SourceKind};
+    let saved = workspace(&[(
+        "seatwise.d/brand.toml",
+        r#"
+version=1
+application="canva"
+workspace="brand"
+account="studio"
+[policy]
+plan="enterprise"
+signals=["last_active","last_login"]
+coverage_days=120
+[policy.licenses.seat]
+inactive="review"
+"#,
+    )])
+    .unwrap();
+    let kind = SourceKind::Native(NativeReport::Canva);
+    let day = jiff::civil::date(2026, 12, 20);
+    let (roster, report) = canva_evidence();
+    let import = |candidate: &str, days| {
+        saved.import_report(
+            "brand",
+            kind,
+            roster.as_bytes(),
+            candidate.as_bytes(),
+            day,
+            days,
+        )
+    };
+    assert!(import(report, 271).is_err());
+    assert!(import(&report.replace("1788307200", "1774483200"), 270).is_ok());
+    for (from, to) in [
+        ("studio", "other"),
+        ("2026-12-20", "2026-12-19"),
+        ("2026-08-18", "2025-08-18"),
+        ("\"all_users\":true", "\"all_users\":false"),
+        ("\"cursor\":\"second\"", "\"cursor\":\"third\""),
+        ("\"continuation\":\"\"", "\"continuation\":\"more\""),
+        ("[\"U105\"]", "[]"),
+        ("[\"U105\"]", "[\"U105\",\"U105\"]"),
+        (
+            "{\"id\":\"U105\"}",
+            "{\"id\":\"U105\",\"email\":\"extra@example.com\"}",
+        ),
+        ("{\"id\":\"U105\"}", "[\"U105\",null,null,null,null]"),
+        ("\"U100\"", "\"U104\""),
+        ("\"U100\"", "\"U106\""),
+        ("ari@example.com", "ren@example.com"),
+        ("\"admin\"", "\"member\""),
+        (
+            "\"role\":\"admin\"",
+            "\"role\":\"admin\",\"saml_account\":{}",
+        ),
+        (
+            "\"role\":\"admin\"",
+            "\"role\":\"member\",\"role\":\"admin\"",
+        ),
+        ("1788307200", "1774396800"),
+        ("1788220800", "0"),
+        ("1788220800", "1788220800000"),
+        ("1788220800", "1797811200"),
+    ] {
+        let changed = report.replacen(from, to, 1);
+        assert_ne!(report, changed);
+        assert!(import(&changed, 120).is_err(), "{from} -> {to}");
+    }
+    let compare = |candidate: &str| {
+        saved.compare_connector(
+            "brand",
+            ConnectorInput::Report { kind, period: 120 },
+            roster.as_bytes(),
+            report.as_bytes(),
+            candidate.as_bytes(),
+            day,
+        )
+    };
+    let mut reordered: serde_json::Value = serde_json::from_str(report).unwrap();
+    reordered["pages"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    assert!(compare(&reordered.to_string()).unwrap().matches());
+    let protected = report.replace(
+        "\"role\":\"admin\"",
+        "\"role\":\"admin\",\"last_active_at\":1797638400",
+    );
+    assert!(!compare(&protected).unwrap().matches());
+}
+
 #[test]
 fn salesloft_reconciles_paid_package_assignments_separately_from_registration_and_login() {
     use seatwise::apps::{

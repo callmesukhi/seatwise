@@ -49,6 +49,7 @@ pub(super) enum Membership {
     AirtableOrganization,
     Linear,
     Calendly,
+    Canva,
     Clickup,
     Cursor,
     Docusign,
@@ -91,6 +92,7 @@ impl Membership {
                 Some(Self::Microsoft365)
             }
             ("adobe-creative-cloud", _) if ADOBE.contains(&plan) => Some(Self::Adobe),
+            ("canva", "enterprise") => Some(Self::Canva),
             ("slack", _) if SLACK_FAIR.contains(&plan) => Some(Self::Slack),
             ("gong", "foundation") => Some(Self::Gong),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
@@ -182,6 +184,20 @@ impl Membership {
                 "purchased_seats",
                 "pending_invites",
                 "onboarded",
+                "activity_through",
+            ],
+            Self::Canva => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "team_privileged",
+                "service_account",
+                "integration_owner",
+                "paid",
+                "active_seats",
+                "org_users",
+                "pending_invites",
                 "activity_through",
             ],
             Self::Salesloft => &[
@@ -322,6 +338,10 @@ impl Membership {
             Self::Slack => (
                 "last_active",
                 "Slack access may be API traffic; verify human use separately",
+            ),
+            Self::Canva => (
+                "last_active",
+                "recent Canva login alone does not establish product activity",
             ),
             Self::Salesloft => (
                 "last_salesloft_work",
@@ -543,6 +563,7 @@ impl Population {
                 | Membership::Docusign
                 | Membership::Gong
                 | Membership::Slack
+                | Membership::Canva
                 | Membership::Salesloft
                 | Membership::Navigator
         ) && !matches!(
@@ -656,6 +677,32 @@ impl Population {
                     _ => return Err("confirm Sales Navigator onboarding independently"),
                 };
                 purchased
+            }
+            Membership::Canva => {
+                let users = get("org_users")
+                    .parse::<usize>()
+                    .map_err(|_| "confirm the Canva organization user count across all teams")?;
+                if users < total
+                    || get("product_scope") != plan
+                    || get("paid") != "true"
+                    || get("pending_invites") != "0"
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                {
+                    return Err(
+                        "confirm paid Canva Enterprise users, organization count, snapshot date and no pending invitations",
+                    );
+                }
+                for field in ["team_privileged", "service_account"] {
+                    if !matches!((get(field), protected), ("false", _) | ("true", "true")) {
+                        return Err(
+                            "confirm and protect Canva team privileges and service accounts",
+                        );
+                    }
+                }
+                if super::evidence::date(get("activity_through"), as_of) != Some(as_of) {
+                    review = Some("confirm Canva activity coverage through the inventory date");
+                }
+                users
             }
             Membership::Salesloft => {
                 if get("product_scope") != plan
@@ -982,6 +1029,11 @@ impl Population {
             (Membership::Navigator, _) => {
                 return Err("map Sales Navigator permissions to user, admin or reporting");
             }
+            (Membership::Canva, "admin" | "brand_designer") => true,
+            (Membership::Canva, "member") => false,
+            (Membership::Canva, _) => {
+                return Err("use the Canva organization role: admin, brand_designer or member");
+            }
             (Membership::Salesloft, "admin" | "custom" | "service") => true,
             (Membership::Salesloft, _) => {
                 return Err("map Salesloft roles to user, admin, custom or service");
@@ -1129,6 +1181,7 @@ impl Population {
             | Membership::Microsoft365
             | Membership::Intercom
             | Membership::Navigator
+            | Membership::Canva
             | Membership::Salesloft
             | Membership::Jetbrains
             | Membership::Postman => Ok(None),

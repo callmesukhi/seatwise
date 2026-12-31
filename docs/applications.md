@@ -686,7 +686,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v53 contains 60 named products and `custom`. **14 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v54 contains 60 named products and `custom`. **13 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -755,6 +755,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `smartsheet` | [Seat type CSV](#smartsheet-paid-members) separates general and paid use. Only paid Members count in the roster. |
 | `hubspot` | Map [current seats](#hubspot-seats), active status, eligibility for View-Only and dates for both general and paid use. |
 | `mural` | Reconcile [tiered Members](#mural-tiered-members) across one company, including Limited Members, and verify coverage through the report lag. |
+| `canva` | Compare [organization-wide paid assignments](#canva-enterprise) with separate activity and sign-in dates. Neither team membership nor role proves payment. |
 | `onepassword` | Map [Business adoption](#1password-business) for active members only. Last login includes use. Count guests separately. |
 | `google-workspace` | [Reconcile an edition offline](#google-workspace-editions) or use the optional [Directory reader](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) for `last_login` only. Verify service activity separately. |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
@@ -1016,6 +1017,56 @@ tiers.view-only = { monthly_cents = 0, unlimited = true }
 ```
 
 Run `seatwise audit --app hubspot seats.csv --as-of 2026-12-20`. Lee has recent general use but stale paid use, so the preset proposes View-Only for manual review. Kim needs investigation; Jo and Pat keep their seats. One unused Core seat plus Lee's potential release would leave two reusable seats. There is **no current invoice reduction**. At renewal, USD 300 per year comes from existing spare capacity and a further USD 300 depends on the proposal. A billing administrator must separately arrange a reduction within the contract minimums. A reassignment can cancel a scheduled reduction.
+
+### Canva Enterprise
+
+Audit one [organization across all teams](https://www.canva.dev/docs/admin/canva-concepts/). Use this review only for an agreement where each active paid user counts once. Confirm the paid assignments and their start dates separately from the organization user list. Don't count individual team memberships, infer billing from role or omit privileged users. Resolve pending invitations first. Other plans permit `keep` only. Remove pricing and change rules from older Canva templates before upgrading.
+
+```sh
+seatwise app add canva --plan enterprise --account studio --recommended --coverage-days 120
+seatwise app roster canva --source canva --out paid.csv
+```
+
+Use a verified, stable organization label as `account`, not a team ID. Repeat the independently confirmed paid count (`active_seats`) and total distinct organization population (`org_users`, including unpaid accounts). Use the Canva user ID and **organization** role. Protect `admin` and `brand_designer` users, service accounts, integration owners and everyone with an [admin or designer role on any team](https://www.canva.dev/docs/admin/api-reference/teams/list-team-members/). Confirm `team_privileged` separately from the organization role.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,team_privileged,service_account,integration_owner,paid,active_seats,org_users,pending_invites,activity_through
+ari@example.com,seat,2025-01-10,true,studio,U100,2026-12-20,enterprise,active,admin,true,false,false,true,5,6,0,2026-12-20
+ren@example.com,seat,2025-01-10,false,studio,U101,2026-12-20,enterprise,active,member,false,false,false,true,5,6,0,2026-12-20
+sol@example.com,seat,2025-01-10,false,studio,U102,2026-12-20,enterprise,active,member,false,false,false,true,5,6,0,2026-12-20
+kit@example.com,seat,2025-01-10,false,studio,U103,2026-12-20,enterprise,active,member,false,false,false,true,5,6,0,2026-12-20
+tay@example.com,seat,2025-01-10,false,studio,U104,2026-12-20,enterprise,active,member,false,false,false,true,5,6,0,2026-12-20
+```
+
+For the optional offline import, collect every unfiltered [List users](https://www.canva.dev/docs/admin/api-reference/users/list-users/) page with `admin:user:read` and [API version](https://www.canva.dev/docs/admin/changelog/) `2026-08-18`. Never supply credentials to Seatwise. Create a minimized `users.json` as below. The outer metadata and request `cursor` are operator-supplied. Replace each distinct continuation token with a different private label, matching the next request. Use `""` for the first request and final response. Keep only IDs for independently confirmed exclusions. Don't include names, SAML fields, team lists or raw audit logs.
+
+```json
+{
+  "organization":"studio","as_of":"2026-12-20","api_version":"2026-08-18",
+  "all_users":true,"excluded_user_ids":["U105"],
+  "pages":[
+    {"cursor":"","continuation":"second","items":[
+      {"id":"U102","email":"sol@example.com","role":"member","last_active_at":1797638400,"last_login_at":1788307200},
+      {"id":"U100","email":"ari@example.com","role":"admin"},
+      {"id":"U105"}
+    ]},
+    {"cursor":"second","continuation":"","items":[
+      {"id":"U101","email":"ren@example.com","role":"member","last_active_at":1788220800,"last_login_at":1788307200},
+      {"id":"U103","email":"kit@example.com","role":"member","last_active_at":1788220800,"last_login_at":1797638400},
+      {"id":"U104","email":"tay@example.com","role":"member","last_active_at":1788220800}
+    ]}
+  ]
+}
+```
+
+```sh
+seatwise app import canva --format canva --roster paid.csv --report users.json --as-of 2026-12-20 --period 120 --out joined.csv
+seatwise audit --app canva joined.csv --as-of 2026-12-20 --show follow-ups
+```
+
+List users timestamps are Unix **seconds**, not audit-log milliseconds. Opening a design updates activity separately from sign-in. Other actions can appear later at UTC midnight. Verify continuous coverage independently and set `activity_through` to the last complete UTC day. A gap requires review. `last_login_at` can disappear after 270 days. Either date can be unavailable, including for requests from South Korea. Missing does not mean inactive. For windows longer than 270 days use independently retained `last_active` and `last_login` dates with the mapped CSV or `signals-v1`.
+
+Only record 3 has both dates outside the 90-day policy. Record 5 has only a recent login; record 6 lacks a login date. All three need review. The admin and recently active user keep their seats. There is no pricing, live API reader or change proposal. Check design ownership, brand assets and [SCIM eligibility](https://www.canva.dev/docs/scim/) separately; single-team provisioning isn't evidence of multi-team support.
 
 ### Mural tiered Members
 

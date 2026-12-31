@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn empty_search_and_templates_do_not_implicitly_select_a_product() {
-        let (id, screen) = pick("absent application\n1\n/\nCanva\n\n");
+        let (id, screen) = pick("absent application\n1\n/\nLucidchart\n\n");
         assert_eq!(id, None);
         assert!(screen.contains("No matches") && screen.contains("Unverified template"));
         assert_eq!(pick("absent application\ncustom\n").0, Some("custom"));

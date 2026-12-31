@@ -15,6 +15,7 @@ mod airtable;
 mod asana;
 mod atlassian;
 mod box_users;
+mod canva;
 mod chatgpt;
 mod clickup;
 mod cursor;
@@ -80,6 +81,8 @@ pub enum NativeReport {
     JetbrainsLicenses,
     /// Redacted Intercom teammates and successful sign-ins for one workspace.
     Intercom,
+    /// Minimized Canva Enterprise Admin API List users pages.
+    Canva,
     /// Active Salesforce base licenses from a User SOQL query.
     Salesforce,
     /// Counted Outreach REST v2 users JSON for unlocked seats.
@@ -286,6 +289,15 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
                 maximum: Some(asana::MAX_DAYS),
             }
         }
+        NativeReport::Canva => {
+            if minimum > canva::LOGIN_DAYS {
+                return Err("use independent mapped dates for Canva windows over 270 days");
+            }
+            Periods::Range {
+                minimum,
+                maximum: Some(canva::LOGIN_DAYS),
+            }
+        }
         NativeReport::Intercom => {
             if minimum > intercom::MAX_DAYS {
                 return Err("use mapped evidence for Intercom login windows over 365 days");
@@ -436,6 +448,16 @@ pub(super) fn check_join(
     if format == NativeReport::Intercom {
         intercom::check_period(date, period)?;
     }
+    if format == NativeReport::Canva {
+        for person in people {
+            let login = person
+                .observations
+                .iter()
+                .find(|s| s.column == "last_login")
+                .ok_or("missing Canva login observation")?;
+            canva::check_login(login.last, date)?;
+        }
+    }
     if format == NativeReport::Postman {
         postman::check_end(date)?;
     }
@@ -487,6 +509,7 @@ impl NativeReport {
             Self::SlackBilling => "slack-billing",
             Self::JetbrainsLicenses => "jetbrains-licenses",
             Self::Intercom => "intercom",
+            Self::Canva => "canva",
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
             Self::Clickup => "clickup",
@@ -525,7 +548,7 @@ impl NativeReport {
             }
             Self::Smartsheet => return super::SMARTSHEET_SIGNALS.to_vec(),
             Self::Docker => &policy.signals[..2],
-            Self::Graph => &policy.signals,
+            Self::Graph | Self::Canva => &policy.signals,
             Self::Chatgpt
             | Self::Docusign
             | Self::JetbrainsLicenses
@@ -568,6 +591,7 @@ impl NativeReport {
             | Self::SlackBilling
             | Self::JetbrainsLicenses
             | Self::Intercom
+            | Self::Canva
             | Self::Clickup
             | Self::Cursor
             | Self::Airtable
@@ -618,6 +642,7 @@ impl NativeReport {
                         | Self::SlackBilling
                         | Self::JetbrainsLicenses
                         | Self::Intercom
+                        | Self::Canva
                         | Self::Clickup
                         | Self::Cursor
                         | Self::Airtable
@@ -716,6 +741,12 @@ impl NativeReport {
                 &people,
                 policy,
                 scope.account.ok_or("missing JetBrains customer code")?,
+                date,
+            )?,
+            Self::Canva => canva::parse(
+                report,
+                roster,
+                scope.account.ok_or("missing Canva organization label")?,
                 date,
             )?,
             Self::Intercom => intercom::parse(
@@ -821,6 +852,7 @@ impl NativeReport {
                 | Self::SlackBilling
                 | Self::JetbrainsLicenses
                 | Self::Intercom
+                | Self::Canva
                 | Self::Salesforce
                 | Self::Outreach
                 | Self::Clickup
@@ -886,6 +918,7 @@ impl NativeReport {
                     | Self::SlackBilling
                     | Self::JetbrainsLicenses
                     | Self::Intercom
+                    | Self::Canva
                     | Self::GithubCopilot => stable == id,
                 });
                 if !matches {

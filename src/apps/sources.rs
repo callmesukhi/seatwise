@@ -429,6 +429,7 @@ impl Scope<'_> {
                 NativeReport::Chatgpt => EvidenceDate::PeriodEnd,
                 NativeReport::Atlassian
                 | NativeReport::Airtable
+                | NativeReport::Canva
                 | NativeReport::Box
                 | NativeReport::GithubCopilot
                 | NativeReport::GithubLicenses
