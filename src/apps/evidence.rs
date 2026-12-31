@@ -362,7 +362,7 @@ pub struct Observation {
     pub period_start: Option<Date>,
     /// UTC activity date, or the inclusive upper bound if `period_start` is present.
     pub last: Option<Date>,
-    /// `None` for missing evidence or an interval crossing the cutoff.
+    /// `None` for missing evidence, use before assignment or a period crossing the cutoff.
     pub recent: Option<bool>,
 }
 
@@ -619,6 +619,7 @@ pub(super) fn evaluate_for(
                 .filter(|i| column == i.signal)
                 .and_then(|i| i.start(last?));
             let recent = last
+                .filter(|&day| assigned.is_none_or(|start| day >= start))
                 .map(|day| recent(day, as_of, window_days))
                 .filter(|&within| {
                     period_start.is_none_or(|day| recent(day, as_of, window_days) == within)
@@ -642,7 +643,7 @@ pub(super) fn evaluate_for(
         let premium_signal = rule
             .and_then(|r| r.premium_activity.as_ref())
             .map(|c| observe(c, SignalKind::Premium));
-        let premium = premium_signal.as_ref().and_then(|s| s.last);
+        let premium = premium_signal.as_ref().and_then(|s| s.recent.and(s.last));
         let activity = |kind| {
             let mut latest = None::<Date>;
             let mut active = false;
@@ -677,6 +678,17 @@ pub(super) fn evaluate_for(
             }
             ("false", Some(_), Some(r), ..) if r.inactive == Action::Keep => {
                 (Outcome::Keep, "retained tier")
+            }
+            ("false", Some(start), Some(_), ..)
+                if observations
+                    .iter()
+                    .chain(&premium_signal)
+                    .any(|s| s.last.is_some_and(|day| day < start)) =>
+            {
+                (
+                    Outcome::Review,
+                    "activity predates the current license assignment",
+                )
             }
             ("false", Some(_), Some(_), ..) if !bundle.is_empty() && bundled.is_none() => (
                 Outcome::Review,
@@ -876,6 +888,35 @@ pub(crate) fn access_review_fixture() -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_assignments_cannot_establish_inactivity_or_missing_premium_use() {
+        let policy: Policy = toml::from_str(
+            "licenses.pro={inactive='downgrade',target='free',premium_activity='editor',bundled_activity=['mail']}\n\
+             licenses.free.inactive='keep'",
+        ).unwrap();
+        let day = jiff::civil::date(2026, 12, 20);
+        let evaluate_dates = |dates| {
+            let input = format!(
+                "email,license,assigned_on,protected,last_active,editor,mail\n\
+                                 lee@example.com,pro,2026-09-01,false,{dates}\n"
+            );
+            evaluate(input.as_bytes(), &policy, day).unwrap().remove(0)
+        };
+        for dates in [
+            "2026-08-31,2026-09-01,2026-09-01",
+            "2026-12-17,2026-08-31,2026-09-01",
+            "2026-09-01,2026-09-01,2026-08-31",
+        ] {
+            let row = evaluate_dates(dates);
+            assert_eq!(row.outcome, Outcome::Review);
+            assert_eq!(row.classification, Classification::InsufficientEvidence);
+            assert!(row.observations.iter().any(|s| s.recent.is_none()));
+            assert!(row.reason.contains("predates"));
+        }
+        let valid = evaluate_dates("2026-12-17,2026-09-01,2026-09-02");
+        assert_eq!(valid.outcome, Outcome::Propose(Action::Downgrade));
+    }
 
     #[test]
     fn review_only_requires_coverage_and_never_proposes_recovery() {

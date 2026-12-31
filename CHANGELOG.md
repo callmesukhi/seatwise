@@ -5,6 +5,7 @@
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
 - The interactive home shows subscriptions, proposals and currency-separated costs from saved inputs. Search 60 named products plus custom applications by name or category. Of these, 38 are unverified CSV templates, not integrations.
+- Activity before a mapped license's current assignment no longer supports a downgrade or inactivity finding. Detailed audits mark those observations with `recent: null`.
 - Catalog v20 adds a [ZoomInfo Usage Insights](docs/applications.md#zoominfo-usage-insights) preset. Map both last login and last activity, not credits. Existing ZoomInfo profiles can retain their date mappings but must use `keep` or `review`. Regenerate detailed audits and worklists with the new catalog.
 - Catalog v19 checks [Dropbox team licenses](docs/applications.md#dropbox-team-licenses) against the dashboard total, including pending invitations and suspended members. Replace previous Dropbox template rules with `keep` or `review` on `team` and supply the two new roster fields for recognized team plans. Unknown plans allow only `keep`. Regenerate detailed audits and worklists.
 - [Export renewal dates and notice deadlines](docs/applications.md#contracts-and-deadlines) to a private `.ics` calendar without contacting any service. Scheduled checks still require JSON to include missing terms.

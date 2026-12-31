@@ -737,7 +737,7 @@ impl<'a> Adapter<'a> {
             if person
                 .observations
                 .iter()
-                .any(|s| s.column != self.signal() && s.last.is_none())
+                .any(|s| s.column != self.signal() && s.recent.is_none())
             {
                 missing_activity += 1;
             }

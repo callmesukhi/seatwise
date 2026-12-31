@@ -1917,7 +1917,8 @@ fn display_rows(ui: &mut Terminal<'_>, rows: &[Finding], group: Show) -> Result<
                 match signal.recent {
                     Some(true) => format!("{period}, recent"),
                     Some(false) => format!("{period}, outside window"),
-                    None => format!("{period}, crosses cutoff"),
+                    None if signal.period_start.is_some() => format!("{period}, crosses cutoff"),
+                    None => format!("{period}, before assignment"),
                 }
             } else {
                 "unknown".to_owned()
