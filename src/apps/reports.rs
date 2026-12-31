@@ -22,6 +22,7 @@ mod docker;
 mod gemini;
 mod github_copilot;
 mod github_licenses;
+mod intercom;
 mod notion;
 mod outreach;
 mod postman;
@@ -60,6 +61,8 @@ pub enum NativeReport {
     /// GitHub Enterprise Cloud license CSV, without activity dates.
     #[serde(rename = "github-licenses")]
     GithubLicenses,
+    /// Redacted Intercom teammates and successful sign-ins for one workspace.
+    Intercom,
     /// Active Salesforce base licenses from a User SOQL query.
     Salesforce,
     /// Counted Outreach REST v2 users JSON for unlocked seats.
@@ -252,6 +255,15 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
                 maximum: Some(asana::MAX_DAYS),
             }
         }
+        NativeReport::Intercom => {
+            if minimum > intercom::MAX_DAYS {
+                return Err("use mapped evidence for Intercom login windows over 365 days");
+            }
+            Periods::Range {
+                minimum,
+                maximum: Some(intercom::MAX_DAYS),
+            }
+        }
         NativeReport::Postman => {
             let choices: Vec<_> = [30, 180].into_iter().filter(|d| *d >= minimum).collect();
             if choices.is_empty() {
@@ -382,6 +394,9 @@ pub(super) fn check_join(
     if format == NativeReport::Asana {
         asana::check_period(date, period)?;
     }
+    if format == NativeReport::Intercom {
+        intercom::check_period(date, period)?;
+    }
     if format == NativeReport::Postman {
         postman::check_end(date)?;
     }
@@ -411,6 +426,7 @@ impl NativeReport {
                 | Self::GithubCopilot
                 | Self::Gemini
                 | Self::Asana
+                | Self::Intercom
                 | Self::Postman
                 | Self::Cursor
         )
@@ -426,6 +442,7 @@ impl NativeReport {
             Self::Box => "box",
             Self::GithubCopilot => "github-copilot",
             Self::GithubLicenses => "github-licenses",
+            Self::Intercom => "intercom",
             Self::Salesforce => "salesforce",
             Self::Outreach => "outreach",
             Self::Clickup => "clickup",
@@ -464,6 +481,7 @@ impl NativeReport {
             | Self::Box
             | Self::GithubCopilot
             | Self::Outreach
+            | Self::Intercom
             | Self::Clickup
             | Self::Cursor
             | Self::Airtable
@@ -491,6 +509,7 @@ impl NativeReport {
             Self::GithubCopilot => Some("copilot"),
             Self::Outreach
             | Self::GithubLicenses
+            | Self::Intercom
             | Self::Clickup
             | Self::Cursor
             | Self::Airtable
@@ -535,6 +554,7 @@ impl NativeReport {
                     self,
                     Self::Outreach
                         | Self::GithubLicenses
+                        | Self::Intercom
                         | Self::Clickup
                         | Self::Cursor
                         | Self::Airtable
@@ -612,6 +632,13 @@ impl NativeReport {
             Self::Box => box_users::parse(report, date)?,
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::GithubLicenses => github_licenses::parse(report, roster, &people, &policy.plan)?,
+            Self::Intercom => intercom::parse(
+                report,
+                roster,
+                scope.account.ok_or("missing Intercom workspace app ID")?,
+                date,
+                period,
+            )?,
             Self::Salesforce => salesforce::parse(report, roster, &people, policy, date)?,
             Self::Outreach => outreach::parse(report, roster, policy, date)?,
             Self::Cursor => cursor::parse(
@@ -702,6 +729,7 @@ impl NativeReport {
                 | Self::Box
                 | Self::GithubCopilot
                 | Self::GithubLicenses
+                | Self::Intercom
                 | Self::Salesforce
                 | Self::Outreach
                 | Self::Clickup
@@ -760,6 +788,7 @@ impl NativeReport {
                     | Self::Webex
                     | Self::Smartsheet
                     | Self::GithubLicenses
+                    | Self::Intercom
                     | Self::GithubCopilot => stable == id,
                 });
                 if !matches {

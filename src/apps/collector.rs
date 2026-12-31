@@ -175,6 +175,13 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Intercom
+                && !self.account.is_some_and(|id| {
+                    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+            {
+                return Err("bind the Intercom workspace app ID, not a URL or display name");
+            }
             if product == super::membership::Membership::Github
                 && (!self.account.is_some_and(super::usage::github_org)
                     || uses_reserved(&["github_login"]))

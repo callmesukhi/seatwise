@@ -54,7 +54,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 39;
+pub const CATALOG_VERSION: u32 = 40;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -193,7 +193,8 @@ impl Application {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
             "github" if self.plan_keys().contains(&plan) => &[],
-            "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor" => &[],
+            "docker" | "clickup" | "monday" | "asana" | "postman" | "airtable" | "cursor"
+            | "intercom" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
             }
@@ -227,6 +228,9 @@ impl Application {
             "monday" => Err("monday.com seat blocks and guest groups require separate pricing"),
             "asana" => Err("reconcile Asana seat blocks and paused licenses separately"),
             "postman" => Err("reconcile Postman Auto-Flex, add-ons and billed capacity separately"),
+            "intercom" => {
+                Err("reconcile Intercom commitments, daily proration and usage charges separately")
+            }
             "cursor" => {
                 Err("reconcile Cursor seat tiers, usage charges and commitments separately")
             }
@@ -358,6 +362,11 @@ impl Application {
                 Conditional,
                 "SCIM is an early access program. Confirm enrollment, SAML, OAuth and product role mappings before assuming IdP control.",
                 "https://support.zendesk.com/hc/en-us/articles/11636288096410-Setting-up-and-managing-SCIM-user-provisioning-EAP",
+            ),
+            "intercom" if membership::INTERCOM.contains(&plan) => (
+                Conditional,
+                "SCIM requires SAML SSO and a separate IdP app per workspace. Unassignment can permanently delete the teammate. Check role provisioning and exclusions.",
+                "https://www.intercom.com/help/en/articles/5798401-system-for-cross-domain-identity-management-scim-provisioning",
             ),
             "confluence" | "jira" => (
                 Conditional,
@@ -872,13 +881,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://developer.zendesk.com/api-reference/ticketing/users/users/#show-many-users",
         signals: &["last_login_or_api", "last_agent_work"],
     },
-    template(
-        SUPPORT,
-        "intercom",
-        "Intercom",
-        "https://www.intercom.com/",
-        "Review inbox assignments and support coverage.",
-    ),
+    Application {
+        id: "intercom",
+        category: SUPPORT,
+        name: "Intercom",
+        collection: Collection::Mapped,
+        activity: "Check successful teammate logins and independent Full-seat work. Last Active in the Teammates CSV can mean just having a browser open.",
+        actions: "Review only. Changing Full to Lite permanently deletes personal macros. SCIM deprovisioning can delete the teammate. Verify permissions, conversations and routing separately.",
+        source: "https://www.intercom.com/help/en/articles/8205716-seats",
+        signals: &["last_login", "last_full_work"],
+    },
     Application {
         id: "freshdesk",
         category: SUPPORT,

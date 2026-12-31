@@ -623,7 +623,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v39 contains 60 named products and `custom`. **22 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v40 contains 60 named products and `custom`. **21 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -1496,6 +1496,64 @@ tiers.full-time = { purchased = 5, monthly_cents = 2000 }
 ```
 
 Run `seatwise audit --app freshdesk agents.csv --as-of 2026-12-20`. Expect two keeps and two reviews (one inactive, one missing evidence). All four assignments remain. Only the already unused fifth seat contributes to the USD 240 annual renewal opportunity. No current invoice reduction or worklist results. [Deactivation](https://support.freshdesk.com/support/solutions/articles/50000008338-deactivate-or-delete-support-agents) can unassign tickets and delete schedules without reducing the subscription. Check automations, add-ons, billing and upstream ownership separately.
+
+### Intercom Full seats
+
+Use `essential`, `advanced` or `expert` for one paid workspace on the [current seat model](https://www.intercom.com/help/en/articles/8205716-seats), not a trial, legacy subscription or whole contract. Other plans have no preset or import and permit only `keep`. **Review only:** changing Full to Lite permanently deletes Personal Macros, even if Full is restored. [SCIM deprovisioning](https://www.intercom.com/help/en/articles/5798401-system-for-cross-domain-identity-management-scim-provisioning) can delete the teammate. Check SAML, workspace-specific IdP assignments, exclusions, permissions and conversation routing. A snapshot cannot price daily proration, commitments or overages.
+
+```sh
+seatwise app add intercom --plan advanced --account sample123 --recommended --coverage-days 120
+seatwise app roster intercom --source intercom --out full.csv
+```
+
+In **Settings > Workspace > Teammates**, reconcile all accepted Full assignments against billing. Exclude pending invitations and Lite seats from the rows. Repeat three independent totals: Full (`active_seats`), Lite (`lite_seats`) and all accepted teammates (`team_members`). Set `lite_limit` from the workspace or order form, not the number currently assigned. Essential requires zero; standard Advanced and Expert include 20 and 50 respectively. Use the workspace app ID, numeric teammate ID, current Full assignment date and exact plan. Mark ordinary teammates `member`; protect all [owners](https://www.intercom.com/help/en/articles/15869494-manage-workspace-owners) (`owner`), privileged teammates (`admin`) and automation (`service`). An API `admin` object alone does not establish privilege.
+
+Supply `last_full_work` separately: the latest verified UTC date of work requiring Full access, such as a reply the teammate authored. Viewing a linked conversation or adding an internal note can be possible on Lite. Don't use a passive assignment, a login or the [Teammates CSV Last Active date](https://www.intercom.com/help/en/articles/280-add-remove-delete-or-export-a-teammate), which can reflect an open browser. Leave unknown dates blank. For mapped CSV add `last_login` (successful web or mobile login); for `signals-v1` supply both dates through the collector.
+
+```csv
+email,license,assigned_on,protected,account,user_id,member_status,member_role,seat_type,active_seats,lite_seats,lite_limit,team_members,product_scope,last_full_work
+lee@example.com,seat,2025-01-01,true,sample123,101,active,owner,full,4,1,20,5,advanced,
+jo@example.com,seat,2025-01-01,false,sample123,102,active,member,full,4,1,20,5,advanced,2026-08-30
+kim@example.com,seat,2025-01-01,false,sample123,103,active,member,full,4,1,20,5,advanced,2026-12-18
+pat@example.com,seat,2025-01-01,false,sample123,104,active,member,full,4,1,20,5,advanced,2026-09-01
+```
+
+For the optional offline import, save this **redacted envelope**, not raw logs or the Teammates CSV. Use one independently verified workspace and snapshot date for [GET /admins](https://developers.intercom.com/docs/references/rest-api/api.intercom.io/admins/listadmins) and [POST /admins/activity_logs/search](https://developers.intercom.com/docs/references/rest-api/api.intercom.io/admins/searchactivitylogs) (Intercom-Version `2.19`, `read_admins`). The wrapper records the request version, app ID and date; Seatwise cannot authenticate them. Check that `has_inbox_seat` matches the Full roster exactly and that the other accounts are the counted Lite teammates. Stop on any disagreement.
+
+Use both successful login event types on every page. For `--period N` completed UTC days ending on `--as-of`, set `created_at_before` to the next midnight in Unix seconds and `created_at_after` to that value minus `N * 86400 + 1`. Only events within those N days are accepted. Verify coverage and boundary behavior independently. Seatwise caps imports at 365 days. Retain consecutive pages with a fixed page size, stripping pagination URLs, IPs, names, metadata and descriptions. Unknown or missing actors, duplicate events and mismatched IDs stop the import. No event means unknown, not inactive.
+
+```json
+{
+  "app_id":"sample123","as_of":"2026-12-20","intercom_version":"2.19",
+  "teammates":{"type":"admin.list","admins":[
+    {"type":"admin","id":"101","email":"lee@example.com","has_inbox_seat":true},
+    {"type":"admin","id":"102","email":"jo@example.com","has_inbox_seat":true},
+    {"type":"admin","id":"103","email":"kim@example.com","has_inbox_seat":true},
+    {"type":"admin","id":"104","email":"pat@example.com","has_inbox_seat":true},
+    {"type":"admin","id":"105","email":"lite@example.com","has_inbox_seat":false}
+  ]},
+  "query":{"created_at_after":1787443199,"created_at_before":1797811200,
+    "event_types":["admin_login_success","admin_mobile_login_success"]},
+  "pages":[
+    {"type":"activity_log.list","pages":{"page":1,"per_page":2,"total_pages":2},"activity_logs":[
+      {"type":"admin_activity_log_event","id":"evt1","performed_by":{"type":"admin","id":"102","email":"jo@example.com"},"created_at":1797724800,"activity_type":"admin_mobile_login_success"},
+      {"type":"admin_activity_log_event","id":"evt2","performed_by":{"type":"admin","id":"103","email":"kim@example.com"},"created_at":1797638400,"activity_type":"admin_login_success"}
+    ]},
+    {"type":"activity_log.list","pages":{"page":2,"per_page":2,"total_pages":2},"activity_logs":[
+      {"type":"admin_activity_log_event","id":"evt3","performed_by":{"type":"admin","id":"104","email":"pat@example.com"},"created_at":1788307200,"activity_type":"admin_login_success"}
+    ]}
+  ]
+}
+```
+
+Save the JSON as `teammates.json` and run:
+
+```sh
+seatwise app import intercom --format intercom --roster full.csv --report teammates.json --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app intercom checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+Expect four Full assignments. The protected owner and recent Full user stay. Record 3 needs review despite a recent mobile login; record 5 is inactive by policy. No changes or estimated savings.
 
 ### Zendesk agent seats
 

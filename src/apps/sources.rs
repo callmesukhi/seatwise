@@ -300,6 +300,7 @@ impl Scope<'_> {
                 | NativeReport::Cursor
                 | NativeReport::Gemini
                 | NativeReport::Asana
+                | NativeReport::Intercom
                 | NativeReport::Postman => EvidenceDate::CompletedDay,
                 NativeReport::Chatgpt => EvidenceDate::PeriodEnd,
                 NativeReport::Atlassian

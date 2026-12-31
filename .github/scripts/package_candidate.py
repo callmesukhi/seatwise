@@ -504,6 +504,19 @@ def check_evidence(directory, run):
             or "Inactive: 1 |" not in audit or "@" in audit or "studio" in audit):
         raise SystemExit("Unexpected Webex site assignment, activity classification or disclosure")
 
+    example = guide.split("### Intercom Full seats\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "intercom", "--plan", "advanced", "--account", "sample123",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("intercom", "intercom", "full.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    (directory / "teammates.json").write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    run("app", "import", "intercom", "--format", "intercom", "--roster", "full.csv",
+        "--report", "teammates.json", "--as-of", "2026-12-20", "--period", "120", "--out", "intercom.csv")
+    audit = run("audit", "--app", "intercom", "intercom.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 4 | proposals: 0 | reviews: 2 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "login alone" not in audit or "unpriced" not in audit
+            or "@" in audit or "sample123" in audit or "lite@" in (directory / "intercom.csv").read_text()):
+        raise SystemExit("Unexpected Intercom Full-seat count, login-only review or disclosure")
+
     example = guide.split("### GitHub Enterprise Cloud licenses\n", 1)[1].split("\n### ", 1)[0]
     roster, licenses = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     run("app", "add", "github", "--name", "code", "--plan", "cloud-personal",

@@ -3000,6 +3000,143 @@ fn webex_reconciles_one_sites_suite_users_without_confusing_access_with_paid_usa
 }
 
 #[test]
+fn intercom_import_requires_the_full_population_and_complete_redacted_login_search() {
+    let dir = Workspace::new("intercom");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = run(&[
+        "app",
+        "add",
+        "intercom",
+        "--account",
+        "sample123",
+        "--plan",
+        "advanced",
+        "--recommended",
+        "--coverage-days",
+        "120",
+    ]);
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    let check = run(&["app", "check", "intercom", "--json"]);
+    let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let native = info["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["format"] == "intercom")
+        .unwrap();
+    assert_eq!(native["history"]["first_stale_period"], 91);
+    assert_eq!(native["history"]["maximum_days"], 365);
+    assert_eq!(info["capabilities"]["activity_api"], "unsupported");
+    assert!(!text(&check.stdout).contains("sample123"));
+    let roster = "email,license,assigned_on,protected,account,user_id,member_status,member_role,seat_type,active_seats,lite_seats,lite_limit,team_members,product_scope,last_full_work\n\
+        jo@example.com,seat,2025-01-01,false,sample123,101,active,member,full,2,1,20,3,advanced,2026-09-02\n\
+        lee@example.com,seat,2025-01-01,false,sample123,102,active,member,full,2,1,20,3,advanced,2026-09-03\n";
+    fs::write(dir.0.join("full.csv"), roster).unwrap();
+    let report = r#"{
+        "app_id":"sample123","as_of":"2026-12-20","intercom_version":"2.19",
+        "teammates":{"type":"admin.list","admins":[
+            {"type":"admin","id":"103","email":"lite@example.com","has_inbox_seat":false},
+            {"type":"admin","id":"102","email":"lee@example.com","has_inbox_seat":true},
+            {"type":"admin","id":"101","email":"JO@example.com","has_inbox_seat":true}]},
+        "query":{"created_at_after":1787443199,"created_at_before":1797811200,
+                 "event_types":["admin_login_success","admin_mobile_login_success"]},
+        "pages":[
+            {"type":"activity_log.list","pages":{"page":1,"per_page":2,"total_pages":2},"activity_logs":[
+                {"type":"admin_activity_log_event","id":"e1","performed_by":{"type":"admin","id":"101","email":"jo@example.com"},"created_at":1797811199,"activity_type":"admin_mobile_login_success"},
+                {"type":"admin_activity_log_event","id":"e2","performed_by":{"type":"admin","id":"103","email":"lite@example.com"},"created_at":1797638400,"activity_type":"admin_login_success"}]},
+            {"type":"activity_log.list","pages":{"page":2,"per_page":2,"total_pages":2},"activity_logs":[
+                {"type":"admin_activity_log_event","id":"e3","performed_by":{"type":"admin","id":"101","email":"jo@example.com"},"created_at":1787443200,"activity_type":"admin_login_success"}]}
+        ]}"#;
+    let import = |data: &str| {
+        fs::write(dir.0.join("logs.json"), data).unwrap();
+        run(&[
+            "app",
+            "import",
+            "intercom",
+            "--format",
+            "intercom",
+            "--roster",
+            "full.csv",
+            "--report",
+            "logs.json",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "120",
+            "--out",
+            "checked.csv",
+        ])
+    };
+    let saved = dir.0.join("checked.csv");
+    let mut missing: serde_json::Value = serde_json::from_str(report).unwrap();
+    missing["pages"].as_array_mut().unwrap().pop();
+    let mut positional: serde_json::Value = serde_json::from_str(report).unwrap();
+    positional["teammates"]["admins"][0] =
+        serde_json::json!(["admin", "103", "lite@example.com", false]);
+    for invalid in [
+        missing.to_string(),
+        positional.to_string(),
+        report.replace("2.19", "2.18"),
+        report.replace("sample123", "sample456"),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace("1787443199", "1787443200"),
+        report.replace("1797811199", "1797811200"),
+        report.replace("1787443200", "1787443199"),
+        report.replace("admin_mobile_login_success", "admin_login_failure"),
+        report.replace("\"page\":2", "\"page\":1"),
+        report.replace("\"per_page\":2", "\"per_page\":3"),
+        report.replace("e3", "e1"),
+        report.replace("\"activity_type\":", "\"metadata\":{},\"activity_type\":"),
+        report.replace("\"id\":\"103\"", "\"id\":\"101\""),
+        report.replace("lite@example.com", "Jo@example.com"),
+        report.replace("\"102\"", "\"109\""),
+        report.replace("\"email\":\"jo@", "\"email\":\"lee@"),
+        report.replace("\"has_inbox_seat\":false", "\"has_inbox_seat\":true"),
+        report.replace(
+            "\"has_inbox_seat\":true",
+            "\"has_inbox_seat\":false,\"has_inbox_seat\":true",
+        ),
+    ] {
+        let out = import(&invalid);
+        assert_eq!(out.status.code(), Some(1), "{invalid}");
+        assert!(!saved.exists() && out.stdout.is_empty() && !text(&out.stderr).contains('@'));
+    }
+    let out = import(report);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let joined = fs::read_to_string(&saved).unwrap();
+    assert!(joined.lines().nth(1).unwrap().ends_with(",120,2026-12-20"));
+    assert!(joined.lines().nth(2).unwrap().ends_with(",120,"));
+    assert!(!joined.contains("lite@") && !joined.contains("admin_mobile"));
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "intercom",
+            "checked.csv",
+            "--as-of",
+            "2026-12-20",
+            "--show",
+            "follow-ups",
+        ])
+    };
+    let summary = text(&audit().stdout);
+    assert!(summary.contains("proposals: 0 | reviews: 2 | keeps: 0"));
+    assert!(
+        summary.contains("Inactive: 0")
+            && summary.contains("login alone")
+            && !summary.contains('@')
+    );
+    for changed in [
+        joined.replace(",120,2026-12-20", ",120,2026-08-22"),
+        joined.replace(",120,", ",366,"),
+        joined.replace(",full,2,1,20,3,", ",full,2,1,20,4,"),
+    ] {
+        fs::write(&saved, changed).unwrap();
+        assert!(!audit().status.success());
+    }
+}
+
+#[test]
 fn github_cloud_checks_the_whole_report_before_saving_private_roster_evidence() {
     let dir = Workspace::new("cloud-licenses");
     let run = |args: &[&str]| run_in(&dir.0, args);

@@ -1413,6 +1413,110 @@ fn airtable_checks_every_permission_surface_and_separates_organization_seats() {
 }
 
 #[test]
+fn intercom_reviews_only_accepted_full_assignments_with_independent_work() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("intercom").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "support",
+        account: Some("sample123"),
+    };
+    let date = jiff::civil::date(2026, 12, 20);
+    for plan in ["unknown", "trial", "legacy"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+        let caps = app.capabilities(plan);
+        assert!(caps.native_format.is_none() && caps.pricing_models.is_empty());
+        assert_eq!(caps.changes, Support::Unsupported);
+    }
+    for (plan, counts) in [
+        ("essential", "0,0,3"),
+        ("advanced", "1,20,4"),
+        ("expert", "51,55,54"),
+    ] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        let roster = format!(
+            "email,license,assigned_on,protected,account,user_id,member_status,member_role,seat_type,active_seats,lite_seats,lite_limit,team_members,product_scope\n\
+            jo@example.com,seat,2025-01-01,true,sample123,101,active,owner,full,3,{counts},{plan}\n\
+            lee@example.com,seat,2025-01-01,true,sample123,102,active,owner,full,3,{counts},{plan}\n\
+            pat@example.com,seat,2025-01-01,false,sample123,103,active,member,full,3,{counts},{plan}\n"
+        );
+        assert!(
+            Scope {
+                account: None,
+                ..scope
+            }
+            .validate_policy(&policy)
+            .is_err()
+        );
+        let native = scope
+            .sources(&policy)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == SourceKind::Native(NativeReport::Intercom))
+            .unwrap();
+        assert_eq!(native.supplied, ["last_login"]);
+        assert_eq!(native.roster_activity, ["last_full_work"]);
+        let template = String::from_utf8(
+            scope
+                .template(&policy, roster.as_bytes(), date, 120)
+                .unwrap(),
+        )
+        .unwrap();
+        let activity = template.replace(",seat,,", ",seat,2026-12-10,2026-09-01");
+        let joined = String::from_utf8(
+            scope
+                .import(&policy, roster.as_bytes(), activity.as_bytes(), date, 120)
+                .unwrap(),
+        )
+        .unwrap();
+        let audit = |csv: &str| scope.evaluate(csv.as_bytes(), &policy, date, None);
+        let rows = audit(&joined).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[2].outcome, Outcome::Review);
+        assert!(rows[2].reason.contains("login alone"));
+        assert_eq!(
+            audit(&joined.replace("2026-09-01", "")).unwrap()[2].classification,
+            Classification::InsufficientEvidence
+        );
+        assert_eq!(
+            audit(&joined.replace("2026-09-01", "2026-12-11")).unwrap()[2].outcome,
+            Outcome::Keep
+        );
+        assert_eq!(
+            audit(&joined.replace("2026-12-10", "2026-09-10")).unwrap()[2].classification,
+            Classification::Inactive
+        );
+        for bad in [
+            joined.lines().take(3).collect::<Vec<_>>().join("\n"),
+            joined.replace("103,active", "101,active"),
+            joined.replace("103,active", "0103,active"),
+            joined.replace(",member,", ",admin,"),
+            joined.replace(",member,", ",service,"),
+            joined.replace(",true,", ",false,"),
+            joined.replace(",active,", ",invited,"),
+            joined.replace(",full,", ",lite,"),
+            joined.replace(counts, "1,0,4"),
+            joined.replace(counts, "1,20,3"),
+            joined.replacen(counts, "0,17,3", 1),
+            joined.replace(&format!(",{plan},signals-v1"), ",legacy,signals-v1"),
+        ] {
+            assert!(audit(&bad).is_err(), "{bad}");
+        }
+        if plan == "essential" {
+            assert!(audit(&joined.replace(counts, "1,20,4")).is_err());
+        }
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::RemoveAccess;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+}
+
+#[test]
 fn github_license_inventory_supplies_no_activity_or_permission_to_change_access() {
     use seatwise::apps::{
         ActivityHistory, NativeReport, SourceKind, Support,

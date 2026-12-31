@@ -9,6 +9,7 @@ pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
 pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
 pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
 pub(super) const GITHUB: &[&str] = &["cloud-personal", "cloud-managed"];
+pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
 pub(super) const ASANA: &[&str] = &[
     "personal",
     "starter",
@@ -37,6 +38,7 @@ pub(super) enum Membership {
     Clickup,
     Cursor,
     Github,
+    Intercom,
     Monday,
     Asana,
     Postman,
@@ -76,6 +78,7 @@ impl Membership {
             ("clickup", _) if CLICKUP.contains(&plan) => Some(Self::Clickup),
             ("cursor", _) if CURSOR.contains(&plan) => Some(Self::Cursor),
             ("github", _) if GITHUB.contains(&plan) => Some(Self::Github),
+            ("intercom", _) if INTERCOM.contains(&plan) => Some(Self::Intercom),
             ("monday", _) if MONDAY.contains(&plan) => Some(Self::Monday),
             _ => None,
         }
@@ -83,6 +86,16 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Intercom => &[
+                "member_status",
+                "member_role",
+                "seat_type",
+                "active_seats",
+                "lite_seats",
+                "lite_limit",
+                "team_members",
+                "product_scope",
+            ],
             Self::Github => &[
                 "member_status",
                 "member_role",
@@ -172,6 +185,10 @@ impl Membership {
     /// A recent secondary signal alone need not justify the license.
     pub(super) fn work_review(self, signals: &[Observation]) -> Option<&'static str> {
         let (work, reason) = match self {
+            Self::Intercom => (
+                "last_full_work",
+                "recent Intercom login alone does not establish Full-seat work",
+            ),
             Self::AirtableWorkspace | Self::AirtableOrganization => (
                 "last_paid_work",
                 "recent Airtable content activity alone does not establish paid work",
@@ -266,6 +283,7 @@ pub(super) struct Population {
     viewers: Option<usize>,
     paused: Option<usize>,
     nonpaid_admins: Option<usize>,
+    lite_limit: Option<usize>,
 }
 
 impl Population {
@@ -291,6 +309,35 @@ impl Population {
             );
         }
         let other = match product {
+            Membership::Intercom => {
+                if !super::usage::numeric_id(get("user_id"))
+                    || get("seat_type") != "full"
+                    || get("product_scope") != plan
+                {
+                    return Err(
+                        "confirm numeric Intercom teammate IDs and Full seats on one core plan",
+                    );
+                }
+                let limit = get("lite_limit").parse().map_err(
+                    |_| "confirm the Intercom Lite allocation from the workspace or order form",
+                )?;
+                let lite = get("lite_seats")
+                    .parse()
+                    .map_err(|_| "include the accepted Intercom Lite seat count")?;
+                let members = get("team_members")
+                    .parse()
+                    .map_err(|_| "include all accepted Intercom teammates")?;
+                if (plan == "essential" && limit != 0)
+                    || self.lite_limit.replace(limit).is_some_and(|n| n != limit)
+                    || lite > limit
+                    || total.checked_add(lite) != Some(members)
+                {
+                    return Err(
+                        "reconcile accepted Full and Lite seats against the plan and team_members",
+                    );
+                }
+                lite
+            }
             Membership::Github => {
                 if !super::usage::numeric_id(get("user_id"))
                     || get("product_scope") != plan
@@ -496,11 +543,13 @@ impl Population {
                 }
             }
             (Membership::AirtableOrganization, "member") => false,
+            (Membership::Intercom, "service") => true,
             (Membership::Postman, roles) => postman_privileged(roles, plan)?,
             (
                 Membership::Linear
                 | Membership::Clickup
                 | Membership::Monday
+                | Membership::Intercom
                 | Membership::Asana
                 | Membership::Cursor,
                 "member",
@@ -534,7 +583,9 @@ impl Population {
             return Err("expected a numeric monday.com user ID");
         }
         if privileged && protected != "true" {
-            return Err("protect workspace owners, administrators and team or group managers");
+            return Err(
+                "protect workspace owners, administrators, service accounts and team or group managers",
+            );
         }
         Ok(())
     }
@@ -563,6 +614,7 @@ impl Population {
             }
             Membership::AirtableWorkspace
             | Membership::AirtableOrganization
+            | Membership::Intercom
             | Membership::Postman => Ok(None),
             Membership::Asana => {
                 if self.owners != 1 || self.admins == 0 {

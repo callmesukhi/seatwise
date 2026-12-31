@@ -150,7 +150,7 @@ impl Application {
             ],
             (
                 "linear" | "calendly" | "clickup" | "monday" | "asana" | "postman" | "airtable"
-                | "cursor",
+                | "cursor" | "intercom",
                 _,
             ) => &[KEEP],
             ("dropbox", plan) if super::DROPBOX_TEAMS.contains(&plan) => &[
@@ -387,6 +387,7 @@ impl Application {
             "figma" => &["professional", "organization", "enterprise"],
             "slack" => &["free", "pro", "business-plus", "enterprise"],
             "github" => super::membership::GITHUB,
+            "intercom" => super::membership::INTERCOM,
             "github-copilot" => &["business", "enterprise"],
             "gitlab" => &["free", "premium", "ultimate"],
             "miro" => &[
@@ -581,6 +582,12 @@ impl Application {
                     "Use the Licenses page and independent dated activity. No Team Insights importer.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Intercom) => (
+                Unsupported,
+                Some(
+                    "Map accepted Full seats or import redacted v2.19 admins and successful login pages offline (read_admins). Supply independent Full-seat work. No live reader.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Github) => (
                 Unsupported,
                 Some(
@@ -742,6 +749,7 @@ impl Application {
             "google-workspace" if plan_keys.contains(&plan) => Some(NativeReport::GoogleWorkspace),
             "gemini" if plan_keys.contains(&plan) => Some(NativeReport::Gemini),
             "github" if membership.is_some() => Some(NativeReport::GithubLicenses),
+            "intercom" if membership.is_some() => Some(NativeReport::Intercom),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
@@ -769,8 +777,10 @@ impl Application {
             collector_format: (self.collection != Collection::People)
                 .then_some(super::collector::FORMAT),
             inventory: if self.collection == Collection::People
-                || native_format == Some(NativeReport::GithubLicenses)
-            {
+                || matches!(
+                    native_format,
+                    Some(NativeReport::GithubLicenses | NativeReport::Intercom)
+                ) {
                 Supported
             } else {
                 Manual
@@ -796,6 +806,7 @@ impl Application {
                     | "asana"
                     | "postman"
                     | "cursor"
+                    | "intercom"
                     | "airtable"
                     | "docker"
                     | "salesforce"
@@ -812,6 +823,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "intercom" if membership.is_some() => Some(
+                    "seat: review accepted Full seats only. Protect owners, admins and services. Check accepted Lite seats against the workspace allocation (Essential 0; standard Advanced 20, Expert 50).",
+                ),
                 "github" if membership.is_some() => Some(
                     "seat: review only. Use cloud-personal for personal accounts or cloud-managed for managed users. Count paid collaborators within active_seats, protect owners and supply last_enterprise_activity independently.",
                 ),
@@ -987,7 +1001,7 @@ impl Application {
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
             "outreach" | "zoominfo" | "linear" | "calendly" | "clickup" | "monday" | "asana"
-            | "postman" | "airtable" | "cursor" | "github" => {
+            | "postman" | "airtable" | "cursor" | "github" | "intercom" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

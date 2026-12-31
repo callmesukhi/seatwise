@@ -148,7 +148,7 @@ pub enum AppCommand {
         /// Native license or activity report, or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Report for this roster and date (Airtable, Asana, ClickUp, Cursor, Outreach, Postman, Zendesk, Google Workspace and Gemini: JSON, otherwise CSV).
+        /// Report for this roster and date (Airtable, Asana, ClickUp, Cursor, Intercom, Outreach, Postman, Zendesk, Google Workspace and Gemini: JSON, otherwise CSV).
         #[arg(long)]
         report: PathBuf,
     },
@@ -192,6 +192,8 @@ pub enum ImportFormat {
     GithubCopilot,
     /// GitHub.com Enterprise licenses CSV. Activity comes from the roster.
     GithubLicenses,
+    /// Intercom v2.19 redacted teammate list and successful login pages.
+    Intercom,
     /// Salesforce active User SOQL export for base-license review.
     Salesforce,
     /// Outreach REST v2 unlocked users JSON for seat review.
@@ -232,6 +234,7 @@ impl ImportFormat {
             Self::Box => Some(NativeReport::Box),
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::GithubLicenses => Some(NativeReport::GithubLicenses),
+            Self::Intercom => Some(NativeReport::Intercom),
             Self::Salesforce => Some(NativeReport::Salesforce),
             Self::Outreach => Some(NativeReport::Outreach),
             Self::Clickup => Some(NativeReport::Clickup),
@@ -632,6 +635,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks license inventory only. Supply activity separately, not a dormant flag."
         )?;
+    } else if app.id == "intercom" {
+        writeln!(
+            ui.out,
+            "Import checks teammate inventory and successful logins, not Full-seat work."
+        )?;
     } else {
         writeln!(
             ui.out,
@@ -743,6 +751,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Box => ImportFormat::Box,
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
+        NativeReport::Intercom => ImportFormat::Intercom,
         NativeReport::Salesforce => ImportFormat::Salesforce,
         NativeReport::Outreach => ImportFormat::Outreach,
         NativeReport::Clickup => ImportFormat::Clickup,
@@ -829,6 +838,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Asana) => {
             "Redacted Asana login pages (--format asana, independent organization work required)"
+        }
+        SourceKind::Native(NativeReport::Intercom) => {
+            "Redacted Intercom teammates and successful logins (--format intercom, independent Full-seat work required)"
         }
         SourceKind::Native(NativeReport::Postman) => {
             "Postman Enterprise Active users JSON (--format postman, one team, independent work required)"
@@ -1176,6 +1188,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "salesforce" => {
                     "Salesforce imports require a listed edition, 18-character organization ID, catalog signals and only keep or review rules for base licenses."
+                }
+                "intercom" => {
+                    "Intercom imports need one paid workspace, its app ID and at most 365 completed UTC days of logins."
                 }
                 "github" => {
                     "GitHub license CSV needs cloud-personal or cloud-managed, the enterprise slug and independent last_enterprise_activity."
@@ -1773,6 +1788,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                     | NativeReport::Cursor
                     | NativeReport::Airtable
                     | NativeReport::Asana
+                    | NativeReport::Intercom
                     | NativeReport::Postman
                     | NativeReport::Outreach
                     | NativeReport::Zendesk
@@ -1839,6 +1855,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             ImportFormat::Outreach => "Counted Outreach users JSON:",
             ImportFormat::Asana => "Redacted Asana login pages JSON (never raw audit logs):",
+            ImportFormat::Intercom => {
+                "Redacted Intercom teammates and login pages JSON (no IP addresses or metadata):"
+            }
             ImportFormat::Postman => {
                 "Postman Active users JSON with team query and complete pages:"
             }
