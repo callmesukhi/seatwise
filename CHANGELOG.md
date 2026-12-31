@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- `verify --template` rejects formula-like account and selected user IDs before exporting any files. Direct comparisons still match the original, unmodified identifiers.
 - [Shared commercial agreements](docs/applications.md#shared-commercial-agreements) combine mapped subscriptions under one spending floor, fixed fee, renewal and invoice. Use `review --all --preview --unchanged PROFILE` to include a member without selecting any of its proposals. Reports with agreements use portfolio v4, preview v2, renewal v2 and invoice v3. Independent reports retain their existing versions.
 - `contracts agreement ID` or home option 17 sets up shared invoices interactively. Review the affected subscriptions before saving, resume interrupted bindings and edit shared terms without rewriting member profiles.
 - `contracts agreement ID --members` or home option 18 changes which subscriptions share an invoice. Split all or detach individual subscriptions with explicit standalone spending floors, fees and renewal choices. Prior reviews must be regenerated.

@@ -44,6 +44,13 @@ pub use recommendation::{Confidence, Decision, EvidenceGap, EvidenceGaps, Reason
 pub use seat::{ParseSeatError, Seat};
 pub use user::{InvalidEmail, UserEmail};
 
+// CSV quoting alone doesn't prevent spreadsheets from interpreting text as a formula.
+fn formula_like(value: &str) -> bool {
+    value.starts_with([
+        '=', '+', '-', '@', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}', '\u{feff}',
+    ]) || value.starts_with(char::is_control)
+}
+
 fn hex_digest(hash: sha2::digest::Output<sha2::Sha256>) -> String {
     use std::fmt::Write as _;
 

@@ -203,6 +203,8 @@ seatwise verify --all --worklist bundle.json --before before \
 
 `--template` rebuilds the original selection and writes a new private CSV or, with `--all`, a new directory of `PROFILE.csv` files. It lists each selected user's stable ID, all their original entitlements and any destination. It **does not verify a change**. Fill `email`, `assigned`, `access_active` and `admin` from the independent export. Never copy the proposed states. If evidence is missing, omit that observation rather than guessing. Check for unexpected additional licenses and include those observations too. Keep the files private and use a CSV parser, not a spreadsheet.
 
+If an account or selected user ID begins like a spreadsheet formula, Seatwise refuses the entire template export. Build the observations directly from the independent source with a CSV parser and use `--observed` instead. Do not prefix, strip or otherwise change IDs.
+
 Choose **11** or use `--observed` to compare the completed files. Example for a `pro` to `basic` move:
 
 ```csv

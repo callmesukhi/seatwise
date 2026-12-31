@@ -750,7 +750,7 @@ fn write_roster(ui: &mut Terminal<'_>, source: &apps::Source<'_>, out: &Path) ->
         return Err("use a new .csv path for the assignment roster".into());
     }
     let headers = source.roster.iter().chain(&source.roster_activity);
-    if headers.clone().any(|h| super::export::formula_like(h)) {
+    if headers.clone().any(|h| crate::formula_like(h)) {
         return Err("rename formula-like mapped headers before exporting a roster".into());
     }
     write_private_file(out, "assignment roster", |file| {

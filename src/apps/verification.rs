@@ -108,8 +108,11 @@ fn scenarios<'a>(
 /// Prepare a private CSV of the entitlements to check for each selected user.
 /// Supply the complete evaluated inventory, marking unselected proposals as kept.
 /// Email and effective states must come from an independent application export.
+/// Formula-like identifiers cannot be exported. Use [`compare`] with an
+/// independently constructed observation file rather than changing an ID.
 pub fn template(rows: &[Finding], scope: Scope<'_>, as_of: Date) -> Result<Vec<u8>, &'static str> {
     let scenarios = scenarios(rows, scope)?;
+    let account = scope.account.unwrap_or_default();
     let stamp = as_of.to_string();
     let mut csv = csv::Writer::from_writer(Vec::new());
     let failed = "cannot write observation template";
@@ -130,11 +133,16 @@ pub fn template(rows: &[Finding], scope: Scope<'_>, as_of: Date) -> Result<Vec<u
         if scenario.selected.is_empty() {
             continue;
         }
+        if crate::formula_like(id) || crate::formula_like(account) {
+            return Err(
+                "cannot export formula-like identifiers; supply independent observations without a template",
+            );
+        }
         for &license in scenario.expected.keys() {
             csv.write_record([
                 scope.application,
                 scope.workspace,
-                scope.account.unwrap_or_default(),
+                account,
                 &stamp,
                 id,
                 "",
@@ -224,6 +232,39 @@ pub fn compare(
 mod tests {
     use super::*;
     use crate::apps::evidence::access_review_fixture;
+
+    #[test]
+    fn editable_templates_reject_formula_prefixes_without_rewriting_observed_ids() {
+        let date = jiff::civil::date(2026, 1, 1);
+        let scope = Scope {
+            application: "custom",
+            workspace: "west",
+            account: None,
+        };
+        let mut rows = access_review_fixture();
+        rows[1].user_id = Some("+unused".into());
+        assert!(template(&rows, scope, date).is_ok());
+        assert!(
+            template(
+                &rows,
+                Scope {
+                    account: Some("-1"),
+                    ..scope
+                },
+                date
+            )
+            .is_err()
+        );
+        for id in ["+1", "-1", "\u{ff1d}1", "\u{feff}=1", "=1+1"] {
+            rows[0].user_id = Some(id.into());
+            let error = template(&rows, scope, date).unwrap_err();
+            assert!(error.contains("formula-like") && !error.contains(id));
+        }
+        let observed = b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+            custom,west,,2026-01-01,=1+1,lee@example.com,pro,false,false,false\n";
+        let results = compare(&rows, &observed[..], "custom", "west", None, date).unwrap();
+        assert_eq!(results[&2], Status::AccessReview);
+    }
 
     #[test]
     fn access_loss_cannot_be_confirmed_by_an_unassigned_license() {
