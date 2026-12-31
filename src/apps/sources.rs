@@ -41,6 +41,52 @@ pub enum EvidenceDate {
     Today,
 }
 
+/// How the source supplies dates. This describes the reporting format, not
+/// proven coverage, current permissions or the availability of any user's data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActivityHistory {
+    /// The operator must establish the semantics of the mapped dates.
+    OperatorDefined,
+    /// A latest known date can predate a requested reporting interval.
+    LastSeen,
+    /// Only events within an inclusive reporting interval can supply a date.
+    BoundedEvents {
+        /// Effective inactivity cutoff for the supplied signal, not the independent roster.
+        window_days: u32,
+        /// Largest accepted interval, if limited. A reader has a fixed interval.
+        maximum_days: Option<u32>,
+        /// Shortest supported interval that can contain an event outside the cutoff.
+        /// `None` means this source can only show recent activity or unknowns.
+        first_stale_period: Option<u32>,
+    },
+}
+
+impl ActivityHistory {
+    fn events(window_days: u32, periods: &Periods) -> Self {
+        // In N inclusive days the oldest possible event is N - 1 days old.
+        let (maximum_days, first_stale_period) = match periods {
+            Periods::OneOf(choices) => (
+                choices.iter().copied().max(),
+                choices
+                    .iter()
+                    .copied()
+                    .filter(|&days| days > window_days)
+                    .min(),
+            ),
+            Periods::Range { minimum, maximum } => {
+                let first = (*minimum).max(window_days + 1);
+                (*maximum, periods.accepts(first).then_some(first))
+            }
+        };
+        Self::BoundedEvents {
+            window_days,
+            maximum_days,
+            first_stale_period,
+        }
+    }
+}
+
 /// Inputs for a single locally eligible path. This does not establish coverage
 /// or vendor permissions. Ownership and impact evidence are checked separately.
 #[derive(Debug, Serialize)]
@@ -60,6 +106,8 @@ pub struct Source<'a> {
     pub periods: Option<Periods>,
     /// Date to use for the roster and evidence.
     pub date: EvidenceDate,
+    /// Limits on interpreting the dates supplied by this source.
+    pub history: ActivityHistory,
 }
 
 impl Adapter<'_> {
@@ -112,7 +160,7 @@ impl Scope<'_> {
             .licenses
             .values()
             .any(|rule| rule.requires.is_some() || rule.inactive.access_risk());
-        let mut add = |kind, supplied: Vec<&'p str>, id, license, periods, date| {
+        let mut add = |kind, supplied: Vec<&'p str>, id, license, periods, date, history| {
             let mut roster = vec![
                 policy.email.as_str(),
                 &policy.license,
@@ -141,6 +189,7 @@ impl Scope<'_> {
                 license,
                 periods,
                 date,
+                history,
             });
         };
         add(
@@ -150,6 +199,7 @@ impl Scope<'_> {
             None,
             None,
             EvidenceDate::Export,
+            ActivityHistory::OperatorDefined,
         );
         if let Ok(signals) = collector::signals(policy) {
             add(
@@ -162,6 +212,7 @@ impl Scope<'_> {
                     maximum: None,
                 }),
                 EvidenceDate::Export,
+                ActivityHistory::OperatorDefined,
             );
         }
         if let Ok((format, periods)) = reports::requirements(*self, policy) {
@@ -174,13 +225,20 @@ impl Scope<'_> {
                 | NativeReport::GithubCopilot
                 | NativeReport::Salesforce => EvidenceDate::Export,
             };
+            let activity = format.activity(policy);
+            let history = if format.bounded_events() {
+                ActivityHistory::events(policy.window_for(&activity[0]), &periods)
+            } else {
+                ActivityHistory::LastSeen
+            };
             add(
                 SourceKind::Native(format),
-                format.activity(policy).iter().map(String::as_str).collect(),
+                activity.iter().map(String::as_str).collect(),
                 format.needs_id(*self),
                 format.license(),
                 Some(periods),
                 date,
+                history,
             );
         }
         if let Some(reader) = self
@@ -194,6 +252,13 @@ impl Scope<'_> {
                 None,
                 None,
                 reader.evidence_date(),
+                match reader.event_period() {
+                    Some(days) => ActivityHistory::events(
+                        policy.window_for(reader.signal()),
+                        &Periods::OneOf(vec![days]),
+                    ),
+                    None => ActivityHistory::LastSeen,
+                },
             );
         }
         Ok(sources)

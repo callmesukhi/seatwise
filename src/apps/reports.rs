@@ -250,20 +250,23 @@ pub(super) fn check_join(
     }
     // A range export cannot report an event before the range. Last-seen
     // snapshots, in contrast, may legitimately predate the requested coverage.
-    if matches!(
-        format,
-        NativeReport::Notion | NativeReport::Chatgpt | NativeReport::GithubCopilot
-    ) && people.iter().any(|person| {
-        person.observations[0]
-            .last
-            .is_some_and(|day| !crate::audit::recent(day, date, period))
-    }) {
+    if format.bounded_events()
+        && people.iter().any(|person| {
+            person.observations[0]
+                .last
+                .is_some_and(|day| !crate::audit::recent(day, date, period))
+        })
+    {
         return Err("native activity date precedes the report period; import again");
     }
     Ok(())
 }
 
 impl NativeReport {
+    pub(crate) fn bounded_events(self) -> bool {
+        matches!(self, Self::Notion | Self::Chatgpt | Self::GithubCopilot)
+    }
+
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Graph => "graph",

@@ -7,7 +7,7 @@ use super::{
 use jiff::Span;
 use serde_json::json;
 
-const PERIOD: u32 = 120;
+pub(super) const PERIOD: u32 = 120;
 // Allow a stale observation even when the first bucket spans two UTC days.
 pub(super) const MAX_DAYS: u32 = PERIOD - 2;
 
@@ -308,6 +308,21 @@ mod tests {
         assert!(rows[0].ends_with(",gong,2026-04-30,2026-01-09"));
         assert!(rows[1].contains(",paid,true,"));
         assert!(rows[2].ends_with(",gong,2026-04-30,"));
+        let scope = crate::apps::collector::Scope {
+            application: "gong",
+            workspace: "sales",
+            account: Some("us-12345"),
+        };
+        let audit = |day: &str| {
+            scope.evaluate(
+                output.replace("2026-01-09", day).as_bytes(),
+                &policy,
+                date,
+                None,
+            )
+        };
+        assert!(audit("2026-01-01").is_ok());
+        assert!(audit("2025-12-31").is_err());
         let requests = requests.lock().unwrap();
         for (i, r) in requests.iter().enumerate() {
             assert_eq!(r.method(), "POST");

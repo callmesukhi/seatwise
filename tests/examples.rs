@@ -11,6 +11,50 @@ const SAMPLE_PEOPLE: &str = include_str!("../examples/people.sample.csv");
 const RESERVED_DOMAINS: [&str; 3] = ["example.com", "example.net", "example.org"];
 
 #[test]
+fn bounded_activity_discovery_distinguishes_importable_from_older_events() {
+    use seatwise::apps::{ActivityHistory, SourceKind, collector::Scope, evidence::Policy, find};
+
+    let scope = Scope {
+        application: "notion",
+        workspace: "training",
+        account: Some("aaaaaaaa-1111-4111-8111-000000000001"),
+    };
+    let mut policy = Policy {
+        plan: "enterprise".into(),
+        days: 400,
+        signals: find("notion")
+            .unwrap()
+            .signals
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        ..Policy::default()
+    };
+    for cutoff in [364, 365, 366] {
+        policy
+            .signal_days
+            .insert("last_page_activity".into(), cutoff);
+        let native = scope
+            .sources(&policy)
+            .unwrap()
+            .into_iter()
+            .find(|s| matches!(s.kind, SourceKind::Native(_)));
+        assert_eq!(native.is_some(), cutoff <= 365);
+        if let Some(source) = native {
+            assert!(source.periods.unwrap().accepts(cutoff));
+            assert_eq!(
+                source.history,
+                ActivityHistory::BoundedEvents {
+                    window_days: cutoff,
+                    maximum_days: Some(365),
+                    first_stale_period: (cutoff == 364).then_some(365),
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn discovered_manual_rules_agree_with_the_public_policy_validator() {
     use seatwise::apps::{
         collector::Scope,

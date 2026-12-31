@@ -987,6 +987,13 @@ fn profile_sources_separate_native_report_windows_from_independent_and_collector
     assert_eq!(native["license"], "member");
     assert_eq!(native["date"], "completed_day");
     assert_eq!(
+        native["history"],
+        serde_json::json!({
+            "kind": "bounded_events", "window_days": 60, "maximum_days": 365,
+            "first_stale_period": 61
+        })
+    );
+    assert_eq!(
         native["periods"]["range"],
         serde_json::json!({"minimum":60,"maximum":365})
     );
@@ -1017,6 +1024,7 @@ fn profile_sources_separate_native_report_windows_from_independent_and_collector
     let graph = paths.iter().find(|s| s["format"] == "graph").unwrap();
     assert_eq!(graph["periods"]["one_of"], serde_json::json!([180]));
     assert_eq!(graph["date"], "refresh");
+    assert_eq!(graph["history"]["kind"], "last_seen");
     assert!(
         run(&["app", "add", "microsoft-teams", "--days", "181"])
             .status
@@ -1035,6 +1043,7 @@ fn profile_sources_separate_native_report_windows_from_independent_and_collector
     let paths = check("custom");
     assert_eq!(paths.len(), 1);
     assert_eq!(paths[0]["kind"], "mapped");
+    assert_eq!(paths[0]["history"]["kind"], "operator_defined");
 }
 
 #[test]
@@ -1789,6 +1798,9 @@ fn github_copilot_report_matches_current_logins_and_never_infers_expired_activit
     let native = sources.iter().find(|s| s["kind"] == "native").unwrap();
     assert_eq!(native["format"], "github-copilot");
     assert_eq!(native["periods"]["one_of"], serde_json::json!([90]));
+    let api = sources.iter().find(|s| s["kind"] == "api").unwrap();
+    assert_eq!(api["history"], native["history"]);
+    assert_eq!(native["history"]["first_stale_period"], 90);
     assert_eq!(
         native["roster_activity"],
         serde_json::json!(["last_active"])
@@ -1842,6 +1854,49 @@ fn github_copilot_report_matches_current_logins_and_never_infers_expired_activit
         fs::write(&profile, bad).unwrap();
         assert!(!import(roster, report, "90").status.success() && !joined.exists());
     }
+    fs::write(&profile, original.replace("days = 60", "days = 90")).unwrap();
+    let guide = run(&["app", "check", "github-copilot", "--json"]);
+    let data: serde_json::Value = serde_json::from_slice(&guide.stdout).unwrap();
+    for kind in ["native", "api"] {
+        let source = data["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["kind"] == kind)
+            .unwrap();
+        assert_eq!(
+            source["history"],
+            serde_json::json!({
+                "kind": "bounded_events", "window_days": 90, "maximum_days": 90,
+                "first_stale_period": null
+            })
+        );
+    }
+    let warning = "cannot establish inactivity at a 90-day cutoff";
+    let check = run(&["app", "check", "github-copilot"]);
+    assert_eq!(text(&check.stdout).matches(warning).count(), 2);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    fs::write(dir.0.join("api.csv"), "account,user_id,email,license,protected,assigned_on,last_active\nsample-org,101,lee@example.com,copilot,false,2025-01-01,2025-02-01\n").unwrap();
+    let preflight = run(&[
+        "app",
+        "fetch",
+        "github-copilot",
+        "--roster",
+        "api.csv",
+        "--as-of",
+        &today,
+        "--check-only",
+    ]);
+    let summary = text(&preflight.stdout);
+    assert!(preflight.status.success() && summary.contains(warning) && !summary.contains('@'));
+    let imported = import(roster, report, "90");
+    assert!(imported.status.success() && text(&imported.stdout).contains(warning));
+    let audit = run(&["audit", "--app", "github-copilot"]);
+    assert!(text(&audit.stdout).contains("proposals: 0 | reviews: 1 | keeps: 2"));
+    fs::remove_file(&joined).unwrap();
     fs::write(&profile, original).unwrap();
     for period in ["60", "91"] {
         assert!(!import(roster, report, period).status.success() && !joined.exists());

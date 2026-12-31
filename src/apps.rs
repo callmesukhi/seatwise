@@ -14,7 +14,7 @@ pub(crate) mod graph;
 mod reports;
 pub use reports::{NativeReport, Periods};
 mod sources;
-pub use sources::{EvidenceDate, Source, SourceKind};
+pub use sources::{ActivityHistory, EvidenceDate, Source, SourceKind};
 pub(crate) mod usage;
 pub mod verification;
 
@@ -45,7 +45,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 15;
+pub const CATALOG_VERSION: u32 = 16;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]

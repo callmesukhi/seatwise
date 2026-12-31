@@ -543,6 +543,14 @@ impl<'a> Adapter<'a> {
         }
     }
 
+    pub(crate) fn event_period(&self) -> Option<u32> {
+        match self {
+            Self::Copilot(_) => Some(COPILOT_RETENTION),
+            Self::Gong(_) => Some(gong::PERIOD),
+            _ => None,
+        }
+    }
+
     fn application(&self) -> &'static str {
         match self {
             Self::Google(_) => "google-workspace",
@@ -603,16 +611,16 @@ impl<'a> Adapter<'a> {
         {
             return Err("reader columns do not match the profile; fetch again");
         }
-        if matches!(self, Self::Copilot(_))
-            && rows.iter().any(|row| {
+        if self.event_period().is_some_and(|period| {
+            rows.iter().any(|row| {
                 row.observations.iter().any(|s| {
                     s.column == self.signal()
                         && s.last
-                            .is_some_and(|d| !crate::audit::recent(d, as_of, COPILOT_RETENTION))
+                            .is_some_and(|d| !crate::audit::recent(d, as_of, period))
                 })
             })
-        {
-            return Err("Copilot activity outside the 90-day retention window; fetch again");
+        }) {
+            return Err("activity outside the reader's reporting period; fetch again");
         }
         self.check_identities(rows)
     }

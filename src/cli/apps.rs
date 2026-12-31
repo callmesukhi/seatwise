@@ -13,7 +13,9 @@ use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, writ
 use super::{ReportDetails, Show};
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{Grants, Source as GrantSource};
-use crate::apps::{self, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind};
+use crate::apps::{
+    self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
+};
 
 pub(super) mod handoff;
 pub(super) mod invoices;
@@ -447,6 +449,16 @@ fn native_import(format: NativeReport) -> ImportFormat {
     }
 }
 
+fn warn_event_limit(ui: &mut Terminal<'_>, period: u32, window: u32) -> Result<()> {
+    if period <= window {
+        writeln!(
+            ui.out,
+            "  A {period}-day report cannot establish inactivity at a {window}-day cutoff. Missing events remain unknown."
+        )?;
+    }
+    Ok(())
+}
+
 fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
     let label = match source.kind {
         SourceKind::Mapped => "Mapped CSV",
@@ -507,17 +519,29 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
             } => format!("at least {minimum}"),
         };
         writeln!(ui.out, "  --period: {days} days of actual coverage.")?;
-        if matches!(
-            source.kind,
-            SourceKind::Native(
-                NativeReport::Chatgpt | NativeReport::Notion | NativeReport::GithubCopilot
-            )
-        ) {
-            writeln!(
-                ui.out,
-                "  Only events inside the range count. Choose a longer period than the activity window to see older use."
-            )?;
-        }
+    }
+    match source.history {
+        ActivityHistory::OperatorDefined => {}
+        ActivityHistory::LastSeen => writeln!(
+            ui.out,
+            "  Last-seen dates may predate the report period. Verify actual coverage."
+        )?,
+        ActivityHistory::BoundedEvents {
+            window_days,
+            first_stale_period: Some(days),
+            ..
+        } => writeln!(
+            ui.out,
+            "  Only events inside the report count. Shortest supported period that can show use outside the {window_days}-day window: {days} days."
+        )?,
+        ActivityHistory::BoundedEvents {
+            window_days,
+            first_stale_period: None,
+            ..
+        } => writeln!(
+            ui.out,
+            "  This source cannot establish inactivity at a {window_days}-day cutoff. Missing events remain unknown."
+        )?,
     }
     Ok(())
 }
@@ -913,7 +937,11 @@ fn import(
         Some((format, file)) => {
             let report = fs::read(file).map_err(|_| "cannot read activity report")?;
             if let Some(native) = format.native() {
-                native.import(p.scope(), policy, &roster, &report, *as_of, *period)?
+                let csv = native.import(p.scope(), policy, &roster, &report, *as_of, *period)?;
+                if native.bounded_events() {
+                    warn_event_limit(ui, *period, policy.window_for(&policy.signals[0]))?;
+                }
+                csv
             } else {
                 p.scope()
                     .import(policy, &roster, &report, *as_of, *period)?
