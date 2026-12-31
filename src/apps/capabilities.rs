@@ -121,6 +121,7 @@ impl Application {
                 },
             ],
             ("dropbox", _) => &[KEEP],
+            ("zoominfo", _) => &[KEEP, REVIEW],
             ("box", _) => &[
                 KEEP,
                 ManualOption {
@@ -352,6 +353,12 @@ impl Application {
                     "Offline REST v2 users JSON: users.read and complete visibility of unlocked users; confirm API entitlement separately",
                 ),
             ),
+            Collection::Mapped if self.id == "zoominfo" => (
+                Unsupported,
+                Some(
+                    "Admin: map the Usage Data CSV from Usage Insights; verify access for your subscription",
+                ),
+            ),
             Collection::Mapped if self.id == "notion" => (
                 Unsupported,
                 Some(
@@ -425,6 +432,9 @@ impl Application {
                 "outreach" => Some(
                     "seat: review inactivity only, using last_sign_in and independent last_outreach_activity",
                 ),
+                "zoominfo" => Some(
+                    "seat: review only, using last_login and last_active for one confirmed package",
+                ),
                 "miro" if plan == "enterprise-flp" => Some(
                     "full or collaborate -> free-restricted: require last_miro_activity and last_active",
                 ),
@@ -439,7 +449,7 @@ impl Application {
                 ),
                 _ => None,
             },
-            changes: if matches!(self.id, "box" | "dropbox") {
+            changes: if matches!(self.id, "box" | "dropbox" | "zoominfo") {
                 Unsupported
             } else if self.collection == Collection::People && plan == "enterprise" {
                 Conditional
@@ -482,7 +492,7 @@ impl Application {
                     .licenses
                     .insert("salesforce".into(), Rule::new(Action::Review));
             }
-            "outreach" => {
+            "outreach" | "zoominfo" => {
                 policy
                     .licenses
                     .insert("seat".into(), Rule::new(Action::Review));

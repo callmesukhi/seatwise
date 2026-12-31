@@ -210,7 +210,7 @@ Missing or extra CSVs, overlapping subscriptions, changed original evidence or i
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v19 contains 60 named products and `custom`. **38 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v20 contains 60 named products and `custom`. **38 are CSV templates**, not verified integrations: their links identify the product and their prompts are review questions, not vendor policy. In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `collector_format` is for normalized external evidence. Both are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
@@ -240,7 +240,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
 | `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
 | `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
-| `zoominfo` | No verified native usage adapter. Supply your own authoritative `last_active` dates or leave blank for review. |
+| `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
 | `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
 | `google-workspace` | [Directory users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) provide `last_login`. Corroborate with `last_active`, e.g. from [service usage](https://developers.google.com/workspace/admin/reports/v1/guides/manage-usage-users). |
@@ -348,6 +348,28 @@ acct:1,lee@example.com,Active,None,User,9 Jul 2026,User,19 Dec 2026
 The Jira import adds `last_jira=2026-07-09`, not the Confluence date. A Confluence profile uses `last_confluence` instead. All export IDs and normalized emails must be unique, and every roster user must match both. Extra directory users do not create assignments. Only `Active` users with `Org role=None` and exactly the app role `User` contribute dates. Accept English `D Mon YYYY`, `DD Mon YYYY` or ISO `YYYY-MM-DD`. `Never accessed`, ambiguous or future dates and other roles leave the signal blank.
 
 [Last seen](https://support.atlassian.com/user-management/docs/what-is-the-last-seen-timestamp-in-atlassian-administration/) can lag 24 hours and miss API, email and automation use. Supply an independent `last_active` for the same product and verify coverage. Only `keep` and guarded paid `user` app access reviews (`remove_access`) are supported. Check [all groups that grant access](https://support.atlassian.com/user-management/docs/remove-product-access-for-users/): removing app access can change several memberships. Do not suspend the organization account or assume a subscription reduction. Without rules the example needs review.
+
+### ZoomInfo Usage Insights
+
+Ask an administrator for the per-user **Usage Data** CSV from [Usage Insights](https://help.zoominfo.com/s/article/Overview-of-the-Usage-Insights-Dashboard). Confirm your plan includes the report. Compare the package, provisioning status, dates and email against the full billed roster. Don't drop users missing from the report. Seatwise doesn't read this native export or authenticate the source. Normalize the latest login and activity to UTC dates for the current assignment, leaving uncertain dates blank.
+
+For one confirmed package, use `seat` for each paid assignment. Save this example as `sales.csv`:
+
+```csv
+email,license,protected,assigned_on,last_login,last_active
+lee@example.com,seat,false,2025-01-02,2026-09-01,2026-12-17
+jo@example.com,seat,false,2025-02-03,2026-09-04,2026-09-09
+sam@example.com,seat,false,2025-04-06,2026-09-02,
+```
+
+```sh
+seatwise app add zoominfo --recommended --coverage-days 120
+seatwise audit --app zoominfo sales.csv --as-of 2026-12-20
+```
+
+With 120 confirmed days of coverage, recent activity retains the first seat despite an older login. The second needs inactivity review; the third lacks evidence. No seat is released. Count neither zero credits nor an empty [credit transactions report](https://www.zoominfo.com/release-notes-hub/unified-credit-report-dashboard) as inactivity. Price usage separately only if your agreement bills for it.
+
+ZoomInfo profiles allow `keep` and `review` only. Check [automatic provisioning](https://help.zoominfo.com/s/article/How-to-Set-Up-Auto-Provisioning-for-Admins) through SCIM or Salesforce subscription sets before relying on the admin console. [Deactivation](https://help.zoominfo.com/s/article/How-to-Manage-Users-from-the-Admin-Portal) removes access. Check every affected product, the user's saved lists, searches and tags, and actual reassignment rights separately.
 
 ### Outreach unlocked seats
 

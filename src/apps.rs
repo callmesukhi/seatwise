@@ -47,7 +47,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 19;
+pub const CATALOG_VERSION: u32 = 20;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -191,6 +191,11 @@ impl Application {
                 "SCIM licensing and locking documented. Confirm access and CRM ownership; locking prevents sign-in.",
                 "https://support.outreach.io/support/solutions/articles/159000426344-outreach-scim-protocol",
             ),
+            "zoominfo" => (
+                Conditional,
+                "Confirm whether IdP SCIM, Salesforce subscription sets or an administrator controls product access. SSO alone does not establish ownership.",
+                "https://help.zoominfo.com/s/article/How-to-Set-Up-Auto-Provisioning-for-Admins",
+            ),
             "confluence" | "jira" => (
                 Conditional,
                 "Confirm Atlassian Guard user provisioning separately from the product plan. Default groups cannot be managed by SCIM.",
@@ -317,10 +322,10 @@ pub const CATALOG: &[Application] = &[
         category: SALES,
         name: "ZoomInfo",
         collection: Collection::Mapped,
-        activity: "Mapped CSV only. Native activity, credit semantics and plan access unverified. Confirm coverage with your administrator.",
-        actions: "Manual only. No assumption that unused credits release a seat.",
-        source: "https://www.zoominfo.com/",
-        signals: &["last_active"],
+        activity: "Map Usage Insights per-user last login and last activity. Check package, provisioning dates and coverage; zero credits do not mean no use.",
+        actions: "Review only. Deactivation removes access. Confirm all affected subscriptions, saved work and reassignment terms before acting.",
+        source: "https://help.zoominfo.com/s/article/Overview-of-the-Usage-Insights-Dashboard",
+        signals: &["last_login", "last_active"],
     },
     Application {
         id: "slack",

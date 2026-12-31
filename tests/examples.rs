@@ -83,6 +83,16 @@ fn discovered_manual_rules_agree_with_the_public_policy_validator() {
             false,
         ),
         ("dropbox", "unknown", "team", Action::Unassign, None, false),
+        ("zoominfo", "unknown", "seat", Action::Review, None, true),
+        (
+            "zoominfo",
+            "unknown",
+            "seat",
+            Action::Deactivate,
+            None,
+            false,
+        ),
+        ("zoominfo", "sales", "custom", Action::Unassign, None, false),
         (
             "dropbox",
             "business",

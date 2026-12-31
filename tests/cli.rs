@@ -2439,6 +2439,61 @@ fn salesforce_user_export_corroborates_base_licenses_and_only_flags_inactivity()
 }
 
 #[test]
+fn zoominfo_distinguishes_per_user_activity_from_credit_consumption() {
+    let dir = Workspace::new("zoominfo");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let result = run(&[
+        "app",
+        "add",
+        "zoominfo",
+        "--recommended",
+        "--coverage-days",
+        "120",
+    ]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let check = run(&["app", "check", "zoominfo", "--json"]);
+    let data: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(data["capabilities"]["changes"], "unsupported");
+    assert!(data["capabilities"]["native_format"].is_null());
+    assert_eq!(data["provisioning"]["status"], "conditional");
+    let roster = "email,license,protected,assigned_on,last_login,last_active,credits\n\
+        lee@example.com,seat,false,2025-01-01,2026-09-04,2026-12-16,0\n\
+        jo@example.com,seat,false,2025-01-01,2026-12-18,2026-09-04,0\n\
+        sam@example.com,seat,false,2025-01-01,2026-09-04,,0\n\
+        kim@example.com,seat,false,2025-01-01,2026-09-04,2026-09-08,0\n";
+    fs::write(dir.0.join("usage.csv"), roster).unwrap();
+    let result = run(&[
+        "audit",
+        "--app",
+        "zoominfo",
+        "usage.csv",
+        "--as-of",
+        "2026-12-20",
+        "--report-details",
+        "records",
+        "--export",
+        "findings.json",
+    ]);
+    assert!(
+        result.status.success() && !text(&result.stdout).contains('@'),
+        "{}",
+        text(&result.stderr)
+    );
+    let data: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("findings.json")).unwrap()).unwrap();
+    assert_eq!(data["summary"]["changes"], 0);
+    assert_eq!(data["summary"]["reviews"], 2);
+    assert_eq!(data["summary"]["opportunities"]["inactive"], 1);
+    assert_eq!(data["records"][0]["outcome"], "keep");
+    assert_eq!(data["records"][1]["outcome"], "keep");
+    assert_eq!(
+        data["records"][2]["classification"],
+        "insufficient_evidence"
+    );
+    assert_eq!(data["records"][3]["classification"], "inactive");
+}
+
+#[test]
 fn dropbox_reconciles_team_license_usage_including_invitations_and_suspensions() {
     let dir = Workspace::new("dropbox");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -4307,7 +4362,7 @@ fn repeated_subscription_bindings_block_renewal_and_invoice_totals_before_filter
     }
     fs::write(
         &other,
-        first.replace("application = \"custom\"", "application = \"zoominfo\""),
+        first.replace("application = \"custom\"", "application = \"gong\""),
     )
     .unwrap();
     assert!(matches!(run(&notices).status.code(), Some(0 | 3)));

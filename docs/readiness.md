@@ -18,6 +18,8 @@ For [Salesforce](applications.md#salesforce-base-licenses), reconcile active Use
 
 For [Outreach](applications.md#outreach-unlocked-seats), verify account, timestamp offsets, GUIDs, unlocked-seat counts and page boundaries. Include a missing current sign-in despite a known previous sign-in, a changed email, recent sequence activity and a truncated count. No user should be offered for a change from this source.
 
+For [ZoomInfo](applications.md#zoominfo-usage-insights), compare the Usage Data filters, time zone and provisioned package against the billed roster. Check a recent user with no credits spent and a missing activity date. Neither should be classified as inactive.
+
 For [GitHub Copilot](applications.md#github-copilot-organization-activity), compare the organization activity export against the full billed roster, including pending cancellations. Check renamed logins, older assignments, missing IDE telemetry and the 90-day boundary. Authentication alone must not supply activity or release a seat.
 
 Exercise [manual outcome comparison](applications.md#compare-the-outcome-of-manual-work) on synthetic data before relying on a worklist. Omit the old tier, then the new one. Simulate a changed ID, disabled access, another entitlement lost and an administrator role change. None may produce a matching receipt. Reconcile against the original roster, not a later export with reordered rows.
