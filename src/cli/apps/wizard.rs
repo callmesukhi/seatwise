@@ -628,7 +628,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "{key} / {} / {}",
         profile.application, profile.workspace
     ))?;
-    writeln!(ui.out, "  1  Change inventory CSV and date")?;
+    writeln!(ui.out, "  1  Change inventory CSV and date or use an inbox")?;
     if let Some(id) = &profile.agreement {
         writeln!(
             ui.out,
@@ -688,19 +688,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
     match setting.as_str() {
         "" => return Ok(()),
-        "1" => {
-            let csv = ui.prompt("New CSV path, replacing any saved inbox (Enter to cancel):")?;
-            if csv.is_empty() {
-                return Ok(());
-            }
-            let date = super::parse_date(&ui.prompt("UTC export date YYYY-MM-DD:")?)?;
-            if date > crate::people::today() {
-                return Err("inventory cannot be from the future".into());
-            }
-            profile.csv = Some(csv.into());
-            profile.as_of = Some(date.to_string());
-            profile.inbox = None;
-        }
+        "1" => source(ui, &mut profile)?,
         "2" => {
             if let Some(id) = &profile.agreement {
                 super::Agreements::read()?.resolve(&profile)?;
@@ -1006,10 +994,29 @@ pub(super) fn backup_and_save(
 }
 
 pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
-    let csv = ui.prompt("Default inventory CSV path (Enter to choose at audit time):")?;
-    if !csv.is_empty() {
+    let csv = ui.prompt("Inventory CSV path or :inbox for daily deliveries (Enter to skip):")?;
+    if csv == ":inbox" {
+        writeln!(
+            ui.out,
+            "Use a separate private directory for this subscription. Audits pick the newest people-YYYY-MM-DD.csv from today or yesterday UTC."
+        )?;
+        let dir = ui.prompt("Existing trusted inbox directory (Enter to cancel):")?;
+        if dir.is_empty() {
+            return Ok(());
+        }
+        let dir = PathBuf::from(dir);
+        super::super::activity::latest_delivery(&dir, crate::people::today())?;
+        profile.inbox = Some(dir);
+        profile.csv = None;
+        profile.as_of = None;
+    } else if !csv.is_empty() {
+        let date = super::parse_date(&ui.prompt("UTC export date YYYY-MM-DD:")?)?;
+        if date > crate::people::today() {
+            return Err("inventory cannot be from the future".into());
+        }
         profile.csv = Some(csv.into());
-        profile.as_of = Some(ui.prompt("UTC export date YYYY-MM-DD:")?);
+        profile.as_of = Some(date.to_string());
+        profile.inbox = None;
     }
     Ok(())
 }
@@ -1552,6 +1559,52 @@ mod tests {
             fs::remove_file(file).unwrap();
         }
         fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn switching_to_an_inbox_replaces_both_csv_settings_only_after_confirmation() {
+        let dir = std::env::temp_dir().join(format!("seatwise-inbox-edit-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("training.toml");
+        let original = include_str!("../../../examples/custom.toml");
+        fs::write(&path, original).unwrap();
+        let edit = |answers: &str| {
+            edit_file(
+                &mut Terminal {
+                    input: Some(&mut answers.as_bytes()),
+                    out: &mut Vec::new(),
+                    color: false,
+                },
+                "training",
+                &path,
+            )
+        };
+        let inbox = format!("1\n:inbox\n{}\n", dir.display());
+        edit("1\n:inbox\n\n").unwrap();
+        edit(&format!("{inbox}\n")).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        edit(&format!("{inbox}y\n")).unwrap();
+        let read = || {
+            super::super::parse_profile("training", &fs::read_to_string(&path).unwrap()).unwrap()
+        };
+        let saved = read();
+        assert_eq!(saved.inbox.as_deref(), Some(dir.as_path()));
+        assert!(saved.csv.is_none() && saved.as_of.is_none());
+        let backup = fs::read_dir(&dir)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "bak"))
+            .unwrap();
+        assert_eq!(fs::read_to_string(backup).unwrap(), original);
+        edit("1\nnew.csv\n2020-01-01\ny\n").unwrap();
+        let updated = read();
+        assert_eq!(updated.csv.as_deref(), Some(Path::new("new.csv")));
+        assert_eq!(updated.as_of.as_deref(), Some("2020-01-01"));
+        assert!(updated.inbox.is_none());
+        for file in fs::read_dir(&dir).unwrap() {
+            fs::remove_file(file.unwrap().path()).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

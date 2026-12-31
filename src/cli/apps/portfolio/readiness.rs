@@ -34,7 +34,9 @@ impl Status {
             Self::InputOnly => "Fresh file found. Fix the blockers before checking its contents.",
             Self::InvalidProfile => return format!("Check the profile TOML with `seatwise app check {key}`."),
             Self::MissingSource => return format!("Save a dated CSV or inbox with `seatwise app edit {key}`."),
-            Self::InboxUnavailable => "Check inbox access, filenames and fresh UTC deliveries.",
+            Self::InboxUnavailable => return format!(
+                "Check inbox access and filenames. Deliver a fresh export with `seatwise app deliver {key} --csv FILE --as-of YYYY-MM-DD`."
+            ),
             Self::InvalidDate => {
                 "Supply an export from today or yesterday UTC with its actual date."
             }
@@ -83,7 +85,7 @@ pub(in crate::cli::apps) fn check_all(ui: &mut Terminal<'_>, json: bool) -> Resu
         let Ok(entry) = collect(
             (&key, &profile),
             &mut coverage,
-            inventory,
+            &inventory,
             None,
             ReportDetails::Summary,
         ) else {

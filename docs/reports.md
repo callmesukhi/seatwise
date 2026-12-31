@@ -109,6 +109,8 @@ Treat `3` as a request to review the report, **not** a failed job to retry. Ordi
 
 ### Delivered exports
 
+For saved application profiles, use [`seatwise app deliver`](applications.md#deliver-an-inventory) to validate and copy each completed CSV to its own inbox. Stop on delivery failure even if a previous file still qualifies. Run the portfolio check after all deliveries succeed.
+
 An administrator or trusted delivery job can finish writing a complete export outside a private inbox, then atomically rename it to `people-YYYY-MM-DD.csv` using the **actual UTC export date**. Run `seatwise audit --scheduled --inbox incoming --export reports/new.json` with a new output name each time. Seatwise chooses today's file over yesterday's, refuses future, malformed or non-regular deliveries, and never substitutes an older file for a broken new one. It cannot authenticate filenames; restrict write access. This does not scrape Figma or download a People CSV.
 
 ### Optional aggregate notifications

@@ -1,5 +1,6 @@
 //! Consolidate local subscriptions without merging identities or converting currencies.
 
+pub(super) mod delivery;
 mod executive;
 mod readiness;
 
@@ -576,20 +577,21 @@ impl Inventory {
 fn collect(
     (key, p): (&str, &Profile),
     coverage: &mut Coverage,
-    inventory: Inventory,
+    inventory: &Inventory,
     display: Option<(&mut Terminal<'_>, Show)>,
     level: ReportDetails,
 ) -> Result<Entry> {
-    let Inventory { path, as_of, bytes } = inventory;
+    let as_of = inventory.as_of;
+    let bytes = inventory.bytes.as_slice();
     if p.config.is_some() {
-        let audit = FigmaAudit::load(key, p, &path, as_of, &bytes, coverage)?;
+        let audit = FigmaAudit::load(key, p, &inventory.path, as_of, bytes, coverage)?;
         if let Some((ui, show)) = display {
             review::details(ui, &audit.report.records, show, false, None)?;
         }
         return audit.entry(p, level);
     }
-    coverage.check(key, p, p.account.as_deref(), as_of, &bytes)?;
-    let evaluation = evaluate_bytes(p, &bytes, as_of, coverage)?;
+    coverage.check(key, p, p.account.as_deref(), as_of, bytes)?;
+    let evaluation = evaluate_bytes(p, bytes, as_of, coverage)?;
     if let Some((ui, show)) = display {
         super::display_rows(ui, &evaluation.rows, show)?;
     }
@@ -648,7 +650,7 @@ pub(in crate::cli) fn run(
         let entry = collect(
             (&key, &p),
             &mut coverage,
-            inventory,
+            &inventory,
             show.map(|group| (&mut screen, group)),
             level,
         )

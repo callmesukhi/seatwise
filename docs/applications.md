@@ -10,6 +10,8 @@ When connecting, accept the suggested profile key, enter a new one for a separat
 
 After setup the home screen shows common audit and reporting tasks. Type `?` for the full menu, including verification and shared agreements. Existing task numbers and saved profile keys work without expanding it.
 
+At the inventory prompt, enter a CSV path and its actual UTC export date, type `:inbox` to [receive recurring deliveries](#deliver-an-inventory), or press Enter to choose later. To switch sources after setup, use **10** then setting **1**. Skipping the prompt while editing preserves the previous source.
+
 ## First mapped audit
 
 From a checkout or bundle with fictional data:
@@ -2015,6 +2017,25 @@ Each comparison subtracts the earlier run from the next supplied run. Missing da
 For each currency, Seatwise compares costs only if the **same application/workspace pairs** were priced both times. Changing a local profile name is fine. Replacing one priced subscription with another, switching currency or losing a shared estimate makes the affected currency totals incomparable, even if the priced count hasn't changed. Other currencies still compare. Each shared invoice counts once.
 
 `--json` prints `portfolio_history` v1 with chronological `runs` and `trends`, without profile names, agreement identifiers or individual records. A single run has an empty `trends` array. Amounts are in hundredths of the currency. In `trends[].currencies`, `null` means coverage changed, not zero. For example, an annual opportunity moving from USD 360 to USD 240 yields `renewal_annual_savings_cents: -12000`. That's a smaller forecast, not money spent or saved. Use [confirmed invoices](#reconcile-paid-invoices) for realized savings. Keep comparisons private and retain the original summaries for future comparisons.
+
+### Deliver an inventory
+
+Use a different **private, trusted directory** for each subscription. Create the directories first, on a filesystem supporting hard links. During setup or `seatwise app edit PROFILE` (setting **1**), type `:inbox` and enter the directory path. Confirm before replacing saved settings. Alternatively, use `--inbox DIR` with `app add`. `app check PROFILE --json` reports `inventory` as `inbox`, `csv` or `null`, never the path.
+
+For example, register an existing Figma policy with an empty `incoming-design` folder:
+
+```sh
+seatwise app add figma --name design --config seatwise.toml --inbox incoming-design
+seatwise app deliver design --csv complete.csv --as-of YYYY-MM-DD
+seatwise app check --all
+seatwise audit --all --scheduled --export reports/new.json
+```
+
+Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. If using an importer or reader, deliver its joined CSV. Refresh independent grant files and deliver linked add-ons before their bases.
+
+Seatwise checks this profile offline against the supplied bytes, then copies those same bytes to `people-YYYY-MM-DD.csv`. It doesn't move the original, expose a partial CSV or replace an existing delivery. A same-day or newer file, an inconsistent delivery name, a shared inbox or an invalid inventory stops delivery. Keep other writers out; after an interruption inspect any `.seatwise-delivery.tmp` privately before retrying. The full file may contain personal information. Restrict access and apply your retention policy to both copies.
+
+**Stop the job if delivery fails.** A previous day's export may still qualify for pickup. Delivery cannot prove source authenticity, completeness or freshness, and success doesn't mean every assignment is understood or priced. After every required delivery succeeds, [check all profiles](#check-all-scheduled-audit-inputs) together before running the scheduled audit. Only the portfolio check tests combined coverage and totals. Neither step installs a scheduler or changes any license.
 
 ### Check all scheduled audit inputs
 

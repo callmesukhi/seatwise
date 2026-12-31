@@ -72,6 +72,8 @@ Compare [plan capabilities](docs/applications.md#compare-plans-before-setup) off
 
 If your organization already collects usage separately, use [`app template` and `app import --format signals-v1`](docs/applications.md#external-activity-collectors) to match those dates to a trusted assignment roster.
 
+For recurring audits, type `:inbox` at the inventory prompt. [Deliver a completed CSV](docs/applications.md#deliver-an-inventory) with **29** or `seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD`, then check all inputs with **28**. Each profile needs its own private folder.
+
 To [review proposals](docs/applications.md#review-proposals-without-activity-dates) without emails or individual activity dates, choose **14** or use `--show proposals`. Save the same level of detail with `--report-details proposals`. To [investigate manual reviews](docs/applications.md#investigate-manual-reviews), choose **23** or use `--show follow-ups`. These findings are not selectable.
 
 For an external review across mapped applications, choose **24** or use [`review --decision-template`](docs/applications.md#record-external-review-decisions). Reviewers can run `seatwise decide pending.decisions.json` (**25**) without the roster or a configured workspace. Use `review --decisions` with the returned file to forecast accepted changes. Add [`--hold-figma`](docs/applications.md#keep-figma-in-an-external-forecast) to keep Figma costs in the forecast without sharing Figma proposals. Decisions don't authorize changes. Figma keeps its separate approval path.

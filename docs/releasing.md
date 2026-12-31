@@ -33,7 +33,7 @@ The Intercom example must exclude the Lite teammate, retain four Full assignment
 The Mailchimp Standard example must count five direct users, flag one inactive Author and send the Viewer with missing evidence to review without exposing individual dates or estimating savings.
 The GitHub Enterprise Cloud example must reconcile four assignments across two organizations, including a protected owner and a paid collaborator, without copying logins or repository names. Only one of the two reviews should count as inactive.
 
-`app check --all --json` must distinguish an empty inbox from a fresh delivery with findings, without printing the inbox path or personal details.
+`app deliver` must copy the exact synthetic People CSV. `app check --all --json` must distinguish the empty inbox from that fresh delivery with findings, without printing the inbox path or personal details.
 
 Combining Business Standard with Enterprise Plus for the same Google customer must yield five assignments, two reviews, three keeps, no proposals and USD 70 in synthetic monthly costs.
 The Freshdesk example must retain four full-time assignments and attribute renewal opportunity only to the unused fifth seat.

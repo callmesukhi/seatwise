@@ -821,6 +821,16 @@ fn write_private_file<T>(
     kind: &str,
     write: impl FnOnce(File) -> Result<T>,
 ) -> Result<T> {
+    let name = path.to_string_lossy().escape_debug().to_string();
+    write_private_file_as(path, kind, &name, write)
+}
+
+fn write_private_file_as<T>(
+    path: &Path,
+    kind: &str,
+    name: &str,
+    write: impl FnOnce(File) -> Result<T>,
+) -> Result<T> {
     let mut options = File::options();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -828,7 +838,6 @@ fn write_private_file<T>(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let name = path.to_string_lossy().escape_debug().to_string();
     let file = options.open(path).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => format!("{name} already exists. Choose a new {kind} path."),
         _ => format!("cannot create {name}: {error}"),

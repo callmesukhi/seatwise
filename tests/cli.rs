@@ -12193,6 +12193,183 @@ fn portfolio_fails_without_partial_output_for_duplicate_missing_or_stale_invento
 }
 
 #[test]
+fn inbox_delivery_checks_complete_mapped_inputs_and_never_replaces_an_export() {
+    let dir = Workspace::new("deliver");
+    let inbox = dir.0.join("private-folder");
+    fs::create_dir(&inbox).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let yesterday = today.yesterday().unwrap();
+    let day = today.to_string();
+    let previous = yesterday.to_string();
+    let deliver = |file: &str, date: &str| {
+        let result = run(&["app", "deliver", "custom", "--csv", file, "--as-of", date]);
+        for stream in [&result.stdout, &result.stderr] {
+            let message = text(stream);
+            assert!(
+                !message.contains("private-folder") && !message.contains('@'),
+                "{message}"
+            );
+        }
+        result
+    };
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "custom",
+            "--account",
+            "sample",
+            "--inbox",
+            "private-folder"
+        ])
+        .status
+        .success()
+    );
+    let check = run(&["app", "check", "custom", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&check.stdout).unwrap()["inventory"],
+        "inbox"
+    );
+    assert!(!text(&check.stdout).contains("private-folder"));
+    let input = dir.0.join("input.csv");
+    fs::write(
+        &input,
+        "email,license,account\nlee@example.com,pro,sample\n",
+    )
+    .unwrap();
+    assert_eq!(deliver("input.csv", &day).status.code(), Some(1));
+    let data = "email,license,account,assigned_on,protected,last_active\nlee@example.com,pro,sample,2020-01-01,false,\n";
+    fs::write(&input, data.replace("sample", "other")).unwrap();
+    assert_eq!(deliver("input.csv", &day).status.code(), Some(1));
+    fs::write(&input, data).unwrap();
+    for date in ["2000-01-01", "9999-01-01"] {
+        assert_eq!(deliver("input.csv", date).status.code(), Some(1));
+    }
+    let misdated = format!("people-{previous}.csv");
+    fs::write(dir.0.join(&misdated), data).unwrap();
+    assert_eq!(deliver(&misdated, &day).status.code(), Some(1));
+    let second = dir.0.join("seatwise.d/second.toml");
+    fs::write(
+        &second,
+        "version=1\napplication='custom'\nworkspace='second'\ninbox='./private-folder'\n[policy]",
+    )
+    .unwrap();
+    assert_eq!(deliver("input.csv", &day).status.code(), Some(1));
+    fs::write(
+        &second,
+        format!("version=1\napplication='custom'\nworkspace='second'\ncsv='private-folder/people-{day}.csv'\nas_of='{day}'\n[policy]"),
+    )
+    .unwrap();
+    assert_eq!(deliver("input.csv", &day).status.code(), Some(1));
+    fs::remove_file(second).unwrap();
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+    for name in ["people-bad.csv", "people-9999-01-01.csv"] {
+        let invalid = inbox.join(name);
+        fs::write(&invalid, "not a valid export").unwrap();
+        assert_eq!(deliver("input.csv", &day).status.code(), Some(1));
+        fs::remove_file(invalid).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&input, dir.0.join("link.csv")).unwrap();
+        assert_eq!(deliver("link.csv", &day).status.code(), Some(1));
+        let profile = dir.0.join("seatwise.d/custom.toml");
+        let settings = fs::read_to_string(&profile).unwrap();
+        symlink(&inbox, dir.0.join("alias")).unwrap();
+        fs::write(&profile, settings.replace("private-folder", "alias/.")).unwrap();
+        assert_eq!(deliver("input.csv", &day).status.code(), Some(1));
+        fs::write(profile, settings).unwrap();
+    }
+    let stage = inbox.join(".seatwise-delivery.tmp");
+    fs::write(&stage, b"another writer").unwrap();
+    assert_eq!(deliver("input.csv", &day).status.code(), Some(1));
+    assert_eq!(fs::read(&stage).unwrap(), b"another writer");
+    fs::remove_file(&stage).unwrap();
+    let result = deliver("input.csv", &day);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let delivered = inbox.join(format!("people-{day}.csv"));
+    fs::write(&input, data.replace("lee@", "different@")).unwrap();
+    for date in [&day, &previous] {
+        assert_eq!(deliver("input.csv", date).status.code(), Some(1));
+    }
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(&delivered).unwrap(), data);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            delivered.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let scheduled = run(&[
+        "audit",
+        "--all",
+        "--scheduled",
+        "--export",
+        "scheduled.json",
+    ]);
+    assert_eq!(
+        scheduled.status.code(),
+        Some(3),
+        "{}",
+        text(&scheduled.stderr)
+    );
+    assert!(text(&scheduled.stdout).contains("1 audited"));
+    assert!(!text(&scheduled.stdout).contains('@'));
+}
+
+#[test]
+fn inbox_delivery_preserves_the_previous_figma_inventory_on_a_rejected_refresh() {
+    let dir = report_workspace("deliver-figma");
+    let inbox = dir.0.join("incoming");
+    fs::create_dir(&inbox).unwrap();
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let prior = today.yesterday().unwrap();
+    let deliver = |date: jiff::civil::Date| {
+        run_in(
+            &dir.0,
+            &[
+                "app",
+                "deliver",
+                "figma",
+                "--csv",
+                "people.csv",
+                "--as-of",
+                &date.to_string(),
+            ],
+        )
+    };
+    assert!(
+        run_in(&dir.0, &["app", "add", "figma", "--inbox", "incoming"])
+            .status
+            .success()
+    );
+    assert!(deliver(prior).status.success());
+    let file = dir.0.join("people.csv");
+    let data = fs::read_to_string(&file).unwrap();
+    fs::write(&file, data.replace("casey@example.com", "bad-email")).unwrap();
+    let refused = deliver(today);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(text(&refused.stderr).contains("quarantined"));
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(inbox.join(format!("people-{prior}.csv"))).unwrap(),
+        data
+    );
+    fs::write(file, &data).unwrap();
+    assert!(deliver(today).status.success());
+    let result = run_in(&dir.0, &["audit", "--app", "figma"]);
+    assert!(result.status.success() && text(&result.stdout).contains(&today.to_string()));
+}
+
+#[test]
 fn all_profile_check_diagnoses_deliveries_without_echoing_private_inputs() {
     use serde_json::{Value, json};
     let dir = Workspace::new("input-check");

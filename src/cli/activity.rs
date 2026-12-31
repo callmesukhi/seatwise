@@ -39,11 +39,22 @@ pub enum ActivityCommand {
 }
 
 pub(super) fn pickup(dir: &Path, today: Date) -> Result<(PathBuf, Date)> {
+    latest_delivery(dir, today)?
+        .ok_or_else(|| "no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)".into())
+}
+
+pub(super) fn trusted_inbox(dir: &Path) -> Result<PathBuf> {
+    // A trailing separator or "/." can cause lstat to follow a directory link.
+    let dir: PathBuf = dir.components().collect();
     if !dir.symlink_metadata()?.is_dir() {
         return Err("use a trusted delivery directory, not a symlink".into());
     }
+    Ok(dir)
+}
+
+pub(super) fn latest_delivery(dir: &Path, today: Date) -> Result<Option<(PathBuf, Date)>> {
     let mut latest = None;
-    for entry in fs::read_dir(dir)? {
+    for entry in fs::read_dir(trusted_inbox(dir)?)? {
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
@@ -59,7 +70,7 @@ pub(super) fn pickup(dir: &Path, today: Date) -> Result<(PathBuf, Date)> {
             latest = Some((entry.path(), date));
         }
     }
-    latest.ok_or_else(|| "no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)".into())
+    Ok(latest)
 }
 
 #[derive(Serialize, Deserialize)]

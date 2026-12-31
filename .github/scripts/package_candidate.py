@@ -1134,8 +1134,12 @@ def smoke_test(directory, binary, version):
     if (blocked["ready"] or blocked["profiles"] != {"trial": "inbox_unavailable"}
             or blocked["scheduled_attention"] is not None):
         raise SystemExit("Missing delivery did not block the scheduled audit check")
-    delivery = inbox / f"people-{datetime.now(timezone.utc).date()}.csv"
-    shutil.copyfile(directory / sample[0], delivery)
+    stamp = str(datetime.now(timezone.utc).date())
+    delivery = inbox / f"people-{stamp}.csv"
+    delivered = run("app", "deliver", "trial", "--csv", sample[0], "--as-of", stamp)
+    if (delivery.read_bytes() != (directory / sample[0]).read_bytes()
+            or "@" in delivered or inbox.name in delivered):
+        raise SystemExit("Unexpected delivered inventory or disclosure")
     checked = run(*check)
     result = json.loads(checked)
     if (not result["ready"] or not result["scheduled_attention"]

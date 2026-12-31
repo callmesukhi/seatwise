@@ -86,6 +86,17 @@ pub enum AppCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Validate a completed inventory offline and copy it into the profile's trusted inbox.
+    Deliver {
+        /// Local profile with its own saved delivery directory.
+        profile: String,
+        /// Complete audit-ready CSV outside the inbox, not a raw activity report.
+        #[arg(long)]
+        csv: PathBuf,
+        /// Actual UTC inventory date (today or yesterday). Never overwrites a delivery.
+        #[arg(long, value_parser = parse_date)]
+        as_of: Date,
+    },
     /// Inspect the offline assignment connector format or save a blank CSV header.
     GrantFormats {
         /// Show input columns and manual routing rules as JSON.
@@ -1020,6 +1031,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         });
         let mut report = json!({
             "kind":"application_check", "version":1, "catalog_version":apps::CATALOG_VERSION,
+            "inventory":profile.inbox.as_ref().map(|_| "inbox").or(profile.csv.as_ref().map(|_| "csv")),
             "application":app.id, "collection":app.collection, "declared_plan":plan,
             "capabilities":app.capabilities(plan), "provisioning":vendor,
             "sources":sources, "window_days":windows, "coverage_days":policy.and_then(|p| p.coverage_days),
@@ -1228,7 +1240,12 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             "Use the Figma People CSV workflow, not mapped imports."
         )?;
     }
-    if profile.csv.is_none() && profile.inbox.is_none() {
+    if profile.inbox.is_some() {
+        writeln!(
+            ui.out,
+            "Saved inbox. Use `seatwise app deliver {key} --csv FILE --as-of YYYY-MM-DD`."
+        )?;
+    } else if profile.csv.is_none() {
         writeln!(
             ui.out,
             "No saved source. Supply a dated CSV for each audit."
@@ -1284,6 +1301,16 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             }
             None => return portfolio::check_all(ui, *json),
         },
+        Some(AppCommand::Deliver {
+            profile,
+            csv,
+            as_of,
+        }) => {
+            if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
+                return Err("delivery uses the profile's own configuration".into());
+            }
+            portfolio::delivery::deliver(ui, profile, csv, *as_of)
+        }
         Some(AppCommand::GrantFormats {
             json,
             template,
@@ -1661,6 +1688,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "28" => {
                 let _ = portfolio::check_all(ui, false)?;
             }
+            "29" => portfolio::delivery::guided(ui)?,
             "10" => {
                 let key = ui.prompt("Profile key (Enter to cancel):")?;
                 if !key.is_empty() {
