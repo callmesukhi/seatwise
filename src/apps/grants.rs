@@ -999,7 +999,6 @@ impl Grants {
         (row.user_id.as_ref() == Some(&subject.user_id)).then_some(("bound-flat", subject))
     }
 
-    #[cfg(feature = "cli")]
     pub(crate) fn middleware_subject(&self, row: &Finding) -> Option<&Subject> {
         let key = (row.email.clone(), row.license.clone());
         let binding = self.assignments.get(&key)?;

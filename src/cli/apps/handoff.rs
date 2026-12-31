@@ -24,7 +24,7 @@ use super::{
 };
 use crate::apps::evidence::{Finding, Outcome, Owner, retain_proposals};
 use crate::apps::middleware;
-use crate::apps::portfolio::handoff::{Disclosure, bundle, instructions, manual_worklist};
+use crate::apps::portfolio::handoff::{Disclosure, bundle, manual_worklist};
 use crate::apps::portfolio::{PORTFOLIO_LIMIT, Proposal};
 use crate::apps::verification::snapshot::{Receipts, verification_entries};
 use crate::apps::verification::{self, Status};
@@ -398,26 +398,14 @@ struct Selection<'a> {
 }
 
 fn middleware_review(key: &str, profile: &Profile, evaluation: &Evaluation) -> Result<Value> {
-    let grants = evaluation
-        .grants
-        .as_ref()
-        .ok_or("middleware review requires bound-flat grants")?;
-    if profile
-        .policy
-        .as_ref()
-        .and_then(|p| p.coverage_days)
-        .is_none()
-    {
-        return Err("confirm activity coverage before preparing a middleware review".into());
-    }
-    Ok(serde_json::to_value(middleware::Review::selected(
+    Ok(middleware::Review::selected(
         key,
         &evaluation.id,
         profile.scope(),
-        grants,
+        profile.policy.as_ref().ok_or("expected a mapped profile")?,
+        evaluation.grants.as_ref(),
         &evaluation.rows,
-        instructions(Owner::Middleware)?,
-    )?)?)
+    )?)
 }
 
 fn worklist(
@@ -826,19 +814,21 @@ pub(super) enum Check {
 pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     let archived = matches!(mode, Check::Snapshot);
     let mut linked = false;
+    let mut linked_workflow = false;
     let (capture, template) = match mode {
         Check::Snapshot => {
             ui.step("Private assignment snapshots. Use only your own snapshot and a separately retained digest.")?;
-            match ui.prompt("1 Save without a decision sheet, 2 Prepare blank observations, 3 Compare effective licenses, 4 Save against pinned decisions (Enter to cancel):")?.as_str() {
+            match ui.prompt("1 Save without a decision sheet, 2 Prepare blank observations, 3 Compare effective licenses, 4 Save manual bundle against pinned decisions, 5 Save middleware simulation against pinned decisions (Enter to cancel):")?.as_str() {
                 "1" => (true, false),
                 "2" => (false, true),
                 "3" => (false, false),
-                "4" => {
+                choice @ ("4" | "5") => {
                     linked = true;
+                    linked_workflow = choice == "5";
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1, 2, 3 or 4".into()),
+                _ => return Err("choose 1, 2, 3, 4 or 5".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {
@@ -855,23 +845,25 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     } else {
         "Compare effective licenses offline. This does not authorize or apply changes."
     })?;
-    let app = if linked {
-        "*".to_owned()
-    } else if dry_run {
+    let app = if linked_workflow || dry_run {
         ui.prompt("Middleware profile key (Enter to cancel):")?
+    } else if linked {
+        "*".to_owned()
     } else {
         ui.prompt("Mapped profile key or * for an entire manual bundle (Enter to cancel):")?
     };
     if app.is_empty() {
         return Ok(());
     }
-    let all = !dry_run && app == "*";
+    let all = !dry_run && !linked_workflow && app == "*";
     if !archived && !all && load(&app)?.policy.is_none() {
         return Err("use provider verification for Figma".into());
     }
     let app = (!all).then_some(app);
     if capture {
-        let worklist = ui.prompt(if linked {
+        let worklist = ui.prompt(if linked_workflow {
+            "Private middleware review JSON (Enter to cancel):"
+        } else if linked {
             "Complete accepted worklist bundle JSON (Enter to cancel):"
         } else {
             "Manual worklist or middleware review JSON (Enter to cancel):"
@@ -881,7 +873,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
         }
         let worklist = PathBuf::from(worklist);
         let review = if linked {
-            let Some(review) = snapshot::DecisionInputs::prompt(ui)? else {
+            let Some(review) = snapshot::DecisionInputs::prompt(ui, linked_workflow)? else {
                 return Ok(());
             };
             review

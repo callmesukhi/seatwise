@@ -468,6 +468,23 @@ seatwise verify --app ops --worklist dry-run.json --snapshot ops-before.json \
 
 Use `--template` instead of `--observed effective.csv` with a new `.csv` output to prepare blank observations. The v4 comparison receipt links the request, dry run, snapshot and observation digests. Without a snapshot, [original-roster verification](#compare-the-outcome-of-manual-work) still requires the unchanged inputs. Never use a simulation as evidence of effective access.
 
+### Check a simulation against external decisions
+
+A workflow can simulate the requested changes exactly even if the team declined one of them. To check both, choose **27**, then **5**, or use both independently retained digests:
+
+```sh
+seatwise snapshot --app ops --worklist dry-run.json \
+  --dry-run effects.json --dry-run-sha256 EFFECTS_PIN \
+  --from proposals.json --decisions reviewed.decisions.json \
+  --sheet-sha256 RESPONSE_SHA256 --export ops-reviewed.json
+```
+
+Start with the [full external review](#record-external-review-decisions) and a separate [private request](#middleware-reviews-with-stable-identities) from a records audit of the same inventory. The proposal audit and decision sheet alone cannot export workflow IDs. Use the complete returned sheet, not a team's partial reply. Add `--hold-figma` exactly when the portfolio includes Figma.
+
+Seatwise rechecks every audited subscription, including pending, declined and held assignments. **All** acceptances must match this request for one profile and one workflow authority. No extra records, other accepted profiles or access loss qualify. If the decisions span multiple workflows, use the manual portfolio process instead. A failure saves no snapshot.
+
+Keep the v2 `middleware_assignment_snapshot` and its digest separately. Use `verify --app ops` as above, substituting `ops-reviewed.json` and its digest. The v6 receipt adds `decisions.audit_sha256` and `decisions.sheet_sha256` to the v4 evidence. Check all digests against your retained copies. Neither a digest nor a matching simulation identifies the reviewer, approves a change or proves it took effect.
+
 ### Compare assignment owners
 
 Run `seatwise app ownership sales` (home option **20**) before auditing a mapped profile with independent grants. It reads the saved inventory or inbox. To compare a different snapshot without changing the profile, use `seatwise app ownership sales --csv seats.csv --as-of 2026-12-20 --json`. Grant exports must have the same date. This offline check needs no credentials, impact attestations or billing information.
@@ -620,7 +637,7 @@ seatwise snapshot --all --worklist queue.json --from proposals.json \
   --export reviewed.assignments.json
 ```
 
-Use the combined sheet if teams replied separately. Add `--hold-figma` if the original proposal audit includes Figma, and `--include-access-loss` only for separately reviewed access loss. The guided workflow asks for these confirmations when needed. Seatwise rechecks **every audited profile**, including declined, pending and held subscriptions. The whole bundle must match the accepted items. A different selection, an altered reference, stale evidence or a missing held profile stops capture. No single-profile or middleware requests qualify.
+Use the combined sheet if teams replied separately. Add `--hold-figma` if the original proposal audit includes Figma, and `--include-access-loss` only for separately reviewed access loss. The guided workflow asks for these confirmations when needed. Seatwise rechecks **every audited profile**, including declined, pending and held subscriptions. The whole bundle must match the accepted items. A different selection, an altered reference, stale evidence or a missing held profile stops capture. For a middleware request instead of a manual bundle, [include the pinned simulation](#check-a-simulation-against-external-decisions).
 
 Keep the printed snapshot digest separately. The `manual_assignment_snapshot` v2 contains only the selected profiles' baselines and adds `decisions.audit_sha256` and `decisions.sheet_sha256`, not reviewer references. Use `verify --all` as above with `queue.json`, `reviewed.assignments.json` and that snapshot digest. The v5 portfolio and profile receipts carry both review digests, even without the original workspace. Check them against your trusted records. They link the comparison to a selection, not to a reviewer's identity, permission to act or proof of execution.
 

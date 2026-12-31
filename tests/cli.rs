@@ -7922,11 +7922,10 @@ fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
     assert!(dir.0.join("pending/assistant.csv").is_file());
 }
 
-#[test]
-fn middleware_snapshot_requires_pinned_exact_effects_and_preserves_the_original_subject() {
+fn middleware_simulation(label: &str) -> (Workspace, jiff::civil::Date, serde_json::Value) {
     use serde_json::json;
 
-    let dir = Workspace::new("middleware-snapshot");
+    let dir = Workspace::new(label);
     let run = |args: &[&str]| run_in(&dir.0, args);
     let today = jiff::tz::TimeZone::UTC
         .to_datetime(jiff::Timestamp::now())
@@ -7987,6 +7986,18 @@ fn middleware_snapshot_requires_pinned_exact_effects_and_preserves_the_original_
         "as_of":day,"complete":true,"effects":[{"user_id":"app-1","grant_id":"rule1",
             "license":"pro","action":"downgrade","target":"basic","access_active":true,"admin":false}]
     });
+    (dir, today, response)
+}
+
+#[test]
+fn middleware_snapshot_requires_pinned_exact_effects_and_preserves_the_original_subject() {
+    use serde_json::json;
+    let (dir, today, response) = middleware_simulation("middleware-snapshot");
+    let day = today.to_string();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let profiles = dir.0.join("seatwise.d");
+    let rules = dir.0.join("rules.csv");
+    let grants = fs::read_to_string(&rules).unwrap();
     let simulation = dir.0.join("effects.json");
     let snapshot = dir.0.join("before.json");
     let capture = |extra: &[&str]| {
@@ -8106,6 +8117,163 @@ fn middleware_snapshot_requires_pinned_exact_effects_and_preserves_the_original_
         .compare(&[("ops", csv.as_slice())].into(), whole)
         .unwrap();
     assert_eq!(result.receipt, receipt);
+}
+
+#[test]
+fn exact_middleware_effects_must_also_match_every_accepted_decision() {
+    use seatwise::apps::{
+        middleware::Simulation,
+        portfolio::{Workspace as Offline, decisions::Decision},
+        verification::{Coverage, Snapshot},
+    };
+    use serde_json::{Value, json};
+
+    let (dir, today, effects) = middleware_simulation("middleware-decisions");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let read = |name: &str| fs::read(dir.0.join(name)).unwrap();
+    let other = dir.0.join("other.csv");
+    let roster = "email,user_id,license,assigned_on,protected,last_active\n\
+        sol@example.com,app-8,pro,2020-01-01,false,2020-03-01\n";
+    fs::write(&other, roster).unwrap();
+    fs::write(
+        dir.0.join("seatwise.d/other.toml"),
+        format!(
+            "version=1\napplication='custom'\nworkspace='other'\ncsv='other.csv'\nas_of='{today}'\n\
+        [policy]\ncoverage_days=180\nlicenses.pro.inactive='unassign'"
+        ),
+    )
+    .unwrap();
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/ops.toml",
+            "seatwise.d/other.toml",
+            "roster.csv",
+            "rules.csv",
+            "other.csv",
+        ],
+    );
+    let workspace = Offline::from_files(files.iter().map(|(key, b)| (*key, b.as_slice()))).unwrap();
+    let mut request = workspace.decision_template(today).unwrap();
+    fs::write(dir.0.join("proposals.json"), &request.audit_json).unwrap();
+    let worklist = read("review.json");
+    let dry_run = serde_json::to_vec(&effects).unwrap();
+    let pin = sha256(&dry_run);
+    fs::write(dir.0.join("effects.json"), &dry_run).unwrap();
+    let capture = |sheet_pin: &str, extra: &[&str]| {
+        let mut args = vec![
+            "snapshot",
+            "--app",
+            "ops",
+            "--worklist",
+            "review.json",
+            "--dry-run",
+            "effects.json",
+            "--dry-run-sha256",
+            &pin,
+            "--from",
+            "proposals.json",
+            "--decisions",
+            "reply.json",
+            "--sheet-sha256",
+            sheet_pin,
+            "--export",
+            "before.json",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    };
+    let archive = |sheet: &[u8], sheet_pin: &str, simulation_pin: &str| {
+        workspace.archive_middleware_decisions(
+            today,
+            &request.audit_json,
+            sheet,
+            sheet_pin,
+            Simulation {
+                worklist: &worklist,
+                dry_run: &dry_run,
+                dry_run_sha256: simulation_pin,
+            },
+        )
+    };
+    for ops in [false, true] {
+        let mut wrong = workspace.decision_template(today).unwrap().sheet;
+        wrong
+            .record("other", 2, Decision::Accepted, Some("case-9"))
+            .unwrap();
+        if ops {
+            wrong
+                .record("ops", 2, Decision::Accepted, Some("case-8"))
+                .unwrap();
+        }
+        let (bytes, digest) = wrong.export().unwrap();
+        fs::write(dir.0.join("reply.json"), &bytes).unwrap();
+        assert_eq!(capture(&digest, &[]).status.code(), Some(1));
+        assert!(archive(&bytes, &digest, &pin).is_err());
+    }
+    request
+        .sheet
+        .record("ops", 2, Decision::Accepted, Some("case-8"))
+        .unwrap();
+    request
+        .sheet
+        .record("other", 2, Decision::Declined, Some("case-9"))
+        .unwrap();
+    let (reply, sheet_pin) = request.sheet.export().unwrap();
+    fs::write(dir.0.join("reply.json"), &reply).unwrap();
+    assert_eq!(
+        capture(&sheet_pin, &["--include-access-loss"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(capture(&pin, &[]).status.code(), Some(1));
+    assert!(archive(&reply, &sheet_pin, &sheet_pin).is_err());
+    fs::write(&other, roster.replace("app-8", "app-7")).unwrap();
+    assert_eq!(capture(&sheet_pin, &[]).status.code(), Some(1));
+    assert!(!dir.0.join("before.json").exists());
+    fs::write(&other, roster).unwrap();
+    let result = capture(&sheet_pin, &[]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let saved = read("before.json");
+    let checked = archive(&reply, &sheet_pin, &pin).unwrap();
+    assert_eq!(checked.snapshot_json, saved);
+    assert_eq!(checked.worklist_json, worklist);
+    assert_eq!(checked.portfolio.subscriptions.len(), 2);
+    assert_eq!(checked.portfolio.totals.changes, 1);
+    let doc: Value = serde_json::from_slice(&saved).unwrap();
+    let binding = json!({"audit_sha256":sha256(&request.audit_json), "sheet_sha256":sheet_pin});
+    assert_eq!(doc["version"], 2);
+    assert_eq!(doc["dry_run_sha256"], pin);
+    assert_eq!(doc["decisions"], binding);
+    assert_eq!(doc["profiles"].as_object().unwrap().len(), 1);
+    for private in ["case-", "rule1", "app-8", "@"] {
+        assert!(!text(&saved).contains(private) && !text(&result.stdout).contains(private));
+    }
+    let parse = |bytes: &[u8]| {
+        Snapshot::parse_pinned(bytes, &sha256(bytes), &worklist, Some("ops"), today, today)
+    };
+    let unbound = text(&saved).replace(&format!("\"dry_run_sha256\":\"{pin}\","), "");
+    assert!(parse(unbound.as_bytes()).is_err());
+    let observed = format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,ops,orgA,{today},app-1,lee@example.com,pro,false,true,false\n\
+        custom,ops,orgA,{today},app-1,lee@example.com,basic,true,true,false\n\
+        custom,ops,orgA,{today},app-2,jo@example.com,pro,true,true,false\n"
+    );
+    let result = parse(&saved)
+        .unwrap()
+        .compare(
+            &[("ops", observed.as_bytes())].into(),
+            Coverage::WholeInventory,
+        )
+        .unwrap();
+    assert_eq!(result.needs_review, 0);
+    assert_eq!(result.receipt["version"], 6);
+    assert_eq!(result.receipt["decisions"], binding);
+    assert_eq!(result.receipt["dry_run_sha256"], pin);
+    assert_eq!(result.receipt["snapshot_sha256"], checked.snapshot_sha256);
+    assert_eq!(result.receipt["worklist_sha256"], checked.worklist_sha256);
 }
 
 #[test]

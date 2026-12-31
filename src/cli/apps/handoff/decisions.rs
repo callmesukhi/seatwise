@@ -94,26 +94,42 @@ pub(super) fn pinned_review(
     Ok((portfolio::Portfolio::proposals(&bytes)?, sheet))
 }
 
-pub(super) fn capture_bundle(
+struct Capture {
+    middleware: bool,
+    profiles: BTreeMap<String, snapshot::Entry>,
+}
+
+pub(super) fn capture_worklist(
     ui: &mut Terminal<'_>,
     audit: &portfolio::Portfolio,
     sheet: &DecisionSheet,
     include_access_loss: bool,
     saved: &Value,
 ) -> Result<BTreeMap<String, snapshot::Entry>> {
-    let mut profiles = BTreeMap::new();
+    let mut capture = Capture {
+        middleware: saved["kind"] == crate::apps::middleware::REVIEW,
+        profiles: BTreeMap::new(),
+    };
     let checked = recheck(
         ui,
         audit,
         Some(sheet),
         include_access_loss,
         &mut Summary::default(),
-        Some(&mut profiles),
+        Some(&mut capture),
     )?;
-    if checked.worklists.is_empty() || bundle(checked.worklists, Disclosure::Proposals) != *saved {
+    if capture.middleware {
+        if checked.worklists.len() != 1 || checked.worklists.values().next() != Some(saved) {
+            return Err(
+                "middleware request must match all accepted decisions for one profile".into(),
+            );
+        }
+    } else if checked.worklists.is_empty()
+        || bundle(checked.worklists, Disclosure::Proposals) != *saved
+    {
         return Err("bundle does not match the accepted decisions; repeat the review".into());
     }
-    Ok(profiles)
+    Ok(capture.profiles)
 }
 
 pub(super) fn has_figma(audit: &portfolio::Portfolio) -> bool {
@@ -356,24 +372,24 @@ fn recheck<'a>(
     sheet: Option<&DecisionSheet>,
     include_access_loss: bool,
     summary: &mut Summary,
-    mut baselines: Option<&mut BTreeMap<String, snapshot::Entry>>,
+    mut capture: Option<&mut Capture>,
 ) -> Result<Checked<'a>> {
     let mut coverage = Coverage::default();
     let mut checked = Checked::default();
     let mut index = 0;
     for (key, entry) in &audit.reports {
         let previous = serde_json::to_value(entry)?;
-        let (profile, date, current) =
-            if baselines.is_some() && entry.summary.application != "figma" {
-                let profile = super::load(key)?;
-                let date = super::parse_date(&entry.summary.as_of)?;
-                let bytes = snapshot::current_roster(&profile, date, super::today())?;
-                let evaluated =
-                    super::reviewed_bytes(key, &profile, &bytes, date, &previous, &mut coverage)?;
-                (profile, date, Current::Mapped(Box::new(evaluated)))
-            } else {
-                current_entry(ui, None, key, &previous, &mut coverage)?
-            };
+        let (profile, date, current) = if capture.is_some() && entry.summary.application != "figma"
+        {
+            let profile = super::load(key)?;
+            let date = super::parse_date(&entry.summary.as_of)?;
+            let bytes = snapshot::current_roster(&profile, date, super::today())?;
+            let evaluated =
+                super::reviewed_bytes(key, &profile, &bytes, date, &previous, &mut coverage)?;
+            (profile, date, Current::Mapped(Box::new(evaluated)))
+        } else {
+            current_entry(ui, None, key, &previous, &mut coverage)?
+        };
         if entry.notice_deadline != portfolio::notice_deadline(&profile, &entry.summary)? {
             return Err("renewal deadline does not match the proposal audit".into());
         }
@@ -436,13 +452,13 @@ fn recheck<'a>(
                     records: &selected,
                     disclosure: Disclosure::Proposals,
                     include_access_loss,
-                    middleware: false,
+                    middleware: capture.as_ref().is_some_and(|c| c.middleware),
                 },
             )?;
-            if let Some(profiles) = baselines.as_deref_mut() {
+            if let Some(capture) = capture.as_deref_mut() {
                 let baseline = snapshot::Entry::capture(&profile, &evaluation, date)
                     .map_err(|e| format!("profile {key}: {e}"))?;
-                profiles.insert(key.clone(), baseline);
+                capture.profiles.insert(key.clone(), baseline);
             }
             checked.worklists.insert(key.as_str(), work);
             projection

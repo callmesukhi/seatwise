@@ -21,6 +21,7 @@ use crate::apps::verification::snapshot::{DecisionBinding, encode, parse_worklis
 /// Capture a private comparison baseline before independently approved manual work.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("scope").required(true).args(["app", "all"])))]
+#[command(group(clap::ArgGroup::new("decision_scope").args(["all", "dry_run"])))]
 pub struct Snapshot {
     /// One mapped profile with a saved dated inventory or inbox.
     #[arg(long)]
@@ -50,12 +51,12 @@ pub struct Snapshot {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
-#[group(requires = "all", conflicts_with_all = ["app", "dry_run", "dry_run_sha256"])]
+#[group(requires = "decision_scope")]
 pub(super) struct DecisionInputs {
-    /// Original proposal-only portfolio audit for the reviewed bundle.
+    /// Original proposal-only portfolio audit for the bundle or middleware simulation.
     #[arg(long, requires = "decisions")]
     from: Option<PathBuf>,
-    /// Recheck the entire bundle against this full external decision sheet.
+    /// Recheck the entire selection against this full external decision sheet.
     #[arg(long, requires_all = ["from", "sheet_sha256"])]
     decisions: Option<PathBuf>,
     /// Independently retained digest of the exact reviewed decision sheet.
@@ -65,12 +66,12 @@ pub(super) struct DecisionInputs {
     #[arg(long, requires = "decisions")]
     hold_figma: bool,
     /// Acknowledge separately reviewed access loss in the decision sheet.
-    #[arg(long, requires = "decisions")]
+    #[arg(long, requires = "decisions", conflicts_with = "dry_run")]
     include_access_loss: bool,
 }
 
 impl DecisionInputs {
-    pub(super) fn prompt(ui: &mut Terminal<'_>) -> Result<Option<Self>> {
+    pub(super) fn prompt(ui: &mut Terminal<'_>, middleware: bool) -> Result<Option<Self>> {
         let from = ui.prompt("Original proposal-only portfolio JSON (Enter to cancel):")?;
         if from.is_empty() {
             return Ok(None);
@@ -92,6 +93,9 @@ impl DecisionInputs {
         let include_access_loss = sheet.items().iter().any(|item| {
             item.decision == crate::apps::portfolio::decisions::Decision::AcceptedAccessLoss
         });
+        if middleware && include_access_loss {
+            return Err("middleware reviews cannot include access loss".into());
+        }
         if include_access_loss
             && !ui.confirm(
                 "Include separately reviewed application access loss?",
@@ -158,14 +162,11 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
         (false, None, None) => None,
         (true, Some(path), Some(pin)) if !options.all => {
             let simulation = read_artifact(path, "middleware dry run", 16)?;
-            let digest = hex_digest(Sha256::digest(&simulation));
-            if !digest.eq_ignore_ascii_case(pin) {
-                return Err("middleware dry run differs from the expected SHA-256".into());
-            }
-            if !middleware::compare_dry_run(&bytes, &simulation, now)?.exact_match() {
-                return Err("resolve every missing, different or unexpected effect before capture".into());
-            }
-            Some(digest)
+            Some(middleware::Simulation {
+                worklist: &bytes,
+                dry_run: &simulation,
+                dry_run_sha256: pin,
+            }.check(now)?)
         }
         (true, _, _) => return Err("middleware snapshots require --app, today's --dry-run and its reviewed --dry-run-sha256".into()),
         _ => return Err("only a middleware review accepts a dry run".into()),
@@ -185,15 +186,23 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
             }
             None
         }
-        (Some(from), Some(path), Some(pin)) if options.all && !middleware => {
+        (Some(from), Some(path), Some(pin)) if options.all || middleware => {
+            if middleware && review.include_access_loss {
+                return Err("middleware reviews cannot include access loss".into());
+            }
             let (audit, sheet) = decisions::pinned_review(from, path, pin)?;
             if decisions::has_figma(&audit) != review.hold_figma {
                 return Err(
                     "use --hold-figma exactly when the proposal audit includes Figma".into(),
                 );
             }
-            profiles =
-                decisions::capture_bundle(ui, &audit, &sheet, review.include_access_loss, &saved)?;
+            profiles = decisions::capture_worklist(
+                ui,
+                &audit,
+                &sheet,
+                review.include_access_loss,
+                &saved,
+            )?;
             Some(DecisionBinding {
                 audit_sha256: sheet.audit_sha256().into(),
                 sheet_sha256: pin.to_ascii_lowercase(),
@@ -201,7 +210,7 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
         }
         _ => {
             return Err(
-                "decision snapshots require --all, --from, --decisions and --sheet-sha256".into(),
+                "decision snapshots require --all or a middleware simulation, --from, --decisions and --sheet-sha256".into(),
             );
         }
     };

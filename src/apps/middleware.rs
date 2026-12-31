@@ -7,15 +7,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::collector::Scope;
-use super::evidence::Action;
-use super::grants::valid_user_id;
+use super::evidence::{Action, Finding, Outcome, Owner, Policy};
+use super::grants::{Grants, valid_user_id};
+use super::portfolio::handoff::instructions;
 use super::valid_key;
 use super::verification::Status;
-#[cfg(feature = "cli")]
-use super::{
-    evidence::{Finding, Outcome},
-    grants::Grants,
-};
 use crate::hex_digest;
 
 pub(crate) const REVIEW: &str = "middleware_review_only";
@@ -92,15 +88,18 @@ impl Review {
         Ok(())
     }
 
-    #[cfg(feature = "cli")]
     pub(crate) fn selected(
         profile: &str,
         review_id: &str,
         scope: Scope<'_>,
-        grants: &Grants,
+        policy: &Policy,
+        grants: Option<&Grants>,
         rows: &[Finding],
-        instructions: &str,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<serde_json::Value, &'static str> {
+        let grants = grants.ok_or("middleware review requires bound-flat grants")?;
+        if policy.coverage_days.is_none() {
+            return Err("confirm activity coverage before preparing a middleware review");
+        }
         let account = scope
             .account
             .ok_or("middleware review requires an application account")?;
@@ -142,10 +141,42 @@ impl Review {
             as_of: grants.date.to_string(),
             authority_id: authority.ok_or("no selected middleware proposals")?.clone(),
             items,
-            instructions: instructions.into(),
+            instructions: instructions(Owner::Middleware)?.into(),
         };
         review.validate()?;
-        Ok(review)
+        let mut value =
+            serde_json::to_value(review).map_err(|_| "cannot encode middleware review")?;
+        value.sort_all_objects();
+        Ok(value)
+    }
+}
+
+/// Exact private request and independently reviewed simulation for one authority.
+/// The pin is for the simulation bytes, not a comparison receipt or the request.
+pub struct Simulation<'a> {
+    /// Original `middleware_review_only` v1 JSON.
+    pub worklist: &'a [u8],
+    /// Complete `middleware_dry_run` v1 JSON for today UTC.
+    pub dry_run: &'a [u8],
+    /// Independently retained SHA-256 of the exact dry run.
+    pub dry_run_sha256: &'a str,
+}
+
+impl Simulation<'_> {
+    pub(crate) fn check(&self, today: Date) -> Result<String, &'static str> {
+        if self.worklist.len() > super::portfolio::decisions::MAX_SIZE
+            || self.dry_run.len() > 16 * 1024 * 1024
+        {
+            return Err("middleware request exceeds 64 MiB or simulation exceeds 16 MiB");
+        }
+        let digest = hex_digest(Sha256::digest(self.dry_run));
+        if !digest.eq_ignore_ascii_case(self.dry_run_sha256) {
+            return Err("middleware dry run differs from the expected SHA-256");
+        }
+        if !compare_dry_run(self.worklist, self.dry_run, today)?.exact_match() {
+            return Err("resolve every missing, different or unexpected effect before capture");
+        }
+        Ok(digest)
     }
 }
 

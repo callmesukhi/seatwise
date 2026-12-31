@@ -327,6 +327,21 @@ def check_evidence(directory, run):
         else:
             pin = hashlib.sha256(saved.read_bytes()).hexdigest()
             dry_run_pin = data["dry_run_sha256"]
+            run("audit", "--all", "--only", "ops", "--report-details", "proposals", "--export", "ops-proposals.json")
+            run("review", "--all", "--from", "ops-proposals.json", "--decision-template", "--export", "ops-pending.json")
+            sheet = json.loads((directory / "ops-pending.json").read_bytes())
+            item, = sheet["items"]
+            item.update(decision="accepted", reference="ops-case-42")
+            reply = directory / "ops-reply.json"
+            reply.write_bytes(json.dumps(sheet).encode("ascii"))
+            binding = {"audit_sha256": hashlib.sha256((directory / "ops-proposals.json").read_bytes()).hexdigest(),
+                       "sheet_sha256": hashlib.sha256(reply.read_bytes()).hexdigest()}
+            run("snapshot", "--app", "ops", "--worklist", private.name, "--dry-run", "effects.json",
+                "--dry-run-sha256", dry_run_pin, "--from", "ops-proposals.json", "--decisions", reply.name,
+                "--sheet-sha256", binding["sheet_sha256"], "--export", "ops-linked.json")
+            linked = (directory / "ops-linked.json").read_bytes()
+            if b"ops-case-42" in linked or b"rule-pro" in linked or b"@" in linked:
+                raise SystemExit("Middleware snapshot disclosed reviewer or grant details")
     (directory / "ops.csv").write_text(roster.replace("app-1", "app-2"), encoding="ascii")
     if json.loads(run("app", "ownership", "ops", "--json", expected=3))["counts"]["blocked"] != {"mismatch": 1}:
         raise SystemExit("Recycled email must not identify a middleware assignment")
@@ -341,6 +356,13 @@ def check_evidence(directory, run):
             or verified["snapshot_sha256"] != pin or verified["records"] != {"2": "matches"}
             or any(value in str(verified) for value in ("app-1", "orgA", "rule-pro", "@"))):
         raise SystemExit("Incorrect middleware snapshot replay or disclosure")
+    linked_pin = hashlib.sha256(linked).hexdigest()
+    run("verify", "--app", "ops", "--worklist", private.name, "--snapshot", "ops-linked.json",
+        "--snapshot-sha256", linked_pin, "--observed", "ops-observed.csv", "--as-of", today,
+        "--whole-inventory", "--export", "ops-linked-verified.json")
+    expected = dict(verified, version=6, decisions=binding, snapshot_sha256=linked_pin)
+    if json.loads((directory / "ops-linked-verified.json").read_bytes()) != expected:
+        raise SystemExit("Decision-bound replay must preserve the exact simulation and independent result")
 
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),

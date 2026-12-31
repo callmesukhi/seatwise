@@ -64,6 +64,8 @@ For a [workflow simulation](applications.md#compare-a-middleware-dry-run), try a
 
 For a [middleware snapshot](applications.md#preserve-a-middleware-review), replace the simulation after review, change a protected user's grant, or try yesterday's simulation. Expect no snapshot. With an exact replay, retain the snapshot digest separately and verify all original assignments in another directory. A lost protected assignment must require review even when the selected change matches.
 
+With [pinned decisions and a simulation](applications.md#check-a-simulation-against-external-decisions), accept a different record, accept another profile or change only a declined profile's inventory. An otherwise exact simulation must not permit capture. Restore the evidence and compare the CLI archive with `Workspace::archive_middleware_decisions`. The v6 receipt should retain the audit, sheet and simulation digests without reviewer references or grant IDs.
+
 For [nested groups](applications.md#nested-directory-groups), follow one user through an intermediate group into a different application. Audit only the child application. The child grant must stay in review. Omit the parent membership, introduce a cycle and change the links after selection; none should produce a new worklist.
 
 Split one shared group between two configured exports of the same directory. Even `app ownership` and a single-profile audit must reject the disagreement without exposing identities. Restore the complete snapshot in both profiles: both assignments should require review, not show projected savings.

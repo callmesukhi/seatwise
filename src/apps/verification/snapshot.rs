@@ -199,13 +199,20 @@ impl Archive {
         ) {
             (1, Some(pin), None) => middleware && !all && self.kind == MIDDLEWARE && valid_pin(pin),
             (1, None, None) => !middleware && self.kind == KIND,
-            (2, None, Some(review)) => {
-                !middleware
-                    && all
-                    && self.kind == KIND
-                    && entries.values().all(|entry| entry["version"] == 2)
-                    && valid_pin(&review.audit_sha256)
+            (2, simulation, Some(review)) => {
+                valid_pin(&review.audit_sha256)
                     && valid_pin(&review.sheet_sha256)
+                    && match simulation {
+                        Some(pin) => {
+                            middleware && !all && self.kind == MIDDLEWARE && valid_pin(pin)
+                        }
+                        None => {
+                            !middleware
+                                && all
+                                && self.kind == KIND
+                                && entries.values().all(|entry| entry["version"] == 2)
+                        }
+                    }
             }
             _ => false,
         };
@@ -407,14 +414,19 @@ impl<'a> Receipts<'a> {
         let version = if let Some(snapshot) = self.snapshot {
             receipt["snapshot_sha256"] = json!(snapshot.sha256);
             receipt["coverage"] = json!("selection");
-            if let Some(binding) = &snapshot.archive.decisions {
+            let decisions = &snapshot.archive.decisions;
+            let simulation = &snapshot.archive.dry_run_sha256;
+            if let Some(binding) = decisions {
                 receipt["decisions"] = json!(binding);
-                5
-            } else if let Some(pin) = &snapshot.archive.dry_run_sha256 {
+            }
+            if let Some(pin) = simulation {
                 receipt["dry_run_sha256"] = json!(pin);
-                4
-            } else {
-                3
+            }
+            match (decisions, simulation) {
+                (Some(_), Some(_)) => 6,
+                (Some(_), None) => 5,
+                (None, Some(_)) => 4,
+                (None, None) => 3,
             }
         } else if self.coverage == Coverage::WholeInventory {
             2
