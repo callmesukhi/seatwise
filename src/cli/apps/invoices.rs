@@ -16,6 +16,11 @@ use crate::people::today;
 pub enum ContractCommand {
     /// Show the terms saved in each profile.
     List,
+    /// Create or edit a shared invoice in an interactive terminal.
+    Agreement {
+        /// Shared agreement key, not a profile name.
+        id: String,
+    },
     /// Estimate peak-seat charges for completed periods of a prepaid subscription.
     TrueUp {
         /// Mapped profile with explicit true-up terms.

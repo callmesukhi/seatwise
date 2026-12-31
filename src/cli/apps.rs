@@ -19,6 +19,7 @@ use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
 
+pub(super) mod agreements;
 mod calendar;
 pub(super) mod handoff;
 pub(super) mod invoices;
@@ -299,22 +300,30 @@ fn parse_profile(key: &str, text: &str) -> Result<Profile> {
     Ok(profile)
 }
 
-fn profiles() -> Result<Vec<(String, Profile)>> {
+fn profile_keys(root: &Path) -> Result<Vec<String>> {
     let mut entries = Vec::new();
-    if Path::new(ROOT).try_exists()? {
-        for item in fs::read_dir(ROOT)? {
+    if root.try_exists()? {
+        for item in fs::read_dir(root)? {
             let file = item?.path();
             if file.extension().is_some_and(|e| e == "toml") {
                 let key = file
                     .file_stem()
                     .and_then(|s| s.to_str())
+                    .filter(|key| apps::valid_key(key))
                     .ok_or("invalid profile filename")?;
-                entries.push((key.to_owned(), load(key)?));
+                entries.push(key.to_owned());
             }
         }
     }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.sort();
     Ok(entries)
+}
+
+fn profiles() -> Result<Vec<(String, Profile)>> {
+    profile_keys(Path::new(ROOT))?
+        .into_iter()
+        .map(|key| load(&key).map(|profile| (key, profile)))
+        .collect()
 }
 
 // Read one snapshot per operation. Looking up both directions prevents a missing
@@ -327,8 +336,12 @@ struct Agreements {
 
 impl Agreements {
     fn read() -> Result<Self> {
+        Self::read_in(Path::new(ROOT))
+    }
+
+    fn read_in(root: &Path) -> Result<Self> {
         let mut book = Self::default();
-        let dir = Path::new(ROOT).join("agreements");
+        let dir = root.join("agreements");
         if !dir.try_exists()? {
             return Ok(book);
         }
@@ -1247,7 +1260,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         ui.step("\nWhat would you like to do?")?;
         writeln!(
             ui.out,
-            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n  0  Browse the catalog"
+            "  1  Connect an application\n  2  Audit one profile\n  3  Audit all applications\n  4  Review recommendations\n  5  View contract terms\n  6  Review renewal deadlines\n  7  Export executive report\n  8  Compare audit history\n  9  Check profile settings\n 10  Edit subscription settings\n 11  Verify a manual worklist\n 12  Estimate peak-seat overages\n 13  Prepare, import or fetch activity evidence\n 14  Review proposals across profiles\n 15  Prepare blank verification templates\n 16  Reconcile paid invoices\n 17  Create or edit a shared agreement\n  0  Browse the catalog"
         )?;
         let choice = ui.prompt("Choose a number or profile key, + to add, Enter to quit:")?;
         match choice.as_str() {
@@ -1317,6 +1330,12 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "11" | "15" => handoff::guided_verify(ui, choice == "15")?,
             "13" => guided_import(ui)?,
             "14" => handoff::guided_portfolio(ui)?,
+            "17" => {
+                let id = ui.prompt("Shared agreement key (Enter to cancel):")?;
+                if !id.is_empty() {
+                    agreements::manage(ui, &id)?;
+                }
+            }
             "16" => {
                 let input = ui.prompt("Monthly invoice CSV (Enter to cancel):")?;
                 if !input.is_empty() {

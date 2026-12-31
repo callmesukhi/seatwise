@@ -1013,7 +1013,15 @@ Use at least two distinct priced tiers from the same subscription. For a cap alo
 
 ### Shared commercial agreements
 
-Use this for **one invoice** covering separately priced subscriptions, not a pool of interchangeable seats. In a private directory, put `agreement = "suite"` **above all tables** in each participating profile. Keep each `[contract]` with its own currency, model, tier rates, discounts and quantities. Move the common fee, spend minimum and optional `[renewal]` out of the profiles. Create `seatwise.d/agreements/suite.toml`:
+Use this for **one invoice** covering separately priced subscriptions, not a pool of interchangeable seats. Set up each subscription's own tier rates, quantities and discounts first. Leave fixed fees and spend floors at zero on the individual profiles.
+
+In a terminal choose **17** or run `seatwise contracts agreement suite`. For a new agreement, enter the listed profile keys, for example `east,west`. Seatwise uses their common currency and suggests their existing renewal if present. Resolve conflicting renewal dates or notice periods before grouping. Enter the shared monthly minimum and fixed fee in hundredths of the currency, then review every affected workspace and the notice deadline. Saving defaults to **no**.
+
+On confirmation Seatwise creates the shared file first, then backs up and updates the participating profiles, moving renewal reminders to the agreement. This is not one atomic filesystem operation. Avoid simultaneous edits. If interrupted, check the files and private backups, then rerun the same command to finish missing bindings. A conflicting profile or missing workspace must be corrected first. `contracts list` rejects incomplete groups. Never delete just the shared file to undo a migration.
+
+To edit terms, use the same command or choose **2** in `seatwise app edit east`. Press Enter to retain the current value, or `-` at the renewal prompt to remove reminders. This changes only the agreement, not membership or currency. Keep the private `.bak` files and re-audit all members.
+
+For manual setup put `agreement = "suite"` **above all tables** in each participating profile. Keep each `[contract]` with its own currency, model, tier rates, discounts and quantities. Move the common fee, spend minimum and optional `[renewal]` out of the profiles. Create `seatwise.d/agreements/suite.toml`:
 
 ```toml
 id = "suite"

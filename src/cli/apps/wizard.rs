@@ -506,7 +506,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     if let Some(id) = &profile.agreement {
         writeln!(
             ui.out,
-            "  Shared billing and renewal: seatwise.d/agreements/{id}.toml"
+            "  2  Edit shared billing and renewal for agreement {id}"
         )?;
     } else {
         writeln!(ui.out, "  2  Change renewal terms")?;
@@ -580,7 +580,13 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             profile.as_of = Some(date.to_string());
             profile.inbox = None;
         }
-        "2" if profile.agreement.is_none() => renewal(ui, &mut profile)?,
+        "2" => {
+            if let Some(id) = &profile.agreement {
+                super::Agreements::read()?.resolve(&profile)?;
+                return super::agreements::manage(ui, id);
+            }
+            renewal(ui, &mut profile)?;
+        }
         "3" if profile.policy.is_some() => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
             p.days = number(ui, "Inactivity days", Some(p.days), 30..=730)?;
@@ -846,20 +852,20 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn replace(path: &Path, original: &str, updated: &str) -> Result<PathBuf> {
+pub(super) fn replace(path: &Path, original: &str, updated: &str) -> Result<PathBuf> {
     let staging = path.with_extension("toml.tmp");
     let backup = path.with_extension(format!("{}.bak", jiff::Timestamp::now().as_nanosecond()));
-    write_private_file(&staging, "staged profile", |mut file| {
+    write_private_file(&staging, "staged settings", |mut file| {
         file.write_all(updated.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        write_private_file(&backup, "profile backup", |mut file| {
+        write_private_file(&backup, "settings backup", |mut file| {
             file.write_all(original.as_bytes())?;
             file.sync_all()?;
             Ok(())
         })?;
         if !path.symlink_metadata()?.is_file() || fs::read_to_string(path)? != original {
-            return Err("profile changed during editing; reload it before retrying".into());
+            return Err("settings changed during editing; reload before retrying".into());
         }
         fs::rename(&staging, path)?;
         Ok(backup)

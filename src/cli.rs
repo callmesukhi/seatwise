@@ -487,6 +487,9 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             command: Some(ContractCommand::Reconcile { invoices, export }),
         } => apps::invoices::reconcile(ui, invoices, export.as_deref()),
         Command::Contracts {
+            command: Some(ContractCommand::Agreement { id }),
+        } => apps::agreements::manage(ui, id),
+        Command::Contracts {
             command: Some(ContractCommand::TrueUp { app, peaks, export }),
         } => apps::invoices::true_up(ui, app, peaks, export.as_deref()),
         Command::Contracts { .. } => apps::contracts(ui),
