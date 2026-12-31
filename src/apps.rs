@@ -58,7 +58,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 48;
+pub const CATALOG_VERSION: u32 = 49;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -196,6 +196,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
+            "slack" if membership::SLACK_FAIR.contains(&plan) => &[],
             "gong" if plan == "foundation" => &[],
             "mural" if plan == mural::TIERED => &[Prepaid],
             "mural" => &[],
@@ -234,6 +235,9 @@ impl Application {
     ) -> Result<(), &'static str> {
         contract.validate()?;
         match self.id {
+            "slack" if !self.can_price(plan) => Err(
+                "Slack Fair Billing eligibility does not establish charges, credits or cash savings",
+            ),
             "gong" if plan == "foundation" => Err(
                 "reconcile Gong Foundation, application seats and renewal allowances separately",
             ),
@@ -325,8 +329,8 @@ impl Application {
             ),
             "slack" => (
                 match plan {
-                    "business-plus" | "enterprise" => Documented,
-                    "free" | "pro" => Unsupported,
+                    "business-plus" | "business-plus-fair" | "enterprise" => Documented,
+                    "free" | "pro" | "pro-fair" => Unsupported,
                     _ => Unknown,
                 },
                 "User and group SCIM requires Business+ or Enterprise, independently of access logs.",
@@ -643,9 +647,9 @@ pub const CATALOG: &[Application] = &[
         category: COMMUNICATION,
         name: "Slack",
         collection: Collection::AccessLogs,
-        activity: "Mapped CSV or opt-in access logs (pro or business-plus, admin user token). Includes API traffic; corroborate with independent usage.",
-        actions: "Manual only. Check billing rules and shared workspace access.",
-        source: "https://docs.slack.dev/reference/methods/team.accessLogs/",
+        activity: "Pro and Business+: verify human activity separately from access logs, which include API traffic. Choose a -fair key only for confirmed self-service Fair Billing.",
+        actions: "Fair Billing: review only. Automatic credits after over 28 days of inactivity are not cash savings. Other plans use custom rules.",
+        source: "https://slack.com/help/articles/218915077-Slacks-Fair-Billing-Policy",
         signals: &["last_access", "last_active"],
     },
     Application {

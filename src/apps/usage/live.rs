@@ -1000,6 +1000,46 @@ mod tests {
     }
 
     #[test]
+    fn slack_fair_billing_checks_the_complete_roster_before_fetching_only_access() {
+        let requests = Requests::default();
+        let client = agent(
+            "slack.com",
+            "Bearer sample",
+            [
+                response(200, json!({"ok":true,"team_id":"T1"})),
+                response(
+                    200,
+                    json!({"ok":true,"logins":[{"user_id":"U2","date_last":1735689600}],"response_metadata":{"next_cursor":""}}),
+                ),
+            ],
+            &requests,
+        );
+        let mut policy = crate::apps::find("slack")
+            .unwrap()
+            .recommended_policy_for("pro-fair")
+            .unwrap();
+        policy.coverage_days = Some(120);
+        let day = jiff::civil::date(2025, 1, 2);
+        let reader = Adapter::for_policy("slack", "T1", &policy).unwrap();
+        let input = "email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,billing_active,billable_members,activity_through,last_active\n\
+            kim@example.com,seat,2024-01-01,true,T1,U1,2025-01-02,pro-fair,active,primary-owner,false,2,true,2,2025-01-02,\n\
+            lee@example.com,seat,2024-01-01,false,T1,U2,2025-01-02,pro-fair,active,member,false,2,true,2,2025-01-02,2024-06-01\n";
+        let fetch = |input: &str| reader.enrich(&client, "sample", &policy, input.as_bytes(), day);
+        assert!(fetch(&input.replace(",2,true,2,", ",2,true,1,")).is_err());
+        assert!(requests.lock().unwrap().is_empty());
+        let joined = fetch(input).unwrap();
+        let scope = collector::Scope {
+            application: "slack",
+            workspace: "slack",
+            account: Some("T1"),
+        };
+        let rows = scope.evaluate(&joined[..], &policy, day, None).unwrap();
+        assert_eq!(rows[1].billing_eligible, Some(true));
+        assert!(rows[1].reason.contains("API traffic"));
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[test]
     fn slack_checks_tenant_and_rejects_a_cyclic_cursor() {
         let requests = Requests::default();
         let identity = json!({"ok":true,"team_id":"T1"});

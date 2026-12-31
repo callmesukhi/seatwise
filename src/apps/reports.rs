@@ -30,6 +30,7 @@ mod notion;
 mod outreach;
 mod postman;
 mod salesforce;
+pub(super) mod slack_billing;
 pub(super) mod smartsheet;
 mod webex;
 pub(super) mod workspace;
@@ -67,6 +68,9 @@ pub enum NativeReport {
     /// LinkedIn Admin Center Sales Navigator licenses, without activity dates.
     #[serde(rename = "navigator-licenses")]
     NavigatorLicenses,
+    /// Slack self-service Fair Billing flags, not an activity report.
+    #[serde(rename = "slack-billing")]
+    SlackBilling,
     /// Redacted JetBrains Account v1 assigned license pages for a single product.
     #[serde(rename = "jetbrains-licenses")]
     JetbrainsLicenses,
@@ -225,6 +229,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         format,
         NativeReport::GithubLicenses
             | NativeReport::NavigatorLicenses
+            | NativeReport::SlackBilling
             | NativeReport::JetbrainsLicenses
     ) {
         policy.required_days()
@@ -376,6 +381,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         | NativeReport::Docusign
         | NativeReport::GithubLicenses
         | NativeReport::NavigatorLicenses
+        | NativeReport::SlackBilling
         | NativeReport::JetbrainsLicenses
         | NativeReport::Airtable
         | NativeReport::Clickup
@@ -479,6 +485,7 @@ impl NativeReport {
             Self::GithubCopilot => "github-copilot",
             Self::GithubLicenses => "github-licenses",
             Self::NavigatorLicenses => "navigator-licenses",
+            Self::SlackBilling => "slack-billing",
             Self::JetbrainsLicenses => "jetbrains-licenses",
             Self::Intercom => "intercom",
             Self::Salesforce => "salesforce",
@@ -511,7 +518,9 @@ impl NativeReport {
 
     pub(super) fn activity(self, policy: &Policy) -> Vec<&str> {
         match self {
-            Self::GithubLicenses | Self::NavigatorLicenses => return Vec::new(),
+            Self::GithubLicenses | Self::NavigatorLicenses | Self::SlackBilling => {
+                return Vec::new();
+            }
             Self::Smartsheet => return super::SMARTSHEET_SIGNALS.to_vec(),
             Self::Docker => &policy.signals[..2],
             Self::Graph => &policy.signals,
@@ -553,6 +562,7 @@ impl NativeReport {
             | Self::Docusign
             | Self::GithubLicenses
             | Self::NavigatorLicenses
+            | Self::SlackBilling
             | Self::JetbrainsLicenses
             | Self::Intercom
             | Self::Clickup
@@ -601,6 +611,7 @@ impl NativeReport {
                         | Self::Docusign
                         | Self::GithubLicenses
                         | Self::NavigatorLicenses
+                        | Self::SlackBilling
                         | Self::JetbrainsLicenses
                         | Self::Intercom
                         | Self::Clickup
@@ -681,6 +692,12 @@ impl NativeReport {
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::GithubLicenses => github_licenses::parse(report, roster, &people, &policy.plan)?,
             Self::NavigatorLicenses => navigator_licenses::parse(report, roster)?,
+            Self::SlackBilling => slack_billing::parse(
+                report,
+                &people,
+                scope.account.ok_or("missing Slack workspace ID")?,
+                date,
+            )?,
             Self::JetbrainsLicenses => jetbrains_licenses::parse(
                 report,
                 roster,
@@ -788,6 +805,7 @@ impl NativeReport {
                 | Self::GithubCopilot
                 | Self::GithubLicenses
                 | Self::NavigatorLicenses
+                | Self::SlackBilling
                 | Self::JetbrainsLicenses
                 | Self::Intercom
                 | Self::Salesforce
@@ -851,6 +869,7 @@ impl NativeReport {
                     | Self::Smartsheet
                     | Self::GithubLicenses
                     | Self::NavigatorLicenses
+                    | Self::SlackBilling
                     | Self::JetbrainsLicenses
                     | Self::Intercom
                     | Self::GithubCopilot => stable == id,

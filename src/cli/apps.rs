@@ -272,6 +272,8 @@ pub enum ImportFormat {
     GithubLicenses,
     /// LinkedIn Admin Center Sales Navigator licenses CSV. Activity comes from the roster.
     NavigatorLicenses,
+    /// Slack team.billableInfo pages for self-service plans. Activity comes from the roster.
+    SlackBilling,
     /// Redacted JetBrains Account v1 named licenses JSON with independent IDE work.
     JetbrainsLicenses,
     /// Intercom v2.19 redacted teammate list and successful login pages.
@@ -319,6 +321,7 @@ impl ImportFormat {
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::GithubLicenses => Some(NativeReport::GithubLicenses),
             Self::NavigatorLicenses => Some(NativeReport::NavigatorLicenses),
+            Self::SlackBilling => Some(NativeReport::SlackBilling),
             Self::JetbrainsLicenses => Some(NativeReport::JetbrainsLicenses),
             Self::Intercom => Some(NativeReport::Intercom),
             Self::Docusign => Some(NativeReport::Docusign),
@@ -876,6 +879,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks license inventory only. Supply dated Sales Navigator work, not Days Active."
         )?;
+    } else if app.id == "slack" {
+        writeln!(
+            ui.out,
+            "Import checks periodic billing eligibility only. Access logs and human activity are separate."
+        )?;
     } else if app.id == "intercom" {
         writeln!(
             ui.out,
@@ -998,6 +1006,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
         NativeReport::NavigatorLicenses => ImportFormat::NavigatorLicenses,
+        NativeReport::SlackBilling => ImportFormat::SlackBilling,
         NativeReport::JetbrainsLicenses => ImportFormat::JetbrainsLicenses,
         NativeReport::Intercom => ImportFormat::Intercom,
         NativeReport::Docusign => ImportFormat::Docusign,
@@ -1135,6 +1144,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::NavigatorLicenses) => {
             "LinkedIn Admin Center license inventory (--format navigator-licenses, independent Sales Navigator work required)"
+        }
+        SourceKind::Native(NativeReport::SlackBilling) => {
+            "Slack Fair Billing eligibility (--format slack-billing, not usage or invoice amounts)"
         }
         SourceKind::Native(NativeReport::JetbrainsLicenses) => {
             "JetBrains Account assigned licenses (--format jetbrains-licenses, independent IDE work required)"
@@ -2254,6 +2266,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             if matches!(
                 format,
                 NativeReport::Clickup
+                    | NativeReport::SlackBilling
                     | NativeReport::Cursor
                     | NativeReport::Airtable
                     | NativeReport::Asana
@@ -2271,7 +2284,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             format.key()
         )?;
     }
-    let reader = p.account.is_some() && app.has_reader();
+    let reader = sources.iter().any(|s| s.kind == SourceKind::Api);
     if reader {
         writeln!(
             ui.out,
@@ -2311,7 +2324,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     };
     show_source(ui, source)?;
     let roster = ui
-        .prompt(if format == Some(ImportFormat::NavigatorLicenses) {
+        .prompt(if format == Some(ImportFormat::SlackBilling) {
+            "Trusted paid-role roster CSV with billing flags, access dates and independent human activity:"
+        } else if format == Some(ImportFormat::NavigatorLicenses) {
             "Trusted roster CSV with activated Seat IDs, permissions and independent Sales Navigator work:"
         } else if format == Some(ImportFormat::GithubLicenses) {
             "Trusted roster CSV with verified logins, IDs and independent activity:"
@@ -2326,6 +2341,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             ImportFormat::NavigatorLicenses => {
                 "Five-column LinkedIn Admin Center CSV (verify contract and date separately, not Usage Reporting):"
+            }
+            ImportFormat::SlackBilling => {
+                "Redacted Slack team.billableInfo JSON with workspace ID and all pages:"
             }
             ImportFormat::JetbrainsLicenses => {
                 "Redacted JetBrains Account assigned license pages JSON (never activation codes or keys):"
@@ -2974,6 +2992,17 @@ pub(super) fn audit(
         summary.audited,
         decision_counts(summary.changes, summary.reviews, summary.keeps)
     )?;
+    if rows.first().is_some_and(|r| r.billing_eligible.is_some()) {
+        let eligible = rows
+            .iter()
+            .filter(|r| r.billing_eligible == Some(true))
+            .count();
+        writeln!(
+            ui.out,
+            "Slack Fair Billing: {eligible} of {} paid roles last reported eligible | not an invoice",
+            rows.len()
+        )?;
+    }
     if summary.activity_gaps {
         writeln!(ui.out, "Incomplete activity coverage.")?;
     }

@@ -14,6 +14,7 @@ pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
 pub(super) const IDEA_PRODUCT: &str = "II";
 pub(super) const MAILCHIMP: &[&str] = &["free", "essentials", "standard", "premium"];
 pub(super) const SALESLOFT: &[&str] = &["advanced", "premier"];
+pub(super) const SLACK_FAIR: &[&str] = &["pro-fair", "business-plus-fair"];
 pub(super) const NAVIGATOR: &[&str] = &["advanced", "advanced-plus"];
 pub(super) const DOCUSIGN: &[&str] = &["standard", "business-pro"];
 pub(super) const ASANA: &[&str] = &[
@@ -50,6 +51,7 @@ pub(super) enum Membership {
     Jetbrains,
     Mailchimp,
     Salesloft,
+    Slack,
     Navigator,
     Monday,
     Asana,
@@ -77,6 +79,7 @@ impl Membership {
 
     pub(super) fn for_plan(application: &str, plan: &str) -> Option<Self> {
         match (application, plan) {
+            ("slack", _) if SLACK_FAIR.contains(&plan) => Some(Self::Slack),
             ("gong", "foundation") => Some(Self::Gong),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
@@ -104,6 +107,17 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Slack => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "active_seats",
+                "billing_active",
+                "billable_members",
+                "activity_through",
+            ],
             Self::Gong => &[
                 "snapshot_date",
                 "product_scope",
@@ -265,6 +279,10 @@ impl Membership {
     /// A recent secondary signal alone need not justify the license.
     pub(super) fn work_review(self, signals: &[Observation]) -> Option<&'static str> {
         let (work, reason) = match self {
+            Self::Slack => (
+                "last_active",
+                "Slack access may be API traffic; verify human use separately",
+            ),
             Self::Salesloft => (
                 "last_salesloft_work",
                 "recent Salesloft login alone does not establish human work",
@@ -379,6 +397,7 @@ pub(super) struct Population {
     nonpaid_admins: Option<usize>,
     lite_limit: Option<usize>,
     collaborators: Option<usize>,
+    billable: usize,
 }
 
 impl Population {
@@ -409,6 +428,7 @@ impl Population {
             Membership::Mailchimp
                 | Membership::Docusign
                 | Membership::Gong
+                | Membership::Slack
                 | Membership::Salesloft
                 | Membership::Navigator
         ) && !matches!(
@@ -419,6 +439,27 @@ impl Population {
         }
         let mut review = None;
         let other = match product {
+            Membership::Slack => {
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !super::reports::slack_billing::user_id(get("user_id"))
+                {
+                    return Err(
+                        "confirm the Slack Fair Billing plan, snapshot date and member IDs",
+                    );
+                }
+                match get("billing_active") {
+                    "true" => self.billable += 1,
+                    "false" => (),
+                    _ => return Err("verify Slack billing_active independently of access logs"),
+                }
+                if super::evidence::date(get("activity_through"), as_of) != Some(as_of) {
+                    review = Some("verify Slack activity coverage through the inventory date");
+                }
+                get("billable_members")
+                    .parse()
+                    .map_err(|_| "confirm the separate Slack billable member count")?
+            }
             Membership::Gong => {
                 if get("product_scope") != plan
                     || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
@@ -782,6 +823,17 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
+            (Membership::Slack, "primary-owner") => {
+                self.owners += 1;
+                true
+            }
+            (Membership::Slack, "owner" | "admin") => true,
+            (Membership::Slack, "member" | "multi-channel-guest") => false,
+            (Membership::Slack, _) => {
+                return Err(
+                    "include only joined Slack paid roles, not bots, invitations or single-channel guests",
+                );
+            }
             (
                 Membership::Salesloft
                 | Membership::Jetbrains
@@ -898,6 +950,14 @@ impl Population {
             );
         }
         match product {
+            Membership::Slack => {
+                if self.owners != 1 || self.billable != other {
+                    return Err(
+                        "reconcile Slack billing_active flags, billable_members and exactly one protected Primary Owner",
+                    );
+                }
+                Ok(None)
+            }
             Membership::Docusign => {
                 if self.admins == 0 {
                     return Err("include the protected Docusign account administrators");

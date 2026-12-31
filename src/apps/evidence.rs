@@ -385,6 +385,8 @@ pub struct Finding {
     pub observations: Vec<Observation>,
     /// Unresolved identity or billing state that prevents pricing the entire subscription.
     pub billing_limitation: Option<&'static str>,
+    /// Last reported Slack Fair Billing eligibility, not a charge or activity signal.
+    pub billing_eligible: Option<bool>,
     /// Evidence-based result.
     pub outcome: Outcome,
     /// Explanation without personal information.
@@ -944,6 +946,8 @@ pub(super) fn inspect(
         } else {
             ordinary.zip(bundled).map(|((a, _), (b, _))| a.max(b))
         };
+        let billing_eligible = (membership == Some(super::membership::Membership::Slack))
+            .then(|| get("billing_active") == "true");
         let active = ordinary.is_some_and(|(_, active)| active);
         let (outcome, reason) = match (
             get(&policy.protected),
@@ -987,6 +991,15 @@ pub(super) fn inspect(
                     .is_some_and(|s| s.recent == Some(true))
                 {
                     (Outcome::Keep, "recent premium activity")
+                } else if !active
+                    && billing_eligible == Some(false)
+                    && policy.coverage_days.is_some()
+                    && !policy.short_coverage(license)
+                {
+                    (
+                        Outcome::Keep,
+                        "Slack last reported this member as not billing eligible",
+                    )
                 } else if !active {
                     (
                         Outcome::Propose(r.inactive),
@@ -1133,6 +1146,7 @@ pub(super) fn inspect(
             premium,
             observations,
             billing_limitation: business.as_ref().and(status_review),
+            billing_eligible,
             outcome,
             reason,
         });
@@ -1241,6 +1255,8 @@ pub(super) fn inspect(
                     item.reason = "usage review requires coverage for every activity window";
                 } else if item.classification == Classification::Underutilized {
                     item.reason = "active without recent premium activity; review license need";
+                } else if item.billing_eligible == Some(true) {
+                    item.reason = "inactive by local policy but last reported billing eligible; verify Slack credits and billing lag";
                 } else {
                     item.reason = "inactive by policy; investigate without changing the license";
                 }

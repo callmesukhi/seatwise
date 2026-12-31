@@ -16,7 +16,8 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 | Evidence path | Applications |
 |---|---|
 | Native People CSV, optional supplemental activity | Figma |
-| Mapped inventory with optional read-only API enrichment | Slack, GitLab.com, [Miro Enterprise](docs/applications.md#miro-enterprise) |
+| Mapped inventory with optional read-only API enrichment | GitLab.com, [Miro Enterprise](docs/applications.md#miro-enterprise) |
+| Mapped paid roles, offline billing flags and optional access logs | [Slack self-service Fair Billing](docs/applications.md#slack-fair-billing) (review only). Other Slack profiles retain custom rules. |
 | Mapped core seats, independent non-call use and optional [daily call stats](docs/applications.md#gong-daily-call-activity) | [Gong Foundation](docs/applications.md#gong-foundation-seats) (review only). Other Gong profiles use operator-defined rules. |
 | [Paid edition reconciliation](docs/applications.md#google-workspace-editions) with offline Licensing and Directory JSON, including [multiple editions per customer](docs/applications.md#combine-editions-for-one-google-customer), or mapped inventory with optional Directory reads | Google Workspace Business and Enterprise Starter, Standard and Plus (offline import is review only) |
 | Mapped dates or optional [host report intervals](docs/applications.md#zoom-host-reports) plus independent paid-feature evidence | Zoom Pro, Business and Enterprise for the reader |

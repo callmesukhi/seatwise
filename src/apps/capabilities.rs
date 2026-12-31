@@ -418,7 +418,14 @@ impl Application {
         match self.id {
             "figma" => &["professional", "organization", "enterprise"],
             "gong" => &["foundation"],
-            "slack" => &["free", "pro", "business-plus", "enterprise"],
+            "slack" => &[
+                "free",
+                "pro",
+                "business-plus",
+                "enterprise",
+                "pro-fair",
+                "business-plus-fair",
+            ],
             "github" => super::membership::GITHUB,
             "intercom" => super::membership::INTERCOM,
             "jetbrains" => super::membership::JETBRAINS,
@@ -556,10 +563,13 @@ impl Application {
             Collection::AccessLogs => (
                 match plan {
                     "pro" | "business-plus" => Conditional,
+                    _ if membership.is_some() => Conditional,
                     "free" | "enterprise" => Unsupported,
                     _ => Unknown,
                 },
-                Some("admin user token, individual workspace only"),
+                Some(
+                    "admin user token, individual workspace only; app fetch reads access logs, not billing status",
+                ),
             ),
             Collection::CopilotSeats => (
                 match plan {
@@ -811,6 +821,7 @@ impl Application {
             Collection::Mapped | Collection::Template => (Unsupported, None),
         };
         let native_format = match self.id {
+            "slack" if membership.is_some() => Some(NativeReport::SlackBilling),
             "microsoft-365" | "microsoft-teams" | "microsoft-365-copilot" => {
                 Some(NativeReport::Graph)
             }
@@ -873,6 +884,7 @@ impl Application {
                     Some(
                         NativeReport::GithubLicenses
                             | NativeReport::NavigatorLicenses
+                            | NativeReport::SlackBilling
                             | NativeReport::Intercom
                             | NativeReport::JetbrainsLicenses
                     )
@@ -883,7 +895,11 @@ impl Application {
             },
             activity_import: if matches!(
                 native_format,
-                Some(NativeReport::GithubLicenses | NativeReport::NavigatorLicenses)
+                Some(
+                    NativeReport::GithubLicenses
+                        | NativeReport::NavigatorLicenses
+                        | NativeReport::SlackBilling
+                )
             ) {
                 Unsupported
             } else if native_format.is_some() {
@@ -924,6 +940,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "slack" if membership.is_some() => Some(
+                    "seat: review enabled paid roles, including multi-channel guests. Check billing_active separately from work. Protect owners, admins and integrations. No pricing or changes.",
+                ),
                 "gong" if membership.is_some() => Some(
                     "seat: review assigned Foundation seats only. Count free Collaborators separately. Check application seats and protect administrators, services and integration owners. No pricing or changes.",
                 ),

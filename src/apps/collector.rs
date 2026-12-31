@@ -183,6 +183,13 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Slack
+                && !self
+                    .account
+                    .is_some_and(super::reports::slack_billing::team_id)
+            {
+                return Err("bind the Slack workspace ID starting with T, not an Enterprise ID");
+            }
             if product == super::membership::Membership::Navigator
                 && !self.account.is_some_and(super::usage::numeric_id)
             {

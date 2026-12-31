@@ -615,6 +615,28 @@ def check_evidence(directory, run):
     (directory / "mixed-sales.csv").write_text(sellers.replace("advanced", "premier", 1), encoding="ascii")
     run("audit", "--app", "salesloft", "mixed-sales.csv", "--as-of", "2026-12-20", expected=1)
 
+    example = guide.split("### Slack Fair Billing\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "slack", "--name", "chat", "--plan", "pro-fair", "--account", "T77",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("chat", "slack-billing", "chat.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    billing = example.split("```json\n", 1)[1].split("```", 1)[0]
+    check = ("app", "import", "chat", "--format", "slack-billing", "--roster", "chat.csv",
+             "--report", "billing.json", "--as-of", "2026-12-20", "--period", "120", "--out", "checked-chat.csv")
+    conflict = json.loads(billing)
+    conflict["pages"][1]["billable_info"]["U76"]["billing_active"] = True
+    (directory / "billing.json").write_text(json.dumps(conflict), encoding="ascii")
+    run(*check, expected=1)
+    if (directory / "checked-chat.csv").exists():
+        raise SystemExit("Unexpected Slack billing output after failed reconciliation")
+    (directory / "billing.json").write_text(billing, encoding="ascii")
+    run(*check)
+    audit = run("audit", "--app", "chat", "checked-chat.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 5 | proposals: 0 | reviews: 2 | keeps: 3" not in audit
+            or "4 of 5 paid roles" not in audit or "Inactive: 1 |" not in audit
+            or "billing lag" not in audit or "API traffic" not in audit or "unpriced" not in audit
+            or any(key in audit for key in ("@", "T77", "U72", "2026-09-02"))):
+        raise SystemExit("Unexpected Slack eligibility, activity, pricing or disclosure")
+
     example = guide.split("### Gong Foundation seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "gong", "--name", "calls", "--plan", "foundation", "--account", "us-12345",
         "--recommended", "--coverage-days", "120")

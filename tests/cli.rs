@@ -924,7 +924,9 @@ fn offline_check_distinguishes_vendor_provisioning_from_read_eligibility() {
     for (plan, scope, allowed) in [
         ("free", "Unsupported", false),
         ("pro", "Unsupported", true),
+        ("pro-fair", "Unsupported", true),
         ("business-plus", "Documented", true),
+        ("business-plus-fair", "Documented", true),
         ("enterprise", "Documented", false),
         ("trial", "Unknown", false),
     ] {
@@ -946,6 +948,10 @@ fn offline_check_distinguishes_vendor_provisioning_from_read_eligibility() {
         let check = run_in(&dir.0, &["app", "check", plan]);
         assert_eq!(check.status.success(), allowed);
         assert!(text(&check.stdout).contains(scope));
+        if plan.ends_with("-fair") {
+            assert!(text(&check.stdout).contains("app import --format slack-billing"));
+            assert!(text(&check.stdout).contains("Local pricing models: none"));
+        }
     }
     let result = run_in(&dir.0, &["app", "login", "examplesecret"]);
     assert!(!result.status.success() && !text(&result.stderr).contains("examplesecret"));

@@ -166,6 +166,8 @@ pub(super) fn configure(
     {
         let account = ui.prompt(if app.collection == crate::apps::Collection::GongDaily {
             "Gong API company label us-<digits> (Enter for offline only):"
+        } else if app.collection == crate::apps::Collection::AccessLogs && capabilities.fixed_signals.is_some() {
+            "Slack workspace ID starting with T (required for Fair Billing, even offline):"
         } else if app.collection == crate::apps::Collection::MondayUsers {
             "Numeric monday.com account ID (required even for offline Work Management review):"
         } else if zoom {

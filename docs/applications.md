@@ -671,7 +671,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v48 contains 60 named products and `custom`. **15 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v49 contains 60 named products and `custom`. **15 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -679,7 +679,7 @@ In JSON, `capabilities` describes this build for the requested plan. `supported`
 
 Run `seatwise app plans slack` with an exact catalog key, or enter `?` at the subscription prompt when connecting or editing a mapped profile. Comparing plans does not select an edition, read accounts or create a profile. Press Enter afterward to keep the existing selection. `unknown` shows what is available without a declared edition. It's the only row if no plan keys are listed.
 
-Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Import** names the native report and **API** describes live activity collection. `github-licenses` and `navigator-licenses` check inventory only: `activity_import` is unsupported and `app check --json` lists no supplied dates. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
+Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Import** names the native report and **API** describes live activity collection. `github-licenses`, `navigator-licenses` and `slack-billing` check inventory or eligibility only: `activity_import` is unsupported and `app check --json` lists no supplied dates for those imports. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
 
 `seatwise app plans freshdesk --json` returns `application_plans` v1 with the catalog revision, application metadata and one `capabilities` and `provisioning` assessment per plan. `pricing_models` lists allowed billing bases (empty when disabled). A non-null `fixed_signals` lists mandatory date columns in order; other plans can still have source- or rule-specific restrictions. Use `app check PROFILE` for the eligible sources after setup.
 
@@ -734,7 +734,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `docker` | [Team or Business product licenses](#docker-product-licenses), not organization seats. Optional Desktop Insights CSV on Business only. |
 | `postman` | [Paid team roles](#postman-team-seats), not the sum of role counts. The Team members sign-in date is not workspace activity. |
 | `zoom` | Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
-| `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with `last_active`. |
+| `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with human `last_active`. [Fair Billing](#slack-fair-billing) checks eligibility separately. |
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
 | `smartsheet` | [Seat type CSV](#smartsheet-paid-members) separates general and paid use. Only paid Members count in the roster. |
 | `hubspot` | Map [current seats](#hubspot-seats), active status, eligibility for View-Only and dates for both general and paid use. |
@@ -1779,6 +1779,48 @@ seatwise audit --app docusign checked.csv --as-of 2026-12-20 --show follow-ups
 
 Expect two protected keeps and three reviews. Only record 3 is inactive. Record 4 has recent other work but no recent send. Record 5 has no verified send date. None releases a seat.
 
+### Slack Fair Billing
+
+Choose `pro-fair` or `business-plus-fair` only for a single Pro or Business+ workspace bought on Slack's website by card or self-service invoice. These are Seatwise policy keys, not new Slack editions. Keep `pro` or `business-plus` for custom rules. Don't apply this review to negotiated agreements or Enterprise.
+
+Under [Fair Billing](https://slack.com/help/articles/218915077-Slacks-Fair-Billing-Policy), more than 28 days without Slack use can trigger automatic prorated account credits. They aren't cash refunds. Resuming use can trigger a new charge. Even with no eligible members, a paid workspace has a one-member minimum. Seatwise's configurable inactivity window is **not** Slack's billing calculation. The review never forecasts savings, converts guests or deactivates members.
+
+```sh
+seatwise app add slack --name chat --plan pro-fair --account T77 --recommended --coverage-days 120
+seatwise app roster chat --source slack-billing --out chat.csv
+```
+
+Reconcile `active_seats` against all joined, enabled [paid roles](https://slack.com/help/articles/360018112273-Types-of-roles-in-Slack) on that date, **including people currently ineligible for billing**. Use `member_status=active` for enabled membership, not usage. Protect the single `primary-owner`, every `owner` and `admin`, service accounts and integration owners. Include full members and multi-channel guests. Exclude single-channel guests, bots, pending invitations, external Slack Connect users and deactivated accounts. Verify the exact workspace, user IDs, emails, roles and assignment dates independently. `billable_members` is the separate confirmed count of `billing_active=true` flags, not the invoice quantity.
+
+Synthetic `chat.csv`:
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,billing_active,billable_members,activity_through,last_access,last_active
+kim@example.com,seat,2025-01-01,true,T77,U71,2026-12-20,pro-fair,active,primary-owner,true,5,true,4,2026-12-20,,
+ren@example.com,seat,2025-01-01,false,T77,U72,2026-12-20,pro-fair,active,member,false,5,true,4,2026-12-20,2026-09-02,2026-09-01
+jo@example.com,seat,2025-01-01,false,T77,U73,2026-12-20,pro-fair,active,member,false,5,false,4,2026-12-20,2026-09-02,2026-09-01
+lee@example.com,seat,2025-01-01,false,T77,U74,2026-12-20,pro-fair,active,multi-channel-guest,false,5,true,4,2026-12-20,2026-12-18,2026-09-01
+kit@example.com,seat,2025-01-01,false,T77,U75,2026-12-20,pro-fair,active,member,false,5,true,4,2026-12-20,2026-12-18,2026-12-17
+```
+
+Confirm `activity_through` and continuous coverage. Map `last_active` from verified human use, including reading where evidenced, independently of `last_access`. Leave missing dates blank. You can audit this mapped CSV directly, use `signals-v1` for both dates or `app fetch` for access logs alone. The optional reader never requests billing information.
+
+For a separate offline check, prepare `billing.json` from **all** [team.billableInfo](https://docs.slack.dev/reference/methods/team.billableInfo/) pages, without the `user` filter. An authorized collector needs a workspace user token with `admin`; never include it here. Verify the [token workspace](https://docs.slack.dev/reference/methods/auth.test/) independently. The response lacks workspace, export date and roles. Record `team_id`, UTC `as_of`, confirmation `all_users` and the IDs returned outside the paid-role roster in `excluded_user_ids`. Check exclusions individually; all must report false. Record each request cursor, beginning with `""`. Follow [pagination](https://docs.slack.dev/apis/web-api/pagination/) even on short pages. Record `next_cursor` as `""` only at confirmed completion, including a terminal missing or null cursor. This local envelope is an operator declaration, not proof of collection.
+
+```json
+{"team_id":"T77","as_of":"2026-12-20","all_users":true,"excluded_user_ids":["U76"],"pages":[
+  {"cursor":"","ok":true,"billable_info":{"U71":{"billing_active":true},"U73":{"billing_active":false},"U74":{"billing_active":true}},"response_metadata":{"next_cursor":"more"}},
+  {"cursor":"more","ok":true,"billable_info":{"U72":{"billing_active":true},"U75":{"billing_active":true},"U76":{"billing_active":false}},"response_metadata":{"next_cursor":""}}
+]}
+```
+
+```sh
+seatwise app import chat --format slack-billing --roster chat.csv --report billing.json --as-of 2026-12-20 --period 120 --out checked-chat.csv
+seatwise audit --app chat checked-chat.csv --as-of 2026-12-20 --show follow-ups
+```
+
+`--period` describes the roster's activity coverage. Billing flags are periodic, not real-time. Expect four eligible members across five assignments. Record 3 needs investigation for stale work despite eligibility. Record 4 also has stale work but was already reported ineligible. Record 5 has recent access only, possibly API traffic. Only records 3 and 5 appear in follow-ups.
+
 ### Gong Foundation seats
 
 Choose `foundation` only if the contract lists [Gong Foundation and separate applications](https://help.gong.io/docs/plans-and-seats). Older bundled plans use custom rules, not this preset. For one company, have a tech admin check **Team members** without a workspace filter. Confirm the seat assignments and the Foundation totals in the side panel independently of the [team list export](https://help.gong.io/docs/manage-team-members-in-bulk). Neither an active account nor activity in Stats establishes a paid seat.
@@ -2273,7 +2315,7 @@ Use **Check a roster offline without a token** or `--check-only` instead of `--o
 Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the independent activity columns shown by `app check PROFILE`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
 
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
-- Slack: `--account T... --plan pro` or `business-plus`, workspace user token with the broad `admin` scope. Use offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
+- Slack: `--account T...` with `pro`, `business-plus` or the corresponding [Fair Billing](#slack-fair-billing) key. Use a workspace user token with the broad `admin` scope or offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
 - GitHub Copilot: `--account example-org --plan business` or `enterprise`, GitHub.com organization owner with read access to Copilot seats (classic token: `read:org`). Use the organization login and numeric assignee IDs. Each billed ID must occur exactly once in both sources. Pending cancellations are protected. Corroborate `last_copilot_activity` with independent Copilot usage, not commits or GitHub logins.
 - GitLab.com: `seatwise app add gitlab --plan premium --account 42` (replace `42` with the numeric top-level group ID). Premium or Ultimate only. Use a group Owner's [read-only API token](https://docs.gitlab.com/api/rest/authentication/) with `read_api`. Supply one row per billed numeric user ID, including the group ID in `account`. Protect owners and automation in the roster. The reader requires exact ID coverage, matching emails where returned and complete pagination counts (at most 10,000 members). Invited, non-removable, non-active and unfamiliar membership types stay protected. No membership changes, account suspension or deactivation.
 - Microsoft 365 Copilot: commercial Graph v1.0 only. Set `--account` to the lowercase Entra tenant GUID when creating the profile. Use a matching `account`, lowercase Entra object GUIDs in `user_id`, and an independent Copilot date in `last_active`. `app fetch` checks the [tenant](https://learn.microsoft.com/graph/api/organization-list?view=graph-rest-1.0), reads the D180 report and checks the exact licensed roster against [directory IDs and UPNs](https://learn.microsoft.com/graph/api/user-list?view=graph-rest-1.0). Use **the actual report refresh date** for both the roster and `--as-of`, even if delayed. A historical report is not a fresh worklist. Confirm UPNs were not reassigned between the report and the directory read.

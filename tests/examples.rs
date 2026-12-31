@@ -2760,6 +2760,183 @@ fn docusign_reconciles_the_whole_account_and_reviews_only_senders() {
 }
 
 #[test]
+fn slack_fair_billing_is_neither_access_nor_an_invoice() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+        portfolio::{Mapped, audit},
+    };
+    let app = find("slack").unwrap();
+    let date = jiff::civil::date(2026, 12, 20);
+    let scope = Scope {
+        application: app.id,
+        workspace: "chat",
+        account: Some("T77"),
+    };
+    for plan in ["pro-fair", "business-plus-fair"] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        let sources = scope.sources(&policy).unwrap();
+        let native = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Native(NativeReport::SlackBilling))
+            .unwrap();
+        assert!(native.supplied.is_empty());
+        assert_eq!(native.roster_activity, ["last_access", "last_active"]);
+        assert!(
+            sources
+                .iter()
+                .any(|s| s.kind == SourceKind::Api && s.supplied == ["last_access"])
+        );
+        assert_eq!(app.capabilities(plan).activity_import, Support::Unsupported);
+        let roster = format!(
+            "email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,billing_active,billable_members,activity_through,last_access,last_active\n\
+             kim@example.com,seat,2025-01-01,true,T77,U1,2026-12-20,{plan},active,primary-owner,true,4,true,3,2026-12-20,,\n\
+             jo@example.com,seat,2025-01-01,false,T77,U2,2026-12-20,{plan},active,member,false,4,true,3,2026-12-20,2026-09-02,2026-09-01\n\
+             lee@example.com,seat,2025-01-01,false,T77,U3,2026-12-20,{plan},active,member,false,4,false,3,2026-12-20,2026-09-02,2026-09-01\n\
+             kit@example.com,seat,2025-01-01,false,T77,W4,2026-12-20,{plan},active,multi-channel-guest,false,4,true,3,2026-12-20,2026-12-18,2026-09-01\n"
+        );
+        let evaluate = |input: &str| scope.evaluate(input.as_bytes(), &policy, date, None);
+        let rows = evaluate(&roster).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert_eq!(rows[1].classification, Classification::Inactive);
+        assert!(rows[1].reason.contains("billing lag"));
+        assert_eq!(rows[2].outcome, Outcome::Keep);
+        assert_eq!(rows[2].billing_eligible, Some(false));
+        assert_eq!(rows[3].outcome, Outcome::Review);
+        assert!(rows[3].reason.contains("API traffic"));
+        let none_eligible = roster
+            .replace(",4,true,3,", ",4,false,0,")
+            .replace(",4,false,3,", ",4,false,0,");
+        let none = evaluate(&none_eligible).unwrap();
+        assert!(none.iter().all(|r| r.billing_eligible == Some(false)));
+        assert_eq!(none[1].outcome, Outcome::Keep);
+        assert_eq!(none[3].outcome, Outcome::Review);
+        let recent = evaluate(&roster.replace("2026-09-01", "2026-12-18")).unwrap();
+        assert!(recent.iter().all(|r| r.outcome == Outcome::Keep));
+        for incomplete in [
+            roster.replace(",3,2026-12-20,", ",3,2026-12-19,"),
+            roster.replace("2026-09-01", ""),
+        ] {
+            assert!(
+                evaluate(&incomplete).unwrap()[1..]
+                    .iter()
+                    .all(|r| r.classification == Classification::InsufficientEvidence
+                        && r.outcome == Outcome::Review)
+            );
+        }
+        for invalid in [
+            roster.replace(",U2,", ",U1,"),
+            roster.replace(",U2,", ",T2,"),
+            roster.replace(plan, "pro"),
+            roster.replace("2026-12-20,", "2026-12-19,"),
+            roster.replace(",active,", ",invited,"),
+            roster.replace("primary-owner", "owner"),
+            roster.replace("multi-channel-guest", "single-channel-guest"),
+            roster.replace("multi-channel-guest", "bot"),
+            roster.replace(",member,", ",admin,"),
+            roster.replace("member,false", "member,true"),
+            roster.replace(",4,true,", ",4,yes,"),
+            roster.replace(",4,false,", ",4,true,"),
+            roster.replace(",4,", ",5,"),
+            roster.replacen(",3,", ",4,", 1),
+        ] {
+            assert!(evaluate(&invalid).is_err(), "{invalid}");
+        }
+        let terms = toml::from_str(
+            "currency='USD'\nmodel='prepaid'\ntiers.seat={purchased=4,monthly_cents=2000}",
+        )
+        .unwrap();
+        let mut input = Mapped::new(scope, date, roster.as_bytes(), &policy);
+        assert_eq!(audit(&[input], &[]).unwrap().totals.without_estimate, 1);
+        assert!(
+            audit(
+                &[Mapped {
+                    selected: Some(&[3]),
+                    ..input
+                }],
+                &[]
+            )
+            .is_err()
+        );
+        input.contract = Some(&terms);
+        assert!(matches!(audit(&[input], &[]), Err(e) if e.contains("Fair Billing")));
+        for account in [None, Some("E77"), Some("T"), Some("T 1")] {
+            assert!(Scope { account, ..scope }.validate_policy(&policy).is_err());
+        }
+        policy.coverage_days = Some(30);
+        let short = scope
+            .evaluate(roster.as_bytes(), &policy, date, None)
+            .unwrap();
+        assert!(short[1..3].iter().all(|r| r.outcome == Outcome::Review
+            && r.classification == Classification::InsufficientEvidence));
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Deactivate;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+}
+
+#[test]
+fn slack_billing_joins_complete_pages_by_id_and_refuses_unexplained_exclusions() {
+    use seatwise::apps::{NativeReport, collector::Scope, find};
+    let scope = Scope {
+        application: "slack",
+        workspace: "chat",
+        account: Some("T77"),
+    };
+    let mut policy = find("slack")
+        .unwrap()
+        .recommended_policy_for("pro-fair")
+        .unwrap();
+    policy.coverage_days = Some(120);
+    let date = jiff::civil::date(2026, 12, 20);
+    let roster = b"email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,billing_active,billable_members,activity_through,last_access,last_active\n\
+        kim@example.com,seat,2025-01-01,true,T77,U1,2026-12-20,pro-fair,active,primary-owner,false,2,true,1,2026-12-20,,\n\
+        jo@example.com,seat,2025-01-01,false,T77,U2,2026-12-20,pro-fair,active,member,false,2,false,1,2026-12-20,2026-09-02,2026-09-01\n";
+    let report = r#"{"team_id":"T77","as_of":"2026-12-20","all_users":true,"excluded_user_ids":["U3"],"pages":[
+        {"cursor":"","ok":true,"billable_info":{"U2":{"billing_active":false}},"response_metadata":{"next_cursor":"a"}},
+        {"cursor":"a","ok":true,"billable_info":{},"response_metadata":{"next_cursor":"b"}},
+        {"cursor":"b","ok":true,"billable_info":{"U1":{"billing_active":true},"U3":{"billing_active":false}},"response_metadata":{"next_cursor":""}}
+    ]}"#;
+    let import = |data: &str| {
+        NativeReport::SlackBilling.import(scope, &policy, roster, data.as_bytes(), date, 120)
+    };
+    let checked = String::from_utf8(import(report).unwrap()).unwrap();
+    assert!(!checked.contains("U3") && !checked.contains("cursor"));
+    let rows = scope
+        .evaluate(checked.as_bytes(), &policy, date, None)
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].billing_eligible, Some(false));
+    for invalid in [
+        report.replace("T77", "T78"),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace("\"all_users\":true", "\"all_users\":false"),
+        report.replace("\"ok\":true", "\"ok\":false"),
+        report.replace("\"cursor\":\"a\"", "\"cursor\":\"c\""),
+        report.replace("\"b\"", "\"a\""),
+        report.replace("\"next_cursor\":\"\"", "\"next_cursor\":\"more\""),
+        report.replace("\"U1\":", "\"U1\":{\"billing_active\":false},\"U1\":"),
+        report.replace("\"U2\":", "\"U1\":"),
+        report.replace("\"U2\":", "\"U9\":"),
+        report.replace(
+            "\"U3\":{\"billing_active\":false}",
+            "\"U3\":{\"billing_active\":true}",
+        ),
+        report.replace("[\"U3\"]", "[]"),
+        report.replace("[\"U3\"]", "[\"U3\",\"U3\"]"),
+        report.replace("{\"billing_active\":false}", "[false]"),
+        report.replace("\"billing_active\":true", "\"billing_active\":1"),
+        report.replace("\"billing_active\":true", "\"billing_active\":false"),
+        report.replace("\"ok\":true", "\"ok\":true,\"user\":\"U1\""),
+    ] {
+        assert!(import(&invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn gong_foundation_counts_core_seats_not_free_collaborators_or_addons() {
     use seatwise::apps::{
         SourceKind,
