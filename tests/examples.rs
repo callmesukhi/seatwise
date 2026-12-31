@@ -164,12 +164,105 @@ fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
     ])
     .unwrap();
     assert_eq!(saved.audit(day).unwrap().totals.changes, 3);
+    assert!(saved.decision_template(day).is_err());
     assert!(saved.audit(day.yesterday().unwrap()).is_err());
     assert!(saved.audit(jiff::civil::date(2026, 12, 22)).is_err());
     assert!(
         workspace(&[files[0], files[1], files[2], ("exports/people-bad.csv", "")])
             .unwrap()
             .audit(day)
+            .is_err()
+    );
+}
+
+#[test]
+fn offline_decisions_bind_unchanged_profiles_and_recheck_freshness_and_limits() {
+    use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
+    let day = jiff::civil::date(2026, 12, 20);
+    let profile = "version=1\napplication='custom'\nworkspace='east'\n\
+        inbox='east'\npolicy.max_changes=1\npolicy.licenses.pro.inactive='unassign'";
+    let quiet = profile.replace("east", "quiet");
+    let seats = "email,license,assigned_on,protected,last_active\n\
+        lee@example.com,pro,2020-01-01,false,2021-01-01\n\
+        jo@example.com,pro,2020-01-01,false,2021-01-01\n";
+    let retained = seats.replace("false", "true");
+    let mut files = [
+        ("seatwise.d/first.toml", profile),
+        ("seatwise.d/second.toml", &quiet),
+        ("east/people-2026-12-20.csv", seats),
+        ("quiet/people-2026-12-20.csv", &retained),
+    ];
+    let saved = workspace(&files).unwrap();
+    assert!(
+        workspace(&[files[1], files[3]])
+            .unwrap()
+            .decision_template(day)
+            .is_err()
+    );
+    let review = saved.decision_template(day).unwrap();
+    let original = &review.audit_json;
+    assert!(!std::str::from_utf8(original).unwrap().contains('@'));
+    let mut reply = DecisionSheet::parse(&review.sheet.to_json().unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .preview_decisions(day, original, &reply, false)
+            .unwrap()
+            .totals
+            .keeps,
+        4
+    );
+    reply
+        .record("first", 2, Decision::Accepted, Some("case-3"))
+        .unwrap();
+    let next = day.tomorrow().unwrap();
+    let preview = saved
+        .preview_decisions(next, original, &reply, false)
+        .unwrap();
+    assert_eq!((preview.totals.changes, preview.totals.keeps), (1, 3));
+    assert!(
+        saved
+            .preview_decisions(next.tomorrow().unwrap(), original, &reply, false)
+            .is_err()
+    );
+    let mut altered = original.clone();
+    altered.push(b'\n');
+    assert!(
+        saved
+            .preview_decisions(day, &altered, &reply, false)
+            .is_err()
+    );
+    reply
+        .record("first", 3, Decision::Accepted, Some("case-7"))
+        .unwrap();
+    assert!(
+        saved
+            .preview_decisions(day, original, &reply, false)
+            .is_err()
+    );
+    reply
+        .record("first", 3, Decision::Declined, Some("case-7"))
+        .unwrap();
+    for index in [2, 3] {
+        let mut refreshed = files;
+        let changed = refreshed[index].1.replace("jo@", "kim@");
+        refreshed[index].1 = &changed;
+        let other = workspace(&refreshed).unwrap();
+        assert_eq!(
+            other.audit(day).unwrap().totals,
+            saved.audit(day).unwrap().totals
+        );
+        assert!(
+            other
+                .preview_decisions(day, original, &reply, false)
+                .is_err()
+        );
+    }
+    files[3].0 = "quiet/people-2026-12-19.csv";
+    let older = workspace(&files).unwrap();
+    let first = older.decision_template(day).unwrap();
+    assert!(
+        older
+            .preview_decisions(next, &first.audit_json, &first.sheet, false)
             .is_err()
     );
 }

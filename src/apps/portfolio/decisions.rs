@@ -2,12 +2,18 @@
 //! authority to change access. The originating operator must recheck the result
 //! against the exact audit and fresh sources before using any selection.
 
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{Portfolio, Workspace};
 use crate::apps::{
     evidence::{Action, Owner},
     valid_key,
 };
+use crate::people::{fresh_export, parse_export_date};
 
 const KIND: &str = "manual_review_decisions";
 const INVALID: &str = "invalid decision sheet";
@@ -49,6 +55,33 @@ pub struct Movement {
 }
 
 impl Movement {
+    pub(crate) fn from_proposal(
+        profile: &str,
+        proposal: super::Proposal,
+    ) -> Result<Self, &'static str> {
+        let super::Proposal::Mapped {
+            record,
+            license,
+            action,
+            target,
+            owner,
+            access_loss_review,
+            ..
+        } = proposal
+        else {
+            return Err("expected a mapped proposal");
+        };
+        Ok(Self {
+            profile: profile.to_owned(),
+            record,
+            license,
+            action,
+            target,
+            owner,
+            access_loss_review,
+        })
+    }
+
     fn key(&self) -> (&str, usize) {
         (&self.profile, self.record)
     }
@@ -118,7 +151,97 @@ struct Document {
 #[serde(transparent)]
 pub struct DecisionSheet(Document);
 
+/// Private operator output for a mapped portfolio. Send only the necessary
+/// sheet to the reviewer, never the financial audit or original inventories.
+pub struct DecisionReview {
+    /// Exact `audit --all --report-details proposals` JSON for this workspace.
+    /// Keep these bytes intact for subsequent comparison and CLI handoff.
+    pub audit_json: Vec<u8>,
+    /// Pending proposals in profile and original CSV order.
+    pub sheet: DecisionSheet,
+}
+
+impl Workspace<'_> {
+    /// Create a CLI-compatible audit and pending decisions for every mapped
+    /// profile. Requires fresh inventories and at least one proposal. Figma
+    /// keeps its separate approval workflow, even when it has no proposals.
+    pub fn decision_template(&self, today: Date) -> Result<DecisionReview, String> {
+        self.decision_review(today, today)
+    }
+
+    /// Rebuild the exact original proposal audit against the complete current
+    /// workspace and forecast accepted items only. Recombine team replies into
+    /// a full sheet first. Set `include_access_loss` only after separate review.
+    /// The caller verifies the source and exact response bytes independently.
+    /// This does not authorize or execute any operation.
+    pub fn preview_decisions(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        sheet: &DecisionSheet,
+        include_access_loss: bool,
+    ) -> Result<Portfolio, String> {
+        #[derive(Deserialize)]
+        struct Stamp {
+            run_date: String,
+        }
+        if audit_json.len() > MAX_SIZE {
+            return Err("proposal audit exceeds 64 MiB".into());
+        }
+        let stamp: Stamp =
+            serde_json::from_slice(audit_json).map_err(|_| "invalid proposal audit")?;
+        let run_date = parse_export_date(&stamp.run_date)?;
+        if !fresh_export(run_date, today) {
+            return Err("expected a proposal audit from today or yesterday UTC".into());
+        }
+        let original = self.decision_review(today, run_date)?;
+        if original.audit_json != audit_json
+            || original.sheet.audit_sha256() != sheet.audit_sha256()
+            || !original
+                .sheet
+                .items()
+                .iter()
+                .map(|i| &i.proposal)
+                .eq(sheet.items().iter().map(|i| &i.proposal))
+        {
+            return Err("decision sheet or audit does not match the current workspace".into());
+        }
+        let mut accepted: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for item in sheet.items() {
+            match item.decision {
+                Decision::Pending | Decision::Declined => continue,
+                Decision::AcceptedAccessLoss if !include_access_loss => {
+                    return Err("application access loss requires separate acknowledgement".into());
+                }
+                Decision::Accepted | Decision::AcceptedAccessLoss => {
+                    accepted
+                        .entry(&item.proposal.profile)
+                        .or_default()
+                        .push(item.proposal.record);
+                }
+            }
+        }
+        let selections: Vec<_> = accepted
+            .iter()
+            .map(|(&key, records)| (key, records.as_slice()))
+            .collect();
+        self.preview(today, &selections)
+    }
+}
+
 impl DecisionSheet {
+    /// Check the exact file bytes against a separately confirmed response or
+    /// template SHA-256 before parsing. This is not the original audit digest.
+    pub fn parse_pinned(bytes: &[u8], expected_sha256: &str) -> Result<Self, &'static str> {
+        if bytes.len() > MAX_SIZE {
+            return Err("decision sheet exceeds 64 MiB");
+        }
+        if !expected_sha256.eq_ignore_ascii_case(&crate::hex_digest(Sha256::digest(bytes))) {
+            return Err("decision sheet differs from the expected SHA-256");
+        }
+        Self::parse(bytes)
+    }
+
     /// Check the file format, item order, references and access-loss flags.
     /// This cannot establish the origin, completeness or freshness of the audit.
     pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
@@ -240,7 +363,6 @@ impl DecisionSheet {
         Ok(bytes)
     }
 
-    #[cfg(feature = "cli")]
     pub(crate) fn pending(audit_sha256: String, items: Vec<Item>) -> Self {
         Self(Document {
             kind: KIND.into(),

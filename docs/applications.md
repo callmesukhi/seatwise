@@ -236,6 +236,8 @@ seatwise review --all --from proposals.json --decision-template --export pending
 
 Keep the original audit and evidence with the operator. Give authorized reviewers a private copy of `pending.decisions.json` and a trusted way to match the original CSV records to the cases in your review system. The sheet omits identities, activity, prices and assignment IDs. Profile keys and record numbers can still identify people. **A sheet cannot prove who reviewed a case or grant permission to act.** Confirm scope, evidence, reviewer authority and approval independently.
 
+The [offline Rust library](../CONTRIBUTING.md#use-the-audit-library) can also prepare these files and recheck a returned sheet. Use the same build, mapped profiles, evidence and agreement members on both sides. Preserve the original audit bytes even when moving between the CLI and another client.
+
 **Reviewer:** In a private terminal, run `seatwise decide pending.decisions.json` or choose **25**. The command needs only the sheet, not `seatwise.d/`, credentials or network access. Match the input SHA-256 with the sender's saved sheet digest through a separate trusted channel. If they differ, stop. Existing decisions and references carry over unchanged. The editor shows pending proposals one at a time:
 
 - Press Enter to skip, `d` to decline or `a` to accept an access-preserving proposal. For separately reviewed access loss, type `access-loss` instead of `a`.

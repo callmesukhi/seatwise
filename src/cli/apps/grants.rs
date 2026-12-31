@@ -15,6 +15,7 @@ use crate::apps::evidence::Owner;
 use crate::apps::grants::{
     Authorities, FlatSource, GrantRecord, Grants, OwnershipRecords, Source, schema,
 };
+use crate::apps::portfolio::document::ReviewId;
 
 impl FlatSource {
     fn key(&self) -> &'static str {
@@ -148,7 +149,7 @@ impl Exports {
         &mut self,
         profile: &Profile,
         date: Date,
-        digest: Option<&mut Sha256>,
+        digest: Option<&mut ReviewId>,
     ) -> Result<Option<Grants>> {
         let source = profile.grants.as_ref();
         let grants = source
@@ -175,7 +176,7 @@ impl Exports {
         &mut self,
         source: &Source,
         selected: Option<(&Profile, Date)>,
-        mut digest: Option<&mut Sha256>,
+        mut digest: Option<&mut ReviewId>,
     ) -> Result<Grants> {
         let mut dependency = |path: &Path| {
             let input = fs::read(path).map_err(|_| "cannot read assignment dependency export")?;
@@ -184,7 +185,7 @@ impl Exports {
                 return Err("assignment dependency export changed during the operation");
             }
             if let Some(digest) = digest.as_mut() {
-                digest.update(hash);
+                digest.dependency(hash);
             }
             Ok(input)
         };

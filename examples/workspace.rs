@@ -7,26 +7,32 @@ use seatwise::{
     apps::{
         contracts::invoices,
         evidence::Classification,
-        portfolio::{Proposal, Workspace},
+        portfolio::{
+            Proposal, Workspace,
+            decisions::{Decision, DecisionSheet},
+        },
     },
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let design = b"version=1\napplication='figma'\nworkspace='design'\n\
         config='seatwise.toml'\ninbox='exports'\n";
-    let workspace = Workspace::from_files([
+    let training_files: [(&str, &[u8]); 2] = [
+        ("seatwise.d/training.toml", include_bytes!("custom.toml")),
+        (
+            "examples/licenses.sample.csv",
+            include_bytes!("licenses.sample.csv"),
+        ),
+    ];
+    let design_files = [
         ("seatwise.d/design.toml", design.as_slice()),
         ("seatwise.toml", include_bytes!("seatwise.toml")),
         (
             "exports/people-2026-12-20.csv",
             include_bytes!("people.sample.csv"),
         ),
-        ("seatwise.d/training.toml", include_bytes!("custom.toml")),
-        (
-            "examples/licenses.sample.csv",
-            include_bytes!("licenses.sample.csv"),
-        ),
-    ])?;
+    ];
+    let workspace = Workspace::from_files(design_files.into_iter().chain(training_files))?;
     let today = "2026-12-20".parse()?;
     let review = workspace.review(today)?;
     let report = review.portfolio;
@@ -72,6 +78,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usd = &preview.totals.currencies["USD"];
     assert_eq!(usd.current_monthly_cents, 10900);
     assert_eq!(usd.renewal_annual_savings_cents, 43200);
+
+    // Figma approvals stay separate. Only training belongs to this mapped review.
+    let mapped = Workspace::from_files(training_files)?;
+    let request = mapped.decision_template(today)?;
+    let mut reply = DecisionSheet::parse(&request.sheet.to_json()?)?;
+    reply.record(
+        "training",
+        training.record(),
+        Decision::Accepted,
+        Some("review-42"),
+    )?;
+    let selected = mapped.preview_decisions(today, &request.audit_json, &reply, false)?;
+    assert_eq!(selected.totals.changes, 1);
+    assert_eq!(selected.totals.currencies["USD"], *usd);
 
     let dates = workspace.renewals(today, None)?;
     assert_eq!(dates.missing, ["design"]);

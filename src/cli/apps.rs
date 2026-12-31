@@ -2190,7 +2190,7 @@ fn audit_records(rows: &[Finding], level: ReportDetails) -> Option<Vec<serde_jso
         ReportDetails::Proposals => Some(
             rows.iter()
                 .filter_map(Proposal::mapped)
-                .map(|p| json!(p))
+                .map(|p| p.audit_record())
                 .collect(),
         ),
         ReportDetails::FollowUps => Some(
@@ -2322,21 +2322,12 @@ fn evaluate_bytes(
         .policy
         .as_ref()
         .ok_or("use the Figma review workflow for People exports")?;
-    let mut digest = Sha256::new();
-    digest.update(serde_json::to_vec(&(
-        env!("CARGO_PKG_VERSION"),
-        apps::CATALOG_VERSION,
-        profile,
-        date.to_string(),
-    ))?);
     let agreement = coverage.agreement(profile)?;
-    if let Some(terms) = &agreement {
-        digest.update(Sha256::digest(serde_json::to_vec(terms)?));
-    }
+    let mut digest = apps::portfolio::document::ReviewId::new(profile, date, agreement.as_ref())?;
     let grants = coverage.grants.read(profile, date, Some(&mut digest))?;
     let grants = if let Some(path) = &profile.access_checks {
         let checks = fs::read(path).map_err(|_| "cannot read access impact evidence")?;
-        digest.update(Sha256::digest(&checks));
+        digest.dependency(Sha256::digest(&checks).into());
         Some(
             grants
                 .ok_or("missing grant evidence")?
@@ -2369,8 +2360,7 @@ fn evaluate_bytes(
             .scope()
             .evaluate(input.as_slice(), policy, date, None)?;
         evidence::protect_base(&mut rows, link, &assignments)?;
-        digest.update(snapshot.profile);
-        digest.update(snapshot.inventory);
+        digest.linked(snapshot.profile, snapshot.inventory);
     }
     let usage = profile
         .usage
@@ -2378,14 +2368,10 @@ fn evaluate_bytes(
         .map(fs::read)
         .transpose()
         .map_err(|_| "cannot read metered usage statement")?;
-    if let Some(input) = &usage {
-        digest.update(Sha256::digest(input));
-    }
-    digest.update(bytes);
     Ok(Evaluation {
         rows,
         grants,
-        id: super::managed::hex_digest(digest.finalize()),
+        id: digest.finish(usage.as_deref(), bytes),
         usage,
         agreement,
     })

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use jiff::civil::Date;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -33,29 +33,9 @@ use crate::cli::{
 use crate::people::{fresh_export, today};
 use crate::report::{Report, Transition};
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Entry {
-    version: u8,
-    pub(super) summary: Summary,
-    detail_level: ReportDetails,
-    pub(super) notice_deadline: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    review_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    records: Option<Vec<Value>>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Portfolio {
-    version: u8,
-    kind: String,
-    run_date: String,
-    detail_level: ReportDetails,
-    pub(super) reports: BTreeMap<String, Entry>,
-    totals: Totals,
-}
+pub(super) use crate::apps::portfolio::document::notice_deadline;
+type Entry = crate::apps::portfolio::document::Entry<ReportDetails>;
+pub(super) type Portfolio = crate::apps::portfolio::document::Document<ReportDetails>;
 
 impl Portfolio {
     pub(super) fn proposals(bytes: &[u8]) -> Result<Self> {
@@ -587,15 +567,6 @@ fn collect(
         review_id: level.selectable().then_some(evaluation.id),
         records: audit_records(&evaluation.rows, level),
     })
-}
-
-pub(super) fn notice_deadline(p: &Profile, summary: &Summary) -> Result<Option<String>> {
-    Ok(p.renewal
-        .as_ref()
-        .or_else(|| summary.agreement.as_ref()?.terms.renewal.as_ref())
-        .map(|r| r.deadline())
-        .transpose()?
-        .map(|d| d.to_string()))
 }
 
 pub(in crate::cli) fn run(

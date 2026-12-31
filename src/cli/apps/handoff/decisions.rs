@@ -47,41 +47,19 @@ impl Summary {
     }
 }
 
-fn movement(key: &str, proposal: Proposal) -> Result<Movement> {
-    let Proposal::Mapped {
-        record,
-        license,
-        action,
-        target,
-        owner,
-        access_loss_review,
-        ..
-    } = proposal
-    else {
-        return Err("expected a mapped proposal".into());
-    };
-    Ok(Movement {
-        profile: key.to_owned(),
-        record,
-        license,
-        action,
-        target,
-        owner,
-        access_loss_review,
-    })
-}
-
 fn digest(bytes: &[u8]) -> String {
     hex_digest(Sha256::digest(bytes))
 }
 
 fn read_sheet(path: &Path, expected: Option<&str>) -> Result<(DecisionSheet, String)> {
     let bytes = read_artifact(path, "decision sheet", 64)?;
-    let actual = digest(&bytes);
-    if expected.is_some_and(|pin| !pin.eq_ignore_ascii_case(&actual)) {
-        return Err("decision sheet differs from the expected SHA-256".into());
+    match expected {
+        Some(pin) => Ok((
+            DecisionSheet::parse_pinned(&bytes, pin)?,
+            pin.to_ascii_lowercase(),
+        )),
+        None => Ok((DecisionSheet::parse(&bytes)?, digest(&bytes))),
     }
-    Ok((DecisionSheet::parse(&bytes)?, actual))
 }
 
 #[derive(Default)]
@@ -301,7 +279,7 @@ fn recheck<'a>(
         }
         let mut selected = Vec::new();
         for proposal in evaluation.rows.iter().filter_map(Proposal::mapped) {
-            let proposal = movement(key, proposal)?;
+            let proposal = Movement::from_proposal(key, proposal)?;
             if let Some(sheet) = sheet {
                 let item = sheet
                     .items()

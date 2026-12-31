@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use jiff::civil::Date;
+use sha2::{Digest, Sha256};
 
 use super::{
-    Agreement, Figma, Mapped, Portfolio, Review, SubscriptionIndex, figma_tenant,
-    proposals::BySubscription,
+    Agreement, Figma, Mapped, Portfolio, Review, SubscriptionIndex, document::ReviewId,
+    figma_tenant, proposals::BySubscription,
 };
 use crate::Config;
 use crate::apps::collector::Scope;
@@ -216,15 +217,23 @@ impl<'a> Workspace<'a> {
     /// Audit every saved subscription. Fixed exports may be historical; inboxes
     /// require a delivery on the supplied UTC day or the preceding day.
     pub fn audit(&self, today: Date) -> Result<Portfolio, String> {
-        self.evaluate(today, None, None)
+        self.evaluate(today, None, None, None)
     }
 
     /// List proposals without exposing emails, user IDs or activity dates.
     /// Historical audits are allowed. Only pass records to [`Self::preview`]
     /// on this same snapshot; the preview checks freshness and selection limits.
     pub fn review(&self, today: Date) -> Result<Review, String> {
+        self.review_with_ids(today, None)
+    }
+
+    fn review_with_ids(
+        &self,
+        today: Date,
+        ids: Option<&mut BTreeMap<String, String>>,
+    ) -> Result<Review, String> {
         let mut by_scope = BySubscription::new();
-        let portfolio = self.evaluate(today, None, Some(&mut by_scope))?;
+        let portfolio = self.evaluate(today, None, Some(&mut by_scope), ids)?;
         let mut proposals = BTreeMap::new();
         for (key, (profile, _)) in &self.profiles {
             let scope = (profile.application.clone(), profile.workspace.clone());
@@ -253,7 +262,7 @@ impl<'a> Workspace<'a> {
                 return Err("select each known profile at most once".into());
             }
         }
-        self.evaluate(today, Some(selected), None)
+        self.evaluate(today, Some(selected), None, None)
     }
 
     fn file(&self, path: &Path) -> Result<&'a [u8], &'static str> {
@@ -306,19 +315,31 @@ impl<'a> Workspace<'a> {
         latest.ok_or("no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)")
     }
 
-    fn grants(&self, p: &Profile, date: Date) -> Result<Option<Grants>, &'static str> {
+    fn grants(
+        &self,
+        p: &Profile,
+        date: Date,
+        mut binding: Option<&mut ReviewId>,
+    ) -> Result<Option<Grants>, &'static str> {
         let Some(source) = &p.grants else {
             return Ok(None);
         };
+        let mut dependency = |path: &Path| {
+            let bytes = self.file(path)?;
+            if let Some(id) = &mut binding {
+                id.dependency(Sha256::digest(bytes).into());
+            }
+            Ok(bytes)
+        };
         let grants = source.parse(
-            self.file(source.assignments())?,
+            dependency(source.assignments())?,
             &p.application,
             &p.workspace,
             date,
-            |path| self.file(path),
+            &mut dependency,
         )?;
         Ok(Some(match &p.access_checks {
-            Some(path) => grants.with_access_checks(self.file(path)?)?,
+            Some(path) => grants.with_access_checks(dependency(path)?)?,
             None => grants,
         }))
     }
@@ -328,6 +349,7 @@ impl<'a> Workspace<'a> {
         today: Date,
         selected: Option<BTreeMap<&str, &[usize]>>,
         proposals: Option<&mut BySubscription>,
+        mut ids: Option<&mut BTreeMap<String, String>>,
     ) -> Result<Portfolio, String> {
         let mut mapped = Vec::new();
         let mut people = Vec::new();
@@ -335,7 +357,7 @@ impl<'a> Workspace<'a> {
             let (as_of, inventory) = self
                 .inventory(p, today)
                 .map_err(|e| format!("profile {key}: {e}"))?;
-            if selected.is_some() && !fresh_export(as_of, today) {
+            if (selected.is_some() || ids.is_some()) && !fresh_export(as_of, today) {
                 return Err(format!(
                     "profile {key}: preview needs today's or yesterday's UTC inventory"
                 ));
@@ -344,22 +366,41 @@ impl<'a> Workspace<'a> {
                 .as_ref()
                 .map(|s| s.get(key.as_str()).copied().unwrap_or_default());
             if let Some(path) = &p.config {
+                if ids.is_some() {
+                    return Err("Figma uses separate approvals; supply a mapped workspace".into());
+                }
                 let config = self
                     .figma_config(path)
                     .map_err(|e| format!("profile {key}: {e}"))?;
                 people.push((p, as_of, inventory, config, records));
                 continue;
             }
+            let mut binding = ids
+                .as_ref()
+                .map(|_| ReviewId::new(p, as_of, terms.as_ref()))
+                .transpose()?;
+            let grants = self.grants(p, as_of, binding.as_mut())?;
             for (addon, link) in &p.required_by {
                 let (dependent, _) = self
                     .profiles
                     .get(addon)
                     .ok_or("missing linked add-on profile")?;
                 p.dependent_policy(link, dependent)?;
+                if let Some(id) = &mut binding {
+                    let (_, bytes) = self.inventory(dependent, today)?;
+                    let settings = serde_json::to_vec(dependent)
+                        .map_err(|_| "cannot encode linked settings")?;
+                    id.linked(
+                        Sha256::digest(settings).into(),
+                        Sha256::digest(bytes).into(),
+                    );
+                }
             }
             let links: Vec<_> = p.required_by.values().cloned().collect();
-            let grants = self.grants(p, as_of)?;
             let usage = p.usage.as_ref().map(|path| self.file(path)).transpose()?;
+            if let (Some(ids), Some(binding)) = (&mut ids, binding) {
+                ids.insert(key.clone(), binding.finish(usage, inventory));
+            }
             let policy = p.policy.as_ref().ok_or("expected a mapped policy")?;
             let entry = Mapped {
                 selected: records,
@@ -390,5 +431,72 @@ impl<'a> Workspace<'a> {
             })
             .collect();
         Ok(super::evaluate(&inputs, &native, proposals)?)
+    }
+
+    pub(super) fn decision_review(
+        &self,
+        today: Date,
+        run_date: Date,
+    ) -> Result<super::decisions::DecisionReview, String> {
+        use super::decisions::{Decision, DecisionReview, DecisionSheet, Item, MAX_SIZE, Movement};
+        use super::document::{Document, Entry, notice_deadline};
+        let mut ids = BTreeMap::new();
+        let Review {
+            portfolio,
+            mut proposals,
+        } = self.review_with_ids(today, Some(&mut ids))?;
+        let (version, _) = super::report_versions(portfolio.subscriptions.iter());
+        let mut reports = BTreeMap::new();
+        let mut pending = Vec::new();
+        for ((key, (profile, _)), summary) in self.profiles.iter().zip(portfolio.subscriptions) {
+            if summary.application != profile.application
+                || summary.workspace != profile.workspace
+                || parse_export_date(&summary.as_of)? > run_date
+            {
+                return Err(
+                    "proposal audit does not match the current inventory scope or date".into(),
+                );
+            }
+            let rows = proposals
+                .remove(key)
+                .ok_or("missing reviewed subscription")?;
+            let mut records = Vec::with_capacity(rows.len());
+            for proposal in rows {
+                records.push(proposal.audit_record());
+                pending.push(Item {
+                    proposal: Movement::from_proposal(key, proposal)?,
+                    decision: Decision::Pending,
+                    reference: None,
+                });
+            }
+            reports.insert(
+                key.clone(),
+                Entry {
+                    version: 1,
+                    notice_deadline: notice_deadline(profile, &summary)?,
+                    summary,
+                    detail_level: "proposals",
+                    review_id: Some(ids.remove(key).ok_or("missing review binding")?),
+                    records: Some(records),
+                },
+            );
+        }
+        if pending.is_empty() || pending.len() != portfolio.totals.changes {
+            return Err("expected a complete set of mapped proposals to review".into());
+        }
+        let audit_json = serde_json::to_vec_pretty(&Document {
+            version,
+            kind: "portfolio".into(),
+            run_date: run_date.to_string(),
+            detail_level: "proposals",
+            reports,
+            totals: portfolio.totals,
+        })
+        .map_err(|_| "cannot encode proposal audit")?;
+        if audit_json.len() > MAX_SIZE {
+            return Err("proposal audit exceeds 64 MiB".into());
+        }
+        let sheet = DecisionSheet::pending(crate::hex_digest(Sha256::digest(&audit_json)), pending);
+        Ok(DecisionReview { audit_json, sheet })
     }
 }

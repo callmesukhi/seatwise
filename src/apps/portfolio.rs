@@ -2,6 +2,7 @@
 //! a private [`Workspace::review`]. Estimates are never approval or proof of payment.
 
 pub mod decisions;
+pub(crate) mod document;
 mod notices;
 mod proposals;
 mod totals;

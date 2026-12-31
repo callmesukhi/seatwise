@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Exchange reviews between the CLI and offline Rust clients](CONTRIBUTING.md#use-the-audit-library). `Workspace::decision_template` produces the original proposal audit and pending sheet. `DecisionSheet::parse_pinned` checks the exact reply, and `Workspace::preview_decisions` rechecks current evidence before pricing accepted changes.
 - [Save pre-change assignments](docs/applications.md#save-original-assignments) with `snapshot` (option 27). Use `verify --snapshot` with the separately saved `--snapshot-sha256` to compare independent evidence after refreshing your workspace. Snapshot receipts use v3; original-roster verification remains available.
 - [Share one subscription at a time](docs/applications.md#review-separate-subscriptions-privately) with `review --decision-template --for-profile` and combine pinned replies with `--collect-decisions` (option 26). Review now rejects incompatible scope or digest flags instead of ignoring them.
 - [Rehearse an installation](docs/releasing.md#rehearse-on-a-clean-machine) with two verified downloads and a standalone Python script. Check a fresh install, overwrite refusal, compatibility with v0.2.0 and rollback without a build toolchain.

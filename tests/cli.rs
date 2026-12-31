@@ -5807,6 +5807,13 @@ fn mapped_workspace(label: &str) -> Workspace {
     dir
 }
 
+fn review_inputs<const N: usize>(
+    dir: &Workspace,
+    names: [&'static str; N],
+) -> [(&'static str, Vec<u8>); N] {
+    names.map(|name| (name, fs::read(dir.0.join(name)).unwrap()))
+}
+
 #[test]
 fn proposal_only_handoff_checks_hidden_inputs_and_does_not_restore_activity() {
     use serde_json::{Value, json};
@@ -6448,6 +6455,26 @@ fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
     assert!(!data.contains('@') && !data.contains("tenant-1"));
     let report: serde_json::Value = serde_json::from_str(&data).unwrap();
     let entry = &report["reports"]["training"];
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/training.toml",
+            "seatwise.d/assistant.toml",
+            "suite.csv",
+            "extra.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let complete = saved.decision_template(today).unwrap();
+    let portfolio: serde_json::Value = serde_json::from_slice(&complete.audit_json).unwrap();
+    assert_eq!(
+        portfolio["reports"]["training"]["review_id"],
+        entry["review_id"]
+    );
+    assert_eq!(complete.sheet.items().len(), 2);
     assert_eq!(report["totals"]["audited"], 2);
     assert_eq!(entry["summary"]["changes"], 1);
     assert_eq!(
@@ -7075,6 +7102,42 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
         text(&acknowledged.stderr)
     );
     assert!(text(&acknowledged.stdout).contains("access loss: separate review required"));
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/training.toml",
+            "examples/licenses.sample.csv",
+            "routes.csv",
+            "impact.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let day = today.parse().unwrap();
+    let audit_bytes = fs::read(dir.0.join("full.json")).unwrap();
+    assert_eq!(
+        saved.decision_template(day).unwrap().audit_json,
+        audit_bytes
+    );
+    let response = seatwise::apps::portfolio::decisions::DecisionSheet::parse(
+        &fs::read(dir.0.join("external.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        saved
+            .preview_decisions(day, &audit_bytes, &response, false)
+            .is_err()
+    );
+    assert_eq!(
+        saved
+            .preview_decisions(day, &audit_bytes, &response, true)
+            .unwrap()
+            .totals
+            .changes,
+        1
+    );
     let routes = dir.0.join("routes.csv");
     let original_routes = fs::read_to_string(&routes).unwrap();
     fs::write(&routes, format!(
@@ -8976,6 +9039,26 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     }
     let audit = fs::read(dir.0.join("audit.json")).unwrap();
     assert_eq!(sheet["audit_sha256"], sha256(&audit));
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/west.toml",
+            "seatwise.d/east.toml",
+            "seatwise.d/agreements/suite.toml",
+            "west.csv",
+            "east.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let generated = saved.decision_template(day).unwrap();
+    assert_eq!(text(&generated.audit_json), text(&audit));
+    assert_eq!(serde_json::to_vec_pretty(&generated.sheet).unwrap(), bytes);
     assert!(
         !review(&["--decision-template", "--export", "pending.json"])
             .status
@@ -9005,6 +9088,13 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     assert!(result.status.success(), "{}", text(&result.stderr));
     let forecast: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(forecast["version"], 5);
+    let offline = saved
+        .preview_decisions(day, &audit, &external, false)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&offline.totals).unwrap(),
+        forecast["totals"]
+    );
     assert_eq!(forecast["decisions"]["accepted"], 1);
     assert_eq!(forecast["decisions"]["declined"], 1);
     assert_eq!(
@@ -9012,6 +9102,13 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
         sha256(sheet.to_string().as_bytes())
     );
     let pin = forecast["decisions"]["sheet_sha256"].as_str().unwrap();
+    assert!(
+        DecisionSheet::parse_pinned(sheet.to_string().as_bytes(), &pin.to_ascii_uppercase())
+            .is_ok()
+    );
+    assert!(
+        DecisionSheet::parse_pinned(&external.to_json().unwrap(), external.audit_sha256()).is_err()
+    );
     let pinned = ["--sheet-sha256", pin, "--export", "bundle.json"];
     let mut replaced = sheet.clone();
     replaced["items"][1]["decision"] = json!("accepted");
@@ -9042,6 +9139,12 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     ] {
         let mut changed = sheet.clone();
         *changed.pointer_mut(path).unwrap() = replacement;
+        if let Ok(reply) = DecisionSheet::parse(changed.to_string().as_bytes()) {
+            assert!(
+                saved.preview_decisions(day, &audit, &reply, false).is_err(),
+                "{path}"
+            );
+        }
         let refused = check(&changed, &export);
         assert!(
             !refused.status.success() && refused.stdout.is_empty(),
@@ -9258,6 +9361,22 @@ fn decision_limits_count_only_accepted_items_and_still_recheck_empty_profiles() 
     assert!(template.status.success(), "{}", text(&template.stderr));
     let mut sheet = DecisionSheet::parse(&fs::read(dir.0.join("pending.json")).unwrap()).unwrap();
     assert_eq!(sheet.items().len(), 502);
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/east.toml",
+            "seatwise.d/west.toml",
+            "seatwise.d/quiet.toml",
+            "east.csv",
+            "west.csv",
+            "quiet.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let original = fs::read(dir.0.join("audit.json")).unwrap();
     let preview = |sheet: &DecisionSheet| {
         fs::write(dir.0.join("decisions.json"), sheet.to_json().unwrap()).unwrap();
         run(&[
@@ -9281,6 +9400,11 @@ fn decision_limits_count_only_accepted_items_and_still_recheck_empty_profiles() 
     assert!(text(&preview(&sheet).stderr).contains("selection exceeds the handoff limit"));
     sheet.record("east", 252, Decision::Pending, None).unwrap();
     assert!(text(&preview(&sheet).stderr).contains("portfolio handoff limit"));
+    assert!(
+        saved
+            .preview_decisions(today, &original, &sheet, false)
+            .is_err()
+    );
     sheet
         .record("west", 252, Decision::Declined, Some("case-43"))
         .unwrap();
@@ -9288,6 +9412,13 @@ fn decision_limits_count_only_accepted_items_and_still_recheck_empty_profiles() 
     assert!(output.status.success(), "{}", text(&output.stderr));
     let accepted: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(accepted["totals"]["changes"], 500);
+    let forecast = saved
+        .preview_decisions(today, &original, &sheet, false)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(forecast.totals).unwrap(),
+        accepted["totals"]
+    );
     assert_eq!(accepted["scenarios"]["quiet"]["summary"]["keeps"], 1);
     let quiet = dir.0.join("quiet.csv");
     fs::write(

@@ -56,6 +56,13 @@ pub enum Proposal {
 }
 
 impl Proposal {
+    pub(crate) fn audit_record(&self) -> serde_json::Value {
+        let mut value = serde_json::json!(self);
+        // Keep the file digest stable if a host enables serde_json's preserve_order.
+        value.sort_all_objects();
+        value
+    }
+
     /// Original record for a preview against the same snapshot, never a user ID.
     pub fn record(&self) -> usize {
         match self {
