@@ -145,7 +145,7 @@ fn gong_account(value: &str) -> bool {
         .is_some_and(|id| (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn gong_id(id: &str) -> bool {
+pub(super) fn gong_id(id: &str) -> bool {
     (1..=20).contains(&id.len()) && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
 }
 

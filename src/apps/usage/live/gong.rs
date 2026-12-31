@@ -225,6 +225,44 @@ mod tests {
     }
 
     #[test]
+    fn foundation_checks_the_full_roster_before_reading_call_activity() {
+        use crate::apps::{collector::Scope, evidence::Classification, find};
+        let mut policy = find("gong")
+            .unwrap()
+            .recommended_policy_for("foundation")
+            .unwrap();
+        policy.coverage_days = Some(120);
+        let adapter = Adapter::for_policy("gong", "us-12345", &policy).unwrap();
+        let roster = "account,user_id,email,license,protected,assigned_on,last_active,snapshot_date,product_scope,member_status,member_role,integration_owner,application_seat,active_seats,purchased_seats,collaborators,team_members,activity_through\n\
+            us-12345,22,jo@example.com,seat,false,2025-01-01,2025-12-01,2026-04-30,foundation,active,user,false,false,1,2,1,2,2026-04-30\n";
+        let date = jiff::civil::date(2026, 4, 30);
+        let mut days = daily("Z");
+        days[110]["othersCallsListenedTo"] = json!(1);
+        let page = json!({
+            "records":{"currentPageSize":1,"currentPageNumber":0,"totalRecords":1},
+            "usersAggregateActivity":[{"userId":"22","userEmailAddress":"jo@example.com","userAggregateActivity":days}]
+        });
+        let requests = Requests::default();
+        let client = agent(
+            "us-12345.api.gong.io",
+            "Bearer sample",
+            [response(200, page)],
+            &requests,
+        );
+        let fetch = |csv: &str| adapter.enrich(&client, "sample", &policy, csv.as_bytes(), date);
+        assert!(fetch(&roster.replace(",1,2,1,2,", ",2,2,1,3,")).is_err());
+        assert!(requests.lock().unwrap().is_empty());
+        let csv = fetch(roster).unwrap();
+        let scope = Scope {
+            application: "gong",
+            workspace: "sales",
+            account: Some("us-12345"),
+        };
+        let rows = scope.evaluate(&csv[..], &policy, date, None).unwrap();
+        assert_eq!(rows[0].classification, Classification::Retained);
+    }
+
+    #[test]
     fn stats_read_checks_identity_and_paging_without_sending_the_roster() {
         let policy = Policy {
             signals: vec!["last_gong_activity".into(), "last_active".into()],

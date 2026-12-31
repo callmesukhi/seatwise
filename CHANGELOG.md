@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v48 adds [Gong Foundation](docs/applications.md#gong-foundation-seats) reviews. If you already use `plan = "foundation"`, replace custom pricing and change rules with the counted company roster and both activity dates. Other Gong plans retain custom mappings. Regenerate detailed reviews after upgrading.
 - [Offline Rust hosts](CONTRIBUTING.md#use-the-audit-library) can replay pinned CLI snapshots with `apps::verification::Snapshot::parse_pinned`, prepare private templates and compare independent observations without the original workspace. Manual, middleware and decision-bound archives retain their existing receipt formats.
 - Catalog v47 adds [LinkedIn Sales Navigator](docs/applications.md#linkedin-sales-navigator) license reconciliation. Replace generic rules and pricing with a confirmed Advanced or Advanced Plus roster, map dated work separately and regenerate detailed reviews. `navigator-licenses` checks inventory only.
 - [Bind a manual snapshot to external decisions](docs/applications.md#bind-a-snapshot-to-external-decisions) with the proposal audit, returned sheet and separately retained digest. Opt-in v2 snapshots and v5 comparison receipts retain both review digests without reviewer references. Ordinary snapshots are unchanged. Rust hosts can use `Workspace::capture_decisions` for the same selected baselines and complete forecast without CLI worklist files.

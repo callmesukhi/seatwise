@@ -2760,6 +2760,94 @@ fn docusign_reconciles_the_whole_account_and_reviews_only_senders() {
 }
 
 #[test]
+fn gong_foundation_counts_core_seats_not_free_collaborators_or_addons() {
+    use seatwise::apps::{
+        SourceKind,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("gong").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "calls",
+        account: Some("company42"),
+    };
+    let mut policy = app.recommended_policy_for("foundation").unwrap();
+    policy.coverage_days = Some(120);
+    let date = jiff::civil::date(2026, 12, 20);
+    let sources = scope.sources(&policy).unwrap();
+    assert!(!sources.iter().any(|s| s.kind == SourceKind::Api));
+    let roster = "email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,application_seat,active_seats,purchased_seats,collaborators,team_members,activity_through\n\
+        kim@example.com,seat,2025-01-01,true,company42,11,2026-12-20,foundation,active,admin,false,false,2,3,4,6,2026-12-20\n\
+        jo@example.com,seat,2025-01-01,false,company42,22,2026-12-20,foundation,active,user,false,false,2,3,4,6,2026-12-20\n";
+    let collect = |inventory: &str| scope.template(&policy, inventory.as_bytes(), date, 120);
+    let blank = String::from_utf8(collect(roster).unwrap()).unwrap();
+    let audit = |input: &str, dates: &str| {
+        let report = blank.replace(
+            "jo@example.com,seat,,",
+            &format!("jo@example.com,seat,{dates}"),
+        );
+        let joined = scope
+            .import(&policy, input.as_bytes(), report.as_bytes(), date, 120)
+            .unwrap();
+        let rows = scope.evaluate(&joined[..], &policy, date, None).unwrap();
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert!(matches!(rows[1].outcome, Outcome::Keep | Outcome::Review));
+        rows[1].classification
+    };
+    let stale = "2026-09-01,2026-09-02";
+    assert_eq!(audit(roster, stale), Classification::Inactive);
+    assert_eq!(
+        audit(roster, "2026-09-01,2026-12-19"),
+        Classification::Retained
+    );
+    assert_eq!(
+        audit(roster, ",2026-09-02"),
+        Classification::InsufficientEvidence
+    );
+    for held in [
+        roster.replace("user,false,false", "user,false,true"),
+        roster.replace("6,2026-12-20", "6,2026-12-19"),
+    ] {
+        assert_eq!(audit(&held, stale), Classification::InsufficientEvidence);
+    }
+    for invalid in [
+        roster.replace(",22,", ",022,"),
+        roster.replace(",22,", ",11,"),
+        roster.replace(",foundation,", ",engage,"),
+        roster.replace("2026-12-20,foundation", "2026-12-19,foundation"),
+        roster.replace(",active,", ",disabled,"),
+        roster.replace(",user,", ",collaborator,"),
+        roster.replace(",user,", ",service,"),
+        roster.replace("user,false,false", "user,true,false"),
+        roster.replace("user,false,false", "user,false,"),
+        roster.replace("2,3,4,6", "2,1,4,6"),
+        roster.replace("2,3,4,6", "2,3,4,5"),
+        roster.replace("2,3,4,6", "3,3,4,7"),
+        roster.replacen("2,3,4,6", "2,3,5,7", 1),
+        roster.replacen("2,3,4,6", "2,4,4,6", 1),
+    ] {
+        assert!(collect(&invalid).is_err(), "{invalid}");
+    }
+    assert!(
+        Scope {
+            account: None,
+            ..scope
+        }
+        .validate_policy(&policy)
+        .is_err()
+    );
+    for action in [Action::Deactivate, Action::Unassign, Action::RemoveAddon] {
+        policy.licenses.get_mut("seat").unwrap().inactive = action;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+    policy.licenses.get_mut("seat").unwrap().inactive = Action::Review;
+    policy.signals.pop();
+    assert!(scope.validate_policy(&policy).is_err());
+}
+
+#[test]
 fn navigator_checks_activated_contract_seats_without_treating_permissions_as_usage() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

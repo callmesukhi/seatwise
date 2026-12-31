@@ -1259,7 +1259,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             if let Some(account) = profile
                 .account
                 .as_deref()
-                .filter(|_| app.reader_configured(p))
+                .filter(|_| app.requires_reader(p))
             {
                 apps::usage::Adapter::for_policy(app.id, account, p)?;
             }
@@ -1792,6 +1792,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             }
             if signal.is_empty()
                 && account.is_some()
+                && policy.signals == app.signals
                 && matches!(
                     app.collection,
                     apps::Collection::CopilotReport | apps::Collection::GongDaily

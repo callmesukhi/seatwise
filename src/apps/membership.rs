@@ -45,6 +45,7 @@ pub(super) enum Membership {
     Cursor,
     Docusign,
     Github,
+    Gong,
     Intercom,
     Jetbrains,
     Mailchimp,
@@ -76,6 +77,7 @@ impl Membership {
 
     pub(super) fn for_plan(application: &str, plan: &str) -> Option<Self> {
         match (application, plan) {
+            ("gong", "foundation") => Some(Self::Gong),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
             ("linkedin-sales-navigator", _) if NAVIGATOR.contains(&plan) => Some(Self::Navigator),
@@ -102,6 +104,19 @@ impl Membership {
 
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
+            Self::Gong => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "application_seat",
+                "active_seats",
+                "purchased_seats",
+                "collaborators",
+                "team_members",
+                "activity_through",
+            ],
             Self::Navigator => &[
                 "snapshot_date",
                 "product_scope",
@@ -294,7 +309,9 @@ impl Membership {
                 "last_scheduling_work",
                 "a recent invitee booking alone does not confirm host activity",
             ),
-            Self::Linear | Self::Github | Self::Mailchimp | Self::Navigator => return None,
+            Self::Linear | Self::Github | Self::Gong | Self::Mailchimp | Self::Navigator => {
+                return None;
+            }
         };
         signals
             .iter()
@@ -361,6 +378,7 @@ pub(super) struct Population {
     paused: Option<usize>,
     nonpaid_admins: Option<usize>,
     lite_limit: Option<usize>,
+    collaborators: Option<usize>,
 }
 
 impl Population {
@@ -390,6 +408,7 @@ impl Population {
             product,
             Membership::Mailchimp
                 | Membership::Docusign
+                | Membership::Gong
                 | Membership::Salesloft
                 | Membership::Navigator
         ) && !matches!(
@@ -400,6 +419,47 @@ impl Population {
         }
         let mut review = None;
         let other = match product {
+            Membership::Gong => {
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !super::usage::gong_id(get("user_id"))
+                {
+                    return Err("confirm Gong Foundation, snapshot date and numeric Gong user IDs");
+                }
+                let purchased = get("purchased_seats")
+                    .parse()
+                    .map_err(|_| "confirm contracted Gong Foundation seats")?;
+                let collaborators = get("collaborators")
+                    .parse()
+                    .map_err(|_| "include the separate count of unseated Gong Collaborators")?;
+                let members = get("team_members")
+                    .parse()
+                    .map_err(|_| "include the company-wide active Gong team member count")?;
+                if total > purchased
+                    || total.checked_add(collaborators) != Some(members)
+                    || self
+                        .collaborators
+                        .replace(collaborators)
+                        .is_some_and(|n| n != collaborators)
+                {
+                    return Err(
+                        "reconcile Gong Foundation seats and free Collaborators against active team members",
+                    );
+                }
+                review = match get("application_seat") {
+                    "true" => {
+                        Some("check separate Gong application seats before reviewing Foundation")
+                    }
+                    "false"
+                        if super::evidence::date(get("activity_through"), as_of) != Some(as_of) =>
+                    {
+                        Some("verify Gong activity coverage through the inventory date")
+                    }
+                    "false" => None,
+                    _ => return Err("confirm whether each Gong user holds any application seat"),
+                };
+                purchased
+            }
             Membership::Navigator => {
                 if !matches!(
                     (get("billing_owner"), protected),
@@ -722,9 +782,15 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
-            (Membership::Salesloft | Membership::Jetbrains | Membership::Navigator, "user") => {
-                false
-            }
+            (
+                Membership::Salesloft
+                | Membership::Jetbrains
+                | Membership::Navigator
+                | Membership::Gong,
+                "user",
+            ) => false,
+            (Membership::Gong, "admin" | "service") => true,
+            (Membership::Gong, _) => return Err("map Gong roles to user, admin or service"),
             (Membership::Navigator, "admin" | "reporting") => true,
             (Membership::Navigator, _) => {
                 return Err("map Sales Navigator permissions to user, admin or reporting");
@@ -855,6 +921,7 @@ impl Population {
             }
             Membership::AirtableWorkspace
             | Membership::AirtableOrganization
+            | Membership::Gong
             | Membership::Intercom
             | Membership::Navigator
             | Membership::Salesloft

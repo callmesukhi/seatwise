@@ -615,6 +615,19 @@ def check_evidence(directory, run):
     (directory / "mixed-sales.csv").write_text(sellers.replace("advanced", "premier", 1), encoding="ascii")
     run("audit", "--app", "salesloft", "mixed-sales.csv", "--as-of", "2026-12-20", expected=1)
 
+    example = guide.split("### Gong Foundation seats\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "gong", "--name", "calls", "--plan", "foundation", "--account", "us-12345",
+        "--recommended", "--coverage-days", "120")
+    foundation = example.split("```csv\n", 1)[1].split("```", 1)[0]
+    complete_roster("calls", "mapped", "foundation.csv", foundation)
+    audit = run("audit", "--app", "calls", "foundation.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 5 | proposals: 0 | reviews: 3 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "application seats" not in audit or "coverage through" not in audit
+            or "unpriced" not in audit or any(key in audit for key in ("@", "us-12345", "2026-09-03"))):
+        raise SystemExit("Unexpected Gong Foundation seat count, work evidence or disclosure")
+    (directory / "wrong-total.csv").write_text(foundation.replace(",2,7,", ",2,5,"), encoding="ascii")
+    run("audit", "--app", "calls", "wrong-total.csv", "--as-of", "2026-12-20", expected=1)
+
     example = guide.split("### LinkedIn Sales Navigator\n", 1)[1].split("\n### ", 1)[0]
     seats, licenses = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     run("app", "add", "linkedin-sales-navigator", "--name", "sellers", "--plan", "advanced-plus",

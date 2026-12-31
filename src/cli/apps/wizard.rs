@@ -157,7 +157,13 @@ pub(super) fn configure(
         }
         p.max_changes = number(ui, "Maximum records per worklist", Some(25), 1..=500)? as usize;
     }
-    if capabilities.activity_api == Support::Conditional && (!zoom || app.reader_configured(&p)) {
+    if app.id == "gong" && p.plan == "foundation" {
+        profile.account = Some(ui.prompt(
+            "Verified Gong company label (required; use us-<digits> for optional Stats reads):",
+        )?);
+    } else if capabilities.activity_api == Support::Conditional
+        && (!zoom || app.requires_reader(&p))
+    {
         let account = ui.prompt(if app.collection == crate::apps::Collection::GongDaily {
             "Gong API company label us-<digits> (Enter for offline only):"
         } else if app.collection == crate::apps::Collection::MondayUsers {
@@ -465,7 +471,7 @@ fn edit_plan(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     if let Some(account) = profile
         .account
         .as_deref()
-        .filter(|_| app.reader_configured(p))
+        .filter(|_| app.requires_reader(p))
     {
         Adapter::for_policy(app.id, account, p)
             .map_err(|e| format!("{e}; use setting 13 to replace the account binding"))?;
@@ -951,7 +957,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
     }
     if let (Some(p), Some(account)) = (&profile.policy, profile.account.as_deref()) {
-        if matches!(setting.as_str(), "3" | "8" | "9") && app.reader_configured(p) {
+        if matches!(setting.as_str(), "3" | "8" | "9") && app.requires_reader(p) {
             Adapter::for_policy(app.id, account, p)?;
         }
     }

@@ -369,10 +369,11 @@ impl Application {
     }
 
     #[cfg(feature = "cli")]
-    pub(crate) fn reader_configured(&self, policy: &Policy) -> bool {
+    pub(crate) fn requires_reader(&self, policy: &Policy) -> bool {
         // Earlier mapped profiles could bind a CSV to an account without a reader.
         match self.collection {
-            Collection::GongDaily => policy.signals.len() > 1,
+            // Foundation always binds the company and both dates, even for offline audits.
+            Collection::GongDaily => policy.plan != "foundation" && policy.signals.len() > 1,
             Collection::MiroMembers => policy.signals.iter().any(|s| s == "last_miro_activity"),
             Collection::ZoomHosts => policy
                 .signals
@@ -416,6 +417,7 @@ impl Application {
     pub(crate) fn plan_keys(&self) -> &'static [&'static str] {
         match self.id {
             "figma" => &["professional", "organization", "enterprise"],
+            "gong" => &["foundation"],
             "slack" => &["free", "pro", "business-plus", "enterprise"],
             "github" => super::membership::GITHUB,
             "intercom" => super::membership::INTERCOM,
@@ -482,6 +484,9 @@ impl Application {
     }
 
     pub(crate) fn fixed_signals(&self, plan: &str) -> Option<&'static [&'static str]> {
+        if self.id == "gong" && plan == "foundation" {
+            return Some(&["last_gong_activity", "last_active"]);
+        }
         (Membership::for_plan(self.id, plan).is_some()
             || (matches!(self.id, "freshdesk" | "zendesk" | "docker" | "onepassword")
                 && self.plan_keys().contains(&plan)))
@@ -919,6 +924,9 @@ impl Application {
             fixed_signals: self.fixed_signals(plan),
             audit: Supported,
             preset: match self.id {
+                "gong" if membership.is_some() => Some(
+                    "seat: review assigned Foundation seats only. Count free Collaborators separately. Check application seats and protect administrators, services and integration owners. No pricing or changes.",
+                ),
                 "linkedin-sales-navigator" if membership.is_some() => Some(
                     "seat: activated Sales Navigator licenses on one contract. Exclude TeamLink and unlicensed admins. Protect licensed full and sub admins. No pricing or changes.",
                 ),
@@ -1056,7 +1064,12 @@ impl Application {
         }
         let mut policy = Policy {
             plan: plan.into(),
-            signals: self.signals.iter().map(|s| s.to_string()).collect(),
+            signals: capabilities
+                .fixed_signals
+                .unwrap_or(self.signals)
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             ..Policy::default()
         };
         match self.id {

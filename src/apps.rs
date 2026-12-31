@@ -58,7 +58,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 47;
+pub const CATALOG_VERSION: u32 = 48;
 
 /// Plan-specific provisioning evidence. Never authorization to modify assignments.
 #[derive(Debug, Serialize)]
@@ -196,6 +196,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
+            "gong" if plan == "foundation" => &[],
             "mural" if plan == mural::TIERED => &[Prepaid],
             "mural" => &[],
             "github" if self.plan_keys().contains(&plan) => &[],
@@ -233,6 +234,9 @@ impl Application {
     ) -> Result<(), &'static str> {
         contract.validate()?;
         match self.id {
+            "gong" if plan == "foundation" => Err(
+                "reconcile Gong Foundation, application seats and renewal allowances separately",
+            ),
             "github" if !self.can_price(plan) => {
                 Err("a GitHub license snapshot cannot establish full-cycle billable seats")
             }
@@ -337,9 +341,9 @@ impl Application {
                 "https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0058988",
             ),
             "gong" => (
-                Conditional,
-                "Okta SCIM documented; confirm tenant entitlement and seat assignment rules.",
-                "https://help.gong.io/docs/okta-provisioning-setup",
+                Documented,
+                "Check the provisioning source and highest-priority assignment. SCIM (including Okta and Entra) and Salesforce are separate options. Removing IdP app access deactivates the Gong account.",
+                "https://help.gong.io/docs/set-up-team-member-provisioning",
             ),
             "google-workspace" if WORKSPACE_PLANS.contains(&plan) => (
                 Conditional,
@@ -609,9 +613,9 @@ pub const CATALOG: &[Application] = &[
         category: SALES,
         name: "Gong",
         collection: Collection::GongDaily,
-        activity: "Mapped CSV or opt-in daily call stats. The reader requires independent usage, a completed UTC day and a company day ending at or after UTC midnight.",
-        actions: "Manual only. Review recordings, coaching and non-call use. Missing stats aren't proof of inactivity.",
-        source: "https://help.gong.io/apidocs/retrieve-activity-by-date-range-grouped-by-time-periods",
+        activity: "Map call and non-call work separately. Optional daily Stats requires a completed UTC day and a company day ending at or after UTC midnight.",
+        actions: "Foundation: review only. Collaborators have no seat and limited free access. Check application seats, recording and coaching before changing access. Legacy plans use custom rules.",
+        source: "https://help.gong.io/docs/plans-and-seats",
         signals: &["last_gong_activity"],
     },
     Application {

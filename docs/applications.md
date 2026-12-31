@@ -671,7 +671,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v47 contains 60 named products and `custom`. **15 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v48 contains 60 named products and `custom`. **15 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -721,7 +721,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `cursor` | [Paid team seats](#cursor-team-seats), daily activity and independent paid work. Neither request counts nor an active day establish the need for a paid tier. |
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
 | `monday` | [Work Management](#monday-work-management) account day and independent board work. Confirm the single-product scope and reconcile guest groups separately. |
-| `gong` | [Daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Derive `last_gong_activity` from dated use. Don't substitute a monthly total for a call date. |
+| `gong` | [Foundation seat review](#gong-foundation-seats), [daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Don't substitute a monthly total for a call date. |
 | `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
 | `salesloft` | [Assigned package seats](#salesloft-package-seats), not available invitations. Separate human work from logins and automated sends. |
 | `linkedin-sales-navigator` | [Activated sales licenses](#linkedin-sales-navigator) on one contract. Admin Center checks assignments; Days Active can include LinkedIn.com. |
@@ -1778,6 +1778,38 @@ seatwise audit --app docusign checked.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 Expect two protected keeps and three reviews. Only record 3 is inactive. Record 4 has recent other work but no recent send. Record 5 has no verified send date. None releases a seat.
+
+### Gong Foundation seats
+
+Choose `foundation` only if the contract lists [Gong Foundation and separate applications](https://help.gong.io/docs/plans-and-seats). Older bundled plans use custom rules, not this preset. For one company, have a tech admin check **Team members** without a workspace filter. Confirm the seat assignments and the Foundation totals in the side panel independently of the [team list export](https://help.gong.io/docs/manage-team-members-in-bulk). Neither an active account nor activity in Stats establishes a paid seat.
+
+```sh
+seatwise app add gong --name calls --plan foundation --account us-12345 --recommended --coverage-days 120
+seatwise app roster calls --source mapped --out foundation.csv
+```
+
+Bind the same verified company label and snapshot date on every row. Include one row per active Foundation holder, with their exact numeric Gong user ID. Map tech and business administrators to `admin`, automation to `service` and ordinary people to `user`. Protect administrators, services and integration owners. Use this workflow only when all active members are either Foundation holders or unseated Collaborators. Check `active_seats` against contracted `purchased_seats`. Add the separate free `collaborators` count to `active_seats` to reconcile `team_members`. Never add a row for a Collaborator or a second row for an additional application.
+
+Synthetic `foundation.csv`:
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,application_seat,active_seats,purchased_seats,collaborators,team_members,activity_through,last_gong_activity,last_active
+kim@example.com,seat,2025-01-01,true,us-12345,401,2026-12-20,foundation,active,admin,true,false,5,6,2,7,2026-12-20,,
+ren@example.com,seat,2025-01-01,false,us-12345,402,2026-12-20,foundation,active,user,false,false,5,6,2,7,2026-12-20,2026-09-02,2026-09-03
+jo@example.com,seat,2025-01-01,false,us-12345,403,2026-12-20,foundation,active,user,false,false,5,6,2,7,2026-12-20,2026-09-02,2026-12-17
+lee@example.com,seat,2025-01-01,false,us-12345,404,2026-12-20,foundation,active,user,false,true,5,6,2,7,2026-12-20,2026-09-02,2026-09-03
+kit@example.com,seat,2025-01-01,false,us-12345,405,2026-12-20,foundation,active,user,false,false,5,6,2,7,2026-12-19,2026-09-02,2026-09-03
+```
+
+Set `application_seat=true` for anyone with a separate application such as Engage or Forecast. Verify continuous coverage through `activity_through`. Supply dated call work in `last_gong_activity` and independent non-call work in `last_active`. Leave unknown dates blank. Alternatively, use `signals-v1` for both dates or the [optional Stats reader](#gong-daily-call-activity) for call work only. Offline profiles don't require an API-enabled company or the reader's 118-day limit.
+
+```sh
+seatwise audit --app calls foundation.csv --as-of 2026-12-20 --show follow-ups
+```
+
+Expect five assignments and two keeps. Only record 3 is inactive by policy. Records 5 and 6 need application-seat and coverage checks respectively. There are no proposals or savings estimates: bundled renewal allowances and later purchases can have different costs.
+
+An unseated Collaborator retains limited access. Removing the IdP app assignment instead [deactivates the account and stops data capture](https://help.gong.io/docs/set-up-team-member-provisioning). Check the [highest-priority provisioning assignment](https://help.gong.io/docs/manage-provisioning-assignments), recording obligations and all workspaces. Automatic updates can affect everyone on the assignment.
 
 ### LinkedIn Sales Navigator
 
