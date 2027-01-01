@@ -1,5 +1,6 @@
 //! Commercial quantities never enter the assignment workspace.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -84,11 +85,30 @@ fn save(path: &Path, data: &[u8]) -> Result<()> {
     })
 }
 
+fn application(key: &str) -> Result<&'static Application> {
+    apps::find(key)
+        .filter(|app| app.collection == Collection::Capacity)
+        .ok_or_else(|| "choose a capacity application: crowdstrike, jamf or workday".into())
+}
+
+fn quantities(ui: &mut Terminal<'_>, comparison: &capacity::Comparison) -> Result<()> {
+    writeln!(
+        ui.out,
+        "Purchased: {} | Observed: {} | Above purchase: {} | Below purchase: {}",
+        comparison.purchased,
+        comparison.observed,
+        comparison.above_purchase,
+        comparison.below_purchase
+    )?;
+    Ok(())
+}
+
+const LIMITS: &str =
+    "Quantities only, not a bill, savings estimate or compliance finding. No changes.";
+
 impl Options {
     pub(super) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
-        let app = apps::find(&self.application)
-            .filter(|app| app.collection == Collection::Capacity)
-            .ok_or("choose a capacity application: crowdstrike, jamf or workday")?;
+        let app = application(&self.application)?;
         let contract = read_artifact(&self.contract, "capacity contract", 1)?;
         let statement = match (&self.statement, &self.template) {
             (None, Some(path)) if !self.json => {
@@ -126,18 +146,8 @@ impl Options {
                 basis(comparison.cumulative),
                 self.as_of
             )?;
-            writeln!(
-                ui.out,
-                "Purchased: {} | Observed: {} | Above purchase: {} | Below purchase: {}",
-                comparison.purchased,
-                comparison.observed,
-                comparison.above_purchase,
-                comparison.below_purchase
-            )?;
-            writeln!(
-                ui.out,
-                "Quantities only, not a bill, savings estimate or compliance finding. No changes."
-            )?;
+            quantities(ui, &comparison)?;
+            writeln!(ui.out, "{LIMITS}")?;
         }
         Ok(())
     }
@@ -176,7 +186,10 @@ fn new_contract(ui: &mut Terminal<'_>, app: &Application) -> Result<Option<PathB
         || path
             .file_name()
             .is_some_and(|s| s.eq_ignore_ascii_case(crate::config::DEFAULT_FILE_NAME))
-        || parent.iter().any(|s| s.eq_ignore_ascii_case(ROOT))
+        || path
+            .iter()
+            .chain(parent.iter())
+            .any(|s| s.eq_ignore_ascii_case(ROOT))
     {
         return Err("use a separate .toml file outside seatwise.d, not seatwise.toml".into());
     }
@@ -252,6 +265,114 @@ pub(super) fn guided(ui: &mut Terminal<'_>, app: &Application) -> Result<()> {
         template,
         as_of,
         json: false,
+    }
+    .run(ui)
+}
+
+/// A same-day report for explicitly supplied subscriptions only.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct Overview {
+    /// Repeat once per subscription, in the desired report order.
+    #[arg(long, required = true, num_args = 3, value_names = ["APPLICATION", "CONTRACT_TOML", "STATEMENT_JSON"])]
+    pair: Vec<OsString>,
+    /// Expected UTC day for every statement.
+    #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
+    as_of: Date,
+    /// Print JSON without paths or account labels.
+    #[arg(long)]
+    json: bool,
+    /// New private .json report.
+    #[arg(long)]
+    export: Option<PathBuf>,
+}
+
+fn include_pair(batch: capacity::Batch, pair: &[OsString]) -> Result<capacity::Batch> {
+    let [key, contract, statement] = pair else {
+        return Err("expected application, contract TOML and statement JSON".into());
+    };
+    let app = application(key.to_str().ok_or("expected a catalog key")?)?;
+    Ok(batch.with_statement(
+        app.id,
+        &read_artifact(Path::new(contract), "capacity contract", 1)?,
+        &read_artifact(Path::new(statement), "capacity statement", 1)?,
+    )?)
+}
+
+impl Overview {
+    pub(in crate::cli) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        let mut batch = capacity::Batch::new(self.as_of, today());
+        for (i, pair) in self.pair.chunks(3).enumerate() {
+            batch = include_pair(batch, pair).map_err(|e| format!("pair {}: {e}", i + 1))?;
+        }
+        let overview = batch.finish()?;
+        if let Some(path) = &self.export {
+            super::export_json(path, &overview)?;
+        }
+        if self.json {
+            writeln!(ui.out, "{}", serde_json::to_string(&overview)?)?;
+            return Ok(());
+        }
+        writeln!(
+            ui.out,
+            "{} UTC | Selected contracts: {} | Contracts above purchase: {} | Contracts below purchase: {}",
+            self.as_of,
+            overview.contracts.len(),
+            overview.contracts_above_purchase,
+            overview.contracts_below_purchase
+        )?;
+        for (i, row) in overview.contracts.iter().enumerate() {
+            let c = &row.comparison;
+            writeln!(
+                ui.out,
+                "\nPair {}: {} / {} | {} | {}",
+                i + 1,
+                row.application,
+                c.plan,
+                c.unit,
+                basis(c.cumulative)
+            )?;
+            quantities(ui, c)?;
+            writeln!(
+                ui.out,
+                "Term: {} to {} (exclusive) | Covered days left: {} (including statement day)",
+                row.starts_on, row.ends_before, row.covered_days_left
+            )?;
+        }
+        writeln!(ui.out, "{LIMITS}")?;
+        Ok(())
+    }
+}
+
+pub(super) fn guided_overview(ui: &mut Terminal<'_>) -> Result<()> {
+    ui.step("Compare complete statements for one UTC day. Use task 1 to prepare files.")?;
+    let day = ui.prompt("Expected UTC statement day YYYY-MM-DD (Enter to cancel):")?;
+    if day.is_empty() {
+        return Ok(());
+    }
+    let as_of = parse_date(&day)?;
+    let mut pair = Vec::new();
+    loop {
+        let Some([key, contract, statement]) = prompt_artifacts(
+            ui,
+            [
+                "Application key (crowdstrike, jamf or workday; Enter to cancel):",
+                "Contract TOML path (Enter to cancel):",
+                "Completed statement JSON path (Enter to cancel):",
+            ],
+        )?
+        else {
+            return Ok(());
+        };
+        pair.extend([key, contract, statement].map(OsString::from));
+        if !ui.confirm("Add another subscription?", false)? {
+            break;
+        }
+    }
+    Overview {
+        pair,
+        as_of,
+        json: false,
+        export: None,
     }
     .run(ui)
 }

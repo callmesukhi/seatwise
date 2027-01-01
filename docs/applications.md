@@ -1157,6 +1157,38 @@ The `capacity_comparison` v1 reports 43 observed against 40 purchased, three abo
 
 `app plans KEY --json` exposes `capabilities.capacity` only for covered plans. `collection: "capacity"` has no named inventory, activity collector or manual policy, even on an unknown plan. **Migrating from a template:** privately archive earlier CrowdStrike, Jamf and Workday profiles outside `seatwise.d/` before loading the workspace. Don't reuse their login-based proposals or prices. Review the changed portfolio scope before replacing trusted summaries or pins.
 
+### Compare several contracts together
+
+Choose **36** to compare complete statements for the same UTC day. Enter each application key, contract path and statement path in order. Choose **yes** to add another subscription or **no** to see the results. Cancelling partway through discards the entire selection.
+
+To try it with the Jamf files above, save this second synthetic purchase as `credits.capacity.toml`:
+
+```toml
+version = 1
+application = "workday"
+account = "pool42"
+plan = "flex-credits"
+unit = "flex_credit"
+starts_on = "2026-04-01"
+ends_before = "2027-04-01"
+purchased = 1000
+```
+
+Generate `credits.capacity.json` and, for this example only, enter 810 whole credits consumed since April 1. Leave `cumulative` true and set `complete` to true. Then compare both orders:
+
+```sh
+seatwise app capacity workday --contract credits.capacity.toml --template credits.capacity.json --as-of 2026-12-20
+# Complete the statement before continuing.
+seatwise contracts capacity --as-of 2026-12-20 \
+  --pair jamf capacity.toml statement.json \
+  --pair workday credits.capacity.toml credits.capacity.json \
+  --export selected.capacity.json
+```
+
+Expect **one contract above purchase and one below**. The fleet is three devices over with 12 covered days left. The pool is 190 credits below purchase with 102 covered days left. Days include the statement day. A term end is not a notice deadline. Seatwise never nets the two differences, even for separate purchases of the same product.
+
+Use `--json` for `capacity_overview` v1 on stdout. The private export has the same fields. The `contracts` array follows `--pair` order and omits filenames and subscription labels. Keep the input order privately to identify the rows. Only the supplied pairs are checked; there is no automatic discovery of missing contracts or differently labeled copies. Verify the selection independently. Each label must be unique within its application, ignoring case. A repeated subscription, missing file, incomplete statement or day mismatch stops the whole report before display or export.
+
 ### Choose a source for a saved profile
 
 Run `seatwise app check PROFILE --json` before preparing an export. In `application_check` version 1, `capabilities` describes the declared plan. **Use `sources` for the saved mapping**: each path lists the base `roster` fields, `roster_activity` to collect independently, `supplied` columns to omit from the input roster, and the UTC date to use. Keep ownership, grants and impact evidence separately as required. The command shows configured column names but not the vendor account value, file paths or roster contents. Figma uses its own People workflow (`sources: null`).

@@ -1,5 +1,6 @@
 //! Standalone quantity checks for agreements that do not bill named assignments.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use jiff::{Span, civil::Date};
@@ -162,7 +163,7 @@ fn terms_for_day(
     contract: &[u8],
     as_of: Date,
     today: Date,
-) -> Result<(Contract, Meter), &'static str> {
+) -> Result<(Contract, Meter, Date), &'static str> {
     if contract.len() > LIMIT {
         return Err("capacity contract exceeds 1 MiB");
     }
@@ -173,7 +174,7 @@ fn terms_for_day(
     if as_of > today || !term.contains(&as_of) {
         return Err("choose a nonfuture statement date within the contract term");
     }
-    Ok((terms, meter))
+    Ok((terms, meter, term.end))
 }
 
 /// Prepare private `capacity_statement` v1 JSON. This includes the account label
@@ -184,7 +185,7 @@ pub fn template(
     as_of: Date,
     today: Date,
 ) -> Result<Vec<u8>, &'static str> {
-    let (terms, meter) = terms_for_day(application, contract, as_of, today)?;
+    let (terms, meter, _) = terms_for_day(application, contract, as_of, today)?;
     serde_json::to_vec_pretty(&Statement {
         kind: "capacity_statement".into(),
         version: 1,
@@ -212,7 +213,16 @@ pub fn reconcile(
     as_of: Date,
     today: Date,
 ) -> Result<Comparison, &'static str> {
-    let (terms, meter) = terms_for_day(application, contract, as_of, today)?;
+    let (terms, meter, _) = terms_for_day(application, contract, as_of, today)?;
+    compare(&terms, meter, statement, as_of)
+}
+
+fn compare(
+    terms: &Contract,
+    meter: Meter,
+    statement: &[u8],
+    as_of: Date,
+) -> Result<Comparison, &'static str> {
     if statement.len() > LIMIT {
         return Err("capacity statement exceeds 1 MiB");
     }
@@ -225,7 +235,7 @@ pub fn reconcile(
     if usage.kind != "capacity_statement" || usage.version != 1 || !usage.complete {
         return Err("supply a complete capacity_statement v1");
     }
-    if usage.application != application
+    if usage.application != terms.application
         || usage.account != terms.account
         || usage.plan != terms.plan
         || usage.unit != meter.unit
@@ -242,7 +252,7 @@ pub fn reconcile(
         .observed
         .ok_or("supply the independently observed quantity")?;
     Ok(Comparison {
-        plan: terms.plan,
+        plan: usage.plan,
         unit: meter.unit,
         cumulative: meter.cumulative,
         purchased: terms.purchased,
@@ -250,4 +260,107 @@ pub fn reconcile(
         above_purchase: observed.saturating_sub(terms.purchased),
         below_purchase: terms.purchased.saturating_sub(observed),
     })
+}
+
+/// A single subscription in input order, without its private account label.
+#[derive(Debug, Serialize)]
+pub struct Entry {
+    /// Catalog key.
+    pub application: String,
+    /// First covered UTC day.
+    pub starts_on: String,
+    /// First UTC day outside this term, not a cancellation deadline.
+    pub ends_before: String,
+    /// Covered days remaining, including the statement day.
+    pub covered_days_left: i32,
+    /// Quantities apply to this subscription alone.
+    pub comparison: Comparison,
+}
+
+/// Same-day `capacity_overview` v1. Count contracts, never sum or net their units.
+#[derive(Debug, Serialize)]
+pub struct Overview {
+    kind: &'static str,
+    version: u8,
+    /// Catalog revision used to validate every meter.
+    pub catalog_version: u32,
+    /// Common UTC statement day.
+    pub as_of: String,
+    /// Number of contracts with reported usage above purchase.
+    pub contracts_above_purchase: usize,
+    /// Number of contracts with reported usage below purchase.
+    pub contracts_below_purchase: usize,
+    /// Exactly one entry per supplied pair, in order.
+    pub contracts: Vec<Entry>,
+}
+
+/// Check a set of private contract/statement pairs without retaining the input files.
+/// A failed addition consumes the batch so no partial report can be returned.
+pub struct Batch {
+    as_of: Date,
+    today: Date,
+    subscriptions: BTreeSet<(String, String)>,
+    contracts: Vec<Entry>,
+}
+
+impl Batch {
+    /// Set the expected UTC statement day and the independently known current UTC day.
+    pub fn new(as_of: Date, today: Date) -> Self {
+        Self {
+            as_of,
+            today,
+            subscriptions: BTreeSet::new(),
+            contracts: Vec::new(),
+        }
+    }
+
+    /// Include one complete pair. Subscription labels must be unique within an
+    /// application, ignoring ASCII case, even across plans.
+    pub fn with_statement(
+        mut self,
+        application: &str,
+        contract: &[u8],
+        statement: &[u8],
+    ) -> Result<Self, &'static str> {
+        let (terms, meter, end) = terms_for_day(application, contract, self.as_of, self.today)?;
+        let comparison = compare(&terms, meter, statement, self.as_of)?;
+        if !self.subscriptions.insert((
+            terms.application.clone(),
+            terms.account.to_ascii_lowercase(),
+        )) {
+            return Err("repeated subscription; check the application and account labels");
+        }
+        self.contracts.push(Entry {
+            application: terms.application,
+            starts_on: terms.starts_on,
+            ends_before: terms.ends_before,
+            covered_days_left: (end - self.as_of).get_days(),
+            comparison,
+        });
+        Ok(self)
+    }
+
+    /// Summarize only the supplied contracts, not an inferred organization inventory.
+    pub fn finish(self) -> Result<Overview, &'static str> {
+        if self.contracts.is_empty() {
+            return Err("supply at least one capacity contract and statement");
+        }
+        Ok(Overview {
+            kind: "capacity_overview",
+            version: 1,
+            catalog_version: super::CATALOG_VERSION,
+            as_of: self.as_of.to_string(),
+            contracts_above_purchase: self
+                .contracts
+                .iter()
+                .filter(|r| r.comparison.above_purchase > 0)
+                .count(),
+            contracts_below_purchase: self
+                .contracts
+                .iter()
+                .filter(|r| r.comparison.below_purchase > 0)
+                .count(),
+            contracts: self.contracts,
+        })
+    }
 }

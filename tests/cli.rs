@@ -2963,6 +2963,95 @@ fn capacity_template_is_private_and_needs_independent_measurement() {
 }
 
 #[test]
+fn capacity_overview_requires_every_pair_before_display_or_export() {
+    use jiff::civil::date;
+    use seatwise::apps::capacity;
+
+    let dir = Workspace::new("capacity-overview");
+    let day = date(2026, 12, 20);
+    let prepare = |app, plan, purchased, observed: u32, as_of| {
+        let terms = capacity::contract(
+            app,
+            plan,
+            "private42",
+            date(2026, 1, 1),
+            date(2027, 1, 1),
+            purchased,
+        )
+        .unwrap();
+        let blank = capacity::template(app, terms.as_bytes(), as_of, day).unwrap();
+        let mut usage: serde_json::Value = serde_json::from_slice(&blank).unwrap();
+        usage["complete"] = true.into();
+        usage["observed"] = observed.into();
+        fs::write(dir.0.join(format!("{app}.toml")), terms).unwrap();
+        fs::write(dir.0.join(format!("{app}.json")), usage.to_string()).unwrap();
+    };
+    prepare("jamf", "jamf-for-mac", 40, 43, day);
+    let out = dir.0.join("overview.json");
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "contracts",
+            "capacity",
+            "--as-of",
+            "2026-12-20",
+            "--json",
+            "--export",
+            "overview.json",
+            "--pair",
+            "jamf",
+            "jamf.toml",
+            "jamf.json",
+            "--pair",
+        ];
+        args.extend_from_slice(extra);
+        run_in(&dir.0, &args)
+    };
+    let pool = ["workday", "workday.toml", "workday.json"];
+    let reject = |pair: &[&str]| {
+        let output = run(pair);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty() && !out.exists());
+        assert!(
+            text(&output.stderr).contains("pair 2") && !text(&output.stderr).contains("private42")
+        );
+    };
+    reject(&pool);
+    reject(&["jamf", "jamf.toml", "jamf.json"]);
+    prepare(
+        "workday",
+        "flex-credits",
+        1000,
+        810,
+        day.yesterday().unwrap(),
+    );
+    reject(&pool);
+    prepare("workday", "flex-credits", 1000, 810, day);
+    let output = run(&pool);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let saved = fs::read(&out).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        report,
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    );
+    for private in ["private42", ".toml", ".json"] {
+        assert!(!text(&saved).contains(private));
+    }
+    assert_eq!(report["kind"], "capacity_overview");
+    assert_eq!(report["contracts_above_purchase"], 1);
+    assert_eq!(report["contracts_below_purchase"], 1);
+    let rows = report["contracts"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["comparison"]["unit"], "macos_device");
+    assert_eq!(rows[1]["comparison"]["unit"], "flex_credit");
+    assert_eq!(rows[1]["comparison"]["cumulative"], true);
+    assert_eq!(rows[1]["covered_days_left"], 12);
+    assert!(!run(&pool).status.success());
+    assert_eq!(fs::read(&out).unwrap(), saved);
+    assert!(!dir.0.join("seatwise.d").exists());
+}
+
+#[test]
 fn old_operator_logins_cannot_generate_device_or_workforce_savings() {
     let dir = Workspace::new("capacity-legacy");
     fs::create_dir(dir.0.join("seatwise.d")).unwrap();

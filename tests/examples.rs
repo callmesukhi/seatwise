@@ -6992,6 +6992,54 @@ fn capacity_uses_the_contract_unit_not_administrator_assignments() {
 }
 
 #[test]
+fn capacity_batch_never_nets_contracts_or_counts_a_subscription_twice() {
+    use jiff::civil::date;
+    use seatwise::apps::capacity::{Batch, contract, template};
+
+    let day = date(2025, 2, 27);
+    let start = date(2024, 2, 29);
+    let end = date(2025, 2, 28);
+    let pair = |plan, account, observed: u32| {
+        let terms = contract("jamf", plan, account, start, end, 40).unwrap();
+        let blank = template("jamf", terms.as_bytes(), day, day).unwrap();
+        let mut usage: serde_json::Value = serde_json::from_slice(&blank).unwrap();
+        usage["observed"] = observed.into();
+        usage["complete"] = true.into();
+        (terms, serde_json::to_vec(&usage).unwrap())
+    };
+    let (west, over) = pair("jamf-for-mac", "fleet-west", 45);
+    let (east, under) = pair("jamf-for-mac", "fleet-east", 35);
+    let first = || {
+        Batch::new(day, day)
+            .with_statement("jamf", west.as_bytes(), &over)
+            .unwrap()
+    };
+    let report = first()
+        .with_statement("jamf", east.as_bytes(), &under)
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert_eq!(report.contracts_above_purchase, 1);
+    assert_eq!(report.contracts_below_purchase, 1);
+    assert_eq!(report.contracts[0].comparison.above_purchase, 5);
+    assert_eq!(report.contracts[1].comparison.below_purchase, 5);
+    assert_eq!(report.contracts[0].covered_days_left, 1);
+    assert!(!serde_json::to_string(&report).unwrap().contains("fleet-"));
+    let (alias, other) = pair("jamf-for-mobile", "Fleet-West", 40);
+    assert!(
+        first()
+            .with_statement("jamf", alias.as_bytes(), &other)
+            .is_err()
+    );
+    assert!(
+        first()
+            .with_statement("jamf", east.as_bytes(), &over)
+            .is_err()
+    );
+    assert!(Batch::new(day, day).finish().is_err());
+}
+
+#[test]
 fn capacity_rejects_unverified_mixed_or_out_of_term_statements() {
     use seatwise::apps::capacity::reconcile;
     let heading = "### Compare contract quantities";

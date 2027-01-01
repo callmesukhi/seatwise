@@ -28,7 +28,7 @@ use crate::people::ScheduledDay;
 
 pub(super) mod agreements;
 mod calendar;
-mod capacity;
+pub(super) mod capacity;
 mod discovery;
 mod grants;
 pub(super) mod handoff;
@@ -2909,6 +2909,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 }
             }
             "5" => contracts(ui)?,
+            "36" => capacity::guided_overview(ui)?,
             "6" => {
                 let path = ui.prompt("New private .ics or .json path (Enter for screen only, :outlook for a saved audit):")?;
                 if path == ":outlook" {

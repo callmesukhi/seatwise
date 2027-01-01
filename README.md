@@ -81,6 +81,8 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Compare aggregate contract quantities](docs/applications.md#compare-contract-quantities) without user profiles or savings estimates | CrowdStrike Falcon and Jamf devices, Workday employee counts and Flex Credits |
 | Operator-supplied named-seat evidence and rules | Custom applications |
 
+**Device, workforce or credit contracts:** choose **1** and the product, then `:new` to save terms and `:template` to prepare a statement. [Compare several contracts](docs/applications.md#compare-several-contracts-together) for one day with **36** or `seatwise contracts capacity`. Each purchase keeps its own units and term.
+
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 
 For a [directory-managed downgrade](docs/applications.md#verify-a-directory-group-downgrade), use **27** then **9** to save the original groups, **13** to recheck both systems before sharing one person's routing, and **11-12** to verify and replay the outcome. If both groups may safely coexist, **16** [checks the destination seat during overlap](docs/applications.md#check-a-directory-group-overlap). A Basic seat still fails final verification if the directory grants Pro.

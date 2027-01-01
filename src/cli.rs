@@ -638,6 +638,14 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             return apps::handoff::verify(ui, options);
         }
         Command::Contracts {
+            command: Some(ContractCommand::Capacity(options)),
+        } => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("contracts capacity uses only the supplied pairs, not --config".into());
+            }
+            options.run(ui)
+        }
+        Command::Contracts {
             command:
                 Some(ContractCommand::Outlook {
                     from,

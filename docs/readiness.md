@@ -6,6 +6,8 @@ Start offline. A valid configuration, successful login or matching group name do
 
 Rehearse the [quantity comparison](applications.md#compare-contract-quantities) with no profiles. Swap the account, mix Jamf platforms, substitute a partial period for Workday Flex Credits and try buying 101 Falcon Go devices. Each should fail without a report. A complete count above the purchased amount is valid evidence, not authorization to change access.
 
+Cancel each guided save separately, then try submitting a blank statement. It must not count as zero. In the [multi-contract example](applications.md#compare-several-contracts-together), repeat a subscription or change just the second date. Neither a partial summary nor an export should appear. Confirm that term days include the statement day, and that neither account labels nor input paths appear in results.
+
 ## Mapped applications
 
 Skip the inventory during setup and follow the dated audit hint for the saved profile. Compare `app import --audit` with `--out` followed by `audit --app` for the same roster and report. Remove required grant evidence: `--check-only` can still validate the join, but `--audit` must not show a forecast. Cancel a guided reader `:audit` at the default-no confirmation. No credential should be read, vendor contacted or file written on cancellation.

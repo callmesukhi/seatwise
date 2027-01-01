@@ -846,6 +846,29 @@ def check_evidence(directory, binary, run):
             or result["comparison"] != {"plan": "jamf-for-mac", "unit": "macos_device", "cumulative": False,
                                         "purchased": 40, "observed": 43, "above_purchase": 3, "below_purchase": 0}):
         raise SystemExit("Incorrect or identifying Jamf capacity comparison")
+    group = guide.split("### Compare several contracts together\n", 1)[1].split("\n### ", 1)[0]
+    (directory / "credits.capacity.toml").write_text(group.split("```toml\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    run("app", "capacity", "workday", "--contract", "credits.capacity.toml", "--template", "credits.capacity.json",
+        "--as-of", "2026-12-20")
+    credits = directory / "credits.capacity.json"
+    usage = json.loads(credits.read_bytes())
+    if usage["cumulative"] is not True or usage["unit"] != "flex_credit":
+        raise SystemExit("Expected a cumulative credit statement")
+    credits.write_text(json.dumps(dict(usage, observed=810, complete=True)), encoding="ascii")
+    fleet = ("--pair", "jamf", "capacity.toml", "statement.json")
+    overview = ("contracts", "capacity", "--as-of", "2026-12-20", "--json", *fleet)
+    report = directory / "selected.capacity.json"
+    if run(*overview, *fleet, "--export", report.name, expected=1) or report.exists():
+        raise SystemExit("Repeated capacity subscription produced a report")
+    output = run(*overview, "--pair", "workday", "credits.capacity.toml", credits.name, "--export", report.name)
+    summary = json.loads(output)
+    devices, pool = summary["contracts"]
+    if (summary != json.loads(report.read_bytes()) or summary["kind"] != "capacity_overview" or summary["version"] != 1
+            or summary["contracts_above_purchase"] != 1 or summary["contracts_below_purchase"] != 1
+            or devices["comparison"] != result["comparison"] or pool["comparison"]["below_purchase"] != 190
+            or (devices["covered_days_left"], pool["covered_days_left"]) != (12, 102)
+            or any(value in output for value in ("fleet42", "pool42", ".toml", ".json"))):
+        raise SystemExit("Unexpected mixed capacity results or private scope disclosure")
     (directory / "statement.json").write_text(statement.replace("macos_device", "mobile_device"), encoding="ascii")
     if run(*command, expected=1) or run("app", "add", "jamf", expected=1):
         raise SystemExit("Mixed platforms or named-seat setup produced a result")

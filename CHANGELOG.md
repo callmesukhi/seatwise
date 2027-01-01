@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare device, workforce and credit contracts together](docs/applications.md#compare-several-contracts-together) using `contracts capacity`, task **36** or `capacity::Batch`. Create private terms and blank statements with `:new` and `:template` in task **1**. The overview counts contracts above and below purchase, never combined units or savings.
 - Catalog v70 replaces the remaining named templates with [standalone quantity comparisons](docs/applications.md#compare-contract-quantities). Archive old CrowdStrike, Jamf and Workday profiles outside `seatwise.d/`; do not use their proposed removals or costs. Recheck portfolio membership and scheduled pins, and regenerate detailed reviews and decisions. Rust hosts should handle `Collection::Capacity` instead of `Template`.
 - Catalog v69 replaces the generic [ServiceNow template](docs/applications.md#servicenow-itsm-fulfiller-users) with a review of group-allocated ITSM Fulfiller Users. Rebuild old profiles without pricing or access changes. Regenerate detailed reviews and decisions and independently recheck settings before replacing scheduled pins.
 - [Compare external collector formats](docs/applications.md#compare-collector-formats) before setup with `app collector-formats --json`, `:formats` in task **13** or `collector::formats()` in Rust. `app check PROFILE` now explains when a legacy date column blocks v2.

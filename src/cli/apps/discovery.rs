@@ -48,6 +48,7 @@ const REVIEW: &[(&str, &str)] = &[
     ("11", "Verify a manual worklist"),
 ];
 const FINANCE: &[(&str, &str)] = &[
+    ("36", "Compare device, workforce and credit contracts"),
     ("8", "Compare audit history"),
     ("12", "Estimate peak-seat overages"),
     ("16", "Reconcile paid invoices"),

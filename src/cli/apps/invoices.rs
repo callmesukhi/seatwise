@@ -19,6 +19,8 @@ const MAX_SCOPE_MIB: u64 = 16;
 pub enum ContractCommand {
     /// Show the terms saved in each profile.
     List,
+    /// Compare selected device, workforce and credit contracts without combining units.
+    Capacity(super::capacity::Overview),
     /// Group a saved portfolio's forecasts by notice deadline, without opening current profiles.
     Outlook {
         /// Aggregate JSON from audit --all or report --all, not a detailed audit.
