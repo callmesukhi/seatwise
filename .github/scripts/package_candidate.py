@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from check_install import SAMPLE_COUNTS, check_file, rehearse
+from check_install import SAMPLE_COUNTS, check_file, environment, rehearse
 from package_manifests import homebrew_formula
 from verify_archive import FILES, SOURCES, reviewed_files, verify
 from verify_download import archive_name
@@ -90,7 +90,75 @@ def cursor_example(example):
     return json.dumps(report)
 
 
-def check_submission(directory, run, guide, today, snapshot_pin, worklist):
+def check_terminal_submission(directory, binary, submit, outbox, received, identity):
+    import select
+    import time
+
+    grants = directory / "workflow.csv"
+    original = grants.read_bytes()
+    changed = original.replace(b"rule-pro", b"other-rule")
+    if original == changed:
+        raise SystemExit("Expected a synthetic workflow rule")
+    route = outbox / "seatwise-route.json"
+    env, _ = environment(directory)
+    env["NO_COLOR"] = "1"
+    for case in ("cancel", "drift", "confirm"):
+        # Keep the slave open until all output is read. Unix systems differ in
+        # how a read on the master behaves when the last slave closes.
+        master, slave = os.openpty()
+        try:
+            process = subprocess.Popen(
+                [directory / binary, *submit, "--send"], cwd=directory, env=env,
+                stdin=slave, stdout=slave, stderr=slave,
+            )
+            try:
+                output = bytearray()
+                deadline = time.monotonic() + 20
+                while b"Type SUBMIT ops 1" not in output:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                        raise SystemExit(f"No terminal confirmation for {case}")
+                    output.extend(os.read(master, 4096))
+                    if len(output) > 65536:
+                        raise SystemExit("Unexpectedly large workflow preview")
+                if (b"User ID: app-1" not in output or b"Source rule: rule-pro" not in output
+                        or b"ops-case-42" in output or b"lee@example.com" in output):
+                    raise SystemExit("Unexpected workflow confirmation fields")
+                if case == "drift":
+                    grants.write_bytes(changed)
+                os.write(master, b"SUBMIT ops 1 \n" if case == "cancel" else b"SUBMIT ops 1\n")
+                status = process.wait(timeout=20)
+                while select.select([master], [], [], 0)[0]:
+                    output.extend(os.read(master, 4096))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                if case == "drift":
+                    grants.write_bytes(original)
+        finally:
+            os.close(master)
+            os.close(slave)
+        if status != (1 if case == "drift" else 0):
+            raise SystemExit(f"Unexpected submission status for {case}: {status}")
+        if case == "cancel" and b"Cancelled. Nothing queued." not in output:
+            raise SystemExit("Whitespace must cancel the exact confirmation")
+        if case != "confirm" and list(outbox.iterdir()) != [route]:
+            raise SystemExit(f"Unexpected outbox change during {case}")
+
+    queued = outbox / received.name
+    reservation = outbox / f".seatwise-{identity}.reserved"
+    payload = received.read_bytes()
+    if (set(outbox.iterdir()) != {route, queued, reservation} or queued.samefile(reservation)
+            or any(p.is_symlink() or p.stat().st_mode & 0o777 != 0o600 or p.read_bytes() != payload
+                   for p in (queued, reservation))
+            or hashlib.sha256(payload).hexdigest().encode("ascii") not in output
+            or b"No execution confirmed" not in output):
+        raise SystemExit("Expected exactly one private request and an independent reservation")
+    queued.unlink()
+
+
+def check_submission(directory, binary, run, guide, today, snapshot_pin, worklist):
     sample = guide.split("### Submit a request to local middleware\n", 1)[1]
     route = json.loads(sample.split("```json\n", 1)[1].split("```", 1)[0]
                        .replace("SNAPSHOT_PIN", snapshot_pin))
@@ -120,6 +188,10 @@ def check_submission(directory, run, guide, today, snapshot_pin, worklist):
                         user_id="app-1", worklist_sha256=work_pin, route_sha256=route_pin,
                         route=route, requires_receiver_approval=approval)
         received.write_bytes(json.dumps(envelope, sort_keys=True, indent=2).encode("ascii"))
+        if approval and os.name == "posix":
+            check_terminal_submission(directory, binary, submit, outbox, received, identity)
+            if run(*submit, expected=1):
+                raise SystemExit("A consumed workflow request must remain reserved")
         output = run("app", "check-submission", "--submission", received.name,
                      "--submission-sha256", hashlib.sha256(received.read_bytes()).hexdigest(),
                      "--worklist", worklist.name, "--worklist-sha256", work_pin,
@@ -130,7 +202,7 @@ def check_submission(directory, run, guide, today, snapshot_pin, worklist):
     return ("--route", path, "--route-sha256", route_pin)
 
 
-def check_evidence(directory, run):
+def check_evidence(directory, binary, run):
     def complete_roster(profile, source, name, inventory):
         run("app", "roster", profile, "--source", source, "--out", name)
         path = directory / name
@@ -392,7 +464,7 @@ def check_evidence(directory, run):
             if b"ops-case-42" in linked or b"rule-pro" in linked or b"@" in linked:
                 raise SystemExit("Middleware snapshot disclosed reviewer or grant details")
             linked_pin = hashlib.sha256(linked).hexdigest()
-            route_args = check_submission(directory, run, guide, today, linked_pin, private)
+            route_args = check_submission(directory, binary, run, guide, today, linked_pin, private)
     (directory / "ops.csv").write_text(roster.replace("app-1", "app-2"), encoding="ascii")
     if json.loads(run("app", "ownership", "ops", "--json", expected=3))["counts"]["blocked"] != {"mismatch": 1}:
         raise SystemExit("Recycled email must not identify a middleware assignment")
@@ -2148,7 +2220,7 @@ def smoke_test(directory, binary, version):
     check_manual_bundle(directory, run)
     check_invoices(directory, run)
     check_agreement(directory, run)
-    check_evidence(directory, run)
+    check_evidence(directory, binary, run)
     check_peaks(directory, run)
     print(doctor, end="")
     print(output)
