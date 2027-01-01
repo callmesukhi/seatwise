@@ -22,6 +22,7 @@ pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
 pub(super) const IDEA_PRODUCT: &str = "II";
 pub(super) const MAILCHIMP: &[&str] = &["free", "essentials", "standard", "premium"];
 pub(super) const SALESLOFT: &[&str] = &["advanced", "premier"];
+pub(super) const SEMRUSH_ONE: &[&str] = &["one-starter", "one-pro-plus", "one-advanced"];
 pub(super) const SLACK_FAIR: &[&str] = &["pro-fair", "business-plus-fair"];
 pub(super) const NAVIGATOR: &[&str] = &["advanced", "advanced-plus"];
 pub(super) const DOCUSIGN: &[&str] = &["standard", "business-pro"];
@@ -64,6 +65,7 @@ pub(super) enum Membership {
     Mailchimp,
     Microsoft365,
     Salesloft,
+    Semrush,
     Slack,
     SlackEnterprise,
     Navigator,
@@ -105,6 +107,7 @@ impl Membership {
             ("gong", "foundation") => Some(Self::Gong),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
+            ("semrush", _) if SEMRUSH_ONE.contains(&plan) => Some(Self::Semrush),
             ("linkedin-sales-navigator", _) if NAVIGATOR.contains(&plan) => Some(Self::Navigator),
             (_, "free") => None,
             ("airtable", "team" | "business-self-serve") => Some(Self::AirtableWorkspace),
@@ -271,6 +274,20 @@ impl Membership {
                 "pending_invites",
                 "product_scope",
             ],
+            Self::Semrush => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "trial",
+                "active_seats",
+                "total_seats",
+                "additional_seats",
+                "pending_invites",
+                "separate_access",
+                "activity_through",
+            ],
             Self::Mailchimp => &[
                 "member_status",
                 "member_role",
@@ -390,6 +407,10 @@ impl Membership {
             Self::Salesloft => (
                 "last_salesloft_work",
                 "recent Salesloft login alone does not establish human work",
+            ),
+            Self::Semrush => (
+                "last_semrush_work",
+                "recent Semrush login alone does not establish human work",
             ),
             Self::Apollo => (
                 "last_apollo_work",
@@ -618,6 +639,7 @@ impl Population {
                 | Membership::Apollo
                 | Membership::Microsoft365
                 | Membership::Mailchimp
+                | Membership::Semrush
                 | Membership::Docusign
                 | Membership::Gong
                 | Membership::Slack
@@ -882,6 +904,36 @@ impl Population {
                 }
                 purchased
             }
+            Membership::Semrush => {
+                let capacity = get("total_seats")
+                    .parse()
+                    .map_err(|_| "confirm total Semrush seats in User Management")?;
+                let additional: usize = get("additional_seats")
+                    .parse()
+                    .map_err(|_| "confirm purchased additional Semrush seats")?;
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || get("trial") != "false"
+                    || get("pending_invites") != "0"
+                    || total > capacity
+                    || additional.checked_add(1) != Some(capacity)
+                {
+                    return Err(
+                        "verify Semrush One plan, date, included owner plus additional seats, no trials or pending invitations",
+                    );
+                }
+                review = match get("separate_access") {
+                    "true" => Some("check separately licensed Semrush tools before assessing use"),
+                    "false"
+                        if super::evidence::date(get("activity_through"), as_of) != Some(as_of) =>
+                    {
+                        Some("verify Semrush activity coverage through the inventory date")
+                    }
+                    "false" => None,
+                    _ => return Err("confirm separate Semrush tool access for every user"),
+                };
+                capacity
+            }
             Membership::Mailchimp => {
                 if get("product_scope") != plan
                     || get("access_type") != "direct"
@@ -1138,6 +1190,7 @@ impl Population {
                 | Membership::Apollo
                 | Membership::Microsoft365
                 | Membership::Salesloft
+                | Membership::Semrush
                 | Membership::Jetbrains
                 | Membership::Navigator
                 | Membership::Gong,
@@ -1300,6 +1353,12 @@ impl Population {
             Membership::Docusign => {
                 if self.admins == 0 {
                     return Err("include the protected Docusign account administrators");
+                }
+                Ok(None)
+            }
+            Membership::Semrush => {
+                if self.owners != 1 {
+                    return Err("include exactly one protected Semrush account owner");
                 }
                 Ok(None)
             }

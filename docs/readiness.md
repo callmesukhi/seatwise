@@ -186,6 +186,8 @@ For [Gong Foundation](applications.md#gong-foundation-seats), reconcile company-
 
 For Claude, confirm the actual contract and whether the Team Premium to Standard transition is available. Do not infer it from an Enterprise seat name. For bundled services and separate add-ons, test a recently used service and a retained add-on. Neither base should be counted as reclaimable, even if the add-on has its own proposal.
 
+For [Semrush One](applications.md#semrush-one-seats), compare User Management with the purchased extra slots and one included owner. Try a missing owner, a pending invitation and a tool add-on counted as another seat. Check that a recent login alone, incomplete coverage or separately licensed access cannot establish inactivity. Never include actual queries or domains.
+
 ## Check local inputs
 
 Use a private directory, a complete People CSV and its actual UTC export date. These commands don't read credentials or contact any service:

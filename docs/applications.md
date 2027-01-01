@@ -894,7 +894,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v59 contains 60 named products and `custom`. **11 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v60 contains 60 named products and `custom`. **10 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2499,6 +2499,33 @@ seatwise audit --app apollo checked.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 The result contains only the four paid assignments and their independent dates. `--period` describes that evidence, not API history. Before any separate [administrative decision](https://knowledge.apollo.io/hc/en-us/articles/4409130537101-Add-Manage-and-Deactivate-Users), check sequences, deals, scheduled messages, mailboxes and reporting lines. [SCIM](https://knowledge.apollo.io/hc/en-us/articles/15570877535757-Configure-SCIM-User-Provisioning-for-SSO) requires SAML SSO with Okta or Entra and does not manage permission profiles or SCIM groups. Deactivation does not itself [reduce the subscription](https://knowledge.apollo.io/hc/en-us/articles/4677130104333-Customize-and-Manage-Your-Apollo-Plan).
+
+### Semrush One seats
+
+Review one paid [Semrush One subscription](https://www.semrush.com/pricing/seo-ai-search/): Starter (`one-starter`), Pro+ (`one-pro-plus`) or Advanced (`one-advanced`). These keys don't cover standalone SEO, legacy toolkits, trials or Enterprise. Other plans allow only `keep`. Replace old template rules and remove pricing before auditing.
+
+```sh
+seatwise app add semrush --plan one-pro-plus --account market42 --recommended --coverage-days 120
+seatwise app roster semrush --out team.csv
+```
+
+In [User Management](https://www.semrush.com/kb/1409-user-management), check the **used / total** figure independently. `active_seats` includes the owner, admins and users. `total_seats` includes one owner slot plus `additional_seats` purchased on the subscription, even when some are vacant. Don't count shared usage limits, separate tool access or invitations as additional users. Resolve pending invitations first. Use one verified account label and stable user IDs from your records, not project IDs. These are mapped fields, not a native export.
+
+Protect the single owner, admins and integration owners. Set `separate_access=true` for users with separate entitlements such as AI Visibility. Check these separately before treating a seat as idle. Verify [project ownership and sharing](https://www.semrush.com/knowledge-base/en/articles/18180381-how-to-keep-your-semrush-team-on-the-same-page), scheduled reports and provisioning with the owner. Freeing a slot for reuse does not cancel the paid slot. No prices, automatic changes or SCIM support are assumed.
+
+Use the [Activity Log and Query Log](https://www.semrush.com/knowledge-base/en/articles/18183624-how-to-secure-transparency-in-a-team-account) to map login dates separately from verified human work, including interactive searches, exports and other project use. Exclude automated API calls, scheduled deliveries, invitations and role or limit changes. Supply only UTC dates. Never include search terms, domains or project names. Confirm the coverage period independently and leave uncertain dates blank.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,trial,active_seats,total_seats,additional_seats,pending_invites,separate_access,activity_through,last_login,last_semrush_work
+lee@example.com,seat,2026-01-01,true,market42,u1,2026-12-20,one-pro-plus,active,owner,false,false,6,7,6,0,false,2026-12-20,,
+pat@example.com,seat,2026-01-01,true,market42,u2,2026-12-20,one-pro-plus,active,admin,true,false,6,7,6,0,false,2026-12-20,,
+sam@example.com,seat,2026-02-01,false,market42,u3,2026-12-20,one-pro-plus,active,user,false,false,6,7,6,0,false,2026-12-20,2026-12-17,2026-12-18
+kit@example.com,seat,2026-02-01,false,market42,u4,2026-12-20,one-pro-plus,active,user,false,false,6,7,6,0,false,2026-12-20,2026-09-01,2026-09-02
+ari@example.com,seat,2026-02-01,false,market42,u5,2026-12-20,one-pro-plus,active,user,false,false,6,7,6,0,false,2026-12-20,2026-12-19,2026-09-02
+ren@example.com,seat,2026-02-01,false,market42,u6,2026-12-20,one-pro-plus,active,user,false,false,6,7,6,0,true,2026-12-20,2026-09-01,2026-09-02
+```
+
+`seatwise audit --app semrush team.csv --as-of 2026-12-20 --show follow-ups` keeps three assignments and flags three for review. Only one has evidence of inactivity. Recent login alone and separate tool access both need investigation.
 
 ### Mailchimp Marketing seats
 

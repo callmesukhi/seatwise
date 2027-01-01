@@ -162,6 +162,7 @@ impl Application {
                 | "cursor"
                 | "intercom"
                 | "mailchimp"
+                | "semrush"
                 | "docusign"
                 | "jetbrains"
                 | "adobe-creative-cloud"
@@ -455,6 +456,7 @@ impl Application {
             "canva" => &["enterprise"],
             "lucidchart" => &["enterprise-suite"],
             "mailchimp" => super::membership::MAILCHIMP,
+            "semrush" => super::membership::SEMRUSH_ONE,
             "salesloft" => super::membership::SALESLOFT,
             "apollo" => &["organization"],
             "linkedin-sales-navigator" => super::membership::NAVIGATOR,
@@ -719,6 +721,12 @@ impl Application {
                 Unsupported,
                 Some(
                     "Owner or Admin: map Account & billing > Settings > Users. Verify direct user work separately. No contact lists, agency connections or API keys.",
+                ),
+            ),
+            Collection::Mapped if membership == Some(Membership::Semrush) => (
+                Unsupported,
+                Some(
+                    "Map all seats from User Management. Check Activity Log and Query Log with the account owner. Supply dates only, not queries, projects or API keys.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::Adobe) => (
@@ -1081,6 +1089,9 @@ impl Application {
                 ),
                 "docusign" if membership.is_some() => Some(
                     "seat: review DS Senders only. Reconcile active users against purchased seats on one eSignature account. Protect DS Admins, DS Viewers and integration owners. No pricing or access changes.",
+                ),
+                "semrush" if membership.is_some() => Some(
+                    "seat: include one protected owner and all assigned additional users. Protect admins and integration owners. Check separately licensed access. No pricing or changes.",
                 ),
                 "mailchimp" if membership.is_some() => Some(match plan {
                     "free" => "seat: one protected Owner. No additional direct users.",

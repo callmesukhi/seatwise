@@ -60,7 +60,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 59;
+pub const CATALOG_VERSION: u32 = 60;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -232,6 +232,7 @@ impl Application {
             | "cursor"
             | "intercom"
             | "mailchimp"
+            | "semrush"
             | "docusign"
             | "jetbrains"
             | "adobe-creative-cloud"
@@ -303,6 +304,9 @@ impl Application {
             }
             "mailchimp" => Err(
                 "Mailchimp Marketing seats are included; reconcile plan, contacts and sends separately",
+            ),
+            "semrush" => Err(
+                "reconcile the included owner, additional Semrush seats and separately licensed tools with the subscription",
             ),
             "docusign" => Err(
                 "reconcile Docusign subscription seats, envelope allowances and overages separately",
@@ -495,6 +499,11 @@ impl Application {
                 Unknown,
                 "Owners and admins manage direct users. SCIM not verified. Revoking a user removes their API keys; check integrations and agency access separately.",
                 "https://mailchimp.com/help/manage-user-levels-in-your-account/",
+            ),
+            "semrush" if membership::SEMRUSH_ONE.contains(&plan) => (
+                Unknown,
+                "Check User Management and upstream ownership. SCIM not verified. Freeing a user slot does not cancel the subscription charge.",
+                "https://www.semrush.com/kb/1409-user-management",
             ),
             "jetbrains" if membership::JETBRAINS.contains(&plan) => (
                 Conditional,
@@ -1191,13 +1200,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://mailchimp.com/help/about-mailchimp-pricing-plans/",
         signals: &["last_account_work"],
     },
-    template(
-        MARKETING,
-        "semrush",
-        "Semrush",
-        "https://www.semrush.com/",
-        "Review scheduled reports and project ownership.",
-    ),
+    Application {
+        id: "semrush",
+        category: MARKETING,
+        name: "Semrush",
+        collection: Collection::Mapped,
+        activity: "Semrush One: compare Activity Log sign-ins with verified human queries, exports and project work. Exclude API calls, automated reports and changes to usage limits.",
+        actions: "Review only. The owner is included. Count additional user slots separately from toolkit access. Check project ownership, sharing and scheduled reports. No pricing or changes.",
+        source: "https://www.semrush.com/knowledge-base/en/articles/18183624-how-to-secure-transparency-in-a-team-account",
+        signals: &["last_login", "last_semrush_work"],
+    },
     Application {
         id: "docusign",
         category: OPERATIONS,

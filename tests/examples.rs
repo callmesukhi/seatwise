@@ -5501,6 +5501,74 @@ fn salesloft_reconciles_paid_package_assignments_separately_from_registration_an
 }
 
 #[test]
+fn semrush_distinguishes_the_included_owner_extra_slots_and_human_work() {
+    use seatwise::apps::{
+        Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("semrush").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "marketing",
+        account: Some("market42"),
+    };
+    let roster = documented_block("### Semrush One seats", "```csv");
+    let day = jiff::civil::date(2026, 12, 20);
+    let mut policy = app.recommended_policy_for("one-pro-plus").unwrap();
+    policy.coverage_days = Some(120);
+    let audit = |csv: &str| scope.evaluate(csv.as_bytes(), &policy, day, None);
+    let rows = audit(roster).unwrap();
+    assert!(rows[..3].iter().all(|row| row.outcome == Outcome::Keep));
+    assert!(rows[3..].iter().all(|row| row.outcome == Outcome::Review));
+    assert_eq!(rows[3].classification, Classification::Inactive);
+    assert!(rows[4].reason.contains("login alone"));
+    assert!(rows[5].reason.contains("separately licensed"));
+    for csv in [
+        roster.replace("2026-09-02", ""),
+        roster.replace("false,2026-12-20,2026-09-01", "false,2026-12-19,2026-09-01"),
+    ] {
+        assert_eq!(
+            audit(&csv).unwrap()[3].classification,
+            Classification::InsufficientEvidence
+        );
+    }
+    for bad in [
+        roster.replace(",owner,", ",admin,"),
+        roster.replace(",admin,", ",owner,"),
+        roster.replace("true,market42,u1", "false,market42,u1"),
+        roster.replace("user,false,false", "user,true,false"),
+        roster.replace(",u3,", ",u1,"),
+        roster.replace(",6,7,6,0,", ",5,7,6,0,"),
+        roster.replace(",6,7,6,0,", ",6,7,7,0,"),
+        roster.replace(",6,7,6,0,", ",6,5,4,0,"),
+        roster.replacen(",6,7,6,0,", ",6,8,7,0,", 1),
+        roster.replace(",6,7,6,0,", ",6,7,6,1,"),
+        roster.replace(",6,0,true,", ",6,0,,"),
+        roster.replace("one-pro-plus", "one-advanced"),
+        roster.replace("2026-12-20,one-", "2026-12-19,one-"),
+        roster.replace("false,6,7,6,0", "true,6,7,6,0"),
+    ] {
+        assert!(audit(&bad).is_err(), "{bad}");
+    }
+    for plan in ["one-starter", "one-pro-plus", "one-advanced"] {
+        let capabilities = app.capabilities(plan);
+        assert!(capabilities.pricing_models.is_empty());
+        assert_eq!(capabilities.changes, Support::Unsupported);
+        let mut p = app.recommended_policy_for(plan).unwrap();
+        let csv = roster.replace("one-pro-plus", plan);
+        let rows = scope.evaluate(csv.as_bytes(), &p, day, None).unwrap();
+        assert_ne!(rows[3].classification, Classification::Inactive);
+        p.licenses.get_mut("seat").unwrap().inactive = Action::Unassign;
+        assert!(scope.validate_policy(&p).is_err());
+    }
+    assert!(app.recommended_policy_for("pro").is_err());
+    policy.signals.pop();
+    assert!(scope.validate_policy(&policy).is_err());
+}
+
+#[test]
 fn mailchimp_checks_direct_seats_against_the_marketing_plan_and_protects_integrations() {
     use seatwise::apps::{
         Support,
