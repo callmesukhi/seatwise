@@ -7040,6 +7040,68 @@ fn capacity_batch_never_nets_contracts_or_counts_a_subscription_twice() {
 }
 
 #[test]
+fn capacity_history_uses_signed_snapshot_differences_and_one_common_interval() {
+    use jiff::civil::date;
+    use seatwise::apps::capacity::{Batch, Movement};
+
+    let heading = "### Compare contract quantities";
+    let terms = documented_block(heading, "```toml");
+    let current = documented_block(heading, "```json");
+    let day = date(2026, 12, 20);
+    let since = date(2026, 11, 30);
+    let previous = current
+        .replace("2026-12-20", "2026-11-30")
+        .replace("43", "4294967295");
+    let first = || {
+        Batch::new(day, day)
+            .with_history(
+                "jamf",
+                terms.as_bytes(),
+                since,
+                previous.as_bytes(),
+                current.as_bytes(),
+            )
+            .unwrap()
+    };
+    let report = first().finish().unwrap();
+    assert_eq!(
+        report.contracts[0].movement,
+        Some(Movement::Snapshot {
+            previous_observed: u32::MAX,
+            net_change: 43 - i64::from(u32::MAX),
+        })
+    );
+    let east = terms.replace("fleet42", "east");
+    let later = current.replace("fleet42", "east");
+    let earlier = later.replace("2026-12-20", "2026-11-29");
+    let single = |batch: Batch| batch.with_statement("jamf", east.as_bytes(), later.as_bytes());
+    assert!(single(first()).is_err());
+    assert!(
+        single(Batch::new(day, day))
+            .unwrap()
+            .with_history(
+                "jamf",
+                terms.as_bytes(),
+                since,
+                previous.as_bytes(),
+                current.as_bytes(),
+            )
+            .is_err()
+    );
+    let add = |batch: Batch| {
+        batch.with_history(
+            "jamf",
+            east.as_bytes(),
+            date(2026, 11, 29),
+            earlier.as_bytes(),
+            later.as_bytes(),
+        )
+    };
+    assert!(add(Batch::new(day, day)).is_ok());
+    assert!(add(first()).is_err());
+}
+
+#[test]
 fn capacity_rejects_unverified_mixed_or_out_of_term_statements() {
     use seatwise::apps::capacity::reconcile;
     let heading = "### Compare contract quantities";

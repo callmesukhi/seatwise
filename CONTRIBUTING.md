@@ -198,6 +198,8 @@ For `Collection::Capacity`, use `seatwise::apps::capacity::contract` to prepare 
 
 For [multiple contracts](docs/applications.md#compare-several-contracts-together), start with `capacity::Batch::new(as_of, today)`. For each pair, use `batch = batch.with_statement(application, terms, statement)?` and finally `batch.finish()?`. An invalid pair consumes the batch. Preserve the input order for your own lookup; the overview never serializes the subscription labels. Only count contracts across rows, not units.
 
+For [two dates](docs/applications.md#compare-two-statement-dates), use `batch = batch.with_history(application, terms, since, previous, current)?` for every subscription instead. Match `capacity::Movement::Snapshot` for a signed difference or `Movement::Cumulative` for additional consumption. Both statements must match the same private subscription, term and meter. Don't derive continuity from the position of a row in an earlier overview.
+
 `Application::plans()` yields a `PlanAssessment` for each listed edition and the `unknown` fallback. Keep the [plan comparison](docs/applications.md#compare-plans-before-setup), `Application::capabilities(plan)` and profile validation consistent. An edition key is not sufficient to enable a reader, a commercial model or a proposal. Test the unknown plan as well as each supported path.
 
 Compare `Capabilities::native_activity` with the configured source's `supplied` and `roster_activity` before adding tier-specific rules. Base reports fill a prefix of the catalog signals; inventory-only formats supply none. Keep optional dates separate. `api_signal` normally names the first plan signal; Zoom uses a reporting interval instead. Check each live path against `Scope::sources` without credentials.

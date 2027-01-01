@@ -269,13 +269,20 @@ pub(super) fn guided(ui: &mut Terminal<'_>, app: &Application) -> Result<()> {
     .run(ui)
 }
 
-/// A same-day report for explicitly supplied subscriptions only.
+/// A report for explicitly supplied subscriptions on common statement dates.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[command(group(clap::ArgGroup::new("measurements").args(["pair", "history"]).required(true)))]
 pub struct Overview {
-    /// Repeat once per subscription, in the desired report order.
-    #[arg(long, required = true, num_args = 3, value_names = ["APPLICATION", "CONTRACT_TOML", "STATEMENT_JSON"])]
+    /// One statement per subscription. Repeat in the desired report order.
+    #[arg(long, num_args = 3, value_names = ["APPLICATION", "CONTRACT_TOML", "STATEMENT_JSON"])]
     pair: Vec<OsString>,
-    /// Expected UTC day for every statement.
+    /// Two statements per subscription in the same term. Repeat instead of --pair.
+    #[arg(long, requires = "since", num_args = 4, value_names = ["APPLICATION", "CONTRACT_TOML", "EARLIER_JSON", "LATER_JSON"])]
+    history: Vec<OsString>,
+    /// Expected UTC day of all earlier statements.
+    #[arg(long, requires = "history", conflicts_with = "pair", value_name = "YYYY-MM-DD", value_parser = parse_date)]
+    since: Option<Date>,
+    /// Expected UTC day of the latest statements.
     #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
     as_of: Date,
     /// Print JSON without paths or account labels.
@@ -286,23 +293,37 @@ pub struct Overview {
     export: Option<PathBuf>,
 }
 
-fn include_pair(batch: capacity::Batch, pair: &[OsString]) -> Result<capacity::Batch> {
-    let [key, contract, statement] = pair else {
-        return Err("expected application, contract TOML and statement JSON".into());
+fn include_pair(
+    batch: capacity::Batch,
+    pair: &[OsString],
+    since: Option<Date>,
+) -> Result<capacity::Batch> {
+    let [key, contract, statements @ ..] = pair else {
+        return Err("expected application and contract TOML".into());
     };
     let app = application(key.to_str().ok_or("expected a catalog key")?)?;
-    Ok(batch.with_statement(
-        app.id,
-        &read_artifact(Path::new(contract), "capacity contract", 1)?,
-        &read_artifact(Path::new(statement), "capacity statement", 1)?,
-    )?)
+    let terms = read_artifact(Path::new(contract), "capacity contract", 1)?;
+    let read = |file: &OsString| read_artifact(Path::new(file), "capacity statement", 1);
+    match (since, statements) {
+        (None, [current]) => Ok(batch.with_statement(app.id, &terms, &read(current)?)?),
+        (Some(day), [previous, current]) => {
+            Ok(batch.with_history(app.id, &terms, day, &read(previous)?, &read(current)?)?)
+        }
+        _ => Err("expected one statement per requested day".into()),
+    }
 }
 
 impl Overview {
     pub(in crate::cli) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        let inputs = match (self.since, self.pair.is_empty(), self.history.is_empty()) {
+            (None, false, true) => self.pair.chunks(3),
+            (Some(_), true, false) => self.history.chunks(4),
+            _ => return Err("choose --pair or supply --history with --since".into()),
+        };
         let mut batch = capacity::Batch::new(self.as_of, today());
-        for (i, pair) in self.pair.chunks(3).enumerate() {
-            batch = include_pair(batch, pair).map_err(|e| format!("pair {}: {e}", i + 1))?;
+        for (i, pair) in inputs.enumerate() {
+            batch = include_pair(batch, pair, self.since)
+                .map_err(|e| format!("pair {}: {e}", i + 1))?;
         }
         let overview = batch.finish()?;
         if let Some(path) = &self.export {
@@ -320,6 +341,9 @@ impl Overview {
             overview.contracts_above_purchase,
             overview.contracts_below_purchase
         )?;
+        if let Some(day) = overview.since {
+            writeln!(ui.out, "Earlier statement: {day} UTC")?;
+        }
         for (i, row) in overview.contracts.iter().enumerate() {
             let c = &row.comparison;
             writeln!(
@@ -332,6 +356,27 @@ impl Overview {
                 basis(c.cumulative)
             )?;
             quantities(ui, c)?;
+            match &row.movement {
+                Some(capacity::Movement::Snapshot {
+                    previous_observed,
+                    net_change,
+                }) => {
+                    writeln!(
+                        ui.out,
+                        "Earlier snapshot: {previous_observed} | Net change: {net_change:+}"
+                    )?;
+                }
+                Some(capacity::Movement::Cumulative {
+                    previous_observed,
+                    additional_consumed,
+                }) => {
+                    writeln!(
+                        ui.out,
+                        "Earlier term to date: {previous_observed} | Additional consumption: {additional_consumed}"
+                    )?;
+                }
+                None => {}
+            }
             writeln!(
                 ui.out,
                 "Term: {} to {} (exclusive) | Covered days left: {} (including statement day)",
@@ -344,32 +389,68 @@ impl Overview {
 }
 
 pub(super) fn guided_overview(ui: &mut Terminal<'_>) -> Result<()> {
-    ui.step("Compare complete statements for one UTC day. Use task 1 to prepare files.")?;
-    let day = ui.prompt("Expected UTC statement day YYYY-MM-DD (Enter to cancel):")?;
+    ui.step("Use task 1 to prepare files. Supply complete statements for every subscription.")?;
+    let day = ui.prompt(
+        "Expected UTC statement day YYYY-MM-DD (:history for two dates, Enter to cancel):",
+    )?;
     if day.is_empty() {
         return Ok(());
     }
-    let as_of = parse_date(&day)?;
-    let mut pair = Vec::new();
-    loop {
-        let Some([key, contract, statement]) = prompt_artifacts(
+    let (since, as_of) = if day == ":history" {
+        let Some([earlier, later]) = prompt_artifacts(
             ui,
             [
-                "Application key (crowdstrike, jamf or workday; Enter to cancel):",
-                "Contract TOML path (Enter to cancel):",
-                "Completed statement JSON path (Enter to cancel):",
+                "Earlier UTC statement day YYYY-MM-DD (Enter to cancel):",
+                "Later UTC statement day YYYY-MM-DD (Enter to cancel):",
             ],
         )?
         else {
             return Ok(());
         };
-        pair.extend([key, contract, statement].map(OsString::from));
+        (Some(parse_date(&earlier)?), parse_date(&later)?)
+    } else {
+        (None, parse_date(&day)?)
+    };
+    let mut pair = Vec::new();
+    let mut history = Vec::new();
+    loop {
+        let Some([key, contract]) = prompt_artifacts(
+            ui,
+            [
+                "Application key (crowdstrike, jamf or workday; Enter to cancel):",
+                "Contract TOML path (Enter to cancel):",
+            ],
+        )?
+        else {
+            return Ok(());
+        };
+        if since.is_some() {
+            let Some([earlier, later]) = prompt_artifacts(
+                ui,
+                [
+                    "Earlier completed statement JSON path (Enter to cancel):",
+                    "Later completed statement JSON path (Enter to cancel):",
+                ],
+            )?
+            else {
+                return Ok(());
+            };
+            history.extend([key, contract, earlier, later].map(OsString::from));
+        } else {
+            let statement = ui.prompt("Completed statement JSON path (Enter to cancel):")?;
+            if statement.is_empty() {
+                return Ok(());
+            }
+            pair.extend([key, contract, statement].map(OsString::from));
+        }
         if !ui.confirm("Add another subscription?", false)? {
             break;
         }
     }
     Overview {
         pair,
+        history,
+        since,
         as_of,
         json: false,
         export: None,
@@ -380,6 +461,21 @@ pub(super) fn guided_overview(ui: &mut Terminal<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guided_capacity_cancels_the_entire_history_before_reading_files() {
+        let mut answers = &b":history\n2026-11-30\n2026-12-20\njamf\nfleet.toml\nbefore.json\nafter.json\ny\nworkday\npool.toml\ncredits.json\n\n"[..];
+        let mut out = Vec::new();
+        guided_overview(&mut Terminal {
+            input: Some(&mut answers),
+            out: &mut out,
+            color: false,
+        })
+        .unwrap();
+        let log = String::from_utf8(out).unwrap();
+        assert_eq!(log.matches("Later completed statement").count(), 2);
+        assert!(!log.contains("Selected contracts:"));
+    }
 
     #[test]
     fn guided_capacity_requires_a_known_meter_and_separate_file_confirmations() {

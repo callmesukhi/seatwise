@@ -869,6 +869,24 @@ def check_evidence(directory, binary, run):
             or (devices["covered_days_left"], pool["covered_days_left"]) != (12, 102)
             or any(value in output for value in ("fleet42", "pool42", ".toml", ".json"))):
         raise SystemExit("Unexpected mixed capacity results or private scope disclosure")
+    earlier = "2026-11-30"
+    (directory / "earlier-fleet.capacity.json").write_text(
+        json.dumps(dict(json.loads(statement), as_of=earlier, observed=46)), encoding="ascii")
+    previous = directory / "earlier-credits.capacity.json"
+    previous.write_text(json.dumps(dict(usage, as_of=earlier, observed=700, complete=True)), encoding="ascii")
+    interval = ("contracts", "capacity", "--since", earlier, "--as-of", "2026-12-20", "--json",
+                "--history", "jamf", "capacity.toml", "earlier-fleet.capacity.json", "statement.json",
+                "--history", "workday", "credits.capacity.toml", previous.name, credits.name)
+    changes = json.loads(run(*interval))
+    fleet_change, credit_change = changes["contracts"]
+    if (changes["version"] != 2 or changes["since"] != earlier
+            or fleet_change["movement"] != {"kind": "snapshot", "previous_observed": 46, "net_change": -3}
+            or credit_change["movement"] != {"kind": "cumulative", "previous_observed": 700, "additional_consumed": 110}
+            or fleet_change["comparison"] != devices["comparison"] or credit_change["comparison"] != pool["comparison"]):
+        raise SystemExit("Unexpected snapshot or cumulative consumption history")
+    previous.write_text(json.dumps(dict(usage, as_of=earlier, observed=811, complete=True)), encoding="ascii")
+    if run(*interval, "--export", "invalid.capacity.json", expected=1) or (directory / "invalid.capacity.json").exists():
+        raise SystemExit("Decreasing credit consumption produced a report")
     (directory / "statement.json").write_text(statement.replace("macos_device", "mobile_device"), encoding="ascii")
     if run(*command, expected=1) or run("app", "add", "jamf", expected=1):
         raise SystemExit("Mixed platforms or named-seat setup produced a result")

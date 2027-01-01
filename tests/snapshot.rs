@@ -6,6 +6,55 @@ use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
+fn capacity_history_binds_both_credit_readings_to_the_same_pool() {
+    use seatwise::apps::capacity::{Batch, Movement};
+
+    let terms = b"version=1\napplication='workday'\naccount='pool42'\nplan='flex-credits'\n\
+        unit='flex_credit'\nstarts_on='2026-04-01'\nends_before='2027-04-01'\npurchased=1000\n";
+    let previous = r#"{
+        "kind":"capacity_statement","version":1,"application":"workday",
+        "account":"pool42","plan":"flex-credits","unit":"flex_credit",
+        "starts_on":"2026-04-01","ends_before":"2027-04-01","as_of":"2026-11-30",
+        "cumulative":true,"complete":true,"observed":700
+    }"#;
+    let current = previous
+        .replace("2026-11-30", "2026-12-20")
+        .replace("700", "810");
+    let day = "2026-12-20".parse().unwrap();
+    let check = |date: &str, earlier: &str| {
+        Batch::new(day, day).with_history(
+            "workday",
+            terms,
+            date.parse().unwrap(),
+            earlier.as_bytes(),
+            current.as_bytes(),
+        )
+    };
+    let start = "2026-11-30";
+    let report = check(start, previous).unwrap().finish().unwrap();
+    assert_eq!(report.contracts[0].comparison.below_purchase, 190);
+    assert_eq!(
+        report.contracts[0].movement,
+        Some(Movement::Cumulative {
+            previous_observed: 700,
+            additional_consumed: 110,
+        })
+    );
+    for (from, to) in [
+        ("pool42", "pool24"),
+        ("2026-04-01", "2026-03-01"),
+        (start, "2026-11-29"),
+        ("\"complete\":true", "\"complete\":false"),
+        ("700", "811"),
+    ] {
+        assert!(check(start, &previous.replace(from, to)).is_err());
+    }
+    for date in ["2026-03-31", "2026-12-20", "2026-12-21"] {
+        assert!(check(date, &previous.replace(start, date)).is_err());
+    }
+}
+
+#[test]
 fn joint_directory_receipt_replays_with_an_independently_encoded_stale_grant() {
     use seatwise::apps::verification::{GroupOverlap, Replay};
 

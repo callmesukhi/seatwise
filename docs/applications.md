@@ -1189,6 +1189,26 @@ Expect **one contract above purchase and one below**. The fleet is three devices
 
 Use `--json` for `capacity_overview` v1 on stdout. The private export has the same fields. The `contracts` array follows `--pair` order and omits filenames and subscription labels. Keep the input order privately to identify the rows. Only the supplied pairs are checked; there is no automatic discovery of missing contracts or differently labeled copies. Verify the selection independently. Each label must be unique within its application, ignoring case. A repeated subscription, missing file, incomplete statement or day mismatch stops the whole report before display or export.
 
+### Compare two statement dates
+
+In **36**, enter `:history` at the day prompt. Choose the earlier and later UTC dates, then supply one contract and two complete statements per subscription, earlier file first. Both dates must be in the same term. Use the original statements, not a saved overview: the overview omits the subscription labels needed to match each purchase.
+
+For the synthetic example above, prepare two more statements for November 30. Enter **46** devices and **700** credits consumed since April 1, and mark each complete. In a real comparison collect both readings independently.
+
+```sh
+seatwise app capacity jamf --contract capacity.toml --template earlier-fleet.capacity.json --as-of 2026-11-30
+seatwise app capacity workday --contract credits.capacity.toml --template earlier-credits.capacity.json --as-of 2026-11-30
+# Complete both earlier statements before continuing.
+seatwise contracts capacity --since 2026-11-30 --as-of 2026-12-20 \
+  --history jamf capacity.toml earlier-fleet.capacity.json statement.json \
+  --history workday credits.capacity.toml earlier-credits.capacity.json credits.capacity.json \
+  --json
+```
+
+The fleet fell from 46 to 43 devices, a **net change of -3**. That doesn't tell you which devices changed or whether any licenses can be removed. The credit meter rose from 700 to 810, so **110 credits** were consumed after November 30 through December 20. If a cumulative meter goes backwards, reconcile the source reports first. Seatwise won't assume a reset, refund or zero usage.
+
+`capacity_overview` v2 adds `since` and one `movement` per contract. Each includes `previous_observed` and either `net_change` for a `snapshot` or `additional_consumed` for a `cumulative` meter. The purchase comparison, contract counts and remaining days still refer to `--as-of`. Use `--history` instead of `--pair` for **every** subscription. One invalid reading blocks the entire output, including `--export`.
+
 ### Choose a source for a saved profile
 
 Run `seatwise app check PROFILE --json` before preparing an export. In `application_check` version 1, `capabilities` describes the declared plan. **Use `sources` for the saved mapping**: each path lists the base `roster` fields, `roster_activity` to collect independently, `supplied` columns to omit from the input roster, and the UTC date to use. Keep ownership, grants and impact evidence separately as required. The command shows configured column names but not the vendor account value, file paths or roster contents. Figma uses its own People workflow (`sources: null`).

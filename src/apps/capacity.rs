@@ -163,7 +163,7 @@ fn terms_for_day(
     contract: &[u8],
     as_of: Date,
     today: Date,
-) -> Result<(Contract, Meter, Date), &'static str> {
+) -> Result<(Contract, Meter, Range<Date>), &'static str> {
     if contract.len() > LIMIT {
         return Err("capacity contract exceeds 1 MiB");
     }
@@ -174,7 +174,7 @@ fn terms_for_day(
     if as_of > today || !term.contains(&as_of) {
         return Err("choose a nonfuture statement date within the contract term");
     }
-    Ok((terms, meter, term.end))
+    Ok((terms, meter, term))
 }
 
 /// Prepare private `capacity_statement` v1 JSON. This includes the account label
@@ -262,6 +262,26 @@ fn compare(
     })
 }
 
+/// A change between two complete statements for the same subscription term.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Movement {
+    /// Two point counts. Their difference says nothing about individual arrivals or departures.
+    Snapshot {
+        /// Whole units at the earlier date.
+        previous_observed: u32,
+        /// Later count minus earlier count.
+        net_change: i64,
+    },
+    /// Two nondecreasing readings of a term-to-date consumption meter.
+    Cumulative {
+        /// Whole units consumed through the earlier date.
+        previous_observed: u32,
+        /// Consumption after the earlier date through the later date.
+        additional_consumed: u32,
+    },
+}
+
 /// A single subscription in input order, without its private account label.
 #[derive(Debug, Serialize)]
 pub struct Entry {
@@ -275,9 +295,12 @@ pub struct Entry {
     pub covered_days_left: i32,
     /// Quantities apply to this subscription alone.
     pub comparison: Comparison,
+    /// Present for every subscription in a two-date report, absent for a single date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub movement: Option<Movement>,
 }
 
-/// Same-day `capacity_overview` v1. Count contracts, never sum or net their units.
+/// `capacity_overview` v1 (one date) or v2 (two dates). Counts refer to the later date.
 #[derive(Debug, Serialize)]
 pub struct Overview {
     kind: &'static str,
@@ -286,6 +309,9 @@ pub struct Overview {
     pub catalog_version: u32,
     /// Common UTC statement day.
     pub as_of: String,
+    /// Earlier UTC statement day for v2 only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
     /// Number of contracts with reported usage above purchase.
     pub contracts_above_purchase: usize,
     /// Number of contracts with reported usage below purchase.
@@ -299,6 +325,7 @@ pub struct Overview {
 pub struct Batch {
     as_of: Date,
     today: Date,
+    since: Option<Date>,
     subscriptions: BTreeSet<(String, String)>,
     contracts: Vec<Entry>,
 }
@@ -309,6 +336,7 @@ impl Batch {
         Self {
             as_of,
             today,
+            since: None,
             subscriptions: BTreeSet::new(),
             contracts: Vec::new(),
         }
@@ -317,25 +345,75 @@ impl Batch {
     /// Include one complete pair. Subscription labels must be unique within an
     /// application, ignoring ASCII case, even across plans.
     pub fn with_statement(
-        mut self,
+        self,
         application: &str,
         contract: &[u8],
         statement: &[u8],
     ) -> Result<Self, &'static str> {
-        let (terms, meter, end) = terms_for_day(application, contract, self.as_of, self.today)?;
+        self.include(application, contract, statement, None)
+    }
+
+    /// Compare two complete statements against one contract. Every subscription
+    /// must use the same two expected dates. Do not mix with [`Self::with_statement`].
+    pub fn with_history(
+        self,
+        application: &str,
+        contract: &[u8],
+        since: Date,
+        previous: &[u8],
+        statement: &[u8],
+    ) -> Result<Self, &'static str> {
+        self.include(application, contract, statement, Some((since, previous)))
+    }
+
+    fn include(
+        mut self,
+        application: &str,
+        contract: &[u8],
+        statement: &[u8],
+        earlier: Option<(Date, &[u8])>,
+    ) -> Result<Self, &'static str> {
+        let since = earlier.map(|(date, _)| date);
+        if !self.contracts.is_empty() && since != self.since {
+            return Err("use the same statement dates for every subscription");
+        }
+        let (terms, meter, term) = terms_for_day(application, contract, self.as_of, self.today)?;
         let comparison = compare(&terms, meter, statement, self.as_of)?;
+        let movement = if let Some((date, previous)) = earlier {
+            if date >= self.as_of || !term.contains(&date) {
+                return Err("choose an earlier statement day within the same contract term");
+            }
+            let previous_observed = compare(&terms, meter, previous, date)?.observed;
+            Some(if meter.cumulative {
+                Movement::Cumulative {
+                    previous_observed,
+                    additional_consumed: comparison.observed.checked_sub(previous_observed).ok_or(
+                        "term-to-date consumption decreased; reconcile both statements before comparing",
+                    )?,
+                }
+            } else {
+                Movement::Snapshot {
+                    previous_observed,
+                    net_change: i64::from(comparison.observed) - i64::from(previous_observed),
+                }
+            })
+        } else {
+            None
+        };
         if !self.subscriptions.insert((
             terms.application.clone(),
             terms.account.to_ascii_lowercase(),
         )) {
             return Err("repeated subscription; check the application and account labels");
         }
+        self.since = since;
         self.contracts.push(Entry {
             application: terms.application,
             starts_on: terms.starts_on,
             ends_before: terms.ends_before,
-            covered_days_left: (end - self.as_of).get_days(),
+            covered_days_left: (term.end - self.as_of).get_days(),
             comparison,
+            movement,
         });
         Ok(self)
     }
@@ -347,9 +425,10 @@ impl Batch {
         }
         Ok(Overview {
             kind: "capacity_overview",
-            version: 1,
+            version: if self.since.is_some() { 2 } else { 1 },
             catalog_version: super::CATALOG_VERSION,
             as_of: self.as_of.to_string(),
+            since: self.since.map(|day| day.to_string()),
             contracts_above_purchase: self
                 .contracts
                 .iter()

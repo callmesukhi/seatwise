@@ -38,6 +38,7 @@ The LinkedIn Recruiter example must reject a Hiring Collaborator and distinguish
 The ServiceNow ITSM example must report two excess allocations, four reviews and one inactive user. Reject an unrefreshed allocation and never suggest removing a role or group.
 The standalone Jamf example must reject a blank statement, compare 43 macOS devices with 40 purchased, omit the account label from the comparison and refuse a mismatched platform. Reject named-seat setup for aggregate subscriptions.
 Pair it with the Workday credit pool. Check one contract above purchase, one below, and 12 and 102 covered days respectively. A repeated pair must not create an export.
+Compare November 30 with December 20. The v2 report must distinguish a net decrease of three devices from 110 additional credits consumed. A decreasing cumulative reading must stop the export.
 The Zendesk example must flag stale work despite recent API activity, count suspended agents and propose no changes.
 The Intercom example must exclude the Lite teammate, retain four Full assignments and identify two reviews, only one inactive, without prices or changes.
 The Mailchimp Standard example must count five direct users, flag one inactive Author and send the Viewer with missing evidence to review without exposing individual dates or estimating savings.

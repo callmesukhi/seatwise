@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare two statement dates](docs/applications.md#compare-two-statement-dates) with `contracts capacity --history`, **36** then `:history`, or `Batch::with_history`. Two-date reports distinguish signed snapshot changes from additional consumption. Single-date reports retain the v1 layout.
 - [Compare device, workforce and credit contracts together](docs/applications.md#compare-several-contracts-together) using `contracts capacity`, task **36** or `capacity::Batch`. Create private terms and blank statements with `:new` and `:template` in task **1**. The overview counts contracts above and below purchase, never combined units or savings.
 - Catalog v70 replaces the remaining named templates with [standalone quantity comparisons](docs/applications.md#compare-contract-quantities). Archive old CrowdStrike, Jamf and Workday profiles outside `seatwise.d/`; do not use their proposed removals or costs. Recheck portfolio membership and scheduled pins, and regenerate detailed reviews and decisions. Rust hosts should handle `Collection::Capacity` instead of `Template`.
 - Catalog v69 replaces the generic [ServiceNow template](docs/applications.md#servicenow-itsm-fulfiller-users) with a review of group-allocated ITSM Fulfiller Users. Rebuild old profiles without pricing or access changes. Regenerate detailed reviews and decisions and independently recheck settings before replacing scheduled pins.

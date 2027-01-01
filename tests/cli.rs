@@ -2962,31 +2962,42 @@ fn capacity_template_is_private_and_needs_independent_measurement() {
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
 }
 
-#[test]
-fn capacity_overview_requires_every_pair_before_display_or_export() {
+fn capacity_statement(dir: &Workspace, app: &str, day: &str, observed: u32, file: &str) {
     use jiff::civil::date;
     use seatwise::apps::capacity;
 
-    let dir = Workspace::new("capacity-overview");
-    let day = date(2026, 12, 20);
-    let prepare = |app, plan, purchased, observed: u32, as_of| {
-        let terms = capacity::contract(
-            app,
-            plan,
-            "private42",
-            date(2026, 1, 1),
-            date(2027, 1, 1),
-            purchased,
-        )
-        .unwrap();
-        let blank = capacity::template(app, terms.as_bytes(), as_of, day).unwrap();
-        let mut usage: serde_json::Value = serde_json::from_slice(&blank).unwrap();
-        usage["complete"] = true.into();
-        usage["observed"] = observed.into();
-        fs::write(dir.0.join(format!("{app}.toml")), terms).unwrap();
-        fs::write(dir.0.join(format!("{app}.json")), usage.to_string()).unwrap();
+    let (plan, purchased) = match app {
+        "jamf" => ("jamf-for-mac", 40),
+        "workday" => ("flex-credits", 1000),
+        _ => panic!("unexpected capacity fixture"),
     };
-    prepare("jamf", "jamf-for-mac", 40, 43, day);
+    let terms = capacity::contract(
+        app,
+        plan,
+        "private42",
+        date(2026, 1, 1),
+        date(2027, 1, 1),
+        purchased,
+    )
+    .unwrap();
+    let blank = capacity::template(
+        app,
+        terms.as_bytes(),
+        day.parse().unwrap(),
+        date(2026, 12, 20),
+    )
+    .unwrap();
+    let mut usage: serde_json::Value = serde_json::from_slice(&blank).unwrap();
+    usage["complete"] = true.into();
+    usage["observed"] = observed.into();
+    fs::write(dir.0.join(format!("{app}.toml")), terms).unwrap();
+    fs::write(dir.0.join(file), usage.to_string()).unwrap();
+}
+
+#[test]
+fn capacity_overview_requires_every_pair_before_display_or_export() {
+    let dir = Workspace::new("capacity-overview");
+    capacity_statement(&dir, "jamf", "2026-12-20", 43, "jamf.json");
     let out = dir.0.join("overview.json");
     let run = |extra: &[&str]| {
         let mut args = vec![
@@ -3017,15 +3028,9 @@ fn capacity_overview_requires_every_pair_before_display_or_export() {
     };
     reject(&pool);
     reject(&["jamf", "jamf.toml", "jamf.json"]);
-    prepare(
-        "workday",
-        "flex-credits",
-        1000,
-        810,
-        day.yesterday().unwrap(),
-    );
+    capacity_statement(&dir, "workday", "2026-12-19", 810, "workday.json");
     reject(&pool);
-    prepare("workday", "flex-credits", 1000, 810, day);
+    capacity_statement(&dir, "workday", "2026-12-20", 810, "workday.json");
     let output = run(&pool);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let saved = fs::read(&out).unwrap();
@@ -3038,6 +3043,9 @@ fn capacity_overview_requires_every_pair_before_display_or_export() {
         assert!(!text(&saved).contains(private));
     }
     assert_eq!(report["kind"], "capacity_overview");
+    assert_eq!(report["version"], 1);
+    assert!(report.get("since").is_none());
+    assert!(report["contracts"][0].get("movement").is_none());
     assert_eq!(report["contracts_above_purchase"], 1);
     assert_eq!(report["contracts_below_purchase"], 1);
     let rows = report["contracts"].as_array().unwrap();
@@ -3048,6 +3056,79 @@ fn capacity_overview_requires_every_pair_before_display_or_export() {
     assert_eq!(rows[1]["covered_days_left"], 12);
     assert!(!run(&pool).status.success());
     assert_eq!(fs::read(&out).unwrap(), saved);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(out.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    assert!(!dir.0.join("seatwise.d").exists());
+}
+
+#[test]
+fn capacity_history_blocks_partial_output_on_a_decreasing_counter() {
+    let dir = Workspace::new("capacity-history");
+    capacity_statement(&dir, "jamf", "2026-12-20", 43, "jamf.json");
+    capacity_statement(&dir, "workday", "2026-12-20", 810, "workday.json");
+    capacity_statement(&dir, "jamf", "2026-11-30", 46, "old-jamf.json");
+    capacity_statement(&dir, "workday", "2026-11-30", 811, "old-workday.json");
+    let history = |extra: &[&str]| {
+        let mut args = vec![
+            "contracts",
+            "capacity",
+            "--as-of",
+            "2026-12-20",
+            "--json",
+            "--export",
+            "history.json",
+            "--history",
+            "jamf",
+            "jamf.toml",
+            "old-jamf.json",
+            "jamf.json",
+            "--history",
+            "workday",
+            "workday.toml",
+            "old-workday.json",
+            "workday.json",
+        ];
+        args.extend_from_slice(extra);
+        run_in(&dir.0, &args)
+    };
+    let since = ["--since", "2026-11-30"];
+    let destination = dir.0.join("history.json");
+    let failed = history(&since);
+    assert!(!failed.status.success() && text(&failed.stderr).contains("pair 2"));
+    assert!(failed.stdout.is_empty() && !destination.exists());
+    capacity_statement(&dir, "workday", "2026-11-30", 700, "old-workday.json");
+    for args in [
+        &[][..],
+        &[
+            "--since",
+            "2026-11-30",
+            "--pair",
+            "jamf",
+            "jamf.toml",
+            "jamf.json",
+        ],
+    ] {
+        let bad = history(args);
+        assert!(!bad.status.success() && bad.stdout.is_empty() && !destination.exists());
+    }
+    let result = history(&since);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let summary: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        summary,
+        serde_json::from_slice::<serde_json::Value>(&fs::read(destination).unwrap()).unwrap()
+    );
+    assert_eq!(summary["version"], 2);
+    assert_eq!(summary["since"], "2026-11-30");
+    assert_eq!(summary["contracts"][0]["movement"]["net_change"], -3);
+    assert_eq!(
+        summary["contracts"][1]["movement"]["additional_consumed"],
+        110
+    );
+    assert!(!text(&result.stdout).contains("private42"));
     assert!(!dir.0.join("seatwise.d").exists());
 }
 
