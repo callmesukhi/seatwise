@@ -2256,9 +2256,45 @@ fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_co
     for conflict in [
         &["--audit", "--out", "joined.csv"][..],
         &["--audit", "--check-only"],
+        &["--deliver", "--check-only"],
+        &["--deliver", "--out", "joined.csv"],
+        &["--deliver", "--audit"],
     ] {
         assert_eq!(fetch(conflict).status.code(), Some(2));
     }
+    let override_config = fetch(&["--deliver", "--config", "other.toml"]);
+    assert_eq!(override_config.status.code(), Some(1));
+    assert!(text(&override_config.stderr).contains("profile's own configuration"));
+    fs::write(&path, "invalid roster").unwrap();
+    let missing = fetch(&["--deliver"]);
+    assert!(text(&missing.stderr).contains("configure a dedicated inbox"));
+    let inbox = dir.0.join("incoming");
+    fs::create_dir(&inbox).unwrap();
+    let profile = dir.0.join("seatwise.d/miro.toml");
+    let settings = fs::read_to_string(&profile).unwrap();
+    fs::write(&profile, format!("inbox='incoming'\n{settings}")).unwrap();
+    let stage = inbox.join(".seatwise-delivery.tmp");
+    fs::write(&stage, "another writer").unwrap();
+    let busy = fetch(&["--deliver"]);
+    assert!(text(&busy.stderr).contains("staging file already exists"));
+    assert_eq!(fs::read_to_string(&stage).unwrap(), "another writer");
+    fs::remove_file(stage).unwrap();
+    fs::create_dir(inbox.join("partial")).unwrap();
+    let nested = "incoming/partial/roster.csv";
+    fs::write(dir.0.join(nested), "invalid roster").unwrap();
+    let rejected = run(&[
+        "app",
+        "fetch",
+        "miro",
+        "--roster",
+        nested,
+        "--as-of",
+        &today,
+        "--deliver",
+    ]);
+    assert!(text(&rejected.stderr).contains("outside the delivery directory"));
+    fs::remove_file(dir.0.join(nested)).unwrap();
+    fs::remove_dir(inbox.join("partial")).unwrap();
     assert_eq!(
         fetch(&["--audit", "--config", "other.toml"]).status.code(),
         Some(1)
@@ -2303,7 +2339,11 @@ fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_co
         let blocked = fetch(&["--audit"]);
         assert_eq!(blocked.status.code(), Some(1));
         assert!(blocked.stdout.is_empty() && text(&blocked.stderr).contains(expected));
+        let refused = fetch(&["--deliver"]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty() && text(&refused.stderr).contains(expected));
     }
+    assert!(fs::read_dir(inbox).unwrap().next().is_none());
     assert!(!dir.0.join("joined.csv").exists());
 }
 

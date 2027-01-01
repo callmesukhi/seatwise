@@ -4,7 +4,10 @@ use std::path::Path;
 
 use jiff::civil::Date;
 
-use super::{Policy, Profile, Result, Terminal, parse_date, write_private_file};
+use super::{
+    Policy, Profile, Result, Terminal, check_collection_profile, parse_date, portfolio::delivery,
+    write_private_file,
+};
 use crate::apps::usage::Adapter;
 use crate::apps::{EvidenceDate, SourceKind};
 use crate::cli::credential::Credential;
@@ -13,6 +16,7 @@ use crate::people::today;
 pub(super) enum Destination<'a> {
     Check,
     Audit,
+    Inbox,
     File(&'a Path),
 }
 
@@ -93,11 +97,20 @@ impl<'a> Reader<'a> {
     ) -> Result<()> {
         let adapter = self.adapter()?;
         check_date(&adapter, as_of)?;
-        if let Destination::File(out) = destination {
-            if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
-                return Err("use a new .csv output path".into());
+        let inbox = match destination {
+            Destination::Inbox => {
+                let (current, inbox) = delivery::destination(self.key, as_of, &[roster])?;
+                check_collection_profile(Some(self.profile), &current)?;
+                Some(inbox)
             }
-        }
+            Destination::File(out) => {
+                if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
+                    return Err("use a new .csv output path".into());
+                }
+                None
+            }
+            Destination::Check | Destination::Audit => None,
+        };
         let input = fs::read(roster).map_err(|_| "cannot read the trusted roster")?;
         let prepared = adapter.prepare(&self.profile.workspace, self.policy, &input, as_of)?;
         prepared.require_columns(self.profile.ownership_columns())?;
@@ -117,6 +130,21 @@ impl<'a> Reader<'a> {
             let (agent, token) = connect()?;
             prepared.enrich(&agent, &token)?
         };
+        if let Some(expected) = inbox {
+            // A paginated read can outlive the original profile, roster or UTC day.
+            check_date(&adapter, as_of)?;
+            let message = delivery::publish(self.key, as_of, &[roster], |current, inbox| {
+                check_collection_profile(Some(self.profile), current)?;
+                if expected != inbox || fs::read(roster)? != input {
+                    return Err(
+                        "inbox or roster changed during fetch; review the source again".into(),
+                    );
+                }
+                Ok(csv)
+            })?;
+            writeln!(ui.out, "{message}")?;
+            return Ok(());
+        }
         let Destination::File(out) = destination else {
             let message = super::audit_joined(ui, self.profile, &csv, as_of)?;
             writeln!(ui.out, "{message}")?;
@@ -191,26 +219,46 @@ impl<'a> Reader<'a> {
                     return self.fetch(ui, Path::new(&roster), as_of, Destination::Check);
                 }
                 check_date(&adapter, as_of)?;
-                let out = ui.prompt(
-                    "New private CSV path or :audit for totals without saving (Enter to cancel):",
-                )?;
+                let out = ui.prompt(if self.profile.inbox.is_some() {
+                    "New private CSV path, :audit for totals only or :deliver to the saved inbox (Enter to cancel):"
+                } else {
+                    "New private CSV path or :audit for totals without saving (Enter to cancel):"
+                })?;
                 let destination = match out.as_str() {
                     "" => return Ok(()),
                     ":audit" => Destination::Audit,
+                    ":deliver" => {
+                        if self.profile.inbox.is_none() {
+                            return Err("configure a dedicated inbox first".into());
+                        }
+                        writeln!(
+                            ui.out,
+                            "This will publish the complete private inventory to the saved inbox for scheduled audits."
+                        )?;
+                        Destination::Inbox
+                    }
                     path => Destination::File(Path::new(path)),
                 };
                 writeln!(
                     ui.out,
                     "This reads the saved OS credential and may retrieve activity for the whole account. Your roster stays local. No licenses change."
                 )?;
+                let action = if matches!(destination, Destination::Inbox) {
+                    "and deliver to the saved inbox now?"
+                } else {
+                    "now?"
+                };
                 if !ui.confirm(
-                    &format!("Fetch from {} for account {} now?", app.name, self.account),
+                    &format!(
+                        "Fetch from {} for account {} {action}",
+                        app.name, self.account
+                    ),
                     false,
                 )? {
                     writeln!(ui.out, "Cancelled. No credential read or vendor contacted.")?;
                     return Ok(());
                 }
-                super::check_collection_profile(Some(self.profile), &super::load(self.key)?)?;
+                check_collection_profile(Some(self.profile), &super::load(self.key)?)?;
                 self.fetch(ui, Path::new(&roster), as_of, destination)
             }
             "3" => self.forget(ui),
@@ -247,7 +295,7 @@ mod tests {
             let profile = super::super::parse_profile(
                 "chat",
                 &format!(
-                    "version=1\napplication='slack'\nworkspace='west'\naccount='T1'\n\
+                    "version=1\napplication='slack'\nworkspace='west'\naccount='T1'\ninbox='incoming'\n\
                      [policy]\nplan='{plan}'\nsignals=['last_access','last_active']"
                 ),
             )
@@ -273,28 +321,46 @@ mod tests {
         let cancelled = guided("pro", &format!("2\nabsent.csv\n{}\n:audit\n\n", today()));
         assert!(cancelled.contains("Fetch from Slack for account T1 now? [y/N]"));
         assert!(cancelled.contains("Cancelled. No credential read or vendor contacted."));
+        let cancelled = guided("pro", &format!("2\nabsent.csv\n{}\n:deliver\n\n", today()));
+        assert!(cancelled.contains("and deliver to the saved inbox now? [y/N]"));
+        assert!(cancelled.contains("Cancelled. No credential read or vendor contacted."));
+    }
+
+    const COPILOT: &str = "version=1\napplication='github-copilot'\nworkspace='dev'\naccount='sample-org'\n\
+         [policy]\nplan='business'\ndays=60\ncoverage_days=90\n\
+         signals=['last_copilot_activity','last_active']\nlicenses.copilot.inactive='remove_addon'";
+    const ROSTER: &str = "account,user_id,email,license,protected,assigned_on,last_active\n\
+                          sample-org,42,kit@example.com,copilot,false,2025-01-01,2025-01-02\n";
+
+    fn copilot_read(
+        day: Date,
+        requests: &crate::figma::mock::Requests,
+    ) -> Result<(ureq::Agent, zeroize::Zeroizing<String>)> {
+        use crate::figma::mock::{agent, response};
+        use serde_json::json;
+
+        let reply = response(
+            200,
+            json!({
+                "total_seats":1,
+                "seats":[{"assignee":{"id":42},"last_activity_at":format!("{day}T00:00:00Z")}]
+            }),
+        );
+        Ok((
+            agent("api.github.com", "Bearer sample", [reply], requests),
+            zeroize::Zeroizing::new("sample".into()),
+        ))
     }
 
     #[test]
     fn reader_audit_checks_the_roster_before_connecting_and_only_displays_totals() {
-        use crate::figma::mock::{Requests, agent, response};
-        use serde_json::json;
-
-        let profile = super::super::parse_profile(
-            "dev",
-            "version=1\napplication='github-copilot'\nworkspace='dev'\naccount='sample-org'\n\
-             [policy]\nplan='business'\ndays=60\ncoverage_days=90\n\
-             signals=['last_copilot_activity','last_active']\nlicenses.copilot.inactive='remove_addon'",
-        )
-        .unwrap();
+        let profile = super::super::parse_profile("dev", COPILOT).unwrap();
         let reader = Reader::new("dev", &profile).unwrap();
         let dir = std::env::temp_dir().join(format!("seatwise-fetch-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let roster = dir.join("roster.csv");
         let day = today();
-        let input = "account,user_id,email,license,protected,assigned_on,last_active\n\
-                     sample-org,42,kit@example.com,copilot,false,2025-01-01,2025-01-02\n";
-        let requests = Requests::default();
+        let requests = crate::figma::mock::Requests::default();
         let mut screen = Vec::new();
         let mut terminal_input = std::io::empty();
         let mut ui = Terminal {
@@ -302,27 +368,24 @@ mod tests {
             out: &mut screen,
             color: false,
         };
-        fs::write(&roster, input.replace("sample-org", "other-org")).unwrap();
+        fs::write(&roster, ROSTER.replace("sample-org", "other-org")).unwrap();
         let err = reader
             .fetch_with(&mut ui, &roster, day, Destination::Audit, || {
                 panic!("invalid roster opened credentials")
             })
             .unwrap_err();
         assert!(err.to_string().contains("account does not match"));
-        fs::write(&roster, input).unwrap();
+        fs::write(&roster, ROSTER).unwrap();
         reader
             .fetch_with(&mut ui, &roster, day, Destination::Check, || {
                 panic!("offline check opened credentials")
             })
             .unwrap();
-        reader.fetch_with(&mut ui, &roster, day, Destination::Audit, || {
-            let reply = response(200, json!({
-                "total_seats":1,
-                "seats":[{"assignee":{"id":42},"last_activity_at":format!("{day}T00:00:00Z")}]
-            }));
-            Ok((agent("api.github.com", "Bearer sample", [reply], &requests),
-                zeroize::Zeroizing::new("sample".into())))
-        }).unwrap();
+        reader
+            .fetch_with(&mut ui, &roster, day, Destination::Audit, || {
+                copilot_read(day, &requests)
+            })
+            .unwrap();
         assert_eq!(requests.lock().unwrap().len(), 1);
         let text = String::from_utf8(screen).unwrap();
         assert!(
@@ -333,8 +396,139 @@ mod tests {
         assert!(
             !text.contains('@') && !text.contains("sample-org") && !text.contains("2025-01-02")
         );
-        assert_eq!(fs::read_to_string(&roster).unwrap(), input);
+        assert_eq!(fs::read_to_string(&roster).unwrap(), ROSTER);
         fs::remove_file(roster).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn reader_delivery_rechecks_inputs() {
+        // Run the real workspace loader without changing the other tests' working directory.
+        const CHILD: &str = "SEATWISE_TEST_READER_DELIVERY";
+        if std::env::var_os(CHILD).is_none() {
+            let dir =
+                std::env::temp_dir().join(format!("seatwise-delivery-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            let delivered = dir
+                .join("incoming")
+                .read_dir()
+                .is_ok_and(|mut d| d.next().is_some());
+            fs::remove_dir_all(dir).unwrap();
+            assert!(result.status.success() && delivered, "{result:?}");
+            return;
+        }
+
+        fs::create_dir("seatwise.d").unwrap();
+        fs::create_dir("incoming").unwrap();
+        let day = today();
+        let file = format!("incoming/people-{day}.csv");
+        let path = Path::new("seatwise.d/dev.toml");
+        let settings = format!("inbox='incoming'\n{COPILOT}");
+        fs::write(path, &settings).unwrap();
+        let roster = Path::new("roster.csv");
+        fs::write(roster, ROSTER).unwrap();
+        let profile = super::super::load("dev").unwrap();
+        let reader = Reader::new("dev", &profile).unwrap();
+        let requests = crate::figma::mock::Requests::default();
+        let mut output = Vec::new();
+        let mut ui = Terminal {
+            input: None,
+            out: &mut output,
+            color: false,
+        };
+        fs::write(roster, ROSTER.replace(",42,", ",43,")).unwrap();
+        let err = reader
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+                copilot_read(day, &requests)
+            })
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("assignments do not match"),
+            "{err}"
+        );
+        fs::write(roster, ROSTER).unwrap();
+        for (source, changed, reason) in [
+            (
+                path,
+                settings.replace("days=60", "days=30"),
+                "profile changed",
+            ),
+            (roster, ROSTER.replace("false", "true"), "roster changed"),
+        ] {
+            let original = fs::read(source).unwrap();
+            let err = reader
+                .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+                    fs::write(source, changed)?;
+                    copilot_read(day, &requests)
+                })
+                .unwrap_err();
+            assert!(err.to_string().contains(reason), "{err}");
+            assert!(fs::read_dir("incoming").unwrap().next().is_none());
+            fs::write(source, original).unwrap();
+        }
+        let other = Path::new("seatwise.d/other.toml");
+        let err = reader
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+                fs::write(
+                    other,
+                    settings.replace("workspace='dev'", "workspace='other'"),
+                )?;
+                copilot_read(day, &requests)
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("separate inbox"), "{err}");
+        fs::remove_file(other).unwrap();
+        assert!(fs::read_dir("incoming").unwrap().next().is_none());
+        let err = reader
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+                fs::write(&file, "another delivery")?;
+                copilot_read(day, &requests)
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("same day"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "another delivery");
+        fs::remove_file(&file).unwrap();
+        reader
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+                copilot_read(day, &requests)
+            })
+            .unwrap();
+        let saved = fs::read(&file).unwrap();
+        assert_eq!(profile.check_import(&saved, day).unwrap(), 1);
+        assert!(String::from_utf8_lossy(&saved).contains(&format!("github-copilot,{day},{day}")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        use super::super::portfolio::{ScheduleFiles, check_all};
+        let schedule = ScheduleFiles {
+            expected_date: Some(day),
+            ..ScheduleFiles::default()
+        };
+        assert_eq!(
+            check_all(&mut ui, false, schedule).unwrap(),
+            std::process::ExitCode::SUCCESS
+        );
+        let err = reader
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+                panic!("duplicate delivery opened credentials")
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("same day"));
+        assert_eq!(fs::read(file).unwrap(), saved);
+        assert_eq!(fs::read_to_string(roster).unwrap(), ROSTER);
+        assert_eq!(fs::read_dir("incoming").unwrap().count(), 1);
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("1 audited") && !text.contains('@') && !text.contains("sample-org"));
     }
 }

@@ -289,7 +289,7 @@ pub enum AppCommand {
         out: Option<PathBuf>,
     },
     /// Read live activity and add a dated signal to a trusted assignment CSV.
-    #[command(group(clap::ArgGroup::new("destination").args(["out", "check_only", "audit"]).required(true)))]
+    #[command(group(clap::ArgGroup::new("destination").args(["out", "check_only", "audit", "deliver"]).required(true)))]
     Fetch {
         /// Local profile key.
         profile: String,
@@ -305,6 +305,9 @@ pub enum AppCommand {
         /// Read the vendor API and audit the result in memory. Totals only, no file.
         #[arg(long)]
         audit: bool,
+        /// Read the vendor API and publish the validated inventory to this profile's saved inbox.
+        #[arg(long)]
+        deliver: bool,
         /// New private enriched CSV. Never overwrites input.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -2289,18 +2292,25 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             as_of,
             check_only,
             audit,
+            deliver,
             out,
         }) => {
-            let destination = match (*check_only, *audit, out) {
-                (true, false, None) => reader::Destination::Check,
-                (false, true, None) => {
+            let destination = match (*check_only, *audit, *deliver, out) {
+                (true, false, false, None) => reader::Destination::Check,
+                (false, true, false, None) => {
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                         return Err("a reader audit uses the profile's own configuration".into());
                     }
                     reader::Destination::Audit
                 }
-                (false, false, Some(path)) => reader::Destination::File(path),
-                _ => return Err("choose one of --out, --check-only or --audit".into()),
+                (false, false, true, None) => {
+                    if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
+                        return Err("delivery uses the profile's own configuration".into());
+                    }
+                    reader::Destination::Inbox
+                }
+                (false, false, false, Some(path)) => reader::Destination::File(path),
+                _ => return Err("choose one of --out, --check-only, --audit or --deliver".into()),
             };
             reader::Reader::new(profile, &reader_profile(profile)?)?.fetch(
                 ui,
@@ -2640,7 +2650,7 @@ fn import(
             let file = input.ok_or("only completed reports can be delivered")?;
             let mut sources = vec![roster.as_path(), file];
             sources.extend(graph_usage);
-            portfolio::delivery::publish(profile, *as_of, &sources, |current| {
+            portfolio::delivery::publish(profile, *as_of, &sources, |current, _| {
                 check_collection_profile(original, current)?;
                 prepare(current)
             })?

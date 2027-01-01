@@ -108,7 +108,7 @@ Before returning a `signals-v2` report, the collector can [check it without your
 
 **Just need totals?** Enter `:audit` at the output prompt in task **13**. [File imports](docs/applications.md#external-activity-collectors) stay offline. [`app fetch --audit`](docs/applications.md#explicit-read-only-activity-enrichment-experimental) reads the vendor API with your saved credential. Both skip saving the joined CSV and leave your default inventory unchanged.
 
-For recurring audits, type `:inbox` at the inventory prompt. [Deliver a completed CSV](docs/applications.md#deliver-an-inventory) with **29** or `seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD`, then check all inputs with **28**. Each profile needs its own private folder. For stable rosters, [compare subscription counts](docs/applications.md#check-all-scheduled-audit-inputs) with a trusted summary before saving a forecast.
+For recurring audits, type `:inbox` at the inventory prompt. [Deliver a completed CSV](docs/applications.md#deliver-an-inventory) with **29** or `seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD`. An authorized reader can use `app fetch --deliver` to put the result directly in the inbox. Each profile needs its own private folder. Stop on delivery failure, then check all inputs with **28** before scheduling. For stable rosters, [compare subscription counts](docs/applications.md#check-all-scheduled-audit-inputs) with a trusted summary before saving a forecast.
 
 To catch changed inactivity rules or prices while allowing fresh activity, [pin the reviewed settings](docs/applications.md#check-scheduled-settings) with `seatwise app check --all --show-settings-pin`. Pass the saved digest to scheduled audits with `--expect-settings-pin SHA256`.
 

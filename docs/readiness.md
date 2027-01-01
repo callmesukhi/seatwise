@@ -6,6 +6,8 @@ Start offline. A valid configuration, successful login or matching group name do
 
 Skip the inventory during setup and follow the dated audit hint for the saved profile. Compare `app import --audit` with `--out` followed by `audit --app` for the same roster and report. Remove required grant evidence: `--check-only` can still validate the join, but `--audit` must not show a forecast. Cancel a guided reader `:audit` at the default-no confirmation. No credential should be read, vendor contacted or file written on cancellation.
 
+For [reader delivery](applications.md#deliver-an-inventory), check cancellation at `:deliver` and refusal of a busy or shared inbox before credential access. With synthetic responses, change the profile or roster during the read. Neither case should publish a file. A successful delivery should leave just one dated inventory for offline pickup. A second fetch for the same day must stop before contacting the vendor.
+
 Before replacing a collector or assignment connector, [replay a frozen snapshot](applications.md#compare-connector-outputs). Check reordered rows, a changed date on a protected assignment and a changed grant on an unrelated subscription. Review differences privately; equal totals alone are insufficient.
 
 For [Microsoft 365 E3/E5 activity](applications.md#join-microsoft-365-service-activity), compare the two CSVs against one verified license snapshot. Reordering should match. A changed protected user's date should count once when the service date is blank in the roster, but a contradiction with a known roster date should stop the comparison.

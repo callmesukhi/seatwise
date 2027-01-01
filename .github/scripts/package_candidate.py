@@ -371,6 +371,14 @@ def check_evidence(directory, binary, run):
                 "--as-of", datetime.now(timezone.utc).date().isoformat())
     if "activity on 1." not in check or "@" in check or "987654321" in check:
         raise SystemExit("Unexpected offline roster check or identity disclosure")
+    fetch = ("app", "fetch", "miro", "--roster", "absent.csv", "--as-of",
+             datetime.now(timezone.utc).date().isoformat(), "--deliver")
+    run(*fetch, "--check-only", expected=2)
+    run(*fetch, "--audit", expected=2)
+    refused = subprocess.run([directory / binary, *fetch], cwd=directory, capture_output=True)
+    if (refused.returncode != 1 or refused.stdout
+            or b"configure a dedicated inbox" not in refused.stderr):
+        raise SystemExit("Reader delivery must check its destination before reading the roster")
 
     run("app", "add", "zoom", "--plan", "pro", "--account", "12345",
         "--recommended", "--host-periods", "--coverage-days", "120")

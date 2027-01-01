@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
 
@@ -14,6 +14,8 @@ use crate::cli::{
     write_private_file_as,
 };
 use crate::people::{delivery_date, fresh_export, today};
+
+const STAGE: &str = ".seatwise-delivery.tmp";
 
 pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     let key = ui.prompt("Profile with a saved inbox (Enter to cancel):")?;
@@ -43,28 +45,28 @@ pub(in crate::cli::apps) fn deliver(
     if !csv.extension().is_some_and(|ext| ext == "csv") {
         return Err("supply a completed .csv inventory".into());
     }
-    let message = publish(key, as_of, &[csv], |_| {
+    let message = publish(key, as_of, &[csv], |_, _| {
         Ok(fs::read(csv).map_err(|_| "cannot read completed inventory")?)
     })?;
     writeln!(ui.out, "{message}")?;
     Ok(())
 }
 
-pub(in crate::cli::apps) fn publish(
+pub(in crate::cli::apps) fn destination(
     key: &str,
     as_of: Date,
     sources: &[&Path],
-    prepare: impl FnOnce(&Profile) -> Result<Vec<u8>>,
-) -> Result<String> {
+) -> Result<(Profile, PathBuf)> {
     let date = today();
     if !fresh_export(as_of, date) {
         return Err("deliver only an actual export from today or yesterday UTC".into());
     }
-    let entries = profiles()?;
-    let (_, profile) = entries
+    let mut entries = profiles()?;
+    let index = entries
         .iter()
-        .find(|(k, _)| k == key)
+        .position(|(k, _)| k == key)
         .ok_or("unknown profile")?;
+    let (_, profile) = entries.swap_remove(index);
     let inbox = profile
         .inbox
         .as_deref()
@@ -81,15 +83,12 @@ pub(in crate::cli::apps) fn publish(
         if !source.symlink_metadata()?.is_file() {
             return Err("use regular input files, not links".into());
         }
-        if source.canonicalize()?.parent() == Some(&inbox) {
+        if source.canonicalize()?.starts_with(&inbox) {
             return Err("prepare all inputs outside the delivery directory".into());
         }
     }
     let filename = format!("people-{as_of}.csv");
-    for (other, p) in &entries {
-        if other == key {
-            continue;
-        }
+    for (_, p) in &entries {
         if let Some(dir) = &p.inbox {
             if dir.canonicalize()? == inbox {
                 return Err("each subscription needs a separate inbox".into());
@@ -109,16 +108,44 @@ pub(in crate::cli::apps) fn publish(
             }
         }
     }
+    match inbox.join(STAGE).symlink_metadata() {
+        Ok(_) => {
+            return Err(
+                "delivery staging file already exists; check for an interrupted delivery".into(),
+            );
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    check_latest(&inbox, as_of, date)?;
+    Ok((profile, inbox))
+}
+
+fn check_latest(inbox: &Path, as_of: Date, now: Date) -> Result<()> {
+    if latest_delivery(inbox, now)?.is_some_and(|(_, d)| d >= as_of) {
+        return Err("a delivery for the same day or a newer day already exists".into());
+    }
+    Ok(())
+}
+
+pub(in crate::cli::apps) fn publish(
+    key: &str,
+    as_of: Date,
+    sources: &[&Path],
+    prepare: impl FnOnce(&Profile, &Path) -> Result<Vec<u8>>,
+) -> Result<String> {
+    let (profile, inbox) = destination(key, as_of, sources)?;
+    let filename = format!("people-{as_of}.csv");
     let inventory = Inventory {
         path: inbox.join(&filename),
         as_of,
-        bytes: prepare(profile)?,
+        bytes: prepare(&profile, &inbox)?,
     };
     if profile.policy.is_some() {
         profile.check_mapped_headers(&inventory.bytes)?;
     }
     let entry = collect(
-        (key, profile),
+        (key, &profile),
         &mut Coverage::default(),
         &inventory,
         None,
@@ -131,7 +158,6 @@ pub(in crate::cli::apps) fn publish(
 
     // Reserve one writer per inbox. Pickup ignores the staging name, and the
     // hard link publishes exactly the checked bytes without replacing a file.
-    const STAGE: &str = ".seatwise-delivery.tmp";
     let stage = inbox.join(STAGE);
     write_private_file_as(&stage, "delivery staging", STAGE, |mut file| {
         file.write_all(&inventory.bytes)?;
@@ -141,9 +167,7 @@ pub(in crate::cli::apps) fn publish(
         if !fresh_export(as_of, now) {
             return Err("export expired during delivery".into());
         }
-        if latest_delivery(&inbox, now)?.is_some_and(|(_, d)| d >= as_of) {
-            return Err("a delivery for the same day or a newer day already exists".into());
-        }
+        check_latest(&inbox, as_of, now)?;
         fs::hard_link(&stage, inbox.join(&filename))
             .map_err(|e| format!("cannot publish delivery without overwriting: {e}"))?;
         Ok(())

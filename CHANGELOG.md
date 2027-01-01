@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Use `app fetch --deliver` or `:deliver` in the guided reader to [publish a validated inventory](docs/applications.md#deliver-an-inventory) to the saved inbox without a second CSV. Only the explicit fetch contacts the vendor. Scheduled audits stay offline.
 - Inspect source requirements with `?` at mapped inventory setup. Profiles without a saved inventory now show a dated audit command with the correct profile key. Use `app import --audit` for offline totals or `app fetch --audit` for an explicit vendor read without saving a CSV. Both support `:audit` in task **13**.
 - [Check a directory downgrade during overlap](docs/applications.md#check-a-directory-group-overlap) with `app check-group-overlap` or task **27** then **16**. Replay all three stages with **17** or `app replay --overlap-sha256` and both intermediate exports. This is an offline check, not approval. Final verification still rejects a remaining source grant.
 - Catalog v66 adds [Lever role checks without Audit Events](docs/applications.md#lever-users-and-sign-ins) through `lever-users`. Supply both activity dates independently. Existing `lever-activity` imports still require the add-on. Regenerate detailed reviews and decisions and independently recheck settings before recapturing scheduled pins.

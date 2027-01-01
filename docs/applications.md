@@ -3479,6 +3479,8 @@ seatwise app logout office
 
 For totals only, replace the `--out` fetch and subsequent audit with `seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --audit`, or enter `:audit` instead of a filename. **This still reads the credential and contacts the vendor.** It applies the same local dependencies and pricing as a single-profile audit, without saving an inventory, changing your saved source or displaying individual assignments.
 
+For a profile with a dedicated inbox, use [`--deliver` or `:deliver`](#deliver-an-inventory) instead to fetch and publish a fresh private inventory in one operation. Choose exactly one destination per fetch.
+
 Use **Check a roster offline without a token** or `--check-only` instead of `--out` before login. This checks the inventory date, mapped headers, account and stable identity relationships. It reports the number of assignments missing independent activity, not names or dates. Missing activity values remain unknown. It neither opens the credential store nor writes a file. A live fetch repeats these checks before reading the token. Neither operation establishes that the roster is complete, grants are safe or the evidence covers the policy window.
 
 Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports), [Slack Enterprise+](#slack-enterprise-member-activity) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the independent activity columns shown by `app check PROFILE`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
@@ -3694,7 +3696,15 @@ seatwise app check --all
 seatwise audit --all --scheduled --export reports/new.json
 ```
 
-Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. If using a live reader, deliver its joined CSV. Refresh independent grant files and deliver linked add-ons before their bases.
+Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. Refresh independent grant files and deliver linked add-ons before their bases.
+
+For an [authorized API reader](#explicit-read-only-activity-enrichment-experimental), you can deliver the saved enriched CSV or skip the extra copy. With a saved inbox and credential, choose **13**, the profile, **4**, then **2**. Enter `:deliver` instead of a filename and confirm both the read and publication (default **no**). The scripted equivalent is:
+
+```sh
+seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --deliver
+```
+
+**This explicitly contacts the vendor.** The roster must be a regular file outside the inbox. The reader's date rule and delivery freshness must both hold. Use `--out` or `--audit` for older reports where the reader allows them. Never relabel a report. Seatwise checks for a dedicated inbox, a busy staging file and same-day or newer deliveries before reading credentials. It rechecks the destination, profile, roster bytes and date after fetching, then validates the enriched inventory before publication. A failed read or validation leaves prior deliveries in place. Scheduled audits never call the reader.
 
 For an offline native report or [external collector](#external-activity-collectors), join the files directly into a saved inbox. Choose **13**, import a report, enter `:deliver` and confirm, or replace `--out FILE` with `--deliver`:
 
