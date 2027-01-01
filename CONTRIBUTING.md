@@ -130,7 +130,7 @@ For [offline assignment connectors](docs/applications.md#assignment-connector-fi
 
 The [connector example](docs/applications.md#check-a-custom-connector) is shared by the extracted CLI and `check_connector` in the offline client. Preserve roster ordering, protected subjects and missing signals. Test a group that grants another entitlement outside the local workspace, not just an isolated happy path.
 
-`tests/snapshot.rs` replays a previous CLI's joined `signals-v1` inventory and reviewed `grants-v1` ownership pin in the independent host. The package rehearsal checks the same joined CSV bytes. Add a separately versioned fixture for incompatible formats; don't regenerate the old expectations with the code being tested.
+`tests/snapshot.rs` replays a previous CLI's joined `signals-v1` inventory and reviewed `grants-v1` ownership pin in the independent host. The package rehearsal checks the same joined CSV bytes. The mixed-directory fixture also freezes a pin calculated independently: a directory grant binds the upstream subject while `bound-flat` binds the application user. Add a separately versioned fixture for incompatible formats; don't regenerate the old expectations with the code being tested.
 
 For [connector comparisons](docs/applications.md#compare-connector-outputs), call `workspace.compare_connector(key, input, roster, reference, candidate, date)?` on one frozen source. Use `seatwise::apps::ConnectorInput::Report { kind, period }` for collector or native imports, or `ConnectorInput::BoundFlat` for complete bound grants. Check `result.matches()` before relying on equivalent normalized evidence. `result.json()` matches the CLI. Supply separate trusted and candidate outputs; the library doesn't authenticate them.
 

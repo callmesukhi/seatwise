@@ -6,6 +6,117 @@ use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
+fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
+    use seatwise::apps::{
+        ConnectorComparison,
+        portfolio::{CheckBlocker, Schedule, Workspace},
+    };
+
+    // Independently encoded with length-prefixed UTF-8 fields and compact
+    // grant tuples. The protected user's grant binds subject-1, not app-11.
+    let pin = "11ec6856e309a8c2af59f95f90c2b386a9dd1bf4c2951cf2a3bc88815771d72e";
+    let day = "2026-01-31".parse().unwrap();
+    let profile = "version=1\napplication='custom'\nworkspace='studio'\naccount='team42'\n\
+        csv='people.csv'\nas_of='2026-01-31'\n\
+        grants={assignments='roles.csv',memberships='users.csv',group_links='links.csv',flat={bound='flat.csv'}}\n\
+        [policy]\nowner='hybrid'\ncoverage_days=180\nlicenses.pro.inactive='keep'";
+    let people = "account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active\n\
+        team42,app-11,lea@example.com,pro,2025-03-01,true,west,subject-1,\n\
+        team42,app-20,ira@example.com,pro,2025-04-01,false,,,2026-01-15\n";
+    let roles = "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-01-31,west,design,okta,group,custom,studio,pro\n\
+        2026-01-31,west,parent,okta,group,gong,sales,paid\n";
+    let users = "as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-01-31,west,design,subject-1,lea@example.com,false\n\
+        2026-01-31,west,leaf,subject-3,jo@example.com,false\n\
+        2026-01-31,west,parent,subject-3,jo@example.com,true\n";
+    let links = "as_of,authority_id,child_group_id,parent_group_id\n\
+        2026-01-31,west,leaf,parent\n";
+    let flat = "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        2026-01-31,custom,studio,team42,app-20,ira@example.com,pro,direct,direct,vendor,assignment-2\n";
+    let files = [
+        ("seatwise.d/team.toml", profile),
+        ("people.csv", people),
+        ("roles.csv", roles),
+        ("users.csv", users),
+        ("links.csv", links),
+        ("flat.csv", flat),
+    ];
+    let host = Workspace::from_files(files.map(|(name, csv)| (name, csv.as_bytes()))).unwrap();
+    let inputs = host.grant_inputs("team").unwrap();
+    assert_eq!(
+        inputs.iter().map(|i| i.key).collect::<Vec<_>>(),
+        ["assignments", "memberships", "group-links", "bound-flat"]
+    );
+    let schedule = Schedule::default();
+    host.run_schedule_with_ownership_pin(day, schedule, pin)
+        .unwrap();
+    for (old, new) in [
+        ("subject-1", "app-11"),
+        ("design", "replacement"),
+        ("assignment-2", "assignment-3"),
+        ("west", "east"),
+    ] {
+        let edited = files.map(|(path, text)| (path, text.replace(old, new)));
+        let other = Workspace::from_files(edited.iter().map(|(path, csv)| (*path, csv.as_bytes())))
+            .unwrap();
+        assert!(other.ownership(day).unwrap().mapped_reconciled());
+        let check = other
+            .check_schedule_with_ownership_pin(day, schedule, Some(pin))
+            .unwrap();
+        assert_eq!(
+            check.scheduled_attention,
+            Err(CheckBlocker::GrantContinuity)
+        );
+        assert!(check.ownership_pin.is_none());
+    }
+    let reference = BTreeMap::from([
+        ("assignments", roles),
+        ("memberships", users),
+        ("group-links", links),
+        ("bound-flat", flat),
+    ]);
+    let compare = |candidate: &BTreeMap<&str, &str>| {
+        host.compare_directory("team", people.as_bytes(), &reference, candidate, day)
+    };
+    let mut candidate = reference.clone();
+    let reordered = "email,user_id,grant_id,authority_id,as_of,inherited\n\
+        JO@example.com,subject-3,parent,west,2026-01-31,true\n\
+        LEA@example.com,subject-1,design,west,2026-01-31,false\n\
+        jo@example.com,subject-3,leaf,west,2026-01-31,false\n";
+    candidate.insert("memberships", reordered);
+    assert!(compare(&candidate).unwrap().matches());
+    let other = roles.replace("gong,sales", "gong,support");
+    candidate.insert("assignments", &other);
+    let changed = compare(&candidate).unwrap();
+    assert!(matches!(
+        changed,
+        ConnectorComparison::Directory {
+            assignments: 2,
+            changed_authorities: 1,
+            candidate_reconciled: true,
+        }
+    ));
+    assert!(!changed.matches() && !changed.json().to_string().contains('@'));
+    let shared = format!("{roles}2026-01-31,west,design,okta,group,gong,sales,paid\n");
+    candidate.insert("assignments", &shared);
+    assert!(matches!(
+        compare(&candidate).unwrap(),
+        ConnectorComparison::Directory {
+            candidate_reconciled: false,
+            ..
+        }
+    ));
+    candidate.remove("group-links");
+    assert!(compare(&candidate).is_err());
+    candidate.insert(
+        "group-links",
+        "as_of,authority_id,child_group_id,parent_group_id,extra\n",
+    );
+    assert!(compare(&candidate).is_err());
+}
+
+#[test]
 fn independent_figma_pin_covers_protected_and_excluded_people_across_deliveries() {
     use seatwise::apps::portfolio::{CheckBlocker, InputStatus, Schedule, Workspace};
 
