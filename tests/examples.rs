@@ -5913,6 +5913,12 @@ fn external_collectors_check_human_dates_against_the_original_service_identity()
             "### Lever users and sign-ins",
         ),
         ("marketo", "prime", "engage42", "### Marketo Engage users"),
+        (
+            "lastpass",
+            "business",
+            "company42",
+            "### LastPass company licenses",
+        ),
     ] {
         let scope = Scope {
             application,
@@ -6820,6 +6826,135 @@ fn marketo_inventory_checks_every_api_flag_and_identity_without_supplying_activi
     ] {
         assert!(import(&bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn lastpass_separates_reservations_from_available_licenses_and_reviews_only_human_use() {
+    use seatwise::apps::{
+        Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("lastpass").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "staff",
+        account: Some("company42"),
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let roster = documented_block("### LastPass company licenses", "```csv");
+    for plan in ["teams", "business", "business-max"] {
+        let edition = roster.replace(",business,", &format!(",{plan},"));
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        let caps = app.capabilities(plan);
+        assert!(caps.pricing_models.is_empty());
+        assert_eq!(caps.changes, Support::Unsupported);
+        let evaluate =
+            |csv: &str, policy: &_| scope.evaluate_inventory(csv.as_bytes(), policy, day, None);
+        let incomplete = evaluate(&edition, &policy).unwrap();
+        assert_eq!(
+            incomplete.rows[4].classification,
+            Classification::InsufficientEvidence
+        );
+        policy.coverage_days = Some(120);
+        let result = evaluate(&edition, &policy).unwrap();
+        let counts = result.lastpass.unwrap();
+        assert_eq!(
+            (
+                counts.enrolled,
+                counts.reserved,
+                counts.consumed,
+                counts.available,
+                counts.purchased
+            ),
+            (7, 2, 9, 3, 12)
+        );
+        let rows = result.rows;
+        assert!(rows[..4].iter().all(|r| r.outcome == Outcome::Keep));
+        assert!(rows[4..].iter().all(|r| r.outcome == Outcome::Review));
+        assert_eq!(rows[4].classification, Classification::Inactive);
+        assert!(rows[4].reason.contains("recovery"));
+        assert!(rows[5].reason.contains("login alone"));
+        assert!(rows[6].reason.contains("offline use"));
+        for n in [50, 51] {
+            let adjusted = edition.replace(",9,3,12,", &format!(",9,{},{n},", n - 9));
+            assert_eq!(
+                evaluate(&adjusted, &policy).is_ok(),
+                plan != "teams" || n <= 50
+            );
+        }
+        for action in [Action::Unassign, Action::Deactivate, Action::Suspend] {
+            policy.licenses.get_mut("seat").unwrap().inactive = action;
+            assert!(scope.validate_policy(&policy).is_err());
+        }
+    }
+    assert!(app.recommended_policy_for("unknown").is_err());
+    let legacy = "version=1\napplication='lastpass'\nworkspace='staff'\n\
+                  policy.licenses.seat.inactive='unassign'";
+    assert!(workspace(&[("seatwise.d/staff.toml", legacy)]).is_err());
+    let priced = "version=1\napplication='lastpass'\nworkspace='staff'\naccount='company42'\n\
+                  policy.plan='business'\npolicy.signals=['last_login','last_vault_use']\n\
+                  policy.licenses.seat.inactive='review'\n[contract]\ncurrency='USD'\n\
+                  model='per_assignment'\ntiers.seat.monthly_cents=500";
+    assert!(
+        workspace(&[(
+            "seatwise.d/staff.toml",
+            priced.split("[contract]").next().unwrap()
+        )])
+        .is_ok()
+    );
+    assert!(workspace(&[("seatwise.d/staff.toml", priced)]).is_err());
+}
+
+#[test]
+fn lastpass_requires_a_complete_protected_company_roster_and_matching_totals() {
+    use seatwise::apps::{collector::Scope, evidence::Classification, find};
+    let scope = Scope {
+        application: "lastpass",
+        workspace: "staff",
+        account: Some("company42"),
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let roster = documented_block("### LastPass company licenses", "```csv");
+    let mut policy = find("lastpass")
+        .unwrap()
+        .recommended_policy_for("business")
+        .unwrap();
+    policy.coverage_days = Some(120);
+    let audit = |csv: &str| scope.evaluate(csv.as_bytes(), &policy, day, None);
+    for bad in [
+        roster.replace("p5,", "p4,"),
+        roster.replace(",admin,", ",user,"),
+        roster.replace(",active,", ",invited,"),
+        roster.replace("true,company42,p3", "false,company42,p3"),
+        roster.replace("user,false,false,false", "user,false,true,false"),
+        roster.replace("user,false,false,false", "user,true,false,false"),
+        roster.replace(
+            "service,true,false,false,7,2,9,3,12,true,2026-12-20,,",
+            "service,true,false,false,7,2,9,3,12,true,2026-12-20,2026-12-11,",
+        ),
+        roster.replace(",7,2,9,", ",7,0,9,"),
+        roster.replace(",7,2,9,", ",6,3,9,"),
+        roster.replace(",9,3,12,", ",9,5,12,"),
+        roster.replacen(",9,3,12,", ",9,4,13,", 1),
+        roster.replace(",2026-12-20,business,", ",2026-12-19,business,"),
+        roster.replace(",business,", ",teams,"),
+        roster.replace("last_vault_use", "vault_contents"),
+    ] {
+        assert!(audit(&bad).is_err(), "{bad}");
+    }
+    for gap in [
+        roster.replace("2026-09-02", ""),
+        roster.replace("2026-12-20,2026-09-01", "2026-12-19,2026-09-01"),
+    ] {
+        assert_eq!(
+            audit(&gap).unwrap()[4].classification,
+            Classification::InsufficientEvidence
+        );
+    }
+    policy.signals.pop();
+    assert!(scope.validate_policy(&policy).is_err());
 }
 
 #[test]

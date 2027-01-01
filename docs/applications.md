@@ -1074,7 +1074,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v66 contains 60 named products and `custom`. **6 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v67 contains 60 named products and `custom`. **5 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -1433,6 +1433,40 @@ seatwise audit --app zoominfo sales.csv --as-of 2026-12-20
 With 120 confirmed days of coverage, recent activity retains the first seat despite an older login. The second needs inactivity review; the third lacks evidence. No seat is released. Count neither zero credits nor an empty [credit transactions report](https://www.zoominfo.com/release-notes-hub/unified-credit-report-dashboard) as inactivity. Price usage separately only if your agreement bills for it.
 
 ZoomInfo profiles allow `keep` and `review` only. Check [automatic provisioning](https://help.zoominfo.com/s/article/How-to-Set-Up-Auto-Provisioning-for-Admins) through SCIM or Salesforce subscription sets before relying on the admin console. [Deactivation](https://help.zoominfo.com/s/article/How-to-Manage-Users-from-the-Admin-Portal) removes access. Check every affected product, the user's saved lists, searches and tags, and actual reassignment rights separately.
+
+### LastPass company licenses
+
+Review a single standard [Teams, Business or Business Max plan](https://perspectives.lastpass.com/lastpass-teams-business-max-difference) (`teams`, `business`, `business-max`). Teams is limited to 50 users. This is a mapped roster, not a live reader or raw report import. Exclude personal plans, family benefits, trials and managed companies with [different billing](https://support.lastpass.com/s/document-item?language=en_US&bundleId=lastpass&topicId=LastPass%2Fc_lastpass_admins_managed_companies_licenses.html). Replace earlier template profiles. Unknown plans allow only `keep`.
+
+```sh
+seatwise app add lastpass --plan business --account company42 --recommended --coverage-days 120
+seatwise app roster lastpass --out enrolled.csv
+```
+
+Use a non-secret company label. Include **every enabled, enrolled user**, even those with no recent use. Map these to `member_status=active` and `license=seat`, using stable company user IDs. Do not include disabled, external, staged or invited users as enrolled people. Repeat the independently verified plan, UTC snapshot date and [license counts](https://support.lastpass.com/s/document-item?language=en_US&bundleId=lastpass&topicId=LastPass%2Fuac_dashboard_rate_charts.html) on each row:
+
+- `active_seats` counts all enrolled users, **not** the dashboard's active users over 30 days.
+- `reserved_seats` counts only staged and not-yet-enrolled invitations **consuming** licenses. An invitation to an existing outside account need not consume one. Don't infer reservations from the number of invitations.
+- Enrolled plus reserved must match `consumed_seats`. Consumed plus `available_seats` must match `purchased_seats`. If the counts aren't available or don't reconcile, stop rather than deriving missing figures.
+
+Map any administrative role to `admin` and automated identities to `service`; otherwise use `user`. Protect all administrators and services, integration owners, people with recovery or emergency access, and those responsible for shared access. Check [directory groups](https://support.lastpass.com/s/document-item?language=en_US&bundleId=lastpass&topicId=LastPass%2FSet_Up_Azure_Active_Directory_Integration.html) for shared folder and policy dependencies.
+
+Use [General reports](https://support.lastpass.com/help/how-do-i-create-general-reports-for-lastpass-enterprise-or-identity-users) with reporting permission. They can include former and external users. Match identities against the current roster and map **dates only**. Distinguish [successful LastPass logins from site logins and failed attempts](https://support.lastpass.com/s/document-item?language=en_US&bundleId=lastpass&topicId=LastPass%2Factivity_report_log_messages.html). Supply `last_login` for the former and `last_vault_use` for independently verified human work in the company vault. Leave both blank for services. Never supply vault exports, raw events, site or item details, passwords, provisioning hashes or API keys.
+
+Set `other_use_checked` to `true` only after confirming offline activity, SSO and other access needs. Confirm uninterrupted coverage and its UTC end date in `activity_through`. A 30-day adoption rate cannot establish a person's last activity or 120 days of coverage. Leave unknown dates blank.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,recovery_access,shared_access_owner,active_seats,reserved_seats,consumed_seats,available_seats,purchased_seats,other_use_checked,activity_through,last_login,last_vault_use
+kit@example.com,seat,2025-01-01,true,company42,p1,2026-12-20,business,active,admin,false,true,false,7,2,9,3,12,true,2026-12-20,,
+sync@example.com,seat,2025-01-01,true,company42,p2,2026-12-20,business,active,service,true,false,false,7,2,9,3,12,true,2026-12-20,,
+lin@example.com,seat,2025-01-01,true,company42,p3,2026-12-20,business,active,user,false,false,true,7,2,9,3,12,true,2026-12-20,,
+ari@example.com,seat,2025-01-01,false,company42,p4,2026-12-20,business,active,user,false,false,false,7,2,9,3,12,true,2026-12-20,2026-12-08,2026-12-09
+bo@example.com,seat,2025-01-01,false,company42,p5,2026-12-20,business,active,user,false,false,false,7,2,9,3,12,true,2026-12-20,2026-09-01,2026-09-02
+tay@example.com,seat,2025-01-01,false,company42,p6,2026-12-20,business,active,user,false,false,false,7,2,9,3,12,true,2026-12-20,2026-12-17,2026-09-03
+sol@example.com,seat,2025-01-01,false,company42,p7,2026-12-20,business,active,user,false,false,false,7,2,9,3,12,false,2026-12-20,2026-09-04,2026-09-05
+```
+
+Run `seatwise audit --app lastpass enrolled.csv --as-of 2026-12-20 --show follow-ups`. Seven enrolled users and two reservations consume nine of twelve licenses, leaving three available, not five. The example flags one inactive user, one recent login without recent vault use and one incomplete review. It makes no proposals. [Disabling a user](https://support.lastpass.com/s/document-item?language=en_US&bundleId=lastpass&topicId=LastPass%2Fuac_concept_terminate_users.html) can free a license but blocks vault access even for administrators. Seatwise does not price these licenses, disable users, remove accounts or transfer data.
 
 ### 1Password Business
 

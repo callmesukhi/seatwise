@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use super::{
     Application,
     contracts::Contract,
-    evidence::{CreativeCloud, IncidentResponse, Marketo, Microsoft365, Observation},
+    evidence::{CreativeCloud, IncidentResponse, LastPass, Marketo, Microsoft365, Observation},
     reports::microsoft_licenses,
 };
 use crate::audit::recent;
@@ -19,6 +19,7 @@ pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
 pub(super) const GITHUB: &[&str] = &["cloud-personal", "cloud-managed"];
 pub(super) const GREENHOUSE: &[&str] = &["core", "plus", "pro"];
 pub(super) const LEVER: &[&str] = &["basic", "levertrm", "levertrm-enterprise"];
+pub(super) const LASTPASS: &[&str] = &["teams", "business", "business-max"];
 pub(super) const DATADOG_SKU: &str = "incident_response";
 pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
 pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
@@ -67,6 +68,7 @@ pub(super) enum Membership {
     Greenhouse,
     Intercom,
     Jetbrains,
+    LastPass,
     Lever,
     Lucid,
     Mailchimp,
@@ -115,6 +117,7 @@ impl Membership {
             ("gong", "foundation") => Some(Self::Gong),
             ("greenhouse", _) if GREENHOUSE.contains(&plan) => Some(Self::Greenhouse),
             ("lever", _) if LEVER.contains(&plan) => Some(Self::Lever),
+            ("lastpass", _) if LASTPASS.contains(&plan) => Some(Self::LastPass),
             ("datadog", "incident-response") => Some(Self::Datadog),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             ("marketo", _) if MARKETO.contains(&plan) => Some(Self::Marketo),
@@ -301,6 +304,22 @@ impl Membership {
                 "all_jobs_checked",
                 "activity_through",
             ],
+            Self::LastPass => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "recovery_access",
+                "shared_access_owner",
+                "active_seats",
+                "reserved_seats",
+                "consumed_seats",
+                "available_seats",
+                "purchased_seats",
+                "other_use_checked",
+                "activity_through",
+            ],
             Self::Lever => &[
                 "snapshot_date",
                 "product_scope",
@@ -479,6 +498,9 @@ impl Membership {
             Self::Lever if service_account == "true" => {
                 Err("do not attribute human activity to Lever services")
             }
+            Self::LastPass if role == "service" => {
+                Err("do not attribute human activity to LastPass services")
+            }
             Self::Marketo if role == "api-only" => {
                 Err("do not attribute human activity to Marketo API-only users")
             }
@@ -512,6 +534,10 @@ impl Membership {
             Self::Lever => (
                 "last_recruiting_work",
                 "recent Lever login alone does not establish recruiting work",
+            ),
+            Self::LastPass => (
+                "last_vault_use",
+                "recent LastPass login alone does not establish company vault use",
             ),
             Self::Marketo => (
                 "last_marketo_work",
@@ -641,6 +667,7 @@ pub(super) struct Population {
     apollo_profiles: BTreeMap<String, String>,
     pub(super) creative_cloud: Option<CreativeCloud>,
     pub(super) incident_response: Option<IncidentResponse>,
+    pub(super) lastpass: Option<LastPass>,
     pub(super) marketo: Option<Marketo>,
     pub(super) microsoft_365: Option<Microsoft365>,
     owners: usize,
@@ -803,6 +830,7 @@ impl Population {
                 | Membership::Mailchimp
                 | Membership::Greenhouse
                 | Membership::Lever
+                | Membership::LastPass
                 | Membership::Datadog
                 | Membership::Marketo
                 | Membership::Semrush
@@ -867,6 +895,55 @@ impl Population {
                 get("service_accounts")
                     .parse()
                     .map_err(|_| "confirm the number of active Greenhouse service accounts")?
+            }
+            Membership::LastPass => {
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                {
+                    return Err("confirm one LastPass company plan and the UTC snapshot date");
+                }
+                for field in ["recovery_access", "shared_access_owner"] {
+                    if !matches!((get(field), protected), ("false", _) | ("true", "true")) {
+                        return Err(
+                            "confirm and protect LastPass recovery and shared access owners",
+                        );
+                    }
+                }
+                let count = |key| {
+                    get(key)
+                        .parse::<usize>()
+                        .map_err(|_| "include all LastPass license counts on every row")
+                };
+                let counts = LastPass {
+                    enrolled: total,
+                    reserved: count("reserved_seats")?,
+                    consumed: count("consumed_seats")?,
+                    available: count("available_seats")?,
+                    purchased: count("purchased_seats")?,
+                };
+                if total.checked_add(counts.reserved) != Some(counts.consumed)
+                    || counts.consumed.checked_add(counts.available) != Some(counts.purchased)
+                    || (plan == "teams" && counts.purchased > 50)
+                    || self
+                        .lastpass
+                        .replace(counts)
+                        .is_some_and(|old| old != counts)
+                {
+                    return Err(
+                        "reconcile LastPass enrolled, reserved, consumed, available and purchased licenses (Teams: up to 50)",
+                    );
+                }
+                review = match get("other_use_checked") {
+                    "false" => Some("check LastPass offline use and other sign-in dependencies"),
+                    "true"
+                        if super::evidence::date(get("activity_through"), as_of) != Some(as_of) =>
+                    {
+                        Some("verify LastPass activity coverage through the inventory date")
+                    }
+                    "true" => None,
+                    _ => return Err("confirm whether other LastPass use was checked"),
+                };
+                counts.consumed
             }
             Membership::Lever => {
                 if get("product_scope") != plan
@@ -1476,6 +1553,7 @@ impl Population {
                 Membership::Adobe
                 | Membership::Apollo
                 | Membership::Datadog
+                | Membership::LastPass
                 | Membership::Microsoft365
                 | Membership::Salesloft
                 | Membership::Marketo
@@ -1493,6 +1571,14 @@ impl Population {
                 "admin" | "service",
             ) => true,
             (Membership::Datadog, _) => return Err("map Datadog roles to user, admin or service"),
+            (Membership::LastPass, "admin") => {
+                self.admins += 1;
+                true
+            }
+            (Membership::LastPass, "service") => true,
+            (Membership::LastPass, _) => {
+                return Err("map LastPass roles to user, admin or service");
+            }
             (Membership::Microsoft365, _) => {
                 return Err("map Microsoft 365 roles to user, admin or service");
             }
@@ -1673,6 +1759,12 @@ impl Population {
             Membership::Docusign => {
                 if self.admins == 0 {
                     return Err("include the protected Docusign account administrators");
+                }
+                Ok(None)
+            }
+            Membership::LastPass => {
+                if self.admins == 0 {
+                    return Err("include the protected LastPass company administrators");
                 }
                 Ok(None)
             }

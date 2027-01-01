@@ -83,7 +83,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 66;
+pub const CATALOG_VERSION: u32 = 67;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -257,6 +257,7 @@ impl Application {
             | "mailchimp"
             | "greenhouse"
             | "lever"
+            | "lastpass"
             | "datadog"
             | "marketo"
             | "semrush"
@@ -336,6 +337,9 @@ impl Application {
                 "Greenhouse Recruiting permissions do not establish per-user subscription charges",
             ),
             "lever" => Err("Lever access roles do not establish per-user subscription charges"),
+            "lastpass" => Err(
+                "LastPass enrolled users and reserved licenses do not establish invoice savings",
+            ),
             "datadog" => Err(
                 "reconcile Datadog Incident Response commitments and peak concurrent seats separately",
             ),
@@ -516,6 +520,11 @@ impl Application {
                 Documented,
                 "SCIM provisioning is separate from SSO and can suspend accounts. Check upstream ownership and recovery roles. Never use suspension to infer a seat release.",
                 "https://support.1password.com/provisioning/",
+            ),
+            "lastpass" if matches!(plan, "business" | "business-max") => (
+                Conditional,
+                "Check Entra SCIM and group ownership separately. Groups can also grant policies and shared folders. Seatwise never changes LastPass access.",
+                "https://support.lastpass.com/s/document-item?language=en_US&bundleId=lastpass&topicId=LastPass%2FSet_Up_Azure_Active_Directory_Integration.html",
             ),
             "docker" if DOCKER_PLANS.contains(&plan) => (
                 Conditional,
@@ -1222,13 +1231,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://support.1password.com/reports/#create-an-account-adoption-report",
         signals: &["last_sign_in_or_use"],
     },
-    template(
-        SECURITY,
-        "lastpass",
-        "LastPass",
-        "https://www.lastpass.com/",
-        "Check recovery and shared vault continuity.",
-    ),
+    Application {
+        id: "lastpass",
+        category: SECURITY,
+        name: "LastPass",
+        collection: Collection::Mapped,
+        activity: "Map enrolled users, successful LastPass sign-ins and independently verified human use. The 30-day adoption rate is not a last-use date. Never supply vault contents or raw logs.",
+        actions: "Review only. Separate consumed invitations and staged users from available capacity. Disabling an account blocks vault access, not just billing.",
+        source: "https://support.lastpass.com/s/document-item?language=en_US&bundleId=lastpass&topicId=LastPass%2Fuac_dashboard_rate_charts.html",
+        signals: &["last_login", "last_vault_use"],
+    },
     template(
         SECURITY,
         "crowdstrike",

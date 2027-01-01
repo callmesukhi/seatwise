@@ -549,6 +549,22 @@ pub struct IncidentResponse {
     pub above_commitment: usize,
 }
 
+/// LastPass company capacity at capture. Neither reservations nor spare
+/// licenses are estimates of invoice savings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastPass {
+    /// All enabled, enrolled users, regardless of recent use.
+    pub enrolled: usize,
+    /// Licenses consumed by staged or invited users not yet enrolled.
+    pub reserved: usize,
+    /// Reported consumption, including reservations.
+    pub consumed: usize,
+    /// Licenses available for assignment.
+    pub available: usize,
+    /// Purchased company capacity.
+    pub purchased: usize,
+}
+
 /// Standard Marketo Engage user allowance, independent of contact-based spend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Marketo {
@@ -583,6 +599,8 @@ pub struct Evaluated {
     pub creative_cloud: Option<CreativeCloud>,
     /// Present only for a reconciled Datadog Incident Response bundle.
     pub incident_response: Option<IncidentResponse>,
+    /// Present only for a reconciled LastPass company roster.
+    pub lastpass: Option<LastPass>,
     /// Present only for a reconciled standard Marketo Engage instance.
     pub marketo: Option<Marketo>,
     /// Present only for a reconciled Microsoft 365 suite SKU.
@@ -844,6 +862,8 @@ fn inspect_csv(
                     "unexpected Zoom column; use only roster and activity fields, never meeting or recording details"
                 } else if mural.is_some() {
                     "unexpected Mural column; map only the required roster and activity evidence"
+                } else if membership == Some(super::membership::Membership::LastPass) {
+                    "unexpected LastPass column; use only the starter roster, never vault contents or raw events"
                 } else if membership.is_some() {
                     "unexpected workspace column; use only the starter roster, never issue or meeting contents"
                 } else if docker {
@@ -1560,6 +1580,8 @@ fn inspect_csv(
                     item.reason = "inactive by policy; check Greenhouse interviews, referrals and upcoming hiring responsibilities";
                 } else if membership == Some(super::membership::Membership::Lever) {
                     item.reason = "inactive by policy; check Lever approval chains, opportunity ownership and upcoming interviews";
+                } else if membership == Some(super::membership::Membership::LastPass) {
+                    item.reason = "inactive by policy; verify LastPass recovery, shared access and SSO needs without disabling access";
                 } else if datadog {
                     item.reason = "inactive by policy; verify Datadog response coverage, automatic seat claims and peak billing";
                 } else if membership == Some(super::membership::Membership::SlackEnterprise) {
@@ -1630,6 +1652,7 @@ fn inspect_csv(
             rows: result,
             creative_cloud: population.creative_cloud,
             incident_response: population.incident_response,
+            lastpass: population.lastpass,
             marketo: population.marketo,
             microsoft_365: population.microsoft_365,
             native,

@@ -1607,7 +1607,7 @@ mod tests {
         let day = date(2026, 12, 20);
         let mut files = Vec::new();
         for app in [
-            "lastpass",
+            "custom",
             "crowdstrike",
             "linkedin-recruiter",
             "servicenow",

@@ -1306,6 +1306,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Without the Audit Events add-on, use lever-users to check active roles only. Verify recruiting work independently."
         )?;
+    } else if app.id == "lastpass" {
+        writeln!(
+            ui.out,
+            "Teams covers up to 50 users. Count only staged or invited seats that consume a license. Never supply a vault export."
+        )?;
     } else if app.id == "marketo" {
         writeln!(
             ui.out,
@@ -3633,6 +3638,7 @@ struct Evaluation {
     rows: Vec<Finding>,
     creative_cloud: Option<evidence::CreativeCloud>,
     incident_response: Option<evidence::IncidentResponse>,
+    lastpass: Option<evidence::LastPass>,
     marketo: Option<evidence::Marketo>,
     microsoft_365: Option<evidence::Microsoft365>,
     grants: Option<apps::grants::Grants>,
@@ -3816,6 +3822,7 @@ fn evaluate_bytes(
         mut rows,
         creative_cloud,
         incident_response,
+        lastpass,
         marketo,
         microsoft_365,
         ..
@@ -3855,6 +3862,7 @@ fn evaluate_bytes(
         rows,
         creative_cloud,
         incident_response,
+        lastpass,
         marketo,
         microsoft_365,
         grants,
@@ -3927,6 +3935,7 @@ fn display_mapped_summary(
         rows,
         creative_cloud,
         incident_response,
+        lastpass,
         marketo,
         microsoft_365,
         ..
@@ -3956,6 +3965,13 @@ fn display_mapped_summary(
             ui.out,
             "Datadog Incident Response: {} assigned | {} committed | {} above commitment now | billing peak unknown",
             counts.assigned, counts.committed, counts.above_commitment
+        )?;
+    }
+    if let Some(counts) = lastpass {
+        writeln!(
+            ui.out,
+            "LastPass: {} enrolled + {} reserved = {} consumed of {} purchased | {} available | not invoice savings",
+            counts.enrolled, counts.reserved, counts.consumed, counts.purchased, counts.available
         )?;
     }
     if let Some(counts) = marketo {

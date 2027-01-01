@@ -828,6 +828,21 @@ def check_evidence(directory, binary, run):
             if waiting.get("billing") is not None or "pending" not in waiting["limitation"]:
                 raise SystemExit("Pending Calendly invitations must block pricing")
 
+    example = guide.split("### LastPass company licenses\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "lastpass", "--plan", "business", "--account", "company42",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("lastpass", "mapped", "enrolled.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    command = ("audit", "--app", "lastpass", "enrolled.csv", "--as-of", "2026-12-20")
+    audit = run(*command, "--show", "follow-ups")
+    if ("assignments: 7 | proposals: 0 | reviews: 3 | keeps: 4" not in audit
+            or "7 enrolled + 2 reserved = 9 consumed of 12 purchased | 3 available" not in audit
+            or "Inactive: 1 |" not in audit or "login alone" not in audit or "offline use" not in audit
+            or "unpriced" not in audit or any(key in audit for key in ("@", "company42", "2026-09-02"))):
+        raise SystemExit("Unexpected LastPass usage, capacity or disclosure")
+    enrolled = directory / "enrolled.csv"
+    enrolled.write_text(enrolled.read_text(encoding="ascii").replace(",7,2,9,", ",7,0,9,"), encoding="ascii")
+    run(*command, expected=1)
+
     example = guide.split("### 1Password Business\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "onepassword", "--plan", "business", "--account", "team-1",
         "--recommended", "--coverage-days", "120")

@@ -188,6 +188,7 @@ impl Application {
                 | "mailchimp"
                 | "greenhouse"
                 | "lever"
+                | "lastpass"
                 | "datadog"
                 | "marketo"
                 | "semrush"
@@ -486,6 +487,7 @@ impl Application {
             "mailchimp" => super::membership::MAILCHIMP,
             "greenhouse" => super::membership::GREENHOUSE,
             "lever" => super::membership::LEVER,
+            "lastpass" => super::membership::LASTPASS,
             "datadog" => &["incident-response"],
             "marketo" => super::membership::MARKETO,
             "semrush" => super::membership::SEMRUSH_ONE,
@@ -765,6 +767,12 @@ impl Application {
                 Unsupported,
                 Some(
                     "Offline Lever v1 users:read:admin for active roles. Only lever-activity also needs the Audit Events add-on and audit_events:read:admin for successful logins.",
+                ),
+            ),
+            Collection::Mapped if membership == Some(Membership::LastPass) => (
+                Unsupported,
+                Some(
+                    "Admin Console: verify enrollment and license counts, then map dates from General reports for current users only. No credentials, vault exports or raw events.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::Datadog) => (
@@ -1183,6 +1191,9 @@ impl Application {
                 ),
                 "lever" if membership.is_some() => Some(
                     "seat: active users, not priced units. Protect Super Admins, Admins, custom roles, services, integration owners, approvers and active hiring responsibilities. No pricing or changes.",
+                ),
+                "lastpass" if membership.is_some() => Some(
+                    "seat: all enabled, enrolled company users. Protect administrators, services, recovery, integration and shared access owners. No pricing or changes.",
                 ),
                 "datadog" if membership.is_some() => Some(
                     "seat: one commercial Incident Response bundle only. Protect admins, services, integration owners, on-call and incident duties. No standalone products, pricing or changes.",

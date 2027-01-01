@@ -154,6 +154,8 @@ For [HubSpot](applications.md#hubspot-seats), check the pricing model, purchased
 
 For [1Password Business](applications.md#1password-business), reconcile member and guest counts separately. Check the 20th and 21st guest, an offline user, a protected owner and a missing adoption date. A pending or suspended entry must suppress pricing. Use only synthetic membership metadata, never vault or item information.
 
+For [LastPass](applications.md#lastpass-company-licenses), compare enrolled and reserved licenses with reported consumption. Try an invitation that consumes no seat, a missing administrator, a service with human activity, an unprotected recovery owner and an offline evidence gap. Confirm that reserved seats aren't counted as available and no review suggests disabling access or claims savings.
+
 For a [Workspace edition](applications.md#google-workspace-editions), compare the independently counted roster with Licensing pages and Directory users. Try reassigning an email to another ID, mixing SKUs, skipping a page and omitting an admin protection. None should produce a CSV. Drop one row after import and confirm that the audit refuses the incomplete inventory. Check that a recent login without recent service use never produces a change.
 
 For [Workspace service events](applications.md#add-google-workspace-service-events), verify the actual actor and UTC day against the original report. Try an incoming email, a secondary Drive event, an external Meet participant, an automated actor and a mismatched protected identity. None should be imported as work. With an unknown independent service date, removing a recent event must return the user to review, not classify them as inactive.
