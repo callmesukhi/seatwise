@@ -1120,7 +1120,7 @@ impl Application {
                     "agent: review only. Bind the subdomain, count suspended agents and separate last_login_or_api from last_agent_work",
                 ),
                 "google-workspace" if native_format.is_some() => Some(
-                    "Use the plan key as the license. Review only: match one Google-Apps SKU to Directory users and independent last_active service dates.",
+                    "Use the plan key as the license. Review only: match one Google-Apps SKU to Directory users and independent last_active service dates. Optional service_events can confirm recent work, not inactivity.",
                 ),
                 "gemini" if native_format.is_some() => Some(
                     "expanded: review only, using last_gemini_activity and independent last_other_ai_use",

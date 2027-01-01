@@ -129,6 +129,9 @@ pub struct Source<'a> {
     /// accompanying the license import. Empty when unavailable.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub graph_usage_periods: Vec<u32>,
+    /// Optional positive-only dates from `service_events`, not assignment roster fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub google_service_events: Option<&'static [&'static str]>,
     /// Date to use for the roster and evidence.
     pub date: EvidenceDate,
     /// Limits on interpreting the dates supplied by this source.
@@ -379,6 +382,12 @@ impl Scope<'_> {
                 .collect();
             sources.push(Source {
                 kind,
+                google_service_events: if kind == SourceKind::Native(NativeReport::GoogleWorkspace)
+                {
+                    reports::workspace::service_columns(policy)
+                } else {
+                    None
+                },
                 graph_usage_periods: if kind == SourceKind::Native(NativeReport::MicrosoftLicenses)
                 {
                     graph::periods(self.application, policy.required_days())

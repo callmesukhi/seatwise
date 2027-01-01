@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     collector::{self, Scope},
     grants::{GrantKind, Grants},
+    reports::workspace,
     valid_key,
 };
 use crate::UserEmail;
@@ -709,6 +710,9 @@ fn inspect_csv(
     let interval = profile.and_then(|p| p.activity_interval(policy));
     let workspace_import =
         imported && !collector && profile.is_some_and(|p| p.application == "google-workspace");
+    let workspace_events = workspace_import
+        && workspace::service_columns(policy).is_some()
+        && headers.contains_key(workspace::SERVICES[0]);
     let workspace_edition = profile.is_some_and(|p| p.application == "google-workspace")
         && super::WORKSPACE_PLANS.contains(&policy.plan.as_str())
         && policy.signals == super::WORKSPACE_SIGNALS;
@@ -1057,9 +1061,8 @@ fn inspect_csv(
         if let Some(base) = rule.and_then(|r| r.requires.as_ref()) {
             required_bases.insert((email.clone(), base.clone()));
         }
-        let observe = |column: &String, kind| {
+        let observe = |column: &str, kind, window_days| {
             let last = date(get(column), as_of);
-            let window_days = policy.window_for(column);
             let period_start = interval
                 .filter(|i| column == i.signal)
                 .and_then(|i| i.start(last?));
@@ -1075,7 +1078,7 @@ fn inspect_csv(
                     period_start.is_none_or(|day| recent(day, as_of, window_days) == within)
                 });
             Observation {
-                column: column.clone(),
+                column: column.to_owned(),
                 csv_column: headers.get(column).map(|index| index + 1),
                 kind,
                 window_days,
@@ -1084,16 +1087,17 @@ fn inspect_csv(
                 recent,
             }
         };
+        let mapped = |column: &String, kind| observe(column, kind, policy.window_for(column));
         let mut observations: Vec<_> = policy
             .signals
             .iter()
-            .map(|c| observe(c, SignalKind::Ordinary))
+            .map(|c| mapped(c, SignalKind::Ordinary))
             .collect();
         let bundle = rule.map_or(&[][..], |r| r.bundled_activity.as_slice());
-        observations.extend(bundle.iter().map(|c| observe(c, SignalKind::Bundled)));
+        observations.extend(bundle.iter().map(|c| mapped(c, SignalKind::Bundled)));
         let premium_signal = rule
             .and_then(|r| r.premium_activity.as_ref())
-            .map(|c| observe(c, SignalKind::Premium));
+            .map(|c| mapped(c, SignalKind::Premium));
         let premium = premium_signal.as_ref().and_then(|s| s.recent.and(s.last));
         let activity = |kind| {
             let mut latest = None::<Date>;
@@ -1107,11 +1111,44 @@ fn inspect_csv(
         };
         let ordinary = activity(SignalKind::Ordinary);
         let bundled = activity(SignalKind::Bundled);
-        let last_active = if bundle.is_empty() {
+        let mut last_active = if bundle.is_empty() {
             ordinary.map(|(day, _)| day)
         } else {
             ordinary.zip(bundled).map(|((a, _), (b, _))| a.max(b))
         };
+        // Sparse audit events can corroborate recent work, never inactivity.
+        // Keep them separate from the mandatory login and independent service dates.
+        let mut recent_work = false;
+        if workspace_events {
+            let window_days = policy.window_for("last_active");
+            for column in workspace::SERVICES {
+                if get(column).is_empty() {
+                    continue;
+                }
+                if !super::usage::google_profile_id(get("user_id")) {
+                    return Err("Workspace service events require an individual Google profile ID");
+                }
+                let event = observe(column, SignalKind::Ordinary, window_days);
+                if !event.last.is_some_and(|day| {
+                    assigned.is_some_and(|start| day >= start)
+                        && report_period.is_some_and(|n| workspace::event_in_period(day, as_of, n))
+                }) {
+                    return Err(
+                        "check Workspace service dates against the assignment and report period",
+                    );
+                }
+                recent_work |= event.recent == Some(true);
+                observations.push(event);
+            }
+            recent_work &= ordinary.is_some()
+                || (get("last_active").is_empty()
+                    && observations
+                        .iter()
+                        .any(|s| s.column == "last_login" && s.recent.is_some()));
+            if recent_work || ordinary.is_some() {
+                last_active = observations.iter().filter_map(|s| s.last).max();
+            }
+        }
         let billing_eligible = (membership == Some(super::membership::Membership::Slack))
             .then(|| get("billing_active") == "true");
         let active = ordinary.is_some_and(|(_, active)| active);
@@ -1147,6 +1184,9 @@ fn inspect_csv(
                 Outcome::Review,
                 "missing or invalid bundled service activity",
             ),
+            ("false", Some(_), Some(_), ..) if recent_work => {
+                (Outcome::Keep, "recent Google Workspace service event")
+            }
             ("false", Some(_), Some(r), Some(_), _) => {
                 if bundled.is_some_and(|(_, active)| active) {
                     (Outcome::Keep, "recent bundled service activity")

@@ -329,7 +329,7 @@ pub enum ImportFormat {
     Docker,
     /// Google Reports API activity JSON for Gemini in Workspace apps.
     Gemini,
-    /// Redacted Google Workspace license pages and Directory users JSON.
+    /// Redacted Google Workspace license pages, Directory users and optional service events JSON.
     GoogleWorkspace,
     /// Webex Control Hub user management CSV for one Suite site.
     Webex,
@@ -1291,6 +1291,12 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
             } => format!("at least {minimum}"),
         };
         writeln!(ui.out, "  --period: {days} days of actual coverage.")?;
+    }
+    if source.google_service_events.is_some() {
+        writeln!(
+            ui.out,
+            "  Optional service_events in the JSON: Gmail first replies, primary Drive edits or creations, and internal Meet participation. Keep last_active independent. Missing events do not prove inactivity."
+        )?;
     }
     if !source.graph_usage_periods.is_empty() {
         let choices = source
@@ -2644,7 +2650,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             ImportFormat::Docker => "Desktop Insights CSV for assigned Docker Business users:",
             ImportFormat::Gemini => "Gemini Reports API activity pages JSON:",
             ImportFormat::GoogleWorkspace => {
-                "Redacted Google Workspace license pages and Directory users JSON:"
+                "Redacted Google Workspace license pages and Directory users JSON (optional service_events):"
             }
             ImportFormat::Webex => "Control Hub user management CSV with site license columns:",
             ImportFormat::Smartsheet => "Smartsheet Seat type report CSV for this plan:",

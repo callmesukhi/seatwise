@@ -134,6 +134,8 @@ For [1Password Business](applications.md#1password-business), reconcile member a
 
 For a [Workspace edition](applications.md#google-workspace-editions), compare the independently counted roster with Licensing pages and Directory users. Try reassigning an email to another ID, mixing SKUs, skipping a page and omitting an admin protection. None should produce a CSV. Drop one row after import and confirm that the audit refuses the incomplete inventory. Check that a recent login without recent service use never produces a change.
 
+For [Workspace service events](applications.md#add-google-workspace-service-events), verify the actual actor and UTC day against the original report. Try an incoming email, a secondary Drive event, an external Meet participant, an automated actor and a mismatched protected identity. None should be imported as work. With an unknown independent service date, removing a recent event must return the user to review, not classify them as inactive.
+
 For two editions on one customer, compare separate and consolidated totals. Use the same UTC inventory date and check a shared invoice is counted once. Repeat a protected ID with a different email, then an email with a different ID. Neither conflict should produce a portfolio, even if both profiles are held unchanged.
 
 For [Gemini](applications.md#gemini-in-workspace), compare the organization-paid add-on roster with the customer, profile IDs and UTC event range. Include a bundled-only user, an assignment without events and out-of-order use across pages. Confirm that only the paid roster remains, missing dates are unknown and no recommendation releases capacity. Test partial pagination, failed events, impersonation and account drift separately.

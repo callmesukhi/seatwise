@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v56 adds optional [Workspace service events](docs/applications.md#add-google-workspace-service-events) to `--format google-workspace`. Recent Gmail replies, primary Drive edits or creations and Meet participation can corroborate use. Missing events never prove inactivity. Existing license-only files retain their layout. Regenerate detailed reviews.
 - [Bind external activity to a tier mapping](docs/applications.md#bind-activity-to-the-tier-mapping) with `app check PROFILE --collector-spec`, `--format signals-v2` or guided task **13**. Imports and later audits reject changed signal meanings even when headers match. Existing `signals-v1` files and the template default are unchanged.
 - Optionally [require the reviewed specification](docs/applications.md#require-a-reviewed-mapping) with `app edit` setting **16** or `policy.collector_spec_sha256`. This blocks unbound replacements in direct audits, inbox delivery and scheduled runs.
 - [Save or compare independent Figma exports](docs/approvals.md#compare-independent-figma-exports) with guided task **34**, `capture-observations` and `check-receipt --observed`, or `ReviewedBatch` in Rust. A completed execution still requires review if someone's role, membership or seat differs from the expected result.

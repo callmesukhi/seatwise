@@ -109,7 +109,7 @@ pub enum NativeReport {
     Docusign,
     /// Google Admin SDK Reports v1 feature events for Gemini in Workspace apps.
     Gemini,
-    /// Google Workspace Licensing v1 assignments and Directory v1 user details.
+    /// Google Workspace Licensing and Directory v1 with optional Reports v1 service events.
     #[serde(rename = "google-workspace")]
     GoogleWorkspace,
     /// Webex Control Hub user management CSV, one site's Suite assignments.
@@ -151,6 +151,31 @@ fn utc_activity(value: &str, date: Date) -> Option<Date> {
         .to_datetime(value.parse::<Timestamp>().ok()?)
         .date();
     (day > jiff::civil::date(1970, 1, 1) && day <= date).then_some(day)
+}
+
+fn exact_utc(value: &str) -> Option<Timestamp> {
+    // Jiff also accepts partial times and normalizes :60 to :59. Neither
+    // establishes an exact instant for an assignment or activity boundary.
+    let body = value.strip_suffix('Z')?;
+    let seconds = match body.split_once('.') {
+        Some((seconds, digits))
+            if (1..=9).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            seconds
+        }
+        Some(_) => return None,
+        None => body,
+    };
+    let bytes = seconds.as_bytes();
+    if bytes.len() != 19
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[17] > b'5'
+    {
+        return None;
+    }
+    value.parse().ok()
 }
 
 fn user_dates(
@@ -624,7 +649,7 @@ impl NativeReport {
         fields: &StringRecord,
         people: &[Finding],
     ) -> Result<Vec<&'a str>> {
-        let supplied = self.activity(policy);
+        let mut supplied = self.activity(policy);
         if self.needs_id(scope) {
             let ids = identities(people)?;
             if self == Self::Salesforce {
@@ -668,11 +693,14 @@ impl NativeReport {
                     column(fields, &policy.assigned)?;
                     column(fields, &policy.protected)?;
                 }
-                if self == Self::Gemini && !ids.keys().all(|id| gemini::profile_id(id)) {
+                if self == Self::Gemini && !ids.keys().all(|id| super::usage::google_profile_id(id))
+                {
                     return Err("expected individual Google profile IDs for AI Expanded Access");
                 }
                 if self == Self::GoogleWorkspace {
-                    workspace::check_fields(fields, policy)?;
+                    if workspace::check_fields(fields, policy)? {
+                        supplied.extend(workspace::SERVICES);
+                    }
                     if !ids.keys().all(|id| super::usage::google_id(id)) {
                         return Err("expected alphanumeric Google Directory user IDs");
                     }
@@ -719,7 +747,7 @@ impl NativeReport {
             return Err("use the original roster without previously imported evidence");
         }
         let people = scope.evaluate(roster, policy, date, None)?;
-        let supplied = self.supplied(scope, policy, fields, &people)?;
+        let mut supplied = self.supplied(scope, policy, fields, &people)?;
         let retained: Vec<_> = fields
             .iter()
             .enumerate()
@@ -831,13 +859,20 @@ impl NativeReport {
                 date,
                 period,
             )?,
-            Self::GoogleWorkspace => workspace::parse(
-                report,
-                roster,
-                policy,
-                scope.account.ok_or("missing Google customer ID")?,
-                date,
-            )?,
+            Self::GoogleWorkspace => {
+                let (users, with_events) = workspace::parse(
+                    report,
+                    roster,
+                    policy,
+                    scope.account.ok_or("missing Google customer ID")?,
+                    date,
+                    period,
+                )?;
+                if with_events {
+                    supplied.extend(workspace::SERVICES);
+                }
+                users
+            }
             Self::Chatgpt => chatgpt::parse(
                 report,
                 scope.account.ok_or("missing workspace account")?,

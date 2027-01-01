@@ -12,6 +12,15 @@ use crate::{
     apps::{WORKSPACE_SIGNALS, usage, workspace_sku},
 };
 
+mod services;
+
+pub(in crate::apps) const SERVICES: [&str; 3] =
+    ["last_gmail_reply", "last_drive_work", "last_meet_call"];
+
+pub(in crate::apps) fn event_in_period(day: Date, as_of: Date, period: u32) -> bool {
+    crate::audit::recent(day, as_of, period.min(180))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -19,6 +28,7 @@ struct Snapshot {
     as_of: String,
     pages: Vec<Page>,
     users: Vec<usage::DirectoryUser>,
+    service_events: Option<Vec<services::Activity>>,
 }
 
 #[derive(Deserialize)]
@@ -37,16 +47,22 @@ struct Assignment {
     user_id: String,
 }
 
-pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<()> {
-    if [
-        &policy.email,
+fn mapped(policy: &Policy) -> [&str; 4] {
+    [
+        policy.email.as_str(),
         &policy.license,
         &policy.assigned,
         &policy.protected,
     ]
-    .iter()
-    .any(|name| name.as_str() == "licenses_assigned")
-    {
+}
+
+// Existing licensing-only profiles may already use a new date name as a roster alias.
+pub(in crate::apps) fn service_columns(policy: &Policy) -> Option<&'static [&'static str]> {
+    (!mapped(policy).iter().any(|name| SERVICES.contains(name))).then_some(&SERVICES)
+}
+
+pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<()> {
+    if mapped(policy).contains(&"licenses_assigned") {
         return Err("reserve licenses_assigned for the Workspace edition total");
     }
     if workspace_sku(&policy.plan).is_none()
@@ -67,17 +83,14 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check_fields(fields: &csv::StringRecord, policy: &Policy) -> Result<()> {
-    let mapped = [
-        policy.email.as_str(),
-        &policy.license,
-        &policy.assigned,
-        &policy.protected,
-    ];
+pub(super) fn check_fields(fields: &csv::StringRecord, policy: &Policy) -> Result<bool> {
+    let mapped = mapped(policy);
+    let optional = service_columns(policy).unwrap_or_default();
     if fields.iter().any(|name| {
         !mapped.contains(&name)
             && !MARKERS.contains(&name)
             && !WORKSPACE_SIGNALS.contains(&name)
+            && !optional.contains(&name)
             && !matches!(
                 name,
                 "account"
@@ -90,7 +103,11 @@ pub(super) fn check_fields(fields: &csv::StringRecord, policy: &Policy) -> Resul
     }) {
         return Err("unexpected Workspace column; use only the edition starter roster");
     }
-    Ok(())
+    let with_events = fields.iter().any(|name| optional.contains(&name));
+    if with_events && !fields.iter().any(|h| h == "seatwise_period") {
+        return Err("omit Workspace event columns from the assignment roster");
+    }
+    Ok(with_events)
 }
 
 fn snapshot(report: &[u8]) -> Result<Snapshot> {
@@ -119,9 +136,17 @@ fn snapshot(report: &[u8]) -> Result<Snapshot> {
     {
         return Err(INVALID);
     }
-    drop(raw);
     // Decode the original bytes so duplicate fields are still rejected.
-    serde_json::from_slice(report).map_err(|_| INVALID)
+    let snapshot: Snapshot = serde_json::from_slice(report).map_err(|_| INVALID)?;
+    if let Some(events) = raw.get("service_events") {
+        let typed = snapshot.service_events.as_ref().ok_or(INVALID)?;
+        for (item, original) in typed.iter().zip(events.as_array().ok_or(INVALID)?) {
+            if &serde_json::to_value(item).map_err(|_| INVALID)? != original {
+                return Err("expected named, minimized Workspace service events");
+            }
+        }
+    }
+    Ok(snapshot)
 }
 
 pub(super) fn parse(
@@ -130,7 +155,8 @@ pub(super) fn parse(
     policy: &Policy,
     account: &str,
     date: Date,
-) -> Result<BTreeMap<UserEmail, Usage>> {
+    period: u32,
+) -> Result<(BTreeMap<UserEmail, Usage>, bool)> {
     let snapshot = snapshot(report)?;
     if snapshot.customer_id != account || snapshot.as_of != date.to_string() {
         return Err("Workspace customer or snapshot date does not match");
@@ -175,17 +201,22 @@ pub(super) fn parse(
             );
         }
     }
+    let events = snapshot
+        .service_events
+        .map(|items| services::index(items, &users, account, date, period))
+        .transpose()?;
     let mut csv = csv::ReaderBuilder::new()
         .trim(csv::Trim::All)
         .from_reader(roster);
     let fields = csv.headers().map_err(|_| "invalid Workspace roster")?;
     let id = column(fields, "user_id")?;
-    let assigned = column(fields, "licenses_assigned")?;
+    let count = column(fields, "licenses_assigned")?;
+    let start = column(fields, &policy.assigned)?;
     let protected = column(fields, &policy.protected)?;
     let mut result = BTreeMap::new();
     for row in csv.records() {
         let row = row.map_err(|_| "invalid Workspace assignment")?;
-        if row[assigned].parse::<usize>().ok() != Some(total) {
+        if row[count].parse::<usize>().ok() != Some(total) {
             return Err("Workspace assignments do not match the independent edition total");
         }
         let (email, user) = users
@@ -194,10 +225,25 @@ pub(super) fn parse(
         if user.protected() && &row[protected] != "true" {
             return Err("protect Google admins, delegated admins, suspended and archived users");
         }
+        let mut dates = vec![user.login(date)?];
+        if let Some(index) = &events {
+            let mut latest = [None; SERVICES.len()];
+            if let Some(work) = index.get(&user.id) {
+                let since = evidence::date(&row[start], date)
+                    .ok_or("verify the license assignment date before using Workspace events")?;
+                for &(service, day) in work {
+                    if day < since {
+                        return Err("Workspace event predates the current license assignment");
+                    }
+                    latest[service] = latest[service].max(Some(day));
+                }
+            }
+            dates.extend(latest);
+        }
         result.insert(
             email,
             Usage {
-                dates: vec![user.login(date)?],
+                dates,
                 id: Some(user.id),
             },
         );
@@ -205,5 +251,5 @@ pub(super) fn parse(
     if !users.is_empty() {
         return Err("Workspace roster omits licensed users");
     }
-    Ok(result)
+    Ok((result, events.is_some()))
 }

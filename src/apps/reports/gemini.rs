@@ -6,17 +6,9 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::Deserialize;
 
 use super::{Finding, Result, Usage};
-use crate::{UserEmail, audit::recent};
+use crate::{UserEmail, apps::usage::google_profile_id, audit::recent};
 
 pub(super) const MAX_DAYS: u32 = 180;
-
-pub(super) fn profile_id(id: &str) -> bool {
-    // Reports API reserves this placeholder for actors without a Workspace profile.
-    id != "105250506097979753968"
-        && !id.is_empty()
-        && !id.starts_with('0')
-        && id.bytes().all(|b| b.is_ascii_digit())
-}
 
 pub(super) fn check_period(end: Date, period: u32) -> Result<()> {
     let available = (end - jiff::civil::date(2025, 6, 20)).get_days();
@@ -165,7 +157,7 @@ pub(super) fn parse(
                 );
             }
             if actor.caller_type != "USER"
-                || !profile_id(&actor.profile_id)
+                || !google_profile_id(&actor.profile_id)
                 || item.is_agentic_action
                 || actor.agent_attribution_info.is_some()
                 || actor.application_info.is_some_and(|a| a.impersonation)

@@ -911,6 +911,21 @@ def check_evidence(directory, run):
             or "recent Google login alone" not in audit or "@" in audit or "C123" in audit):
         raise SystemExit("Unexpected Google Workspace edition counts, login classification or disclosure")
 
+    work = json.loads((directory / "office.json").read_text(encoding="ascii"))
+    events = example.split("#### Add Google Workspace service events\n", 1)[1]
+    work.update(json.loads(events.split("```json\n", 1)[1].split("```", 1)[0]))
+    supplemental = directory / "office-work.json"
+    supplemental.write_text(json.dumps(work), encoding="ascii")
+    join = ("app", "import", "office", "--format", "google-workspace", "--roster", "office-paid.csv",
+            "--report", supplemental.name, "--as-of", "2026-12-20", "--period", "120")
+    run(*join, "--out", "office-work.csv")
+    audit = run("audit", "--app", "office", "office-work.csv", "--as-of", "2026-12-20")
+    if ("proposals: 0 | reviews: 0 | keeps: 4" not in audit or "@" in audit or "2026-12-17" in audit):
+        raise SystemExit("Unexpected Workspace service evidence or disclosure")
+    work["service_events"][0]["events"][0]["parameters"][0]["messageValue"]["parameter"][0]["intValue"] = "2"
+    supplemental.write_text(json.dumps(work), encoding="ascii")
+    run(*join, "--check-only", expected=1)
+
     field = example.split("#### Combine editions for one Google customer\n", 1)[1]
     run("app", "add", "google-workspace", "--name", "field", "--plan", "enterprise-plus",
         "--account", "C123", "--recommended", "--coverage-days", "120",

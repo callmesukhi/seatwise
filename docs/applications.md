@@ -749,7 +749,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v55 contains 60 named products and `custom`. **12 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v56 contains 60 named products and `custom`. **12 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -1397,6 +1397,62 @@ seatwise audit --app office office.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 `--period` declares continuous coverage through the snapshot day for **both** signals, not a filter on the last-login timestamp. A missing or epoch login is unknown. The sample keeps Lee and protected Sam. Jo is inactive by policy. Kim's recent login alone doesn't establish service use. Both need review; neither releases capacity. The import supports only `keep` or `review` on this edition. Other mapped policies remain separate. Check [automatic licensing inherited from organizational units](https://knowledge.workspace.google.com/admin/billing/about-automatic-licensing-for-organizational-units), retention, ownership and dependent services before any manual action. Seatwise checks consistency, not the provenance of the exports, their timestamps or the declared count.
+
+#### Add Google Workspace service events
+
+An optional `service_events` array in the same `google-workspace` JSON can confirm recent work. It does **not** replace the independent inventory, license pages, Directory users, login checks or coverage assessment. Keep `last_active` for independently verified service use, including services outside this sample. Leave it blank when unknown. A recent event with a known login can support **Keep** even with that blank. An old event or no event cannot turn a blank into **Inactive**.
+
+An authorized administrator can collect [Reports v1 activities.list](https://developers.google.com/workspace/admin/reports/reference/rest/v1/activities/list) separately with `admin.reports.audit.readonly`. Check edition availability and [reporting delays](https://knowledge.workspace.google.com/admin/reports/data-retention-and-lag-times). Request each application and customer, follow every page, and use explicit UTC ranges of at most 30 days per Gmail request. Don't use daily usage counts as timestamps. This is not a live reader.
+
+Project only these successful, independently verified user actions for the licensed population. Keep one qualifying event per activity ID, using the exact fields below. Exclude failed, delegated, third-party, automated, agent and ambiguous activity **before** projection; don't strip warnings or attribution to make an event qualify. Never include message contents, document names, IPs, meeting IDs, tokens or raw pages. A user actor alone cannot rule out automation.
+
+- [Gmail](https://developers.google.com/workspace/admin/reports/v1/appendix/activity/gmail): first reply (`mail_event_type` 9), not receipt, forwarding or API access.
+- [Drive](https://developers.google.com/workspace/admin/reports/v1/appendix/activity/drive): primary `edit` or `create` by the actor, not the owner or a side effect.
+- [Meet](https://developers.google.com/workspace/admin/reports/v1/appendix/activity/meet): a positive-duration `call_ended` for the same internal participant by email on `web`, `android` or `ios`. This is participation, not proof of hosting.
+
+For the example above, add this property to a private copy of `office.json` named `office-work.json`:
+
+```json
+{
+  "service_events": [
+    {
+      "id":{"applicationName":"gmail","customerId":"C123","time":"2026-12-17T08:00:00Z","uniqueQualifier":"71"},
+      "actor":{"profileId":"102","email":"jo@example.com","callerType":"USER"},
+      "isAgenticAction":false,
+      "events":[{"type":"delivery_type","name":"delivery","parameters":[
+        {"name":"event_info","messageValue":{"parameter":[{"name":"mail_event_type","intValue":"9"}]}}
+      ]}]
+    },
+    {
+      "id":{"applicationName":"drive","customerId":"C123","time":"2026-12-16T12:05:30.250Z","uniqueQualifier":"72"},
+      "actor":{"profileId":"103","email":"kim@example.com","callerType":"USER"},
+      "isAgenticAction":false,
+      "events":[{"type":"access","name":"edit","parameters":[{"name":"primary_event","boolValue":true}]}]
+    },
+    {
+      "id":{"applicationName":"meet","customerId":"C123","time":"2026-12-19T21:32:00Z","uniqueQualifier":"73"},
+      "actor":{"profileId":"101","email":"lee@example.com","callerType":"USER"},
+      "isAgenticAction":false,
+      "events":[{"type":"call","name":"call_ended","parameters":[
+        {"name":"identifier_type","value":"email_address"},
+        {"name":"identifier","value":"lee@example.com"},
+        {"name":"is_external","boolValue":false},
+        {"name":"duration_seconds","intValue":"380"},
+        {"name":"device_type","value":"web"}
+      ]}]
+    }
+  ]
+}
+```
+
+```sh
+seatwise app import office --format google-workspace --roster paid.csv --report office-work.json --as-of 2026-12-20 --period 120 --out work.csv
+seatwise audit --app office work.csv --as-of 2026-12-20
+```
+
+Expect four keeps and no proposals. Each event must match the customer, immutable Directory ID and current primary email, including protected users. Use UTC timestamps with seconds ending in `Z` or whole Unix seconds as strings. Supply only dates on or after assignment and within the last `min(--period, 180)` UTC days including the export day. Seatwise saves the latest UTC date per person and service in `last_gmail_reply`, `last_drive_work` and `last_meet_call`. They use the `last_active` window at audit time. Do not put these fields on the input roster. Missing logins, malformed independent dates and use before assignment still require investigation.
+
+Omit `service_events` to preserve the original output layout. To [compare two collectors](#compare-connector-outputs), use the same layout on both sides (`[]` for no observed events). Changes in service dates count even if the outcome stays the same.
 
 #### Combine editions for one Google customer
 

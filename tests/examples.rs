@@ -4464,7 +4464,7 @@ fn creative_cloud_counts_profile_allocations_separately_from_people_and_activity
     }
 }
 
-fn documented_evidence(heading: &str) -> (&'static str, &'static str) {
+fn documented_block(heading: &str, marker: &str) -> &'static str {
     let section = include_str!("../docs/applications.md")
         .split_once(heading)
         .unwrap()
@@ -4472,19 +4472,23 @@ fn documented_evidence(heading: &str) -> (&'static str, &'static str) {
         .split_once("\n### ")
         .unwrap()
         .0;
-    let example = |marker: &str| {
-        section
-            .split_once(marker)
-            .unwrap()
-            .1
-            .split_once('\n')
-            .unwrap()
-            .1
-            .split_once("```")
-            .unwrap()
-            .0
-    };
-    (example("```csv"), example("```json"))
+    section
+        .split_once(marker)
+        .unwrap()
+        .1
+        .split_once('\n')
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0
+}
+
+fn documented_evidence(heading: &str) -> (&'static str, &'static str) {
+    (
+        documented_block(heading, "```csv"),
+        documented_block(heading, "```json"),
+    )
 }
 
 #[test]
@@ -5512,6 +5516,266 @@ fn workspace_editions_share_one_invoice_and_notice_without_loading_licenses() {
     let totals = saved.preview(day, &[]).unwrap().totals;
     assert_eq!(totals.currencies["USD"].current_monthly_cents, 3700);
     assert_eq!(totals.changes, 0);
+}
+
+fn workspace_events() -> (&'static str, &'static str, serde_json::Value) {
+    let (roster, licenses) = documented_evidence("### Google Workspace editions");
+    let extra = documented_block("#### Add Google Workspace service events", "```json");
+    let mut report: serde_json::Value = serde_json::from_str(licenses).unwrap();
+    let mut extra: serde_json::Value = serde_json::from_str(extra).unwrap();
+    report["service_events"] = extra["service_events"].take();
+    (roster, licenses, report)
+}
+
+#[test]
+fn workspace_service_events_are_positive_only_and_use_the_current_service_window() {
+    use seatwise::apps::{
+        ConnectorInput, NativeReport, SourceKind,
+        collector::Scope,
+        evidence::{Classification, Outcome},
+        find,
+    };
+    let (roster, licenses, report) = workspace_events();
+    let profile = "version=1\napplication='google-workspace'\nworkspace='office'\naccount='C123'\n\
+        [policy]\nplan='business-standard'\nsignals=['last_login','last_active']\n\
+        licenses.business-standard.inactive='review'\ncoverage_days=120";
+    let host = workspace(&[("seatwise.d/office.toml", profile)]).unwrap();
+    let kind = SourceKind::Native(NativeReport::GoogleWorkspace);
+    let day = jiff::civil::date(2026, 12, 20);
+    let import = |csv: &str, json: &str| {
+        host.import_report("office", kind, csv.as_bytes(), json.as_bytes(), day, 120)
+    };
+    let scope = Scope {
+        application: "google-workspace",
+        workspace: "office",
+        account: Some("C123"),
+    };
+    let mut policy = find(scope.application)
+        .unwrap()
+        .recommended_policy_for("business-standard")
+        .unwrap();
+    policy.coverage_days = Some(120);
+    let joined = import(roster, &report.to_string()).unwrap();
+    let rows = scope.evaluate(&joined[..], &policy, day, None).unwrap();
+    assert!(rows.iter().all(|r| r.outcome == Outcome::Keep));
+    for (row, column, date) in [
+        (0, "last_meet_call", 19),
+        (1, "last_gmail_reply", 17),
+        (2, "last_drive_work", 16),
+    ] {
+        let signal = &rows[row].observations[2];
+        assert_eq!(signal.column, column);
+        assert_eq!(signal.last, Some(jiff::civil::date(2026, 12, date)));
+        assert_eq!(signal.recent, Some(true));
+    }
+    assert_eq!(rows[3].reason, "protected assignment");
+    let mut reversed = report.clone();
+    reversed["service_events"].as_array_mut().unwrap().reverse();
+    reversed["service_events"][0]["events"][0]["parameters"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let compare = |other: &serde_json::Value| {
+        host.compare_connector(
+            "office",
+            ConnectorInput::Report { kind, period: 120 },
+            roster.as_bytes(),
+            report.to_string().as_bytes(),
+            other.to_string().as_bytes(),
+            day,
+        )
+        .unwrap()
+    };
+    assert!(compare(&reversed).matches());
+    reversed["service_events"][0]["id"]["time"] = "2026-12-18T01:00:00Z".into();
+    assert_eq!(compare(&reversed).json()["changed_assignments"], 1);
+
+    let unknown = roster.replace("2026-08-05", "");
+    let missing = import(&unknown, licenses).unwrap();
+    let audit = |csv: &[u8], policy: &seatwise::apps::evidence::Policy| {
+        scope.evaluate(csv, policy, day, None).unwrap()
+    };
+    let mut empty = report.clone();
+    empty["service_events"] = serde_json::json!([]);
+    assert_eq!(
+        audit(&import(&unknown, &empty.to_string()).unwrap(), &policy)[1].classification,
+        Classification::InsufficientEvidence
+    );
+    let mut duplicate = report.clone();
+    let mut earlier = report["service_events"][0].clone();
+    earlier["id"]["time"] = "2026-12-14T08:00:00Z".into();
+    duplicate["service_events"]
+        .as_array_mut()
+        .unwrap()
+        .push(earlier);
+    assert_eq!(import(roster, &duplicate.to_string()).unwrap(), joined);
+    duplicate["service_events"][3]["id"]["time"] = "1797494400".into();
+    assert!(import(roster, &duplicate.to_string()).is_err());
+    assert_eq!(
+        audit(&missing, &policy)[1].classification,
+        Classification::InsufficientEvidence
+    );
+    let mut older = report.clone();
+    older["service_events"][0]["id"]["time"] = "2026-09-21T10:00:00Z".into();
+    let saved = import(&unknown, &older.to_string()).unwrap();
+    let stale = audit(&saved, &policy);
+    assert_eq!(
+        stale[1].classification,
+        Classification::InsufficientEvidence
+    );
+    assert_eq!(stale[1].observations[2].recent, Some(false));
+    policy.signal_days.insert("last_active".into(), 91);
+    assert_eq!(audit(&saved, &policy)[1].outcome, Outcome::Keep);
+    let original = String::from_utf8(saved).unwrap();
+    for date in ["2026-08-01", "2026-12-21", "bad"] {
+        assert!(
+            scope
+                .evaluate(
+                    original.replace("2026-09-21", date).as_bytes(),
+                    &policy,
+                    day,
+                    None
+                )
+                .is_err()
+        );
+    }
+    assert!(
+        scope
+            .evaluate(
+                original
+                    .replace("last_drive_work", "last_drive_view")
+                    .as_bytes(),
+                &policy,
+                day,
+                None
+            )
+            .is_err()
+    );
+    let absent_login = report
+        .to_string()
+        .replace("2026-08-02T00:00:00Z", "1970-01-01T00:00:00Z");
+    assert_eq!(
+        audit(&import(&unknown, &absent_login).unwrap(), &policy)[1].outcome,
+        Outcome::Review
+    );
+    let epoch = report
+        .to_string()
+        .replace("2026-12-17T08:00:00Z", "1797494400");
+    assert_eq!(import(roster, &epoch).unwrap(), joined);
+
+    policy.assigned = "last_gmail_reply".into();
+    let alias = roster.replace("assigned_on", &policy.assigned);
+    let legacy = |data: &str| {
+        NativeReport::GoogleWorkspace.import(
+            scope,
+            &policy,
+            alias.as_bytes(),
+            data.as_bytes(),
+            day,
+            120,
+        )
+    };
+    let baseline = audit(&legacy(licenses).unwrap(), &policy);
+    assert_eq!(baseline[1].classification, Classification::Inactive);
+    assert!(legacy(&epoch).is_err());
+}
+
+#[test]
+fn workspace_rejects_unattributed_or_ambiguous_service_events() {
+    use seatwise::apps::{NativeReport, collector::Scope, find};
+    use serde_json::json;
+    let (roster, _, report) = workspace_events();
+    let scope = Scope {
+        application: "google-workspace",
+        workspace: "office",
+        account: Some("C123"),
+    };
+    let policy = find(scope.application)
+        .unwrap()
+        .recommended_policy_for("business-standard")
+        .unwrap();
+    let import = |csv: &str, input: &str| {
+        NativeReport::GoogleWorkspace.import(
+            scope,
+            &policy,
+            csv.as_bytes(),
+            input.as_bytes(),
+            jiff::civil::date(2026, 12, 20),
+            120,
+        )
+    };
+    let gmail = &report["service_events"][0];
+    for (path, value) in [
+        ("/service_events", json!(null)),
+        ("/service_events", json!([gmail, gmail])),
+        (
+            "/service_events/0/actor",
+            json!(["102", "jo@example.com", "USER"]),
+        ),
+        ("/service_events/0/actor/callerType", json!("KEY")),
+        ("/service_events/0/actor/profileId", json!("101")),
+        ("/service_events/0/actor/email", json!("sam@example.com")),
+        ("/service_events/0/id/customerId", json!("C456")),
+        ("/service_events/0/id/uniqueQualifier", json!("+71")),
+        ("/service_events/0/id/applicationName", json!("drive")),
+        ("/service_events/0/id/time", json!("2026-12-17T08:00:60Z")),
+        ("/service_events/0/id/time", json!("2026-12-17T08:00Z")),
+        ("/service_events/0/id/time", json!("2026-08-01T08:00:00Z")),
+        ("/service_events/0/id/time", json!("2026-12-21T00:00:00Z")),
+        ("/service_events/0/isAgenticAction", json!(true)),
+        (
+            "/service_events/0/events/0/parameters/0/messageValue/parameter/0/intValue",
+            json!("2"),
+        ),
+        (
+            "/service_events/1/events/0/parameters/0/boolValue",
+            json!(false),
+        ),
+        ("/service_events/1/events/0/name", json!("view")),
+        (
+            "/service_events/2/events/0/parameters/1/value",
+            json!("jo@example.com"),
+        ),
+        (
+            "/service_events/2/events/0/parameters/2/boolValue",
+            json!(true),
+        ),
+        (
+            "/service_events/2/events/0/parameters/3/intValue",
+            json!("0"),
+        ),
+        (
+            "/service_events/2/events/0/parameters/4/value",
+            json!("meet_hardware"),
+        ),
+        (
+            "/service_events/2/events/0/parameters/4",
+            json!({"name":"is_external","boolValue":false}),
+        ),
+    ] {
+        let mut bad = report.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(import(roster, &bad.to_string()).is_err(), "{path}");
+    }
+    let mut other = report.clone();
+    other["service_events"][1]["actor"]["applicationInfo"] = json!({"impersonation":true});
+    assert!(import(roster, &other.to_string()).is_err());
+    let mut failed = report.clone();
+    failed["service_events"][1]["events"][0]["status"] = json!({"eventStatus":"FAILED"});
+    assert!(import(roster, &failed.to_string()).is_err());
+    let report = report.to_string();
+    assert!(import(&roster.replace("2025-01-01", "2026-12-18"), &report).is_err());
+    assert!(import(&roster.replace("last_active", "last_drive_work"), &report).is_err());
+    assert!(
+        import(
+            roster,
+            &report.replace(
+                "\"boolValue\":true",
+                "\"boolValue\":false,\"boolValue\":true"
+            )
+        )
+        .is_err()
+    );
 }
 
 #[test]

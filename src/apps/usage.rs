@@ -80,6 +80,14 @@ pub(super) fn google_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+pub(super) fn google_profile_id(id: &str) -> bool {
+    // Reports API reserves this placeholder for actors without a Workspace profile.
+    id != "105250506097979753968"
+        && !id.is_empty()
+        && !id.starts_with('0')
+        && id.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub(super) fn google_customer(id: &str) -> bool {
     id.strip_prefix('C').is_some_and(google_id)
 }

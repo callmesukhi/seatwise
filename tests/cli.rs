@@ -4407,7 +4407,9 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|s| s["format"] == "google-workspace")
+            .any(|s| s["format"] == "google-workspace"
+                && s["google_service_events"]
+                    == json!(["last_gmail_reply", "last_drive_work", "last_meet_call"]))
     );
 
     let roster = "email,license,assigned_on,protected,account,user_id,licenses_assigned,last_active\n\
@@ -4564,6 +4566,27 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
         "follow-ups",
     ]);
     assert!(text(&follow.stdout).contains("recent Google login alone"));
+    fs::remove_file(&joined).unwrap();
+    let mut supplement = snapshot.clone();
+    supplement["service_events"] = json!([{
+        "id":{"applicationName":"drive","customerId":"C123","time":"2026-12-19T00:00:00Z","uniqueQualifier":"17"},
+        "actor":{"profileId":"102","email":"jo@example.com","callerType":"USER"},
+        "isAgenticAction":false,
+        "events":[{"type":"access","name":"create","parameters":[{"name":"primary_event","boolValue":true}]}]
+    }]);
+    let mut wrong = supplement.clone();
+    wrong["service_events"][0]["actor"]["profileId"] = json!("104");
+    let failed = import(roster, &wrong);
+    assert!(!failed.status.success() && !joined.exists() && !text(&failed.stderr).contains('@'));
+    assert!(import(roster, &supplement).status.success());
+    let out = audit();
+    let summary = text(&out.stdout);
+    assert!(out.status.success() && summary.contains("proposals: 0 | reviews: 2 | keeps: 3"));
+    assert!(
+        summary.contains("Inactive: 0 |")
+            && !summary.contains('@')
+            && !summary.contains("2026-12-19")
+    );
     for changed in [
         csv.lines().take(5).collect::<Vec<_>>().join("\n"),
         csv.replacen(",5,", ",4,", 1),
