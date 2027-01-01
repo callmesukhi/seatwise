@@ -8254,12 +8254,28 @@ fn middleware_request_uses_only_accepted_records_and_requires_the_private_audit(
     }
     let altered = text(&read("records.json")).replacen("2020-03-01", "2020-02-01", 1);
     save("altered.json", altered.as_bytes());
+    let inputs = review_inputs(&dir, ["seatwise.d/ops.toml", "roster.csv", "rules.csv"]);
+    let workspace = seatwise::apps::portfolio::Workspace::from_files(
+        inputs.iter().map(|(key, b)| (*key, b.as_slice())),
+    )
+    .unwrap();
+    let proposals = read("proposals.json");
+    let records = workspace.records_audit(today, "ops").unwrap();
+    assert_eq!(records, read("records.json"));
+    assert!(!text(&records).contains('@'));
+    let prepare = |sheet: &[u8], digest: &str, evidence: &[u8]| {
+        workspace.middleware_request(today, &proposals, sheet, digest, evidence)
+    };
+    assert!(prepare(&pending, &sha256(&pending), &records).is_err());
+    assert!(prepare(&reply, &sha256(&pending), &records).is_err());
+    assert!(prepare(&reply, &pin, &[records.as_slice(), b"\n"].concat()).is_err());
     for invalid in [
         "audit.json",
         "proposals.json",
         "pending.json",
         "altered.json",
     ] {
+        assert!(prepare(&reply, &pin, &read(invalid)).is_err());
         let result = export(invalid, &pinned);
         assert_eq!(result.status.code(), Some(1), "{invalid}");
         assert!(result.stdout.is_empty());
@@ -8271,6 +8287,9 @@ fn middleware_request_uses_only_accepted_records_and_requires_the_private_audit(
     let result = export("records.json", &pinned);
     assert!(result.status.success(), "{}", text(&result.stderr));
     assert_eq!(read("request.json"), read("expected.json"));
+    let (bytes, digest) = prepare(&reply, &pin.to_ascii_uppercase(), &records).unwrap();
+    assert_eq!(bytes, read("expected.json"));
+    assert_eq!(digest, sha256(&bytes));
     let request = text(&read("request.json"));
     for value in ["app-1", "app-2", "rule1", "rule2", "case-", "@"] {
         assert!(!request.contains(value));
@@ -8318,6 +8337,11 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
     let mut request = workspace.decision_template(today).unwrap();
     fs::write(dir.0.join("proposals.json"), &request.audit_json).unwrap();
     let worklist = read("review.json");
+    let records = workspace.records_audit(today, "ops").unwrap();
+    assert_eq!(records, read("audit.json"));
+    let prepare = |sheet: &[u8], pin: &str, records: &[u8]| {
+        workspace.middleware_request(today, &request.audit_json, sheet, pin, records)
+    };
     let dry_run = serde_json::to_vec(&effects).unwrap();
     let pin = sha256(&dry_run);
     fs::write(dir.0.join("effects.json"), &dry_run).unwrap();
@@ -8387,6 +8411,7 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
         fs::write(dir.0.join("reply.json"), &bytes).unwrap();
         assert_eq!(capture(&digest, &[]).status.code(), Some(1));
         assert_eq!(export(&digest).status.code(), Some(1));
+        assert!(prepare(&bytes, &digest, &records).is_err());
         assert!(archive(&bytes, &digest, &pin).is_err());
     }
     request
@@ -8407,7 +8432,17 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
     );
     assert_eq!(capture(&pin, &[]).status.code(), Some(1));
     assert!(archive(&reply, &sheet_pin, &sheet_pin).is_err());
+    let unrelated = workspace.records_audit(today, "other").unwrap();
+    assert!(prepare(&reply, &sheet_pin, &unrelated).is_err());
     fs::write(&other, roster.replace("app-8", "app-7")).unwrap();
+    let changed = review_inputs(&dir, files.each_ref().map(|(key, _)| *key));
+    let drift = Offline::from_files(changed.iter().map(|(key, b)| (*key, b.as_slice()))).unwrap();
+    assert_eq!(drift.records_audit(today, "ops").unwrap(), records);
+    assert!(
+        drift
+            .middleware_request(today, &request.audit_json, &reply, &sheet_pin, &records)
+            .is_err()
+    );
     assert_eq!(capture(&sheet_pin, &[]).status.code(), Some(1));
     assert_eq!(export(&sheet_pin).status.code(), Some(1));
     assert!(!dir.0.join("workflow.json").exists());
@@ -8419,6 +8454,9 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
     assert!(result.status.success(), "{}", text(&result.stderr));
     let saved = read("before.json");
     let checked = archive(&reply, &sheet_pin, &pin).unwrap();
+    let (private_request, digest) = prepare(&reply, &sheet_pin, &records).unwrap();
+    assert_eq!(private_request, worklist);
+    assert_eq!(digest, checked.worklist_sha256);
     assert_eq!(checked.snapshot_json, saved);
     assert_eq!(checked.worklist_json, worklist);
     assert_eq!(checked.portfolio.subscriptions.len(), 2);
@@ -13925,6 +13963,9 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
     )
     .unwrap();
     assert!(saved.decision_template(day).is_err());
+    assert!(saved.records_audit(day, "figma").is_err());
+    assert!(saved.records_audit(day, "missing").is_err());
+    assert!(!text(&saved.records_audit(day, "training").unwrap()).contains("figma"));
     let request = saved.decision_template_holding_figma(day).unwrap();
     let audit = run_in(
         &dir.0,

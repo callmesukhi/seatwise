@@ -231,6 +231,108 @@ const RECEIPT: &[u8] = br#"{
 const RECEIPT_PIN: &str = "39f179fbf296c5eb6e5edda23a54b20cbbe8d0742f48f36a1761cd036860f3f5";
 
 #[test]
+fn prior_cli_middleware_simulation_and_bound_receipt_replay_without_current_settings() {
+    use seatwise::apps::{middleware::compare_dry_run, verification::Replay};
+
+    // Frozen before extracting the records writer from the adc27e4 CLI. Never
+    // regenerate the old review ID from the current package or catalog version.
+    let request = br#"{
+  "account": "orgA",
+  "application": "custom",
+  "as_of": "2027-01-01",
+  "authority_id": "flowA",
+  "instructions": "Have the provisioning workflow owner review the source mapping and a dry run. Do not override the downstream application.",
+  "items": [
+    {
+      "action": "unassign",
+      "grant_id": "rule1",
+      "license": "pro",
+      "record": 2,
+      "target": null,
+      "user_id": "app-1"
+    }
+  ],
+  "kind": "middleware_review_only",
+  "profile": "ops",
+  "review_id": "e5be1af51e8ca7474a9146a6396bf086ae31f99eb9feb88057e3d71cd1c0e30f",
+  "version": 1,
+  "workspace": "ops"
+}"#;
+    let effects = concat!(
+        r#"{"kind":"middleware_dry_run","version":1,"#,
+        r#""worklist_sha256":"7029db5405f30702f3fd9934d4c467dca611a32e5b5529f1f06d150543d90bfe","#,
+        r#""application":"custom","workspace":"ops","account":"orgA","authority_id":"flowA","#,
+        r#""as_of":"2027-01-01","complete":true,"effects":[{"user_id":"app-1","grant_id":"rule1","#,
+        r#""license":"pro","action":"unassign","target":null,"access_active":true,"admin":false}]}"#
+    )
+    .as_bytes();
+    let before = concat!(
+        r#"{"kind":"middleware_assignment_snapshot","version":2,"captured_on":"2027-01-01","#,
+        r#""worklist_sha256":"7029db5405f30702f3fd9934d4c467dca611a32e5b5529f1f06d150543d90bfe","#,
+        r#""dry_run_sha256":"f14a7b398a3cd055f79b32daa76b1a155baa831ef199df0a7ea043b103246c26","#,
+        r#""decisions":{"audit_sha256":"264aac3207e36b0830b76bbe2f5cb856b8c8f40c0d27154cd86e036669724606","#,
+        r#""sheet_sha256":"9559da987d953020c04a1989e99bd8df8f9306826e2c467be06dece112ed1699"},"#,
+        r#""all":false,"profiles":{"ops":{"review_id":"e5be1af51e8ca7474a9146a6396bf086ae31f99eb9feb88057e3d71cd1c0e30f","#,
+        r#""inventory_date":"2027-01-01","baseline":{"application":"custom","workspace":"ops","account":"orgA","users":{"#,
+        r#""app-1":{"email_sha256":"049c9049a6f2f3c25473fc1cc91e66fef0c035abcc977e3113add91ebcaf95db","#,
+        r#""assignments":[{"record":2,"license":"pro","action":"unassign","target":null}]},"#,
+        r#""app-2":{"email_sha256":"d0537194ad3999416482f4f6da78ad331406b65896b815210c0d0ee4507f64ac","#,
+        r#""assignments":[{"record":3,"license":"pro","action":null,"target":null}]}}}}}}"#
+    ).as_bytes();
+    let receipt = br#"{
+  "coverage": "whole_inventory",
+  "decisions": {
+    "audit_sha256": "264aac3207e36b0830b76bbe2f5cb856b8c8f40c0d27154cd86e036669724606",
+    "sheet_sha256": "9559da987d953020c04a1989e99bd8df8f9306826e2c467be06dece112ed1699"
+  },
+  "dry_run_sha256": "f14a7b398a3cd055f79b32daa76b1a155baa831ef199df0a7ea043b103246c26",
+  "inventory_date": "2027-01-01",
+  "kind": "manual_evidence_comparison",
+  "matched": 2,
+  "needs_review": 0,
+  "observations_sha256": "a26bfab38f073d096289b1ef7c66781313dbc06445739a1a71751d9e9c270861",
+  "observed_date": "2027-01-01",
+  "profile": "ops",
+  "records": {
+    "2": "matches",
+    "3": "matches"
+  },
+  "review_id": "e5be1af51e8ca7474a9146a6396bf086ae31f99eb9feb88057e3d71cd1c0e30f",
+  "selected_records": [
+    2
+  ],
+  "snapshot_sha256": "a205e5a630f0b12ef1d3c9b28fd70e62d4f9f23e62a4855ba84fe0ed404400aa",
+  "version": 6,
+  "worklist_sha256": "7029db5405f30702f3fd9934d4c467dca611a32e5b5529f1f06d150543d90bfe"
+}"#;
+    let observed =
+        b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,ops,orgA,2027-01-01,app-1,lee@example.com,pro,false,true,false\n\
+        custom,ops,orgA,2027-01-01,app-2,jo@example.com,pro,true,true,false\n";
+    assert!(
+        compare_dry_run(request, effects, "2027-01-01".parse().unwrap())
+            .unwrap()
+            .exact_match()
+    );
+    let replay = Replay::parse_pinned(
+        before,
+        "a205e5a630f0b12ef1d3c9b28fd70e62d4f9f23e62a4855ba84fe0ed404400aa",
+        request,
+        receipt,
+        "f885821bb5630eb61af88583a0f79c6b0beeb0ec3413c694d34806d24afeb286",
+        "2027-04-01".parse().unwrap(),
+    )
+    .unwrap();
+    let summary = replay
+        .check(&BTreeMap::from([("ops", observed.as_slice())]))
+        .unwrap();
+    let outcomes = &summary.applications["custom"];
+    assert_eq!((summary.matched, summary.needs_review), (2, 0));
+    assert_eq!(outcomes.selected.matched, 1);
+    assert_eq!(outcomes.unselected.as_ref().unwrap().matched, 1);
+}
+
+#[test]
 fn expired_observations_can_reproduce_but_not_replace_the_historical_receipt() {
     use seatwise::apps::verification::Replay;
 

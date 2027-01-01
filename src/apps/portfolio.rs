@@ -1,6 +1,6 @@
 //! Local subscription audits. Results are aggregate-only unless you request
-//! a private [`Workspace::review`] or [`Workspace::follow_ups`]. Estimates are
-//! never approval or proof of payment.
+//! private details such as [`Workspace::review`], [`Workspace::follow_ups`]
+//! or [`Workspace::records_audit`]. Estimates are never approval or proof of payment.
 
 mod applications;
 pub mod decisions;
@@ -169,6 +169,7 @@ type Baselines = BTreeMap<(String, String), Baseline>;
 enum Details<'a> {
     Proposals(&'a mut BySubscription<Proposal>),
     FollowUps(&'a mut BySubscription<FollowUp>),
+    Records(Scope<'a>, &'a mut Vec<serde_json::Value>),
     Baselines(&'a mut Baselines),
     Archive(&'a mut decisions::ArchiveBuilder),
 }
@@ -213,6 +214,13 @@ fn evaluate(
                 }
                 Details::FollowUps(book) => {
                     book.insert(scope, rows.iter().filter_map(FollowUp::mapped).collect());
+                }
+                Details::Records(target, records) => {
+                    if target.application == m.scope.application
+                        && target.workspace == m.scope.workspace
+                    {
+                        records.extend(rows.iter().map(|row| handoff::audit_record(row, false)));
+                    }
                 }
                 Details::Baselines(book) => {
                     if m.selected.is_some_and(|records| !records.is_empty()) {
@@ -267,6 +275,7 @@ fn evaluate(
                                 rows.filter_map(|(n, r)| FollowUp::figma(*n, r)).collect(),
                             );
                         }
+                        Details::Records(..) => {}
                         Details::Baselines(_) | Details::Archive(_) => {
                             return Err(at("Figma requires separate approvals"));
                         }

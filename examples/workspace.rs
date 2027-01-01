@@ -141,6 +141,37 @@ fn check_connector() -> Result<(), Box<dyn std::error::Error>> {
         "differs"
     );
 
+    // An Okta assignment cannot be sent to a workflow even with an acceptance.
+    let records = snapshot.records_audit(day, "workshop")?;
+    assert!(
+        snapshot
+            .middleware_request(day, &request.audit_json, &reply, &response_pin, &records)
+            .is_err()
+    );
+
+    // A separate fictional deployment uses a workflow for this assignment.
+    // Its change of authority requires a new audit and a new review.
+    let workflow_grants = grants.replace(
+        "okta,group,demo-idp,group-pro",
+        "middleware,middleware,demo-flow,rule-pro",
+    );
+    let workflow = with_grants(workflow_grants.as_bytes())?;
+    let mut review = workflow.decision_template(day)?;
+    review
+        .sheet
+        .record("workshop", 2, Decision::Accepted, Some("review-52"))?;
+    let (accepted, pin) = review.sheet.export()?;
+    let prepare =
+        |audit: &[u8]| workflow.middleware_request(day, &review.audit_json, &accepted, &pin, audit);
+    assert!(prepare(&records).is_err());
+    let private_audit = workflow.records_audit(day, "workshop")?;
+    let (worklist, _) = prepare(&private_audit)?;
+    let request_text = std::str::from_utf8(&worklist)?;
+    assert!(request_text.contains("rule-pro") && request_text.contains("app-7"));
+    for omitted in ["@", "last_export", "review-52", "app-9"] {
+        assert!(!request_text.contains(omitted));
+    }
+
     // The same group also supplies an entitlement outside this portfolio.
     let shared = format!(
         "{}\n2026-01-31,custom,archive,demo-archive,x-7,kit@example.com,plus,okta,group,demo-idp,group-pro\n",

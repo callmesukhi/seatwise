@@ -620,6 +620,37 @@ impl<'a> Workspace<'a> {
         self.review_with_ids(today, None)
     }
 
+    /// Produce the private `audit --app KEY --report-details records` JSON.
+    /// Recheck the complete fresh workspace, but disclose individual activity
+    /// only for this mapped profile, without emails. Review and store the exact
+    /// bytes privately before using [`Self::middleware_request`].
+    pub fn records_audit(&self, today: Date, key: &str) -> Result<Vec<u8>, String> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        if profile.policy.is_none() {
+            return Err("Figma requires separate approvals".into());
+        }
+        let scope = profile.scope();
+        let mut ids = BTreeMap::new();
+        let mut records = Vec::new();
+        let portfolio = self.evaluate(
+            today,
+            Run::Review(Details::Records(scope, &mut records), Some(&mut ids)),
+        )?;
+        let summary = portfolio
+            .subscriptions
+            .iter()
+            .find(|s| s.application == scope.application && s.workspace == scope.workspace)
+            .ok_or("missing subscription summary")?;
+        let id = ids.get(key).ok_or("missing review binding")?;
+        let report = super::handoff::records_report(summary, id, records);
+        let bytes =
+            serde_json::to_vec_pretty(&report).map_err(|_| "cannot encode records audit")?;
+        if bytes.len() > super::decisions::MAX_SIZE {
+            return Err("records audit exceeds 64 MiB".into());
+        }
+        Ok(bytes)
+    }
+
     /// Investigate manual reviews without exposing emails, IDs or activity dates.
     /// Like [`Self::review`], allows historical fixed inventories. Correct the
     /// source evidence and audit again; these cases cannot be selected.

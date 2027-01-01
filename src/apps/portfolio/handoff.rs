@@ -63,14 +63,42 @@ impl Disclosure {
     }
 }
 
-#[cfg(feature = "cli")]
-pub(crate) fn detail(r: &Finding, email: bool) -> Value {
+fn detail(r: &Finding, email: bool) -> Value {
     let mut result = json!({"record":r.record,"owner":r.owner,"grant":r.grant,"classification":r.classification,"license":r.license,"target":r.target,"outcome":r.outcome,
                         "reason":r.reason,"last_active":r.last_active.map(|v|v.to_string()),"premium":r.premium.map(|v|v.to_string())});
     if email {
         result["email"] = json!(r.email.as_str());
     }
     result
+}
+
+pub(crate) fn audit_record(row: &Finding, emails: bool) -> Value {
+    let mut record = detail(row, emails);
+    record["activity"] = row
+        .observations
+        .iter()
+        .map(|s| {
+            let mut observation = json!({
+                "column": s.column, "kind": s.kind, "window_days": s.window_days,
+                "last": s.last.map(|day| day.to_string()), "recent": s.recent
+            });
+            if let Some(start) = s.period_start {
+                observation["period_start"] = json!(start.to_string());
+                observation["period_end"] = observation["last"].take();
+            }
+            observation
+        })
+        .collect();
+    record
+}
+
+pub(crate) fn records_report(summary: &Summary, review_id: &str, records: Vec<Value>) -> Value {
+    let mut report = json!({
+        "version": 1, "summary": summary, "detail_level": "records", "review_id": review_id,
+    });
+    report["records"] = Value::Array(records);
+    report.sort_all_objects();
+    report
 }
 
 pub(crate) fn bundle(

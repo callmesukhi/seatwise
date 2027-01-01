@@ -213,6 +213,7 @@ enum Handoff {
     Manual {
         include_access_loss: bool,
     },
+    Request,
     Middleware {
         worklist_sha256: String,
         dry_run_sha256: String,
@@ -227,6 +228,15 @@ pub(super) struct ArchiveBuilder {
 }
 
 impl ArchiveBuilder {
+    fn new(handoff: Handoff) -> Self {
+        Self {
+            handoff,
+            bindings: BTreeMap::new(),
+            profiles: BTreeMap::new(),
+            worklists: BTreeMap::new(),
+        }
+    }
+
     pub(super) fn bind(&mut self, key: &str, summary: &Summary, review_id: &str) {
         self.bindings.insert(
             (summary.application.clone(), summary.workspace.clone()),
@@ -257,7 +267,7 @@ impl ArchiveBuilder {
                 Disclosure::Proposals,
                 include_access_loss,
             )?,
-            Handoff::Middleware { .. } => {
+            Handoff::Request | Handoff::Middleware { .. } => {
                 if !self.worklists.is_empty() {
                     return Err(
                         "middleware requests require all accepted decisions to be for one profile",
@@ -273,16 +283,27 @@ impl ArchiveBuilder {
                 )?
             }
         };
-        self.profiles.insert(
-            key.clone(),
-            Entry {
-                review_id,
-                inventory_date: input.as_of.to_string(),
-                baseline: Baseline::capture(rows, input.scope)?,
-            },
-        );
+        if !matches!(self.handoff, Handoff::Request) {
+            self.profiles.insert(
+                key.clone(),
+                Entry {
+                    review_id,
+                    inventory_date: input.as_of.to_string(),
+                    baseline: Baseline::capture(rows, input.scope)?,
+                },
+            );
+        }
         self.worklists.insert(key, work);
         Ok(())
+    }
+
+    fn encode(work: &serde_json::Value) -> Result<(Vec<u8>, String), &'static str> {
+        let bytes = serde_json::to_vec_pretty(work).map_err(|_| "cannot encode worklist")?;
+        if bytes.len() > MAX_SIZE {
+            return Err("worklist exceeds 64 MiB");
+        }
+        let digest = crate::hex_digest(Sha256::digest(&bytes));
+        Ok((bytes, digest))
     }
 
     fn finish(
@@ -294,34 +315,28 @@ impl ArchiveBuilder {
         if self.worklists.is_empty() {
             return Err("no accepted proposals to capture");
         }
-        let (profile, work) = match self.handoff {
-            Handoff::Manual { .. } => (None, bundle(self.worklists, Disclosure::Proposals)),
-            Handoff::Middleware { .. } => {
+        let (profile, work, simulation) = match self.handoff {
+            Handoff::Manual { .. } => (None, bundle(self.worklists, Disclosure::Proposals), None),
+            Handoff::Request => return Err("a middleware snapshot requires an exact simulation"),
+            Handoff::Middleware {
+                worklist_sha256,
+                dry_run_sha256,
+            } => {
                 let (key, work) = self
                     .worklists
                     .into_iter()
                     .next()
                     .ok_or("missing middleware request")?;
-                (Some(key), work)
+                (Some(key), work, Some((worklist_sha256, dry_run_sha256)))
             }
         };
-        let worklist_json =
-            serde_json::to_vec_pretty(&work).map_err(|_| "cannot encode worklist")?;
-        if worklist_json.len() > MAX_SIZE {
-            return Err("worklist exceeds 64 MiB");
-        }
-        let worklist_sha256 = crate::hex_digest(Sha256::digest(&worklist_json));
-        let dry_run_sha256 = match self.handoff {
-            Handoff::Manual { .. } => None,
-            Handoff::Middleware {
-                worklist_sha256: original,
-                dry_run_sha256,
-            } => {
-                if original != worklist_sha256 {
-                    return Err("middleware request does not match the accepted decisions");
-                }
-                Some(dry_run_sha256)
+        let (worklist_json, worklist_sha256) = Self::encode(&work)?;
+        let dry_run_sha256 = match simulation {
+            Some((original, _)) if original != worklist_sha256 => {
+                return Err("middleware request does not match the accepted decisions");
             }
+            Some((_, digest)) => Some(digest),
+            None => None,
         };
         let snapshot_json = snapshot::encode(
             &snapshot::verification_entries(profile.as_deref(), &work)?,
@@ -447,6 +462,42 @@ impl Workspace<'_> {
         )
     }
 
+    /// Prepare a private `middleware_review_only` v1 request and its SHA-256.
+    /// Requires the full pinned response, the original proposal audit, and a
+    /// separately reviewed [`Self::records_audit`] for the one accepted profile.
+    /// All accepted assignments must preserve access and share a corroborated
+    /// workflow authority. Figma stays unchanged. Keep the exact bytes private:
+    /// they identify application users and grants. Nothing is sent or authorized.
+    pub fn middleware_request(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        response: &[u8],
+        expected_sha256: &str,
+        records_json: &[u8],
+    ) -> Result<(Vec<u8>, String), String> {
+        if records_json.len() > MAX_SIZE {
+            return Err("records audit exceeds 64 MiB".into());
+        }
+        let sheet = DecisionSheet::parse_pinned(response, expected_sha256)?;
+        let mut request = ArchiveBuilder::new(Handoff::Request);
+        self.decision_scenario(
+            today,
+            audit_json,
+            &sheet,
+            false,
+            Some(Details::Archive(&mut request)),
+        )?;
+        let (key, work) = request
+            .worklists
+            .first_key_value()
+            .ok_or("no accepted proposals")?;
+        if self.records_audit(today, key)? != records_json {
+            return Err("expected the exact records audit for the accepted profile".into());
+        }
+        Ok(ArchiveBuilder::encode(work)?)
+    }
+
     /// Recheck a complete pinned decision sheet against a separately prepared
     /// private middleware request and today's independently pinned simulation.
     /// All acceptances must match that single profile, workflow and selection.
@@ -489,12 +540,7 @@ impl Workspace<'_> {
                 include_access_loss: true
             }
         );
-        let mut archive = ArchiveBuilder {
-            handoff,
-            bindings: BTreeMap::new(),
-            profiles: BTreeMap::new(),
-            worklists: BTreeMap::new(),
-        };
+        let mut archive = ArchiveBuilder::new(handoff);
         let portfolio = self.decision_scenario(
             today,
             audit_json,

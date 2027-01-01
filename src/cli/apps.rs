@@ -16,8 +16,10 @@ use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
 use crate::apps::portfolio::{
-    Agreements, Bindings, FollowUp, Notices, Pin, Proposal, ROOT, Summary, document::NOTICE_WINDOW,
-    figma_tenant, handoff::detail,
+    Agreements, Bindings, FollowUp, Notices, Pin, Proposal, ROOT, Summary,
+    document::NOTICE_WINDOW,
+    figma_tenant,
+    handoff::{audit_record, records_report},
 };
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
@@ -2928,26 +2930,6 @@ fn summarize(profile: &Profile, date: Date, evaluation: &Evaluation) -> Result<S
     ))
 }
 
-fn audit_record(row: &Finding, emails: bool) -> serde_json::Value {
-    let mut record = detail(row, emails);
-    record["activity"] = row
-        .observations
-        .iter()
-        .map(|s| {
-            let mut observation = json!({
-                "column": s.column, "kind": s.kind, "window_days": s.window_days,
-                "last": s.last.map(|day| day.to_string()), "recent": s.recent
-            });
-            if let Some(start) = s.period_start {
-                observation["period_start"] = json!(start.to_string());
-                observation["period_end"] = observation["last"].take();
-            }
-            observation
-        })
-        .collect();
-    record
-}
-
 fn audit_records(rows: &[Finding], level: ReportDetails) -> Option<Vec<serde_json::Value>> {
     match level {
         ReportDetails::Summary => None,
@@ -2977,6 +2959,13 @@ fn mapped_report(
     rows: &[Finding],
     level: ReportDetails,
 ) -> serde_json::Value {
+    if level == ReportDetails::Records {
+        return records_report(
+            summary,
+            review_id,
+            rows.iter().map(|r| audit_record(r, false)).collect(),
+        );
+    }
     let mut report = json!({"version":1,"summary":summary, "detail_level":level});
     if level.selectable() {
         report["review_id"] = json!(review_id);
