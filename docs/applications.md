@@ -749,7 +749,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v54 contains 60 named products and `custom`. **13 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v55 contains 60 named products and `custom`. **12 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -757,7 +757,7 @@ In JSON, `capabilities` describes this build for the requested plan. `supported`
 
 Run `seatwise app plans slack` with an exact catalog key, or enter `?` at the subscription prompt when connecting or editing a mapped profile. Comparing plans does not select an edition, read accounts or create a profile. Press Enter afterward to keep the existing selection. `unknown` shows what is available without a declared edition. It's the only row if no plan keys are listed.
 
-Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Import** names the native report and **API** describes live activity collection. `github-licenses`, `navigator-licenses` and `slack-billing` check inventory or eligibility only: `activity_import` is unsupported and `app check --json` lists no supplied dates for those imports. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
+Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Import** names the native report and **API** describes live activity collection. `github-licenses`, `lucid-licenses`, `navigator-licenses` and `slack-billing` check inventory or eligibility only: `activity_import` is unsupported and `app check --json` lists no supplied dates for those imports. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
 
 `seatwise app plans freshdesk --json` returns `application_plans` v1 with the catalog revision, application metadata and one `capabilities` and `provisioning` assessment per plan. `pricing_models` lists allowed billing bases (empty when disabled). A non-null `fixed_signals` lists mandatory date columns in order; other plans can still have source- or rule-specific restrictions. Use `app check PROFILE` for the eligible sources after setup.
 
@@ -819,6 +819,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `hubspot` | Map [current seats](#hubspot-seats), active status, eligibility for View-Only and dates for both general and paid use. |
 | `mural` | Reconcile [tiered Members](#mural-tiered-members) across one company, including Limited Members, and verify coverage through the report lag. |
 | `canva` | Compare [organization-wide paid assignments](#canva-enterprise) with separate activity and sign-in dates. Neither team membership nor role proves payment. |
+| `lucidchart` | Reconcile [Lucid Suite Enterprise](#lucidchart-and-lucidspark) licenses and check paid work independently in Lucidchart and Lucidspark. |
 | `onepassword` | Map [Business adoption](#1password-business) for active members only. Last login includes use. Count guests separately. |
 | `google-workspace` | [Reconcile an edition offline](#google-workspace-editions) or use the optional [Directory reader](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) for `last_login` only. Verify service activity separately. |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
@@ -1130,6 +1131,55 @@ seatwise audit --app canva joined.csv --as-of 2026-12-20 --show follow-ups
 List users timestamps are Unix **seconds**, not audit-log milliseconds. Opening a design updates activity separately from sign-in. Other actions can appear later at UTC midnight. Verify continuous coverage independently and set `activity_through` to the last complete UTC day. A gap requires review. `last_login_at` can disappear after 270 days. Either date can be unavailable, including for requests from South Korea. Missing does not mean inactive. For windows longer than 270 days use independently retained `last_active` and `last_login` dates with the mapped CSV or `signals-v1`.
 
 Only record 3 has both dates outside the 90-day policy. Record 5 has only a recent login; record 6 lacks a login date. All three need review. The admin and recently active user keep their seats. There is no pricing, live API reader or change proposal. Check design ownership, brand assets and [SCIM eligibility](https://www.canva.dev/docs/scim/) separately; single-team provisioning isn't evidence of multi-team support.
+
+### Lucidchart and Lucidspark
+
+Use `lucidchart` with `enterprise-suite` for **one finite, paid Lucid Suite subscription covering both products**. Confirm that scope in [Admin > Users](https://help.lucid.co/hc/en-us/articles/360049832931-Lucid-admin-panel-User-management) and the agreement. The REST subscription ID doesn't identify the product for you. Don't use this preset for Team, legacy single-product, trial, unlimited or overlapping entitlements. Replace any previous template pricing and change rules. Other plan keys allow only retention.
+
+```sh
+seatwise app add lucidchart --plan enterprise-suite --account 815-12345678-abcd-4321-a123-123456789abc --recommended --coverage-days 120
+seatwise app roster lucidchart --source lucid-licenses --out paid.csv
+```
+
+Bind the numeric REST `accountId`, a hyphen and the lowercase subscription UUID. Independently confirm `active_seats` (assigned Suite licenses, **not** total users), finite `license_total` including add-ons, zero pending invitations and the UTC snapshot date. Include every assigned user once, even protected users. Stop if any assigned person is disabled or unresolved. Use the numeric REST `userId` and UTC grant day, not the SCIM identifier or join date. Map any administrative role, including owner, developer or unknown role, to `admin`; use `user` only for an empty roles list. Protect administrators, service accounts and integration owners.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,service_account,integration_owner,trial,active_seats,license_total,pending_invites,activity_through,last_chart_work,last_spark_work
+kit@example.com,seat,2026-01-02,true,815-12345678-abcd-4321-a123-123456789abc,101,2026-12-20,enterprise-suite,active,admin,false,false,false,4,7,0,2026-12-20,,
+ren@example.com,seat,2026-01-03,false,815-12345678-abcd-4321-a123-123456789abc,102,2026-12-20,enterprise-suite,active,user,false,false,false,4,7,0,2026-12-20,2026-09-01,2026-09-02
+sam@example.com,seat,2026-01-04,false,815-12345678-abcd-4321-a123-123456789abc,103,2026-12-20,enterprise-suite,active,user,false,false,false,4,7,0,2026-12-20,2026-09-01,2026-12-18
+lee@example.com,seat,2026-01-05,false,815-12345678-abcd-4321-a123-123456789abc,104,2026-12-20,enterprise-suite,active,user,false,false,false,4,7,0,2026-12-20,2026-09-01,
+```
+
+Map the latest verified work requiring a paid license in each product, not login, views, comments or generic board edits. [Limited-access users](https://help.lucid.co/hc/en-us/articles/4402946440852-Limited-access-users-on-an-Enterprise-account) can still edit some Lucidspark boards. Establish continuous coverage separately and record its last complete UTC date in `activity_through`. Missing evidence isn't inactivity. You can audit this CSV directly or use `signals-v1` for the two activity dates.
+
+For an optional inventory cross-check, use read-only Lucid REST v1 data from [List Subscriptions](https://developer.lucid.co/reference/listsubscriptions), [List Licenses for Subscription](https://developer.lucid.co/reference/listsubscriptionlicenses) (`licenses:admin.readonly`) and [List Users](https://developer.lucid.co/reference/listusers) (`account.user:readonly` for account tokens or `account.users:admin.readonly` for admin user tokens). Follow every [next link](https://developer.lucid.co/reference/reference-rest#pagination) before projecting this private Seatwise JSON. Retain just the selected subscription, its complete grant list and the matching directory users. Omit names, avatars, unrelated users and credentials. Supply `captured_at` in UTC, verified `product_scope` and `complete` yourself. These attestations are not vendor fields.
+
+```json
+{
+  "captured_at":"2026-12-20T23:59:59Z", "product_scope":"enterprise-suite", "complete":true,
+  "subscription":{"id":"12345678-abcd-4321-a123-123456789abc","licenseTotal":7,"licensesUsed":4,"trial":false,"start":"2026-01-01T00:00:00Z","end":"2027-01-01T00:00:00Z"},
+  "licenses":[
+    {"userId":101,"subscriptionId":"12345678-abcd-4321-a123-123456789abc","created":"2026-01-02T09:00:00Z"},
+    {"userId":102,"subscriptionId":"12345678-abcd-4321-a123-123456789abc","created":"2026-01-03T09:00:00Z"},
+    {"userId":103,"subscriptionId":"12345678-abcd-4321-a123-123456789abc","created":"2026-01-04T09:00:00Z"},
+    {"userId":104,"subscriptionId":"12345678-abcd-4321-a123-123456789abc","created":"2026-01-05T09:00:00Z"}
+  ],
+  "users":[
+    {"accountId":815,"userId":104,"enabled":true,"email":"lee@example.com","roles":[]},
+    {"accountId":815,"userId":101,"enabled":true,"email":"kit@example.com","roles":["account-owner"]},
+    {"accountId":815,"userId":102,"enabled":true,"email":"ren@example.com","roles":[]},
+    {"accountId":815,"userId":103,"enabled":true,"email":"sam@example.com","roles":[]}
+  ]
+}
+```
+
+```sh
+seatwise app import lucidchart --format lucid-licenses --roster paid.csv --report licenses.json --as-of 2026-12-20 --period 120 --out joined.csv
+seatwise audit --app lucidchart joined.csv --as-of 2026-12-20 --show follow-ups
+```
+
+`--period` describes independent activity coverage, not licensing history. Record 3 needs review because both dates are old. Record 4 stays because Lucidspark work is recent. Record 5 lacks Lucidspark evidence. No changes or prices are proposed. Delicensing may require transferring documents and custom shape libraries. Check [automatic grants and upgrades](https://help.lucid.co/hc/en-us/articles/360049426812-Lucid-admin-panel-License-settings) and [SCIM ownership](https://developer.lucid.co/reference/overview-scim) before considering any action. Never disable sign-in to reclaim a license.
 
 ### Mural tiered Members
 

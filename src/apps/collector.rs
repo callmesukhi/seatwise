@@ -200,6 +200,18 @@ impl Scope<'_> {
             {
                 return Err("bind one numeric Sales Navigator contract ID with --account");
             }
+            if product == super::membership::Membership::Lucid
+                && !self.account.is_some_and(|id| {
+                    id.split_once('-').is_some_and(|(account, subscription)| {
+                        super::usage::numeric_id(account)
+                            && crate::user::lowercase_uuid(subscription)
+                    })
+                })
+            {
+                return Err(
+                    "bind the numeric Lucid account ID and lowercase subscription UUID with --account NUMBER-UUID",
+                );
+            }
             if product == super::membership::Membership::Jetbrains
                 && (!self.account.is_some_and(super::usage::numeric_id)
                     || uses_reserved(&["jetbrains_license_id"]))

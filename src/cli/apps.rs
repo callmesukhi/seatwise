@@ -287,6 +287,8 @@ pub enum ImportFormat {
     GithubCopilot,
     /// GitHub.com Enterprise licenses CSV. Activity comes from the roster.
     GithubLicenses,
+    /// Lucid Suite subscription, grants and users JSON. Activity comes from the roster.
+    LucidLicenses,
     /// Microsoft 365 E3/E5 SKU and user assignment JSON. Optionally add --graph-usage.
     MicrosoftLicenses,
     /// LinkedIn Admin Center Sales Navigator licenses CSV. Activity comes from the roster.
@@ -341,6 +343,7 @@ impl ImportFormat {
             Self::Box => Some(NativeReport::Box),
             Self::GithubCopilot => Some(NativeReport::GithubCopilot),
             Self::GithubLicenses => Some(NativeReport::GithubLicenses),
+            Self::LucidLicenses => Some(NativeReport::LucidLicenses),
             Self::MicrosoftLicenses => Some(NativeReport::MicrosoftLicenses),
             Self::NavigatorLicenses => Some(NativeReport::NavigatorLicenses),
             Self::SlackBilling => Some(NativeReport::SlackBilling),
@@ -924,6 +927,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "microsoft-licenses checks SKU assignments. Add --graph-usage for four service dates; supply other suite use independently."
         )?;
+    } else if app.id == "lucidchart" {
+        writeln!(
+            ui.out,
+            "Import checks inventory only. Supply independent paid work dates for both Lucidchart and Lucidspark."
+        )?;
     } else if app.id == "linkedin-sales-navigator" {
         writeln!(
             ui.out,
@@ -1055,6 +1063,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Box => ImportFormat::Box,
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
+        NativeReport::LucidLicenses => ImportFormat::LucidLicenses,
         NativeReport::MicrosoftLicenses => ImportFormat::MicrosoftLicenses,
         NativeReport::NavigatorLicenses => ImportFormat::NavigatorLicenses,
         NativeReport::SlackBilling => ImportFormat::SlackBilling,
@@ -1199,6 +1208,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::GithubLicenses) => {
             "GitHub.com Enterprise license inventory (--format github-licenses, independent activity required)"
+        }
+        SourceKind::Native(NativeReport::LucidLicenses) => {
+            "Lucid Suite license inventory (--format lucid-licenses, independent work dates required)"
         }
         SourceKind::Native(NativeReport::NavigatorLicenses) => {
             "LinkedIn Admin Center license inventory (--format navigator-licenses, independent Sales Navigator work required)"
@@ -1539,6 +1551,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "canva" => {
                     "Canva imports need Enterprise, a verified organization label and windows of at most 270 days."
+                }
+                "lucidchart" => {
+                    "Lucid imports require enterprise-suite, NUMBER-UUID and independent work dates for both products."
                 }
                 "docusign" => {
                     "Docusign imports require Standard or Business Pro, the API account GUID and independent last_other_work."
@@ -2409,6 +2424,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             if matches!(
                 format,
                 NativeReport::Clickup
+                    | NativeReport::LucidLicenses
                     | NativeReport::MicrosoftLicenses
                     | NativeReport::SlackBilling
                     | NativeReport::Cursor
@@ -2488,6 +2504,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "Trusted roster CSV with Entra IDs, assignment paths, blank or matching service dates and independent last_other_use:"
         } else if format == Some(ImportFormat::MicrosoftLicenses) {
             "Trusted roster CSV with Entra IDs, assignment paths and all five activity dates:"
+        } else if format == Some(ImportFormat::LucidLicenses) {
+            "Trusted paid Suite roster CSV with Lucid user IDs, grant dates and independent work in both products:"
         } else if format == Some(ImportFormat::NavigatorLicenses) {
             "Trusted roster CSV with activated Seat IDs, permissions and independent Sales Navigator work:"
         } else if format == Some(ImportFormat::GithubLicenses) {
@@ -2500,6 +2518,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         let prompt = match format {
             ImportFormat::MicrosoftLicenses => {
                 "Minimized Graph subscribed SKU and user assignment states JSON for this tenant:"
+            }
+            ImportFormat::LucidLicenses => {
+                "Minimized Lucid subscription, licenses and assigned users JSON:"
             }
             ImportFormat::GithubLicenses => {
                 "GitHub.com Enterprise license CSV (verify enterprise and date separately):"

@@ -166,6 +166,7 @@ impl Application {
                 | "jetbrains"
                 | "adobe-creative-cloud"
                 | "canva"
+                | "lucidchart"
                 | "salesloft"
                 | "linkedin-sales-navigator",
                 _,
@@ -448,6 +449,7 @@ impl Application {
             "jetbrains" => super::membership::JETBRAINS,
             "adobe-creative-cloud" => super::membership::ADOBE,
             "canva" => &["enterprise"],
+            "lucidchart" => &["enterprise-suite"],
             "mailchimp" => super::membership::MAILCHIMP,
             "salesloft" => super::membership::SALESLOFT,
             "linkedin-sales-navigator" => super::membership::NAVIGATOR,
@@ -717,6 +719,12 @@ impl Application {
                     "Offline Admin API 2026-08-18 List users JSON: admin:user:read, all pages. Confirm organization and paid seats separately. Activity can lag. No live reader.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Lucid) => (
+                Unsupported,
+                Some(
+                    "Offline Lucid REST v1: licenses:admin.readonly and account.user:readonly (account) or account.users:admin.readonly (admin user). Verify Suite coverage independently. No live reader.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Salesloft) => (
                 Unsupported,
                 Some(
@@ -910,6 +918,7 @@ impl Application {
             "jetbrains" if membership.is_some() => Some(NativeReport::JetbrainsLicenses),
             "intercom" if membership.is_some() => Some(NativeReport::Intercom),
             "canva" if membership.is_some() => Some(NativeReport::Canva),
+            "lucidchart" if membership.is_some() => Some(NativeReport::LucidLicenses),
             "docusign" if membership.is_some() => Some(NativeReport::Docusign),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
@@ -947,6 +956,7 @@ impl Application {
                     native_format,
                     Some(
                         NativeReport::GithubLicenses
+                            | NativeReport::LucidLicenses
                             | NativeReport::MicrosoftLicenses
                             | NativeReport::NavigatorLicenses
                             | NativeReport::SlackBilling
@@ -964,6 +974,7 @@ impl Application {
                 native_format,
                 Some(
                     NativeReport::GithubLicenses
+                        | NativeReport::LucidLicenses
                         | NativeReport::NavigatorLicenses
                         | NativeReport::SlackBilling
                 )
@@ -990,6 +1001,7 @@ impl Application {
                     | "cursor"
                     | "intercom"
                     | "canva"
+                    | "lucidchart"
                     | "docusign"
                     | "jetbrains"
                     | "airtable"
@@ -1025,6 +1037,9 @@ impl Application {
                 ),
                 "canva" if membership.is_some() => Some(
                     "seat: count paid organization users once across teams. Protect privileged accounts and integration owners. Check both activity and login. No pricing or changes.",
+                ),
+                "lucidchart" if membership.is_some() => Some(
+                    "seat: count all assigned users of one finite, paid Lucid Suite subscription. Protect admins, services and integration owners. No pricing or changes.",
                 ),
                 "salesloft" if membership.is_some() => Some(
                     "seat: count active paid users of one package, including unregistered users. Protect Admin, custom roles, services and integration owners. No pricing or changes.",

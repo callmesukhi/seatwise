@@ -26,6 +26,7 @@ mod github_copilot;
 mod github_licenses;
 mod intercom;
 mod jetbrains_licenses;
+mod lucid_licenses;
 pub(super) mod microsoft_licenses;
 mod navigator_licenses;
 mod notion;
@@ -67,6 +68,9 @@ pub enum NativeReport {
     /// GitHub Enterprise Cloud license CSV, without activity dates.
     #[serde(rename = "github-licenses")]
     GithubLicenses,
+    /// Lucid Suite subscription, grants and enabled users, without activity dates.
+    #[serde(rename = "lucid-licenses")]
+    LucidLicenses,
     /// Microsoft Graph subscribed SKU and assignment states, without activity dates.
     #[serde(rename = "microsoft-licenses")]
     MicrosoftLicenses,
@@ -235,6 +239,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
     let minimum = if matches!(
         format,
         NativeReport::GithubLicenses
+            | NativeReport::LucidLicenses
             | NativeReport::MicrosoftLicenses
             | NativeReport::NavigatorLicenses
             | NativeReport::SlackBilling
@@ -389,6 +394,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         NativeReport::Chatgpt
         | NativeReport::Docusign
         | NativeReport::GithubLicenses
+        | NativeReport::LucidLicenses
         | NativeReport::MicrosoftLicenses
         | NativeReport::NavigatorLicenses
         | NativeReport::SlackBilling
@@ -504,6 +510,7 @@ impl NativeReport {
             Self::Box => "box",
             Self::GithubCopilot => "github-copilot",
             Self::GithubLicenses => "github-licenses",
+            Self::LucidLicenses => "lucid-licenses",
             Self::MicrosoftLicenses => "microsoft-licenses",
             Self::NavigatorLicenses => "navigator-licenses",
             Self::SlackBilling => "slack-billing",
@@ -541,6 +548,7 @@ impl NativeReport {
     pub(super) fn activity(self, policy: &Policy) -> Vec<&str> {
         match self {
             Self::GithubLicenses
+            | Self::LucidLicenses
             | Self::MicrosoftLicenses
             | Self::NavigatorLicenses
             | Self::SlackBilling => {
@@ -586,6 +594,7 @@ impl NativeReport {
             Self::Outreach
             | Self::Docusign
             | Self::GithubLicenses
+            | Self::LucidLicenses
             | Self::MicrosoftLicenses
             | Self::NavigatorLicenses
             | Self::SlackBilling
@@ -637,6 +646,7 @@ impl NativeReport {
                     Self::Outreach
                         | Self::Docusign
                         | Self::GithubLicenses
+                        | Self::LucidLicenses
                         | Self::MicrosoftLicenses
                         | Self::NavigatorLicenses
                         | Self::SlackBilling
@@ -720,6 +730,13 @@ impl NativeReport {
             Self::Box => box_users::parse(report, date)?,
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::GithubLicenses => github_licenses::parse(report, roster, &people, &policy.plan)?,
+            Self::LucidLicenses => lucid_licenses::parse(
+                report,
+                roster,
+                policy,
+                scope.account.ok_or("missing Lucid subscription binding")?,
+                date,
+            )?,
             Self::MicrosoftLicenses => microsoft_licenses::parse(
                 report,
                 roster,
@@ -847,6 +864,7 @@ impl NativeReport {
                 | Self::Box
                 | Self::GithubCopilot
                 | Self::GithubLicenses
+                | Self::LucidLicenses
                 | Self::MicrosoftLicenses
                 | Self::NavigatorLicenses
                 | Self::SlackBilling
@@ -913,6 +931,7 @@ impl NativeReport {
                     | Self::Webex
                     | Self::Smartsheet
                     | Self::GithubLicenses
+                    | Self::LucidLicenses
                     | Self::MicrosoftLicenses
                     | Self::NavigatorLicenses
                     | Self::SlackBilling

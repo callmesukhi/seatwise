@@ -1356,6 +1356,8 @@ pub(super) fn inspect(
                     item.reason = "inactive by local policy but last reported billing eligible; verify Slack credits and billing lag";
                 } else if suite {
                     item.reason = "inactive by policy; check Microsoft 365 security, device, add-on and retention needs";
+                } else if membership == Some(super::membership::Membership::Lucid) {
+                    item.reason = "inactive across Lucid Suite; check document and shape library transfers and automatic licensing";
                 } else {
                     item.reason = "inactive by policy; investigate without changing the license";
                 }

@@ -590,6 +590,19 @@ def check_evidence(directory, run):
             or any(value in audit for value in ("@", "U103", "studio", "2026-09-01"))):
         raise SystemExit("Unexpected Canva activity, pricing or disclosure")
 
+    example = guide.split("### Lucidchart and Lucidspark\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "lucidchart", "--plan", "enterprise-suite",
+        "--account", "815-12345678-abcd-4321-a123-123456789abc", "--recommended", "--coverage-days", "120")
+    complete_roster("lucidchart", "lucid-licenses", "lucid-paid.csv", example.split("```csv\n")[1].split("```")[0])
+    (directory / "lucid.json").write_text(example.split("```json\n")[1].split("```")[0], encoding="ascii")
+    run("app", "import", "lucidchart", "--format", "lucid-licenses", "--roster", "lucid-paid.csv",
+        "--report", "lucid.json", "--as-of", "2026-12-20", "--period", "120", "--out", "lucid.csv")
+    audit = run("audit", "--app", "lucidchart", "lucid.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 4 | proposals: 0 | reviews: 2 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "shape library" not in audit or "unpriced" not in audit
+            or any(value in audit for value in ("@", "12345678-abcd", "2026-09-01"))):
+        raise SystemExit("Unexpected Lucid Suite activity, pricing or disclosure")
+
     example = guide.split("### Mural tiered Members\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "mural", "--plan", "enterprise-tiered", "--account", "studio",
         "--recommended", "--coverage-days", "120")
@@ -1073,7 +1086,7 @@ def check_evidence(directory, run):
         for name in ("template.csv", "joined.csv", "ai.csv", "notes.csv", "jira.csv", "confluence.csv",
                      "deadlines.json", "review.ics", "portfolio.json", "box.csv", "copilot.csv", "crm.csv",
                      "outreach.csv", "gemini.csv", "webex.csv", "sheets.csv", "hubspot.csv", "hubspot.json",
-                     "cursor.csv", "cursor.json", "canva.csv", "mural.csv", "mural.json", "follow-ups.json"):
+                     "cursor.csv", "cursor.json", "canva.csv", "lucid.csv", "mural.csv", "mural.json", "follow-ups.json"):
             if (directory / name).stat().st_mode & 0o077:
                 raise SystemExit(f"Unexpected public permissions on {name}")
 

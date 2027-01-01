@@ -227,6 +227,8 @@ pub(super) fn configure(
             "Verified Adobe organization label (required, not a product profile):"
         } else if app.id == "canva" && capabilities.preset.is_some() {
             "Verified Canva organization label (required, not a team ID):"
+        } else if app.id == "lucidchart" && capabilities.preset.is_some() {
+            "Numeric Lucid account ID and lowercase subscription UUID (required, NUMBER-UUID):"
         } else if app.id == "salesloft" && capabilities.preset.is_some() {
             "Verified Salesloft team ID (required, not a buyer account or CRM ID):"
         } else if app.id == "linkedin-sales-navigator" && capabilities.preset.is_some() {

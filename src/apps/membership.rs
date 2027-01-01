@@ -57,6 +57,7 @@ pub(super) enum Membership {
     Gong,
     Intercom,
     Jetbrains,
+    Lucid,
     Mailchimp,
     Microsoft365,
     Salesloft,
@@ -93,6 +94,7 @@ impl Membership {
             }
             ("adobe-creative-cloud", _) if ADOBE.contains(&plan) => Some(Self::Adobe),
             ("canva", "enterprise") => Some(Self::Canva),
+            ("lucidchart", "enterprise-suite") => Some(Self::Lucid),
             ("slack", _) if SLACK_FAIR.contains(&plan) => Some(Self::Slack),
             ("gong", "foundation") => Some(Self::Gong),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
@@ -184,6 +186,19 @@ impl Membership {
                 "purchased_seats",
                 "pending_invites",
                 "onboarded",
+                "activity_through",
+            ],
+            Self::Lucid => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "service_account",
+                "integration_owner",
+                "trial",
+                "active_seats",
+                "license_total",
+                "pending_invites",
                 "activity_through",
             ],
             Self::Canva => &[
@@ -388,6 +403,7 @@ impl Membership {
                 "a recent invitee booking alone does not confirm host activity",
             ),
             Self::Adobe
+            | Self::Lucid
             | Self::Linear
             | Self::Github
             | Self::Gong
@@ -564,6 +580,7 @@ impl Population {
                 | Membership::Gong
                 | Membership::Slack
                 | Membership::Canva
+                | Membership::Lucid
                 | Membership::Salesloft
                 | Membership::Navigator
         ) && !matches!(
@@ -677,6 +694,32 @@ impl Population {
                     _ => return Err("confirm Sales Navigator onboarding independently"),
                 };
                 purchased
+            }
+            Membership::Lucid => {
+                let capacity = get("license_total")
+                    .parse()
+                    .map_err(|_| "confirm a finite Lucid Suite license total")?;
+                if total > capacity
+                    || get("product_scope") != plan
+                    || get("trial") != "false"
+                    || get("pending_invites") != "0"
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !super::usage::numeric_id(get("user_id"))
+                {
+                    return Err(
+                        "verify Lucid Suite scope, counts, date, numeric user IDs, no trials or pending invitations",
+                    );
+                }
+                if !matches!(
+                    (get("service_account"), protected),
+                    ("false", _) | ("true", "true")
+                ) {
+                    return Err("confirm and protect Lucid service accounts");
+                }
+                if super::evidence::date(get("activity_through"), as_of) != Some(as_of) {
+                    review = Some("verify both Lucid products through the inventory date");
+                }
+                capacity
             }
             Membership::Canva => {
                 let users = get("org_users")
@@ -1029,6 +1072,11 @@ impl Population {
             (Membership::Navigator, _) => {
                 return Err("map Sales Navigator permissions to user, admin or reporting");
             }
+            (Membership::Lucid, "user") => false,
+            (Membership::Lucid, "admin") => true,
+            (Membership::Lucid, _) => {
+                return Err("map any Lucid administrative role to admin, otherwise user");
+            }
             (Membership::Canva, "admin" | "brand_designer") => true,
             (Membership::Canva, "member") => false,
             (Membership::Canva, _) => {
@@ -1182,6 +1230,7 @@ impl Population {
             | Membership::Intercom
             | Membership::Navigator
             | Membership::Canva
+            | Membership::Lucid
             | Membership::Salesloft
             | Membership::Jetbrains
             | Membership::Postman => Ok(None),

@@ -102,6 +102,8 @@ For [Creative Cloud](applications.md#adobe-creative-cloud), compare the named us
 
 For [Canva Enterprise](applications.md#canva-enterprise), confirm separate organization and paid counts across all teams. Reconcile organization roles and team privileges. Try a missing page, a changed protected ID and an omitted login. The first two must block import; the last must not count as inactivity. Verify coverage through the activity reporting lag. No pricing or changes.
 
+For [Lucid Suite Enterprise](applications.md#lucidchart-and-lucidspark), confirm the account and subscription together. Reconcile paid users, administrative roles, grant dates and independent coverage in both products. An omitted grant must stop import. A missing Lucidspark date must not count as inactivity. Check ownership transfers and automatic license grants separately. No pricing or changes.
+
 For [Salesloft](applications.md#salesloft-package-seats), confirm the team, snapshot, active paid assignments by package and zero pending invitations. Mix packages, drop a protected user or substitute a buyer identifier for a seller in a collector response. Each must block reconciliation. Check unregistered accounts, login-only activity and automated sends separately. No change or pricing should be offered.
 
 For [Mailchimp Marketing](applications.md#mailchimp-marketing-seats), reconcile direct seats with the Users page, not audience contacts. Try an agency connection, an unprotected integration owner and a Manager on Standard. Each must block the audit. A Viewer with no verified work date needs review, not revocation or an estimate.

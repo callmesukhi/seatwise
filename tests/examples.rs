@@ -4371,9 +4371,9 @@ fn creative_cloud_counts_profile_allocations_separately_from_people_and_activity
     }
 }
 
-fn canva_evidence() -> (&'static str, &'static str) {
+fn documented_evidence(heading: &str) -> (&'static str, &'static str) {
     let section = include_str!("../docs/applications.md")
-        .split_once("### Canva Enterprise")
+        .split_once(heading)
         .unwrap()
         .1
         .split_once("\n### ")
@@ -4395,6 +4395,189 @@ fn canva_evidence() -> (&'static str, &'static str) {
 }
 
 #[test]
+fn lucid_suite_counts_protected_users_and_requires_work_evidence_in_both_products() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("lucidchart").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "diagrams",
+        account: Some("815-12345678-abcd-4321-a123-123456789abc"),
+    };
+    let mut policy = app.recommended_policy_for("enterprise-suite").unwrap();
+    policy.coverage_days = Some(120);
+    let day = jiff::civil::date(2026, 12, 20);
+    let (roster, report) = documented_evidence("### Lucidchart and Lucidspark");
+    let format = NativeReport::LucidLicenses;
+    let source = scope
+        .sources(&policy)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == SourceKind::Native(format))
+        .unwrap();
+    assert!(source.supplied.is_empty());
+    assert_eq!(
+        source.roster_activity,
+        ["last_chart_work", "last_spark_work"]
+    );
+    let caps = app.capabilities(&policy.plan);
+    assert_eq!(caps.inventory, Support::Supported);
+    assert_eq!(caps.activity_import, Support::Unsupported);
+    let csv = String::from_utf8(
+        format
+            .import(
+                scope,
+                &policy,
+                roster.as_bytes(),
+                report.as_bytes(),
+                day,
+                120,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!csv.contains("account-owner") && !csv.contains("09:00:00"));
+    let audit = |text: &str| scope.evaluate(text.as_bytes(), &policy, day, None);
+    for text in [roster, &csv] {
+        let rows = audit(text).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert_eq!(rows[1].classification, Classification::Inactive);
+        assert!(rows[1].reason.contains("shape library"));
+        assert_eq!(rows[2].outcome, Outcome::Keep);
+        assert_eq!(rows[3].classification, Classification::InsufficientEvidence);
+    }
+    assert_eq!(
+        audit(&csv.replace("2026-09-01", "2026-12-19")).unwrap()[1].outcome,
+        Outcome::Keep
+    );
+    for bad in [
+        csv.replace(",0,2026-12-20", ",0,2026-12-19"),
+        csv.replace("2026-09-01", "2025-11-01"),
+        csv.replace("2026-09-01", ""),
+    ] {
+        assert_eq!(
+            audit(&bad).unwrap()[1].classification,
+            Classification::InsufficientEvidence
+        );
+    }
+    for (from, to) in [
+        ("true,815-", "false,815-"),
+        (",102,", ",101,"),
+        (",102,", ",0102,"),
+        (",4,7,0,", ",3,7,0,"),
+        (",4,7,0,", ",4,2,0,"),
+        (",4,7,0,", ",4,7,1,"),
+        ("enterprise-suite", "team"),
+        ("active,user", "inactive,user"),
+        ("user,false,false,false", "user,true,false,false"),
+        ("user,false,false,false", "user,false,true,false"),
+        ("user,false,false,false", "user,false,false,true"),
+        ("2026-12-20,enterprise", "2026-12-19,enterprise"),
+    ] {
+        assert!(audit(&csv.replace(from, to)).is_err(), "{from} -> {to}");
+    }
+    for account in [
+        None,
+        Some("815"),
+        Some("815-0"),
+        Some("0815-12345678-abcd-4321-a123-123456789abc"),
+    ] {
+        assert!(Scope { account, ..scope }.validate_policy(&policy).is_err());
+    }
+    policy.signals.pop();
+    assert!(scope.validate_policy(&policy).is_err());
+    policy.signals.push("last_spark_work".into());
+    for plan in ["enterprise-suite", "unknown", "team"] {
+        policy.plan = plan.into();
+        assert!(app.capabilities(plan).pricing_models.is_empty());
+        for action in [Action::Unassign, Action::RemoveAccess, Action::Deactivate] {
+            policy.licenses.get_mut("seat").unwrap().inactive = action;
+            assert!(scope.validate_policy(&policy).is_err());
+        }
+    }
+}
+
+#[test]
+fn lucid_license_import_checks_every_grant_and_directory_identity_including_admins() {
+    use seatwise::apps::{NativeReport, SourceKind};
+    let saved = workspace(&[(
+        "seatwise.d/diagrams.toml",
+        r#"
+version=1
+application="lucidchart"
+workspace="diagrams"
+account="815-12345678-abcd-4321-a123-123456789abc"
+[policy]
+plan="enterprise-suite"
+signals=["last_chart_work","last_spark_work"]
+coverage_days=120
+[policy.licenses.seat]
+inactive="review"
+"#,
+    )])
+    .unwrap();
+    let (roster, report) = documented_evidence("### Lucidchart and Lucidspark");
+    let import = |data: &str, days| {
+        saved.import_report(
+            "diagrams",
+            SourceKind::Native(NativeReport::LucidLicenses),
+            roster.as_bytes(),
+            data.as_bytes(),
+            jiff::civil::date(2026, 12, 20),
+            days,
+        )
+    };
+    assert!(import(report, 89).is_err());
+    let original = import(report, 120).unwrap();
+    let mut reordered: serde_json::Value = serde_json::from_str(report).unwrap();
+    reordered["licenses"].as_array_mut().unwrap().reverse();
+    assert_eq!(import(&reordered.to_string(), 120).unwrap(), original);
+    for (from, to) in [
+        ("\"complete\":true", "\"complete\":false"),
+        ("enterprise-suite", "lucidchart"),
+        ("2026-12-20T", "2026-12-19T"),
+        ("2027-01-01T", "2026-12-20T"),
+        ("2026-01-01T", "2026-12-21T"),
+        ("\"trial\":false", "\"trial\":true"),
+        ("\"licenseTotal\":7", "\"licenseTotal\":8"),
+        ("\"licensesUsed\":4", "\"licensesUsed\":3"),
+        ("\"subscriptionId\":\"1", "\"subscriptionId\":\"2"),
+        ("\"id\":\"1", "\"id\":\"2"),
+        ("2026-01-03T09:00:00Z", "2026-01-02T09:00:00Z"),
+        ("2026-01-03T09:00:00Z", "2026-01-03T09:00:00"),
+        ("\"userId\":101", "\"userId\":102"),
+        ("\"accountId\":815", "\"accountId\":816"),
+        (
+            "\"userId\":101,\"enabled\":true",
+            "\"userId\":101,\"enabled\":false",
+        ),
+        ("[\"account-owner\"]", "[]"),
+        ("\"roles\":[]", "\"roles\":[\"group-admin\"]"),
+        ("kit@example.com", "ren@example.com"),
+        ("\"enabled\":true", "\"enabled\":true,\"enabled\":true"),
+        ("\"roles\":[]", "\"roles\":[],\"name\":\"irrelevant\""),
+    ] {
+        assert!(
+            import(&report.replacen(from, to, 1), 120).is_err(),
+            "{from} -> {to}"
+        );
+    }
+    for key in ["licenses", "users"] {
+        let mut invalid = reordered.clone();
+        invalid[key].as_array_mut().unwrap().pop();
+        assert!(import(&invalid.to_string(), 120).is_err());
+    }
+    reordered["users"][0] = serde_json::json!([815, 104, true, "lee@example.com", []]);
+    assert!(import(&reordered.to_string(), 120).is_err());
+}
+
+#[test]
 fn canva_only_flags_inactivity_with_two_dated_signals_and_independent_coverage() {
     use seatwise::apps::{
         NativeReport, SourceKind,
@@ -4411,7 +4594,7 @@ fn canva_only_flags_inactivity_with_two_dated_signals_and_independent_coverage()
     let mut policy = app.recommended_policy_for("enterprise").unwrap();
     policy.coverage_days = Some(120);
     let day = jiff::civil::date(2026, 12, 20);
-    let (paid, pages) = canva_evidence();
+    let (paid, pages) = documented_evidence("### Canva Enterprise");
     let joined = NativeReport::Canva
         .import(scope, &policy, paid.as_bytes(), pages.as_bytes(), day, 120)
         .unwrap();
@@ -4525,7 +4708,7 @@ inactive="review"
     .unwrap();
     let kind = SourceKind::Native(NativeReport::Canva);
     let day = jiff::civil::date(2026, 12, 20);
-    let (roster, report) = canva_evidence();
+    let (roster, report) = documented_evidence("### Canva Enterprise");
     let import = |candidate: &str, days| {
         saved.import_report(
             "brand",

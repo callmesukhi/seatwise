@@ -58,7 +58,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 54;
+pub const CATALOG_VERSION: u32 = 55;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -224,6 +224,7 @@ impl Application {
             | "jetbrains"
             | "adobe-creative-cloud"
             | "canva"
+            | "lucidchart"
             | "salesloft"
             | "linkedin-sales-navigator" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
@@ -270,6 +271,7 @@ impl Application {
             "canva" => {
                 Err("Canva organization activity does not establish billable seats or savings")
             }
+            "lucidchart" => Err("Lucid Suite allocations do not establish contract savings"),
             "salesloft" => {
                 Err("reconcile Salesloft package commitments and available invitations separately")
             }
@@ -412,6 +414,11 @@ impl Application {
                 Conditional,
                 "Canva documents SCIM for single-team Enterprise, not multi-team organizations. Verify the actual authority separately from Admin API access.",
                 "https://www.canva.dev/docs/scim/",
+            ),
+            "lucidchart" if plan == "enterprise-suite" => (
+                Conditional,
+                "Check admin provisioning versus content access, the IdP and group license settings. SCIM active is not a license. Automatic licensing can repurchase seats.",
+                "https://developer.lucid.co/reference/overview-scim",
             ),
             "salesloft" if membership::SALESLOFT.contains(&plan) => (
                 Conditional,
@@ -823,13 +830,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://www.canva.dev/docs/admin/api-reference/users/list-users/",
         signals: &["last_active", "last_login"],
     },
-    template(
-        DESIGN,
-        "lucidchart",
-        "Lucidchart",
-        "https://www.lucidchart.com/",
-        "Check diagram authorship and shared documents.",
-    ),
+    Application {
+        id: "lucidchart",
+        category: DESIGN,
+        name: "Lucidchart",
+        collection: Collection::Mapped,
+        activity: "Enterprise Lucid Suite: verify paid work in both Lucidchart and Lucidspark. Login, viewing and limited-access board edits do not prove a paid license is needed.",
+        actions: "Review only. Delicensing can require transfer of documents and shape libraries. Check automatic grants and upstream provisioning. Never deactivate.",
+        source: "https://help.lucid.co/hc/en-us/articles/360049832931-Lucid-admin-panel-User-management",
+        signals: &["last_chart_work", "last_spark_work"],
+    },
     Application {
         id: "adobe-creative-cloud",
         category: DESIGN,
