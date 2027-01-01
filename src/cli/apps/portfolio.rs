@@ -1463,7 +1463,7 @@ mod tests {
         let day = date(2026, 12, 20);
         let mut files = Vec::new();
         for app in [
-            "greenhouse",
+            "lastpass",
             "crowdstrike",
             "datadog",
             "lever",

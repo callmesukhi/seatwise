@@ -1524,6 +1524,8 @@ fn inspect_csv(
                     item.reason = "inactive by policy; check Apollo sequences, deals, scheduled messages and mailbox ownership";
                 } else if membership == Some(super::membership::Membership::Marketo) {
                     item.reason = "inactive by policy; review Marketo campaigns, scheduled programs and separate add-ons";
+                } else if membership == Some(super::membership::Membership::Greenhouse) {
+                    item.reason = "inactive by policy; check Greenhouse interviews, referrals and upcoming hiring responsibilities";
                 } else if membership == Some(super::membership::Membership::SlackEnterprise) {
                     item.reason =
                         "inactive by policy; verify other Slack use and Enterprise+ contract terms";

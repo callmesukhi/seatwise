@@ -1035,7 +1035,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v62 contains 60 named products and `custom`. **9 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v63 contains 60 named products and `custom`. **8 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2661,6 +2661,61 @@ seatwise audit --app apollo checked.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 The result contains only the four paid assignments and their independent dates. `--period` describes that evidence, not API history. Before any separate [administrative decision](https://knowledge.apollo.io/hc/en-us/articles/4409130537101-Add-Manage-and-Deactivate-Users), check sequences, deals, scheduled messages, mailboxes and reporting lines. [SCIM](https://knowledge.apollo.io/hc/en-us/articles/15570877535757-Configure-SCIM-User-Provisioning-for-SSO) requires SAML SSO with Okta or Entra and does not manage permission profiles or SCIM groups. Deactivation does not itself [reduce the subscription](https://knowledge.apollo.io/hc/en-us/articles/4677130104333-Customize-and-Manage-Your-Apollo-Plan).
+
+### Greenhouse Recruiting users
+
+Review one Recruiting organization on [Core, Plus or Pro](https://www.greenhouse.com/pricing). This is an access review, not an estimate of billable recruiter seats. `seat` means one active user, **not** a job, candidate, subscription unit or permission level. Legacy editions and Onboarding are outside this preset.
+
+```sh
+seatwise app add greenhouse --plan plus --account hire42 --recommended --coverage-days 120
+seatwise app roster greenhouse --source greenhouse-users --out team.csv
+```
+
+Start with a [Site Admin export of users and permissions](https://support.greenhouse.io/hc/en-us/articles/200521129-Export-a-list-of-users-and-permissions). A Job Admin export can omit people. Map it locally to the Seatwise fields below; don't pass the Excel file itself. Confirm the organization, numeric Recruiting **user** IDs, primary emails and active roster independently, including integration users. Resolve invitations, deactivated accounts and missing IDs first. Repeat the verified active and service account counts on every row. Set `site_admin_export=true` only for a complete Site Admin inventory.
+
+Map the highest permission across all jobs to `basic`, `job-admin` or `site-admin`. Protect all administrators, agency users, service accounts, integration owners and anyone with active responsibilities such as scheduled interviews, approvals or outstanding scorecards. If unsure, protect the user and resolve their responsibilities before continuing. Never include candidate, interview or job details.
+
+The [usage report](https://support.greenhouse.io/hc/en-us/articles/204635815-Greenhouse-usage-report) defaults to the current year and only covers jobs the viewer can access. Remove restrictive filters and check the entire period across all jobs, including confidential ones. Set `all_jobs_checked=false` for gaps. Confirm other sources such as referrals and scheduling links through `activity_through`. Use exact UTC dates for successful human sign-ins and attributable work such as submitting a scorecard. Do not turn **Days logged in**, totals, the report end date, calendar ownership or a user record update into a last-use date. Leave unknown dates blank.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,site_admin_export,integration_owner,agency_user,service_account,active_seats,service_accounts,active_responsibilities,all_jobs_checked,activity_through,last_login,last_recruiting_work
+admin@example.com,seat,2025-01-01,true,hire42,101,2026-12-20,plus,active,site-admin,true,false,false,false,8,1,false,true,2026-12-20,,
+sync@example.com,seat,2025-01-01,true,hire42,102,2026-12-20,plus,active,basic,true,true,false,true,8,1,false,true,2026-12-20,,
+agency@example.com,seat,2025-01-01,true,hire42,103,2026-12-20,plus,active,basic,true,false,true,false,8,1,false,true,2026-12-20,,
+panel@example.com,seat,2025-01-01,true,hire42,104,2026-12-20,plus,active,basic,true,false,false,false,8,1,true,true,2026-12-20,2026-09-01,2026-09-02
+rio@example.com,seat,2025-01-01,false,hire42,105,2026-12-20,plus,active,basic,true,false,false,false,8,1,false,true,2026-12-20,2026-12-01,2026-12-03
+eli@example.com,seat,2025-01-01,false,hire42,106,2026-12-20,plus,active,basic,true,false,false,false,8,1,false,true,2026-12-20,2026-09-01,2026-09-02
+noa@example.com,seat,2025-01-01,false,hire42,107,2026-12-20,plus,active,basic,true,false,false,false,8,1,false,true,2026-12-20,2026-12-02,2026-09-02
+kit@example.com,seat,2025-01-01,false,hire42,108,2026-12-20,plus,active,basic,true,false,false,false,8,1,false,false,2026-12-20,2026-09-01,2026-09-02
+```
+
+Audit the mapped roster directly or corroborate it with two independently collected [Harvest v3 user listings](https://harvestdocs.greenhouse.io/reference/get_v3-users) from the same organization and UTC date. Use authorized Site Admin access with `harvest:users:list`. Collect **all pages** with `deactivated=false` and no other population filters. For `users`, set `show_service_accounts=true` and keep only the five fields below, including explicit `agency_id:null` when unaffiliated. For `non_service_ids`, repeat with `show_service_accounts=false` and retain only IDs. Verify both listings are complete and stable. Don't derive one from the other or from the roster. This is a minimized Seatwise wrapper, not a live read or raw API response.
+
+```json
+{
+  "account":"hire42",
+  "as_of":"2026-12-20",
+  "non_service_ids":[101,103,104,105,106,107,108],
+  "users":[
+    {"id":102,"primary_email":"sync@example.com","deactivated":false,"site_admin":false,"agency_id":null},
+    {"id":101,"primary_email":"admin@example.com","deactivated":false,"site_admin":true,"agency_id":null},
+    {"id":103,"primary_email":"agency@example.com","deactivated":false,"site_admin":false,"agency_id":75},
+    {"id":104,"primary_email":"panel@example.com","deactivated":false,"site_admin":false,"agency_id":null},
+    {"id":105,"primary_email":"rio@example.com","deactivated":false,"site_admin":false,"agency_id":null},
+    {"id":106,"primary_email":"eli@example.com","deactivated":false,"site_admin":false,"agency_id":null},
+    {"id":107,"primary_email":"noa@example.com","deactivated":false,"site_admin":false,"agency_id":null},
+    {"id":108,"primary_email":"kit@example.com","deactivated":false,"site_admin":false,"agency_id":null}
+  ]
+}
+```
+
+```sh
+seatwise app import greenhouse --format greenhouse-users --roster team.csv --report users.json \
+  --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app greenhouse checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+The import checks identities, Site Admin status, agency affiliation and service flags. It does not establish job permissions, responsibilities or activity. The period describes the independent activity evidence. Expect five keeps and three reviews: one inactive by local policy, one recent login without recent recruiting work and one incomplete job history. No proposals or savings. [Entra SCIM](https://support.greenhouse.io/hc/en-us/articles/35654588835867-Configure-SCIM-for-Microsoft-Entra-ID) requires Plus or Pro and Entra SSO. It provisions users, not groups. Removing app access can [deactivate the user](https://support.greenhouse.io/hc/en-us/articles/115004791523-Deactivate-a-user), preventing access while retaining historical responsibilities.
 
 ### Marketo Engage users
 

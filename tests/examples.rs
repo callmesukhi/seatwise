@@ -5571,6 +5571,142 @@ fn salesloft_reconciles_paid_package_assignments_separately_from_registration_an
 }
 
 #[test]
+fn greenhouse_reviews_only_unprotected_basic_users_with_complete_job_coverage() {
+    use seatwise::apps::{
+        Availability, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("greenhouse").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "hiring",
+        account: Some("hire42"),
+    };
+    let roster = documented_block("### Greenhouse Recruiting users", "```csv");
+    let day = jiff::civil::date(2026, 12, 20);
+    for plan in ["core", "plus", "pro"] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        let csv = roster.replace(",plus,", &format!(",{plan},"));
+        let rows = scope.evaluate(csv.as_bytes(), &policy, day, None).unwrap();
+        assert_ne!(rows[5].classification, Classification::Inactive);
+        policy.coverage_days = Some(120);
+        let rows = scope.evaluate(csv.as_bytes(), &policy, day, None).unwrap();
+        assert!(rows[..5].iter().all(|r| r.outcome == Outcome::Keep));
+        assert!(rows[5..].iter().all(|r| r.outcome == Outcome::Review));
+        assert_eq!(rows[5].classification, Classification::Inactive);
+        assert!(rows[6].reason.contains("login alone"));
+        assert!(rows[7].reason.contains("all jobs"));
+        assert_eq!(rows[7].classification, Classification::InsufficientEvidence);
+        let capabilities = app.capabilities(plan);
+        assert!(capabilities.pricing_models.is_empty());
+        assert_eq!(capabilities.changes, Support::Unsupported);
+        assert!(matches!(
+            (plan, app.provisioning(plan).status),
+            ("core", Availability::Unsupported) | ("plus" | "pro", Availability::Conditional)
+        ));
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Unassign;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+    assert!(app.recommended_policy_for("essential").is_err());
+    assert!(app.capabilities("unknown").pricing_models.is_empty());
+    let mut policy = app.recommended_policy_for("plus").unwrap();
+    policy.coverage_days = Some(120);
+    let audit = |csv: &str| scope.evaluate(csv.as_bytes(), &policy, day, None);
+    for csv in [
+        roster.replace("2026-09-02", ""),
+        roster.replace("2026-12-20,2026-09-01", "2026-12-19,2026-09-01"),
+    ] {
+        assert_eq!(
+            audit(&csv).unwrap()[5].classification,
+            Classification::InsufficientEvidence
+        );
+    }
+    for bad in [
+        roster.replace("site-admin", "job-admin"),
+        roster.replace("true,hire42,101", "false,hire42,101"),
+        roster.replace("true,hire42,103", "false,hire42,103"),
+        roster.replace("true,hire42,104", "false,hire42,104"),
+        roster.replace("active,basic,true", "active,job-admin,true"),
+        roster.replace("active,basic,true", "active,basic,false"),
+        roster.replace("2026-12-20,,", "2026-12-20,,2026-12-01"),
+        roster.replace(",8,1,", ",8,0,"),
+        roster.replace(",8,1,", ",7,1,"),
+        roster.replace(",106,", ",0106,"),
+        roster.replace(",plus,", ",core,"),
+        roster.replace("2026-12-20,plus", "2026-12-19,plus"),
+    ] {
+        assert!(audit(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn greenhouse_harvest_checks_both_active_populations_without_supplying_dates() {
+    use seatwise::apps::{NativeReport, SourceKind, collector::Scope, find};
+    let scope = Scope {
+        application: "greenhouse",
+        workspace: "hiring",
+        account: Some("hire42"),
+    };
+    let mut policy = find(scope.application)
+        .unwrap()
+        .recommended_policy_for("plus")
+        .unwrap();
+    policy.coverage_days = Some(120);
+    let day = jiff::civil::date(2026, 12, 20);
+    let (roster, report) = documented_evidence("### Greenhouse Recruiting users");
+    let format = NativeReport::GreenhouseUsers;
+    let sources = scope.sources(&policy).unwrap();
+    assert!(!sources.iter().any(|s| s.kind == SourceKind::Api));
+    let source = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Native(format))
+        .unwrap();
+    assert!(source.supplied.is_empty());
+    assert_eq!(
+        source.roster_activity,
+        ["last_login", "last_recruiting_work"]
+    );
+    let import =
+        |data: &str| format.import(scope, &policy, roster.as_bytes(), data.as_bytes(), day, 120);
+    let checked = import(report).unwrap();
+    let rows = scope
+        .evaluate(checked.as_slice(), &policy, day, None)
+        .unwrap();
+    let expected = scope
+        .evaluate(roster.as_bytes(), &policy, day, None)
+        .unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for (actual, original) in rows.iter().zip(expected) {
+        assert_eq!(
+            (actual.outcome, actual.reason),
+            (original.outcome, original.reason)
+        );
+    }
+    for bad in [
+        report.replace("hire42", "other"),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace("[101,103", "[101,102,103"),
+        report.replace("[101,103", "[101,101,103"),
+        report.replace("[101,103", "[101,404,103"),
+        report.replace("[101,103", "[103"),
+        report.replace("sync@", "other@"),
+        report.replace("\"id\":102", "\"id\":101"),
+        report.replace("\"deactivated\":false", "\"deactivated\":true"),
+        report.replace("\"site_admin\":true", "\"site_admin\":false"),
+        report.replace("\"agency_id\":75", "\"agency_id\":null"),
+        report.replace(",\"agency_id\":null", ""),
+        report.replace(
+            "\"agency_id\":75",
+            "\"agency_id\":75,\"linked_candidate_ids\":[]",
+        ),
+    ] {
+        assert!(import(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn marketo_counts_api_users_but_reviews_only_independent_human_activity() {
     use seatwise::apps::{
         Support,

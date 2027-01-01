@@ -1107,6 +1107,27 @@ def check_evidence(directory, binary, run):
             or "unpriced" not in audit or any(key in audit for key in ("@", "57201", "S12", "2026-09-02"))):
         raise SystemExit("Unexpected Sales Navigator population, work or disclosure")
 
+    example = guide.split("### Greenhouse Recruiting users\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "greenhouse", "--plan", "plus", "--account", "hire42",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("greenhouse", "greenhouse-users", "recruiting.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    users = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0])
+    report = directory / "recruiting.json"
+    report.write_text(json.dumps(users), encoding="ascii")
+    command = ("app", "import", "greenhouse", "--format", "greenhouse-users", "--roster", "recruiting.csv",
+               "--report", "recruiting.json", "--as-of", "2026-12-20", "--period", "120", "--out")
+    run(*command, "greenhouse.csv")
+    audit = run("audit", "--app", "greenhouse", "greenhouse.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 8 | proposals: 0 | reviews: 3 | keeps: 5" not in audit
+            or "Inactive: 1 |" not in audit or "login alone" not in audit or "all jobs" not in audit
+            or "unpriced" not in audit or any(key in audit for key in ("@", "hire42", "2026-09-02"))):
+        raise SystemExit("Unexpected Greenhouse access review, activity coverage or disclosure")
+    users["non_service_ids"].append(102)
+    report.write_text(json.dumps(users), encoding="ascii")
+    run(*command, "mismatched-greenhouse.csv", expected=1)
+    if (directory / "mismatched-greenhouse.csv").exists():
+        raise SystemExit("Greenhouse service account mismatch produced a file")
+
     example = guide.split("### Marketo Engage users\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "marketo", "--plan", "prime", "--account", "engage42",
         "--recommended", "--coverage-days", "120")

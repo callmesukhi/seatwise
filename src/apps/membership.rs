@@ -17,6 +17,7 @@ pub(super) const LINEAR: &[&str] = &["free", "basic", "business", "enterprise"];
 pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
 pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
 pub(super) const GITHUB: &[&str] = &["cloud-personal", "cloud-managed"];
+pub(super) const GREENHOUSE: &[&str] = &["core", "plus", "pro"];
 pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
 pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
 pub(super) const IDEA_PRODUCT: &str = "II";
@@ -60,6 +61,7 @@ pub(super) enum Membership {
     Docusign,
     Github,
     Gong,
+    Greenhouse,
     Intercom,
     Jetbrains,
     Lucid,
@@ -107,6 +109,7 @@ impl Membership {
             ("slack", _) if SLACK_FAIR.contains(&plan) => Some(Self::Slack),
             ("slack", "enterprise-plus") => Some(Self::SlackEnterprise),
             ("gong", "foundation") => Some(Self::Gong),
+            ("greenhouse", _) if GREENHOUSE.contains(&plan) => Some(Self::Greenhouse),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             ("marketo", _) if MARKETO.contains(&plan) => Some(Self::Marketo),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
@@ -277,6 +280,21 @@ impl Membership {
                 "pending_invites",
                 "product_scope",
             ],
+            Self::Greenhouse => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "site_admin_export",
+                "integration_owner",
+                "agency_user",
+                "service_account",
+                "active_seats",
+                "service_accounts",
+                "active_responsibilities",
+                "all_jobs_checked",
+                "activity_through",
+            ],
             Self::Marketo => &[
                 "snapshot_date",
                 "product_scope",
@@ -429,6 +447,10 @@ impl Membership {
                 "last_semrush_work",
                 "recent Semrush login alone does not establish human work",
             ),
+            Self::Greenhouse => (
+                "last_recruiting_work",
+                "recent Greenhouse login alone does not establish recruiting work",
+            ),
             Self::Marketo => (
                 "last_marketo_work",
                 "recent Marketo login alone does not establish human work",
@@ -559,6 +581,7 @@ pub(super) struct Population {
     pub(super) microsoft_365: Option<Microsoft365>,
     owners: usize,
     admins: usize,
+    services: usize,
     guests: usize,
     viewers: Option<usize>,
     paused: Option<usize>,
@@ -717,6 +740,7 @@ impl Population {
                 | Membership::Apollo
                 | Membership::Microsoft365
                 | Membership::Mailchimp
+                | Membership::Greenhouse
                 | Membership::Marketo
                 | Membership::Semrush
                 | Membership::Docusign
@@ -744,6 +768,45 @@ impl Population {
                 let (used, reason) = self.adobe(plan, as_of, &get)?;
                 review = reason;
                 used
+            }
+            Membership::Greenhouse => {
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !super::usage::numeric_id(get("user_id"))
+                    || get("site_admin_export") != "true"
+                {
+                    return Err(
+                        "confirm the Greenhouse plan, snapshot date, numeric IDs and full Site Admin export",
+                    );
+                }
+                for field in ["agency_user", "service_account", "active_responsibilities"] {
+                    if !matches!((get(field), protected), ("false", _) | ("true", "true")) {
+                        return Err(
+                            "confirm and protect Greenhouse agency users, services and active hiring responsibilities",
+                        );
+                    }
+                }
+                if get("service_account") == "true" {
+                    self.services += 1;
+                    if !get("last_login").is_empty() || !get("last_recruiting_work").is_empty() {
+                        return Err("do not attribute human activity to Greenhouse services");
+                    }
+                }
+                review = match get("all_jobs_checked") {
+                    "false" => Some(
+                        "verify Greenhouse activity across all jobs, including confidential jobs",
+                    ),
+                    "true"
+                        if super::evidence::date(get("activity_through"), as_of) != Some(as_of) =>
+                    {
+                        Some("verify Greenhouse activity coverage through the inventory date")
+                    }
+                    "true" => None,
+                    _ => return Err("confirm whether all Greenhouse jobs were checked"),
+                };
+                get("service_accounts")
+                    .parse()
+                    .map_err(|_| "confirm the number of active Greenhouse service accounts")?
             }
             Membership::Marketo => {
                 let (api_only, reason) = self.marketo(plan, total, as_of, &get)?;
@@ -1292,6 +1355,15 @@ impl Population {
                 return Err("map Creative Cloud roles to user, admin or service");
             }
             (Membership::Gong, _) => return Err("map Gong roles to user, admin or service"),
+            (Membership::Greenhouse, "site-admin") => {
+                self.admins += 1;
+                true
+            }
+            (Membership::Greenhouse, "job-admin") => true,
+            (Membership::Greenhouse, "basic") => false,
+            (Membership::Greenhouse, _) => {
+                return Err("map Greenhouse permissions to basic, job-admin or site-admin");
+            }
             (Membership::Marketo, "admin") => {
                 self.admins += 1;
                 true
@@ -1446,6 +1518,14 @@ impl Population {
             Membership::Docusign => {
                 if self.admins == 0 {
                     return Err("include the protected Docusign account administrators");
+                }
+                Ok(None)
+            }
+            Membership::Greenhouse => {
+                if self.admins == 0 || self.services != other {
+                    return Err(
+                        "include protected Greenhouse Site Admins and reconcile every service account",
+                    );
                 }
                 Ok(None)
             }

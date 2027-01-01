@@ -182,6 +182,7 @@ impl Application {
                 | "cursor"
                 | "intercom"
                 | "mailchimp"
+                | "greenhouse"
                 | "marketo"
                 | "semrush"
                 | "docusign"
@@ -477,6 +478,7 @@ impl Application {
             "canva" => &["enterprise"],
             "lucidchart" => &["enterprise-suite"],
             "mailchimp" => super::membership::MAILCHIMP,
+            "greenhouse" => super::membership::GREENHOUSE,
             "marketo" => super::membership::MARKETO,
             "semrush" => super::membership::SEMRUSH_ONE,
             "salesloft" => super::membership::SALESLOFT,
@@ -745,6 +747,12 @@ impl Application {
                     "Owner or Admin: map Account & billing > Settings > Users. Verify direct user work separately. No contact lists, agency connections or API keys.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Greenhouse) => (
+                Unsupported,
+                Some(
+                    "Site Admin: export all Recruiting users and permissions. Optional offline Harvest v3 harvest:users:list with and without service accounts. Verify activity across all jobs separately.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Marketo) => (
                 Unsupported,
                 Some(
@@ -979,6 +987,7 @@ impl Application {
             "canva" if membership.is_some() => Some(NativeReport::Canva),
             "lucidchart" if membership.is_some() => Some(NativeReport::LucidLicenses),
             "apollo" if membership.is_some() => Some(NativeReport::ApolloUsers),
+            "greenhouse" if membership.is_some() => Some(NativeReport::GreenhouseUsers),
             "marketo" if membership.is_some() => Some(NativeReport::MarketoUsers),
             "docusign" if membership.is_some() => Some(NativeReport::Docusign),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
@@ -1033,6 +1042,7 @@ impl Application {
                     Some(
                         NativeReport::GithubLicenses
                             | NativeReport::ApolloUsers
+                            | NativeReport::GreenhouseUsers
                             | NativeReport::MarketoUsers
                             | NativeReport::LucidLicenses
                             | NativeReport::MicrosoftLicenses
@@ -1137,6 +1147,9 @@ impl Application {
                 ),
                 "semrush" if membership.is_some() => Some(
                     "seat: include one protected owner and all assigned additional users. Protect admins and integration owners. Check separately licensed access. No pricing or changes.",
+                ),
+                "greenhouse" if membership.is_some() => Some(
+                    "seat: review Basic users only. Reconcile the full organization including service accounts. Protect Site and Job Admins, agencies, integration owners and active responsibilities. No pricing or changes.",
                 ),
                 "marketo" if membership.is_some() => Some(
                     "seat: 25 included Marketing Users plus packs of five. Reconcile all users, including API-only users. Protect admins, services and integration owners. No pricing or changes.",

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v63 replaces the generic [Greenhouse Recruiting](docs/applications.md#greenhouse-recruiting-users) template with Core, Plus and Pro access reviews and optional offline Harvest v3 reconciliation. Rebuild old Greenhouse profiles with the new roster and no pricing or change rules. Unrecognized plans allow Keep only. Regenerate open detailed portfolio audits and decisions after upgrading.
 - [Compare a legacy collector with its bound replacement](docs/applications.md#check-a-collector-upgrade) before pinning. Use `app compare-connector --format signals-v1-to-v2`, guided task **31** or `Workspace::compare_collector_upgrade`. A matching report checks dates, not the old collector's interpretation of them.
 - Catalog v62 shows which dates each report and optional reader supplies [before setup](docs/applications.md#compare-plans-before-setup). Inventory checks, independent roster dates and optional service evidence are separate. Regenerate detailed portfolio reviews after the catalog change.
 - [Replay checked directory routing](docs/applications.md#replay-checked-routing-and-outcomes) and the joint receipt together with `app replay --group-review-sha256` or **27** then **14**. Both original pre-change exports are required. Ordinary receipt-only replay is unchanged.

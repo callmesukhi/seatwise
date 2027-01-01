@@ -196,6 +196,8 @@ For [Semrush One](applications.md#semrush-one-seats), compare User Management wi
 
 For [Marketo Engage](applications.md#marketo-engage-users), confirm the instance's standard allowance, purchased packs and total users independently. Include an API-only integration with no logins. Change its API-only flag, omit an admin and try a different instance in the saved report. Each mismatch must stop the import. Check 25 and 26 users against one additional pack: only the first population leaves a whole pack unused. Verify incomplete Audit Trail coverage cannot establish inactivity.
 
+For [Greenhouse Recruiting](applications.md#greenhouse-recruiting-users), verify the Site Admin roster against both active Harvest listings. Omit a service account or change an agency or admin flag and expect rejection. Check a confidential job coverage gap, an active interviewer and a login without dated work. None should count as inactive or yield a savings estimate.
+
 ## Check local inputs
 
 Use a private directory, a complete People CSV and its actual UTC export date. These commands don't read credentials or contact any service:

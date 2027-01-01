@@ -470,6 +470,7 @@ impl Scope<'_> {
                 | NativeReport::GithubCopilot
                 | NativeReport::GithubLicenses
                 | NativeReport::ApolloUsers
+                | NativeReport::GreenhouseUsers
                 | NativeReport::MarketoUsers
                 | NativeReport::LucidLicenses
                 | NativeReport::MicrosoftLicenses

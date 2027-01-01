@@ -312,6 +312,8 @@ pub enum ImportFormat {
     GithubLicenses,
     /// Apollo Organization users JSON. Paid status and activity come from the roster.
     ApolloUsers,
+    /// Greenhouse Recruiting Harvest v3 users JSON. Activity comes from the roster.
+    GreenhouseUsers,
     /// Marketo Engage users JSON. Roles, allowance and activity come from the roster.
     MarketoUsers,
     /// Lucid Suite subscription, grants and users JSON. Activity comes from the roster.
@@ -385,6 +387,7 @@ impl ImportFormat {
             Self::GithubCopilot => NativeReport::GithubCopilot,
             Self::GithubLicenses => NativeReport::GithubLicenses,
             Self::ApolloUsers => NativeReport::ApolloUsers,
+            Self::GreenhouseUsers => NativeReport::GreenhouseUsers,
             Self::MarketoUsers => NativeReport::MarketoUsers,
             Self::LucidLicenses => NativeReport::LucidLicenses,
             Self::MicrosoftLicenses => NativeReport::MicrosoftLicenses,
@@ -1074,6 +1077,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks inventory only. Supply independent paid work dates for both Lucidchart and Lucidspark."
         )?;
+    } else if app.id == "greenhouse" {
+        writeln!(
+            ui.out,
+            "Harvest checks identities, not activity. Usage counts can omit jobs and are not last-use dates."
+        )?;
     } else if app.id == "marketo" {
         writeln!(
             ui.out,
@@ -1217,6 +1225,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
         NativeReport::ApolloUsers => ImportFormat::ApolloUsers,
+        NativeReport::GreenhouseUsers => ImportFormat::GreenhouseUsers,
         NativeReport::MarketoUsers => ImportFormat::MarketoUsers,
         NativeReport::LucidLicenses => ImportFormat::LucidLicenses,
         NativeReport::MicrosoftLicenses => ImportFormat::MicrosoftLicenses,
@@ -1371,6 +1380,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::ApolloUsers) => {
             "Apollo Organization user identities (--format apollo-users, independent paid roster and activity required)"
+        }
+        SourceKind::Native(NativeReport::GreenhouseUsers) => {
+            "Greenhouse Recruiting active users (--format greenhouse-users, independent permissions and work dates required)"
         }
         SourceKind::Native(NativeReport::MarketoUsers) => {
             "Marketo Engage users and API-only flags (--format marketo-users, independent roster and work dates required)"
@@ -2681,6 +2693,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                 format,
                 NativeReport::Clickup
                     | NativeReport::ApolloUsers
+                    | NativeReport::GreenhouseUsers
                     | NativeReport::MarketoUsers
                     | NativeReport::LucidLicenses
                     | NativeReport::MicrosoftLicenses
@@ -2786,6 +2799,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "Trusted paid Suite roster CSV with Lucid user IDs, grant dates and independent work in both products:"
         } else if format == Some(ImportFormat::ApolloUsers) {
             "Trusted Apollo paid roster CSV with permission profile IDs and independent access and work dates:"
+        } else if format == Some(ImportFormat::GreenhouseUsers) {
+            "Full Greenhouse Site Admin roster CSV with service accounts and independent activity:"
         } else if format == Some(ImportFormat::MarketoUsers) {
             "Complete Marketo roster CSV with API-only accounts, pack counts and independent human activity:"
         } else if format == Some(ImportFormat::NavigatorLicenses) {
@@ -2808,6 +2823,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             ImportFormat::ApolloUsers => {
                 "Minimized Apollo users JSON with all pages and separately verified Billing and Seat Managers:"
+            }
+            ImportFormat::GreenhouseUsers => {
+                "Minimized Harvest v3 active users JSON from both listings, with and without services:"
             }
             ImportFormat::MarketoUsers => {
                 "Minimized Marketo Get Users JSON covering all pages of the instance:"

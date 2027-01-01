@@ -83,7 +83,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 62;
+pub const CATALOG_VERSION: u32 = 63;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -255,6 +255,7 @@ impl Application {
             | "cursor"
             | "intercom"
             | "mailchimp"
+            | "greenhouse"
             | "marketo"
             | "semrush"
             | "docusign"
@@ -328,6 +329,9 @@ impl Application {
             }
             "mailchimp" => Err(
                 "Mailchimp Marketing seats are included; reconcile plan, contacts and sends separately",
+            ),
+            "greenhouse" => Err(
+                "Greenhouse Recruiting permissions do not establish per-user subscription charges",
             ),
             "marketo" => Err(
                 "reconcile Marketo contacts, included Marketing Users, additional packs and add-ons separately",
@@ -536,6 +540,15 @@ impl Application {
                 Conditional,
                 "User Management API, not verified SCIM. Check Adobe IMS ownership: standard users and API-only users can have different administrators. Review all workspaces and integration dependencies.",
                 "https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/user-management",
+            ),
+            "greenhouse" if membership::GREENHOUSE.contains(&plan) => (
+                if plan == "core" {
+                    Unsupported
+                } else {
+                    Conditional
+                },
+                "Entra SCIM requires Plus or Pro and existing Entra SSO. Users only, not groups. Removing app access can deactivate the Recruiting account.",
+                "https://support.greenhouse.io/hc/en-us/articles/35654588835867-Configure-SCIM-for-Microsoft-Entra-ID",
             ),
             "jetbrains" if membership::JETBRAINS.contains(&plan) => (
                 Conditional,
@@ -1153,13 +1166,16 @@ pub const CATALOG: &[Application] = &[
         "https://www.workday.com/",
         "Distinguish HR administration from employee self-service.",
     ),
-    template(
-        HR,
-        "greenhouse",
-        "Greenhouse",
-        "https://www.greenhouse.com/",
-        "Check active requisitions and interview responsibilities.",
-    ),
+    Application {
+        id: "greenhouse",
+        category: HR,
+        name: "Greenhouse Recruiting",
+        collection: Collection::Mapped,
+        activity: "Check all jobs and the full date range. Map successful logins and dated human recruiting work separately. Usage counts and calendar ownership are not last-use dates.",
+        actions: "Review only. Protect hiring responsibilities, admins, agencies, service accounts and integration owners. Deactivation blocks access, not necessarily spend.",
+        source: "https://support.greenhouse.io/hc/en-us/articles/204635815-Greenhouse-usage-report",
+        signals: &["last_login", "last_recruiting_work"],
+    },
     template(
         HR,
         "lever",
