@@ -30,6 +30,12 @@ pub struct Options {
     /// Exact original CSV, or directory of PROFILE.csv files for a portfolio.
     #[arg(long)]
     observed: PathBuf,
+    /// Independent workflow grant observations for a whole-inventory middleware receipt.
+    #[arg(long, requires = "middleware_sha256", value_name = "JSON")]
+    middleware_observed: Option<PathBuf>,
+    /// Separately retained digest of the workflow observations, not the simulation.
+    #[arg(long, requires = "middleware_observed", value_name = "SHA256")]
+    middleware_sha256: Option<String>,
     /// Print only historical dates, scope and grouped assignment counts.
     #[arg(long)]
     json: bool,
@@ -45,32 +51,62 @@ impl Options {
             &self.receipt_sha256,
             today(),
         )?;
-        if replay.is_portfolio() {
-            let expected = replay.profiles().map(|key| format!("{key}.csv")).collect();
-            check_directory(&self.observed, &expected)?;
-        }
-        let summary = replay.check_with(|key| {
-            let path = if replay.is_portfolio() {
-                self.observed.join(format!("{key}.csv"))
-            } else {
-                self.observed.clone()
+        let (summary, middleware, exact) =
+            match (&self.middleware_observed, &self.middleware_sha256) {
+                (Some(path), Some(pin)) if !replay.is_portfolio() => {
+                    let both = replay.check_with_middleware(
+                        &read_artifact(&self.observed, "original effective-access CSV", 64)?,
+                        &read_artifact(path, "middleware observations", 16)?,
+                        pin,
+                    )?;
+                    let exact = both.exact_match();
+                    (both.effective, Some(both.middleware), exact)
+                }
+                (None, None) => {
+                    if replay.is_portfolio() {
+                        let expected = replay.profiles().map(|key| format!("{key}.csv")).collect();
+                        check_directory(&self.observed, &expected)?;
+                    }
+                    let result = replay.check_with(|key| {
+                        let path = if replay.is_portfolio() {
+                            self.observed.join(format!("{key}.csv"))
+                        } else {
+                            self.observed.clone()
+                        };
+                        read_artifact(&path, "original effective-access CSV", 64)
+                            .map_err(|e| e.to_string())
+                    })?;
+                    let exact = result.needs_review == 0;
+                    (result, None, exact)
+                }
+                _ => {
+                    return Err(
+                        "supply both middleware options for a single workflow receipt".into(),
+                    );
+                }
             };
-            read_artifact(&path, "original effective-access CSV", 64).map_err(|e| e.to_string())
-        })?;
         if self.json {
-            #[derive(Serialize)]
-            struct Report<'a> {
-                kind: &'static str,
-                version: u8,
-                #[serde(flatten)]
-                summary: &'a ReplaySummary,
+            if let Some(grants) = &middleware {
+                let report = serde_json::json!({
+                    "kind": "historical_receipt_replay", "version": 2, "exact_match": exact,
+                    "effective": summary, "middleware": grants,
+                });
+                writeln!(ui.out, "{report}")?;
+            } else {
+                #[derive(Serialize)]
+                struct Report<'a> {
+                    kind: &'static str,
+                    version: u8,
+                    #[serde(flatten)]
+                    summary: &'a ReplaySummary,
+                }
+                let report = Report {
+                    kind: "historical_receipt_replay",
+                    version: 1,
+                    summary: &summary,
+                };
+                writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
             }
-            let report = Report {
-                kind: "historical_receipt_replay",
-                version: 1,
-                summary: &summary,
-            };
-            writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
         } else {
             writeln!(
                 ui.out,
@@ -92,12 +128,19 @@ impl Options {
                     "Selection only. Other assignments were not counted."
                 )?;
             }
+            if let Some(grants) = middleware {
+                writeln!(
+                    ui.out,
+                    "Middleware grants: {} matched | {} differ | {} incomplete | {} unexpected effects",
+                    grants.matched, grants.differs, grants.incomplete, grants.unexpected
+                )?;
+            }
             writeln!(
                 ui.out,
                 "Historical evidence only. Not current access, proof of execution or savings."
             )?;
         }
-        Ok(if summary.needs_review == 0 {
+        Ok(if exact {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(3)
@@ -114,7 +157,7 @@ fn display(ui: &mut Terminal<'_>, app: &str, scope: &str, c: &Outcomes) -> Resul
     Ok(())
 }
 
-pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+pub(super) fn guided(ui: &mut Terminal<'_>, middleware: bool) -> Result<()> {
     ui.step("Replay historical evidence only. Use independently saved digests. Enter cancels.")?;
     let prompts = [
         "Original worklist or workflow request JSON:",
@@ -139,6 +182,19 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         receipt_sha256,
         observed,
     ] = answers;
+    let (middleware_observed, middleware_sha256) = if middleware {
+        let path = ui.prompt("Independent middleware grant observations JSON (not a dry run):")?;
+        if path.is_empty() {
+            return Ok(());
+        }
+        let pin = ui.prompt("Middleware observations SHA-256:")?;
+        if pin.is_empty() {
+            return Ok(());
+        }
+        (Some(path.into()), Some(pin))
+    } else {
+        (None, None)
+    };
     let options = Options {
         worklist: worklist.into(),
         snapshot: snapshot.into(),
@@ -146,6 +202,8 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         receipt: receipt.into(),
         receipt_sha256,
         observed: observed.into(),
+        middleware_observed,
+        middleware_sha256,
         json: false,
     };
     if options.run(ui)? != ExitCode::SUCCESS {

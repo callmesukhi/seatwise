@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{Coverage, MAX_SIZE, Receipts, Snapshot, Status, hex_digest, parse_export_date};
+use crate::apps::middleware;
 
 /// A pinned historical comparison. The private snapshot cannot be reused to
 /// create templates or issue new receipts for expired observation dates.
@@ -15,6 +16,7 @@ pub struct Replay {
     coverage: Coverage,
     version: u8,
     digest: String,
+    workflow: Option<middleware::Review>,
 }
 
 /// Assignment counts, not distinct people, changes made or money saved.
@@ -54,6 +56,26 @@ pub struct ReplaySummary {
     pub needs_review: usize,
     /// Grouped by catalog key, without profile names or individual records.
     pub applications: BTreeMap<String, ApplicationOutcomes>,
+}
+
+/// Separate evidence about application access and the rules controlling it.
+#[derive(Debug, Serialize)]
+pub struct WorkflowReplay {
+    /// Exact reproduction of the original whole-inventory comparison.
+    pub effective: ReplaySummary,
+    /// Independently observed workflow effects, not a simulation.
+    pub middleware: middleware::GrantSummary,
+}
+
+impl WorkflowReplay {
+    /// Neither layer may override an unresolved outcome in the other.
+    pub fn exact_match(&self) -> bool {
+        self.effective.needs_review == 0
+            && self.middleware.matched > 0
+            && self.middleware.incomplete == 0
+            && self.middleware.differs == 0
+            && self.middleware.unexpected == 0
+    }
 }
 
 impl Replay {
@@ -102,11 +124,19 @@ impl Replay {
         {
             return Err("receipt does not reference the expected assignment snapshot");
         }
+        let snapshot = Snapshot::load(snapshot, snapshot_sha256, worklist, profile, date)?;
+        let workflow = snapshot
+            .archive
+            .dry_run_sha256
+            .as_ref()
+            .map(|_| middleware::Review::parse(worklist))
+            .transpose()?;
         Ok(Self {
-            snapshot: Snapshot::load(snapshot, snapshot_sha256, worklist, profile, date)?,
+            snapshot,
             coverage: header.coverage,
             version: header.version,
             digest,
+            workflow,
         })
     }
 
@@ -127,6 +157,33 @@ impl Replay {
             return Err("expected observations for exactly the snapshot profiles".into());
         }
         self.check_with(|key| Ok(observations[key]))
+    }
+
+    /// Reproduce a whole-inventory middleware receipt (v4 or v6) from its
+    /// original application CSV, then check a separately pinned, same-day
+    /// `middleware_observations` v1 export. This does not prove who acted.
+    pub fn check_with_middleware(
+        &self,
+        application_csv: &[u8],
+        workflow_json: &[u8],
+        workflow_sha256: &str,
+    ) -> Result<WorkflowReplay, String> {
+        let review = self
+            .workflow
+            .as_ref()
+            .filter(|_| matches!(self.version, 4 | 6) && self.coverage == Coverage::WholeInventory)
+            .ok_or("use a whole-inventory middleware receipt (v4 or v6)")?;
+        let effective = self.check_with(|_| Ok(application_csv))?;
+        let middleware = review.compare_grants(
+            workflow_json,
+            workflow_sha256,
+            &self.digest,
+            &effective.observed_date,
+        )?;
+        Ok(WorkflowReplay {
+            effective,
+            middleware,
+        })
     }
 
     pub(crate) fn check_with<T: AsRef<[u8]>>(

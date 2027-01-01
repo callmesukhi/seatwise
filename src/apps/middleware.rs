@@ -1,4 +1,9 @@
-//! Offline comparison of a workflow's proposed effects. No approval or execution.
+//! Offline comparison of workflow simulations and independently observed grants.
+//! Neither comparison approves or executes a change.
+
+mod observations;
+
+pub use observations::GrantSummary;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +50,12 @@ pub(crate) struct Review {
 }
 
 impl Review {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        let review: Self = parse(bytes, "items", "invalid middleware review")?;
+        review.validate()?;
+        Ok(review)
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
         let scope = Scope {
             application: &self.application,
@@ -238,10 +249,11 @@ fn parse<T: serde::de::DeserializeOwned>(
     // structs and object-valued unit variants, which aren't part of v1.
     let document = serde_json::from_slice(bytes).map_err(|_| error)?;
     let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| error)?;
-    if raw[entries]
-        .as_array()
-        .is_none_or(|items| items.iter().any(|item| !item["action"].is_string()))
-    {
+    if raw[entries].as_array().is_none_or(|items| {
+        items.iter().any(|item| {
+            !item.is_object() || item.get("action").is_some_and(|action| !action.is_string())
+        })
+    }) {
         return Err(error);
     }
     Ok(document)
@@ -256,8 +268,7 @@ pub fn compare_dry_run(
     simulation: &[u8],
     as_of: Date,
 ) -> Result<Comparison, &'static str> {
-    let review: Review = parse(worklist, "items", "invalid middleware review")?;
-    review.validate()?;
+    let review = Review::parse(worklist)?;
     let report: DryRun = parse(simulation, "effects", "invalid middleware dry run")?;
     let date: Date = review
         .as_of

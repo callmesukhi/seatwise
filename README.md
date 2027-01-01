@@ -123,7 +123,7 @@ Before manual work, [save the original assignments](docs/applications.md#save-or
 
 After separately approved manual work, use [`verify --template`](docs/applications.md#compare-the-outcome-of-manual-work) to list the entitlements to check. Fill the blank states from independent application exports, then use `verify --all` to compare every selected subscription. Add [`--whole-inventory`](docs/applications.md#check-users-outside-the-selection) to both commands to check every original assignment, including protected users outside the selection.
 
-Keep the receipt digest separately when you verify an assignment snapshot. [Replay a past comparison](docs/applications.md#replay-a-historical-receipt) with `seatwise app replay` or **27** then **6** to check the original evidence without reopening the workspace.
+Keep the receipt digest separately when you verify an assignment snapshot. [Replay a past comparison](docs/applications.md#replay-a-historical-receipt) with `seatwise app replay` or **27** then **6** to check the original evidence without reopening the workspace. For a workflow-managed change, choose **27** then **7** to [check for rules that could restore the old license](docs/applications.md#check-independent-middleware-grants) even when the app shows the right seat.
 
 ## Quick start
 

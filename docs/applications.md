@@ -696,6 +696,48 @@ Seatwise repeats the comparison and checks the **entire** receipt, including the
 
 `historical_receipt_replay` JSON v1 separates `selected` and `unselected` counts by application. `unselected` is `null` for selection-only comparisons, not zero. The summary omits local names, records and digests. It does not recheck today's access, establish who acted, or prove savings. Use `verify` with fresh observations for a new comparison. Don't retry a change based on a historical result.
 
+### Check independent middleware grants
+
+The app can show Basic today while a workflow still grants Pro on the next sync. To check both sides, first [verify the whole inventory](#preserve-a-middleware-review) after synchronization. Retain the v4 or decision-bound v6 receipt and its independent digest. Selection-only and manual receipts do not qualify.
+
+Ask the workflow owner to inspect **actual assignments** on the same UTC day as the application observations. Confirm event order and provenance separately. Supply the receipt digest, not the application CSV. Do not use the proposal, dry run or a success log to fill in observations.
+
+For the `ops` unassignment example, the owner might return this private `workflow-observed.json` (16 MiB maximum). Replace `RECEIPT_PIN` with the lowercase SHA-256 of the original `verified.json` and use the actual observation date:
+
+```json
+{
+  "kind": "middleware_observations",
+  "version": 1,
+  "receipt_sha256": "RECEIPT_PIN",
+  "application": "custom",
+  "workspace": "ops",
+  "account": "orgA",
+  "authority_id": "workflow-A",
+  "as_of": "2026-12-20",
+  "complete": true,
+  "observations": [
+    {"user_id": "app-1", "grant_id": "rule-pro", "license": "pro",
+     "source_grants": [], "target": null, "target_grants": [],
+     "identity_active": true, "access_active": true, "admin": false, "dedicated": true}
+  ]
+}
+```
+
+- Report one row per application user ID and original license, including **all** selected pairs and any additional effects. `grant_id` identifies the original rule under investigation. Preserve case. Never include names, emails or secrets.
+- `source_grants` lists every rule still granting that license, including replacement rules. `[]` means explicitly checked and absent, never unknown. For a downgrade, report the destination and all observed rules granting it, e.g. `"target": "basic", "target_grants": ["rule-basic"]`. For unassignment or add-on removal report `null` and `[]`. An exact downgrade needs one dedicated destination rule distinct from the reviewed source rules. The request does not pin a destination rule ID; check that mapping independently.
+- Confirm both the upstream identity and app assignment remain active, with no administrator access. `dedicated` means the workflow rules control only their respective entitlement. If you cannot check the complete effect set, including other users, or there are effects outside this account that the format cannot describe, set `complete` to `false` and investigate.
+
+Get the SHA-256 of the returned file separately from the owner. Choose **27** then **7**, or run:
+
+```sh
+seatwise app replay --worklist dry-run.json --snapshot ops-before.json \
+  --snapshot-sha256 SNAPSHOT_PIN --receipt verified.json \
+  --receipt-sha256 RECEIPT_PIN --observed effective.csv \
+  --middleware-observed workflow-observed.json --middleware-sha256 WORKFLOW_PIN --json
+```
+
+JSON v2 keeps the original application results under `effective` and counts workflow outcomes under `middleware`. Do not sum the two. Look for `exact_match: true` (exit 0). A missing selection, stale rule, changed grant, lost access, extra effect or downstream discrepancy requires review (exit 3). Invalid scope, incomplete declarations, duplicate assignments, wrong digests and simulations fail without a report (exit 1). The receipt binds the original snapshot, request and simulation. No workspace or credentials are needed. This checks reported effects, not every unchanged upstream assignment, the operator's identity or any financial savings.
+
 ### Bind a snapshot to external decisions
 
 A valid manual worklist can still be the wrong selection. Ordinary `snapshot` checks the selected assignments, not whether a team accepted them. For a [returned decision sheet](#record-external-review-decisions), choose **27**, then **4**, or run the command below. Use the complete `review --all` bundle and the same trusted sheet digest you used at preview and export:

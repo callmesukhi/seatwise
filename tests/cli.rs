@@ -8924,6 +8924,282 @@ fn middleware_simulation(label: &str) -> (Workspace, jiff::civil::Date, serde_js
 }
 
 #[test]
+fn middleware_grants_and_application_outcomes_must_both_match() {
+    use seatwise::apps::verification::Replay;
+    use serde_json::{Value, json};
+    let (dir, today, simulation) = middleware_simulation("workflow-observations");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = today.to_string();
+    let save = |path: &str, value: &Value| {
+        let bytes = serde_json::to_vec(value).unwrap();
+        fs::write(dir.0.join(path), &bytes).unwrap();
+        sha256(&bytes)
+    };
+    let dry_pin = save("dry.json", &simulation);
+    let captured = run(&[
+        "snapshot",
+        "--app",
+        "ops",
+        "--worklist",
+        "review.json",
+        "--dry-run",
+        "dry.json",
+        "--dry-run-sha256",
+        &dry_pin,
+        "--export",
+        "before.json",
+    ]);
+    assert!(captured.status.success(), "{}", text(&captured.stderr));
+    let read = |name: &str| fs::read(dir.0.join(name)).unwrap();
+    let snapshot = read("before.json");
+    let pin = sha256(&snapshot);
+    let request = read("review.json");
+    fs::rename(dir.0.join("seatwise.d"), dir.0.join("retired")).unwrap();
+    let effective = format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,ops,orgA,{day},app-1,lee@example.com,pro,false,true,false\n\
+        custom,ops,orgA,{day},app-1,lee@example.com,basic,true,true,false\n\
+        custom,ops,orgA,{day},app-2,jo@example.com,pro,true,true,false\n"
+    );
+    let verify = |csv: &str, name: &str, whole| {
+        fs::write(dir.0.join("effective.csv"), csv).unwrap();
+        let mut args = vec![
+            "verify",
+            "--app",
+            "ops",
+            "--worklist",
+            "review.json",
+            "--snapshot",
+            "before.json",
+            "--snapshot-sha256",
+            &pin,
+            "--as-of",
+            &day,
+            "--observed",
+            "effective.csv",
+            "--export",
+            name,
+        ];
+        if whole {
+            args.push("--whole-inventory");
+        }
+        let output = run(&args);
+        assert!(
+            matches!(output.status.code(), Some(0 | 3)),
+            "{}",
+            text(&output.stderr)
+        );
+        sha256(&read(name))
+    };
+    let history = |receipt: &str, digest: &str, extra: &[&str]| {
+        let mut args = vec![
+            "app",
+            "replay",
+            "--worklist",
+            "review.json",
+            "--snapshot",
+            "before.json",
+            "--snapshot-sha256",
+            &pin,
+            "--receipt",
+            receipt,
+            "--receipt-sha256",
+            digest,
+            "--observed",
+            "effective.csv",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    };
+    let receipt = verify(&effective, "checked.json", true);
+    let row = json!({
+        "user_id":"app-1","grant_id":"rule1","license":"pro","source_grants":[],
+        "target":"basic","target_grants":["rule-basic"],"identity_active":true,
+        "access_active":true,"admin":false,"dedicated":true
+    });
+    let mut grants = json!({
+        "kind":"middleware_observations","version":1,"receipt_sha256":receipt,
+        "application":"custom","workspace":"ops","account":"orgA","authority_id":"flowA",
+        "as_of":day,"complete":true,"observations":[row]
+    });
+    let actual = save("actual.json", &grants);
+    let check = |receipt_name: &str, digest: &str, actual_pin: &str| {
+        history(
+            receipt_name,
+            digest,
+            &[
+                "--middleware-observed",
+                "actual.json",
+                "--middleware-sha256",
+                actual_pin,
+                "--json",
+            ],
+        )
+    };
+    let result = check("checked.json", &receipt, &actual);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let result_json: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(result_json["version"], 2);
+    assert_eq!(result_json["exact_match"], true);
+    assert_eq!(result_json["effective"]["matched"], 2);
+    assert_eq!(
+        result_json["middleware"],
+        json!({"matched":1,"differs":0,"incomplete":0,"unexpected":0})
+    );
+    let plain = history(
+        "checked.json",
+        &receipt,
+        &[
+            "--middleware-observed",
+            "actual.json",
+            "--middleware-sha256",
+            &actual,
+        ],
+    );
+    assert!(text(&plain.stdout).contains("Middleware grants: 1 matched"));
+    for private in [
+        "ops", "app-1", "orgA", "rule", "flowA", "@", &actual, &receipt, &pin,
+    ] {
+        assert!(!text(&result.stdout).contains(private) && !text(&plain.stdout).contains(private));
+    }
+    for args in [
+        ["--middleware-observed", "actual.json"],
+        ["--middleware-sha256", &actual],
+    ] {
+        assert_eq!(
+            history("checked.json", &receipt, &args).status.code(),
+            Some(2)
+        );
+    }
+    let wrong = check("checked.json", &receipt, &dry_pin);
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(wrong.stdout.is_empty());
+
+    let replay = Replay::parse_pinned(
+        &snapshot,
+        &pin,
+        &request,
+        &read("checked.json"),
+        &receipt,
+        today,
+    )
+    .unwrap();
+    let compare = |json: &str| {
+        replay.check_with_middleware(
+            effective.as_bytes(),
+            json.as_bytes(),
+            &sha256(json.as_bytes()),
+        )
+    };
+    for (field, replacement) in [
+        ("grant_id", json!("different")),
+        ("source_grants", json!(["rule1"])),
+        ("target", Value::Null),
+        ("target", json!("other")),
+        ("target_grants", json!([])),
+        ("target_grants", json!(["RULE1"])),
+        ("target_grants", json!(["rule-basic", "other"])),
+        ("access_active", json!(false)),
+        ("identity_active", json!(false)),
+        ("admin", json!(true)),
+        ("dedicated", json!(false)),
+    ] {
+        let mut changed = grants.clone();
+        changed["observations"][0][field] = replacement;
+        let summary = compare(&changed.to_string()).unwrap();
+        assert_eq!(summary.effective.needs_review, 0);
+        assert_eq!(summary.middleware.differs, 1, "{field}");
+        assert!(!summary.exact_match());
+    }
+    let mut changed = grants.clone();
+    changed["observations"][0]["user_id"] = json!("app-2");
+    let summary = compare(&changed.to_string()).unwrap();
+    assert_eq!(
+        (summary.middleware.incomplete, summary.middleware.unexpected),
+        (1, 1)
+    );
+    changed["observations"]
+        .as_array_mut()
+        .unwrap()
+        .push(row.clone());
+    let summary = compare(&changed.to_string()).unwrap();
+    assert_eq!(
+        (summary.middleware.matched, summary.middleware.unexpected),
+        (1, 1)
+    );
+    assert!(!summary.exact_match());
+    for (field, replacement) in [
+        ("application", json!("slack")),
+        ("workspace", json!("other")),
+        ("account", json!("orga")),
+        ("authority_id", json!("flowB")),
+        ("as_of", json!("2020-01-01")),
+        ("receipt_sha256", json!(pin)),
+        ("complete", json!(false)),
+        ("observations", json!([row, row])),
+        (
+            "observations",
+            json!([[
+                "app-1",
+                "rule1",
+                "pro",
+                [],
+                "basic",
+                ["rule-basic"],
+                true,
+                true,
+                false,
+                true
+            ]]),
+        ),
+    ] {
+        let mut invalid = grants.clone();
+        invalid[field] = replacement;
+        assert!(compare(&invalid.to_string()).is_err(), "{field}");
+    }
+    let original = grants.to_string();
+    for invalid in [
+        original.replace("\"target\":\"basic\",", ""),
+        original.replace("\"source_grants\":[]", "\"source_grants\":null"),
+        original.replace("\"admin\":false", "\"admin\":true,\"admin\":false"),
+        original.replace("\"rule-basic\"", "\"rule-basic\",\"RULE-basic\""),
+        original.replace("\"admin\":false", "\"admin\":false,\"extra\":true"),
+    ] {
+        assert_ne!(invalid, original);
+        assert!(compare(&invalid).is_err());
+    }
+    let mut stale = grants.clone();
+    stale["observations"][0]["source_grants"] = json!(["rule1"]);
+    let output = check("checked.json", &receipt, &save("actual.json", &stale));
+    assert_eq!(output.status.code(), Some(3));
+    let verdict: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(verdict["exact_match"], false);
+    assert_eq!(verdict["effective"]["matched"], 2);
+    assert_eq!(verdict["middleware"]["differs"], 1);
+
+    let selected = verify(&effective, "selected.json", false);
+    grants["receipt_sha256"] = json!(selected);
+    let refused = check("selected.json", &selected, &save("actual.json", &grants));
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    let lost = effective.replace("jo@example.com,pro,true", "jo@example.com,pro,false");
+    let failed = verify(&lost, "lost.json", true);
+    grants["receipt_sha256"] = json!(failed);
+    let result = check("lost.json", &failed, &save("actual.json", &grants));
+    assert_eq!(result.status.code(), Some(3));
+    let verdict: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(verdict["exact_match"], false);
+    assert_eq!(verdict["middleware"]["matched"], 1);
+    assert_eq!(
+        verdict["effective"]["applications"]["custom"]["unselected"]["differs"],
+        1
+    );
+    let changed = check("checked.json", &receipt, &save("actual.json", &stale));
+    assert_eq!(changed.status.code(), Some(1));
+    assert!(changed.stdout.is_empty());
+}
+
+#[test]
 fn middleware_snapshot_requires_pinned_exact_effects_and_preserves_the_original_subject() {
     use serde_json::json;
     let (dir, today, response) = middleware_simulation("middleware-snapshot");

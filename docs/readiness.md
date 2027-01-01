@@ -66,6 +66,8 @@ For a [middleware snapshot](applications.md#preserve-a-middleware-review), repla
 
 With [pinned decisions and a simulation](applications.md#check-a-simulation-against-external-decisions), accept a different record, accept another profile or change only a declined profile's inventory. An otherwise exact simulation must not permit capture. Restore the evidence and compare the CLI archive with `Workspace::archive_middleware_decisions`. The v6 receipt should retain the audit, sheet and simulation digests without reviewer references or grant IDs.
 
+Check [actual workflow grants](applications.md#check-independent-middleware-grants) separately after synchronization. Leave the application seat correct and restore the old rule or add another rule granting the same license. Then reverse the test: correct the workflow but remove an unselected user's license in the application. Expect exit 3 in both cases, with only the affected layer reporting a difference. Reject a simulation in place of observations and evidence bound to another receipt.
+
 For [nested groups](applications.md#nested-directory-groups), follow one user through an intermediate group into a different application. Audit only the child application. The child grant must stay in review. Omit the parent membership, introduce a cycle and change the links after selection; none should produce a new worklist.
 
 Split one shared group between two configured exports of the same directory. Even `app ownership` and a single-profile audit must reject the disagreement without exposing identities. Restore the complete snapshot in both profiles: both assignments should require review, not show projected savings.

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Check independent workflow grants](docs/applications.md#check-independent-middleware-grants) alongside whole-inventory middleware receipts with `app replay --middleware-observed JSON --middleware-sha256 PIN` or **27**, choice **7**. Neither a correct application seat nor a clean simulation clears an upstream conflict. Ordinary replay output stays at v1.
 - Catalog v59 adds [Slack Enterprise+ activity review](docs/applications.md#slack-enterprise-member-activity). `slack-activity` and the optional organization reader recognize quiet readers, match members against a counted roster and leave undated use unknown. No billing estimates or changes. If you used `enterprise-plus` for custom rules, review the new required fields and remove custom pricing before auditing.
 - [Reproduce a plan's original audit decisions](docs/approvals.md#reproduce-original-audit-decisions) with `check-receipt --original-policy TOML --original-people CSV` or guided task **34**, choice **6**. The opt-in v5 report checks selected and excluded proposals separately, with optional Figma and IdP outcomes.
 - Check [independent Okta and Entra evidence](docs/approvals.md#check-independent-okta-or-entra-assignments) alongside Figma exports with `check-receipt --idp-observed FILE --idp-sha256 PIN` or guided task **34**, choice **5**. Version 4 adds grant counts for selected and excluded proposals.

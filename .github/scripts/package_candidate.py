@@ -377,14 +377,34 @@ def check_evidence(directory, run):
         (6, "ops-linked.json", linked_pin, "ops-linked-verified.json"),
     ]:
         receipt_pin = hashlib.sha256((directory / receipt).read_bytes()).hexdigest()
-        output = run("app", "replay", "--worklist", private.name, "--snapshot", snap,
-                     "--snapshot-sha256", digest, "--receipt", receipt, "--receipt-sha256", receipt_pin,
-                     "--observed", "ops-observed.csv", "--json")
+        replay = ("app", "replay", "--worklist", private.name, "--snapshot", snap,
+                  "--snapshot-sha256", digest, "--receipt", receipt, "--receipt-sha256", receipt_pin,
+                  "--observed", "ops-observed.csv", "--json")
+        output = run(*replay)
         history = json.loads(output)
         if (history["receipt_version"] != version or history["needs_review"]
                 or history["applications"]["custom"]["selected"]["matched"] != 1
                 or any(s in output for s in ("@", "ops", "orgA", "app-1", receipt_pin, dry_run_pin))):
             raise SystemExit("Historical workflow comparison lost its scope or exposed private identifiers")
+        example = guide.split("### Check independent middleware grants\n", 1)[1]
+        grants = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0]
+                            .replace("RECEIPT_PIN", receipt_pin).replace("2026-12-20", today))
+        actual = directory / "workflow-observed.json"
+        for stale in (False, True):
+            if stale:
+                grants["observations"][0]["source_grants"] = ["rule-pro"]
+            actual.write_bytes(json.dumps(grants).encode("ascii"))
+            grant_pin = hashlib.sha256(actual.read_bytes()).hexdigest()
+            output = run(*replay, "--middleware-observed", actual.name,
+                         "--middleware-sha256", grant_pin, expected=3 if stale else 0)
+            both = json.loads(output)
+            if (both["version"] != 2 or both["exact_match"] != (not stale)
+                    or both["effective"] != {k: v for k, v in history.items() if k not in ("kind", "version")}
+                    or both["middleware"] != {"matched": int(not stale), "differs": int(stale),
+                                              "incomplete": 0, "unexpected": 0}
+                    or any(s in output for s in ("@", "ops", "orgA", "app-1", "workflow-A", "rule-pro",
+                                                 grant_pin, receipt_pin, dry_run_pin))):
+                raise SystemExit("Workflow grants obscured application outcomes or disclosed private data")
 
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),

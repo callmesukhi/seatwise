@@ -896,6 +896,54 @@ fn prior_cli_middleware_simulation_and_bound_receipt_replay_without_current_sett
     assert_eq!((summary.matched, summary.needs_review), (2, 0));
     assert_eq!(outcomes.selected.matched, 1);
     assert_eq!(outcomes.unselected.as_ref().unwrap().matched, 1);
+
+    // Independently encoded after the application receipt. No current rules or profiles.
+    let grants = concat!(
+        r#"{"kind":"middleware_observations","version":1,"#,
+        r#""receipt_sha256":"f885821bb5630eb61af88583a0f79c6b0beeb0ec3413c694d34806d24afeb286","#,
+        r#""application":"custom","workspace":"ops","account":"orgA","authority_id":"flowA","#,
+        r#""as_of":"2027-01-01","complete":true,"observations":[{"user_id":"app-1","grant_id":"rule1","#,
+        r#""license":"pro","source_grants":[],"target":null,"target_grants":[],"#,
+        r#""identity_active":true,"access_active":true,"admin":false,"dedicated":true}]}"#
+    );
+    let pin = "1c716258af37ea4cad60a84f5e74a61cd3f618676297851c961152cc87140375";
+    let both = replay
+        .check_with_middleware(observed, grants.as_bytes(), pin)
+        .unwrap();
+    assert!(both.exact_match());
+    assert_eq!(both.middleware.matched, 1);
+    for (rule, changed_pin) in [
+        (
+            "rule1",
+            "472799a2fad999b48b68f8bb106350a37dc7bf7ebef6bda6f2952d0c730906f1",
+        ),
+        (
+            "other",
+            "df7f9a3a22cb8ef03c1ec83cbef8f3586d7455ff7a0ff40e2c4ecd2d4b487848",
+        ),
+    ] {
+        let stale = grants.replacen("[]", &format!(r#"["{rule}"]"#), 1);
+        assert!(
+            replay
+                .check_with_middleware(observed, stale.as_bytes(), pin)
+                .is_err()
+        );
+        let both = replay
+            .check_with_middleware(observed, stale.as_bytes(), changed_pin)
+            .unwrap();
+        assert_eq!(both.effective.matched, 2);
+        assert_eq!(both.middleware.differs, 1);
+        assert!(!both.exact_match());
+    }
+    assert!(
+        replay
+            .check_with_middleware(
+                observed,
+                effects,
+                "f14a7b398a3cd055f79b32daa76b1a155baa831ef199df0a7ea043b103246c26"
+            )
+            .is_err()
+    );
 }
 
 #[test]
@@ -910,6 +958,12 @@ fn expired_observations_can_reproduce_but_not_replace_the_historical_receipt() {
     assert!(parse("2026-12-30".parse().unwrap(), RECEIPT_PIN).is_err());
     assert!(parse(later, PIN).is_err());
     let replay = parse(later, &RECEIPT_PIN.to_ascii_uppercase()).unwrap();
+    assert!(
+        replay
+            .check_with_middleware(EFFECTIVE, RECEIPT, RECEIPT_PIN)
+            .unwrap_err()
+            .contains("whole-inventory middleware")
+    );
     let summary = replay.check(&BTreeMap::from([("ops", EFFECTIVE)])).unwrap();
     assert_eq!(summary.observed_date, "2026-12-31");
     assert_eq!((summary.matched, summary.needs_review), (1, 1));
