@@ -1,38 +1,11 @@
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Assignment, Change, Client, Error, Membership, Policy, api};
-use crate::Seat;
 use crate::config::valid_okta_id;
 use crate::figma::ScimError;
-use crate::snapshot::{Verification, valid_batch};
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Record {
-    record: usize,
-    figma_user_id: String,
-    okta_user_id: String,
-    previous_seat: Seat,
-    target_seat: Seat,
-    previous_group_id: String,
-    target_group_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    version: u8,
-    provider: String,
-    created_at: String,
-    export_date: String,
-    domain: String,
-    app_id: String,
-    figma_tenant_id: String,
-    changes: Vec<Record>,
-}
+use crate::snapshot::{OktaRecord as Record, OktaSnapshot as Snapshot, Verification, valid_batch};
 
 pub(crate) fn parse_snapshot(
     bytes: &[u8],

@@ -39,11 +39,11 @@ mod okta;
 pub mod people;
 pub mod product;
 pub mod provider;
+pub mod receipts;
 pub mod recommendation;
 pub mod report;
 pub mod seat;
 pub mod seat_requirements;
-#[cfg(feature = "cli")]
 mod snapshot;
 pub mod user;
 

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Check native execution receipts](docs/approvals.md#check-an-archived-execution-receipt) offline with `check-receipt` or `seatwise::receipts::replay`. Check both independently retained file digests, distinguish interruptions from recorded stops and see where a failed assignment stopped. Native history and notifications now also reject incomplete provider identity fields and contradictory events.
 - [Application history](docs/applications.md#compare-portfolio-runs) now compares prepaid stock separately from costs. Grouped JSON advances to `application_history` v2; `prepaid` is `null` without matching finite stock coverage. Original saved portfolio summaries and `portfolio_history` v1 are unchanged.
 - Catalog v55 replaces the Lucidchart template with a [Lucid Suite Enterprise review](docs/applications.md#lucidchart-and-lucidspark). Reconcile paid assignments with `lucid-licenses`, then check work in both products. Remove old pricing and change rules, bind the account and subscription, and regenerate detailed reviews.
 - Open the [archive launcher](docs/install.md#install-the-verified-cli-for-your-user) to install, try the demo or start in a private folder without changing `PATH`. Reopening it recognizes an identical copy. Plain `install` remains create-only.

@@ -5,6 +5,64 @@ use std::collections::BTreeMap;
 use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
+#[test]
+fn native_batch_replay_needs_both_pins_and_a_terminal_event_even_after_all_results() {
+    use seatwise::receipts::{State, replay};
+
+    // Independently encoded v1 files. Do not regenerate the pins with the reader.
+    let snapshot = br#"{
+  "changes": [
+    {
+      "previous_seat": "Full",
+      "record": 3,
+      "target_seat": "Dev",
+      "user_id": "9653"
+    },
+    {
+      "previous_seat": "Collab",
+      "record": 7,
+      "target_seat": "View",
+      "user_id": "1672"
+    }
+  ],
+  "created_at": "2026-01-31T12:00:00Z",
+  "export_date": "2026-01-30",
+  "provider": "figma_direct",
+  "tenant_id": "1278",
+  "version": 1
+}"#;
+    let original = "5eca253a9bae6516d64438f430181a3d9b8f14357cae01b95e79fd783fe551c2";
+    let log = r#"{"at":"2026-01-31T12:00:01Z","event":"approved","provider":"figma_direct","records":[3,7],"snapshot_sha256":"5eca253a9bae6516d64438f430181a3d9b8f14357cae01b95e79fd783fe551c2","version":1}
+{"at":"2026-01-31T12:00:02Z","event":"started","record":3}
+{"at":"2026-01-31T12:00:03Z","event":"result","record":3,"status":"already_at_target"}
+{"at":"2026-01-31T12:00:04Z","event":"started","record":7}
+{"at":"2026-01-31T12:00:05Z","event":"result","record":7,"status":"verified"}
+{"already_at_target":1,"at":"2026-01-31T12:00:06Z","event":"completed","verified":1}
+"#;
+    let pin = "8ec24aa2da74a44cf6c1ff589fb20df79ca96d69a24f25ca52cbc024278370cc";
+    let today = "2026-04-01".parse().unwrap();
+    let summary = replay(snapshot, original, log.as_bytes(), pin, today).unwrap();
+    assert_eq!(summary.date, "2026-01-31");
+    assert_eq!(summary.provider, "figma_direct");
+    assert_eq!(summary.state, State::Completed);
+    assert_eq!(summary.stopped_step, None);
+    assert_eq!(
+        summary.counts,
+        BTreeMap::from([("already at target", 1), ("verified", 1)])
+    );
+    let partial = log
+        .split_once("{\"already_at_target\"")
+        .unwrap()
+        .0
+        .as_bytes();
+    let short_pin = "e929eff55402560c515e5ad0e1837eadafeaf9bbd7917e09415f12879e497d0c";
+    assert!(replay(snapshot, original, partial, pin, today).is_err());
+    assert!(replay(snapshot, pin, log.as_bytes(), pin, today).is_err());
+    let interrupted = replay(snapshot, original, partial, short_pin, today).unwrap();
+    assert_eq!(interrupted.state, State::Interrupted);
+    assert_eq!(interrupted.counts, summary.counts);
+}
+
 // Original signals-v1 import from 1763e40. Keep the stored join independent
 // of the current importer, including the unknown premium activity on record 3.
 const JOINED: &[u8] = b"email,license,assigned_on,protected,account,user_id,seatwise_collector,seatwise_app,seatwise_workspace,seatwise_as_of,seatwise_period,last_use,last_login,last_export\n\

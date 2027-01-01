@@ -9,14 +9,7 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body};
 use zeroize::Zeroizing;
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, thiserror::Error)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WriteFailure {
-    #[error("outcome unknown")]
-    Unknown,
-    #[error("rejected")]
-    Rejected,
-}
+pub(crate) use crate::receipts::WriteFailure;
 
 pub(crate) fn agent() -> Agent {
     Agent::config_builder()

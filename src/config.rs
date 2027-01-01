@@ -28,9 +28,8 @@ use crate::user::{InvalidEmail, UserEmail};
 
 pub(crate) use entra::ObjectId;
 pub use entra::{Entra, EntraGroups};
-#[cfg(feature = "cli")]
-pub(crate) use okta::valid_okta_id;
 pub use okta::{Okta, OktaAuth, OktaGroups};
+pub(crate) use okta::{valid_domain as valid_okta_domain, valid_okta_id};
 pub use provider::{Connection, ProviderKind};
 
 /// Conventional configuration file name.

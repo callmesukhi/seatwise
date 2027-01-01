@@ -1583,6 +1583,34 @@ def check_connector(directory, run):
     (directory / "joined.csv").unlink()
 
 
+def check_native_receipt(directory, run):
+    at = "2026-01-31T12:00:00Z"
+    snapshot = json.dumps({
+        "version": 1, "provider": "figma_direct", "tenant_id": "731",
+        "created_at": at, "export_date": "2026-01-30",
+        "changes": [{"record": 4, "user_id": "3751", "previous_seat": "Full", "target_seat": "Dev"}],
+    }).encode()
+    (directory / "native.json").write_bytes(snapshot)
+    pin = hashlib.sha256(snapshot).hexdigest()
+    events = [
+        dict(event="approved", version=1, provider="figma_direct", snapshot_sha256=pin, records=[4]),
+        dict(event="started", record=4),
+        dict(event="result", record=4, status="verified"),
+        dict(event="completed", verified=1, already_at_target=0),
+    ]
+    command = ("check-receipt", "--snapshot", "native.json", "--snapshot-sha256", pin,
+               "--receipt", "native.receipt.jsonl", "--json", "--receipt-sha256")
+    for state, count, exit_code in [("completed", 4, 0), ("interrupted", 3, 3)]:
+        data = "".join(json.dumps(dict(row, at=at)) + "\n" for row in events[:count]).encode()
+        (directory / "native.receipt.jsonl").write_bytes(data)
+        result = json.loads(run(*command, hashlib.sha256(data).hexdigest(), expected=exit_code))
+        if result != dict(kind="native_receipt_replay", version=1, state=state, stopped_step=None,
+                          date="2026-01-31", provider="figma_direct", counts={"verified": 1}):
+            raise SystemExit("Unexpected historical native execution summary")
+    if run(*command, "0" * 64, expected=1):
+        raise SystemExit("Reported native outcomes despite a mismatched receipt digest")
+
+
 def smoke_test(directory, binary, version):
     def run(*args, expected=0):
         result = subprocess.run(
@@ -1597,6 +1625,7 @@ def smoke_test(directory, binary, version):
             raise SystemExit(f"Empty {filename} in candidate archive")
     if run("--version").strip() != f"seatwise {version}":
         raise SystemExit("Unexpected version in candidate archive")
+    check_native_receipt(directory, run)
     pool = json.loads(run("app", "jetbrains-usage", "examples/jetbrains.sample.csv",
                           "--license", "All Products Pack", "--from", "2026-01-10",
                           "--through", "2026-01-10", "--json"))

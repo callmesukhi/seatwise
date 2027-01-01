@@ -10,22 +10,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{Result, hex_digest, write_private_file};
-use crate::http::WriteFailure;
 use crate::people::fresh_export;
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(tag = "status", content = "outcome", rename_all = "snake_case")]
-pub(in crate::cli) enum Status {
-    Verified,
-    AlreadyAtTarget,
-    NotSent,
-    PatchFailed(WriteFailure),
-    DestinationAddFailed(WriteFailure),
-    SourceRemovalNotSent,
-    SourceRemovalFailed(WriteFailure),
-    Unverified,
-    Pending,
-}
+pub(in crate::cli) use crate::receipts::Status;
 
 pub(in crate::cli) fn path(snapshot: &Path) -> PathBuf {
     snapshot.with_extension("receipt.jsonl")

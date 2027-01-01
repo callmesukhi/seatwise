@@ -162,6 +162,7 @@ The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group
 | Send counts to a private webhook | [Opt-in notifications](docs/reports.md#optional-aggregate-notifications) |
 | Check prerequisites before a live connection | [Readiness and isolated pilot](docs/readiness.md) |
 | Approve selected changes or check an interrupted batch | [Plans, receipts and read-only recovery](docs/approvals.md) |
+| Check archived Figma Direct, Okta or Entra outcomes against saved file hashes | [Offline `check-receipt`](docs/approvals.md#check-an-archived-execution-receipt) |
 | Integrate another directory | [Rust SDK and local inventory format](docs/providers.md#custom-providers) |
 | Diagnose a problem | [Troubleshooting and support](SUPPORT.md) |
 

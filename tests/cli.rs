@@ -70,6 +70,7 @@ fn help_lists_every_subcommand() {
         "entra",
         "activity",
         "notify",
+        "check-receipt",
         "history",
         "provider",
         "monthly",
@@ -872,6 +873,109 @@ fn sha256(bytes: &[u8]) -> String {
         write!(hex, "{byte:02x}").unwrap();
     }
     hex
+}
+
+#[test]
+fn check_receipt_distinguishes_interruption_from_stops_and_rejects_inconsistent_pinned_evidence() {
+    use serde_json::{Value, json};
+
+    let dir = Workspace::new("check-receipt");
+    fs::write(dir.0.join("seatwise.toml"), "invalid").unwrap();
+    let instant = "2026-01-31T12:00:00Z";
+    let snapshot = json!({
+        "version":1, "provider":"okta", "created_at": instant, "export_date":"2026-01-30",
+        "domain":"sample.okta.com", "app_id":"0oaPrivate", "figma_tenant_id":"1234",
+        "changes":[
+            {"record":3,"figma_user_id":"633","okta_user_id":"00uFirst",
+             "previous_seat":"Full","target_seat":"View",
+             "previous_group_id":"00gFull","target_group_id":"00gView"},
+            {"record":8,"figma_user_id":"634","okta_user_id":"00uNext",
+             "previous_seat":"Full","target_seat":"Dev",
+             "previous_group_id":"00gFull","target_group_id":"00gDev"}
+        ]
+    });
+    let start = |snapshot: &Value| {
+        let approved = json!({"event":"approved","version":1,"provider":"okta","at":instant,
+            "snapshot_sha256":sha256(snapshot.to_string().as_bytes()),"records":[3,8]});
+        let first = json!({"event":"started","record":3,"at":instant});
+        format!("{approved}\n{first}\n")
+    };
+    let run = |snapshot: &Value, log: &str, flags: &[&str]| {
+        let bytes = snapshot.to_string();
+        fs::write(dir.0.join("before.json"), &bytes).unwrap();
+        fs::write(dir.0.join("original.jsonl"), log).unwrap();
+        let mut args = vec![
+            "check-receipt",
+            "--snapshot",
+            "before.json",
+            "--receipt",
+            "original.jsonl",
+        ];
+        let snapshot_pin = sha256(bytes.as_bytes());
+        let receipt_pin = sha256(log.as_bytes());
+        args.extend([
+            "--snapshot-sha256",
+            &snapshot_pin,
+            "--receipt-sha256",
+            &receipt_pin,
+        ]);
+        args.extend_from_slice(flags);
+        run_in(&dir.0, &args)
+    };
+    let open = start(&snapshot);
+    let stop = json!({"event":"stopped","record":3,"status":"source_removal_failed",
+        "outcome":"unknown","not_attempted":[8],"at":instant});
+    let stopped = format!("{open}{stop}\n");
+    for (log, state, step) in [
+        (&open, "interrupted", None),
+        (&stopped, "stopped", Some("source_removal")),
+        (
+            &stopped.replace("source_removal", "destination_add"),
+            "stopped",
+            Some("destination_add"),
+        ),
+    ] {
+        let result = run(&snapshot, log, &["--json"]);
+        assert_eq!(result.status.code(), Some(3), "{}", text(&result.stderr));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+            json!({"version":1, "kind":"native_receipt_replay", "date":"2026-01-31",
+                "provider":"okta","state":state,"stopped_step":step,
+                "counts":{"unknown":1,"not attempted":1}})
+        );
+    }
+    let human = run(&snapshot, &stopped, &[]);
+    let output = text(&human.stdout);
+    assert!(output.contains("Stopped at: source removal") && output.contains("do not retry"));
+    assert!(!output.contains("Record") && !output.contains("00u") && !output.contains("00g"));
+    let invalid = |snapshot: &Value, log: &str| {
+        let result = run(snapshot, log, &["--json"]);
+        assert_eq!(result.status.code(), Some(1), "{log}");
+        assert!(result.stdout.is_empty() && !text(&result.stderr).contains("Private"));
+    };
+    for bad in [
+        stopped.replace("source_removal_failed", "patch_failed"),
+        stopped.replace("[8]", "[]"),
+        stopped.replace("\"unknown\"", "\"unknown\",\"outcome\":\"rejected\""),
+        stopped.replace("\"unknown\"", "\"unknown\",\"extra\":true"),
+        stopped.replace("\"record\":3", "\"record\":8"),
+        stopped.trim_end().to_owned(),
+        format!("{open}{}\n", stop.to_string().replace("2026-", "9998-")),
+    ] {
+        invalid(&snapshot, &bad);
+    }
+    for (pointer, value) in [
+        ("/changes/1/previous_group_id", json!("00gDrift")),
+        ("/changes/1/target_group_id", json!("00gView")),
+        ("/changes/1/okta_user_id", json!("00uFirst")),
+        ("/changes/1/target_seat", json!({"Dev":null})),
+        ("/domain", json!("private.example.com")),
+    ] {
+        let mut edited = snapshot.clone();
+        *edited.pointer_mut(pointer).unwrap() = value;
+        invalid(&edited, &start(&edited));
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
 }
 
 #[test]

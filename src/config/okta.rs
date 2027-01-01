@@ -109,7 +109,7 @@ impl Okta {
 
 // Only canonical Okta org hosts may receive credentials; not custom domains
 // or the Admin Console alias. https://developer.okta.com/docs/concepts/okta-organizations/
-fn valid_domain(domain: &str) -> bool {
+pub(crate) fn valid_domain(domain: &str) -> bool {
     let Some((org, suffix)) = domain.split_once('.') else {
         return false;
     };

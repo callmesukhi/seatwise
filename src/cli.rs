@@ -38,6 +38,7 @@ pub use apps::handoff::{Handoff, Snapshot, Verify};
 pub use apps::{AppCommand, AppMenu, ContractCommand};
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
+pub use history::batches::CheckReceipt;
 pub use managed::monthly::Monthly;
 pub use notify::NotifyCommand;
 pub use okta::OktaCommand;
@@ -228,6 +229,8 @@ pub enum Command {
     /// Explicitly notify a private HTTPS webhook with aggregate counts only.
     #[command(subcommand)]
     Notify(NotifyCommand),
+    /// Check a pinned Figma Direct, Okta or Entra execution receipt offline. Never retries writes.
+    CheckReceipt(CheckReceipt),
     /// Compare selected local audit summaries and change receipts. Never connects to providers.
     History {
         /// Summary JSON (repeat for each month).
@@ -391,6 +394,7 @@ impl Command {
             Command::Monthly(_) => "monthly",
             Command::Activity(_) => "activity",
             Command::Notify(_) => "notify",
+            Command::CheckReceipt(_) => "check-receipt",
             Command::History { .. } => "history",
             Command::Init { .. } => "init",
             Command::Doctor { .. } => "doctor",
@@ -663,6 +667,12 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         Command::Monthly(options) => managed::monthly::run(ui, &config()?, options),
         Command::Activity(command) => activity::run(ui, &config()?, command),
         Command::Notify(command) => notify::run(ui, &config()?, command),
+        Command::CheckReceipt(options) => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("check-receipt does not use --config".into());
+            }
+            return options.run(ui);
+        }
         Command::History {
             report,
             snapshot,

@@ -2,7 +2,8 @@
 
 use std::io::{self, Write};
 
-use super::{Month, batches::Batch};
+use super::Month;
+use crate::receipts::Batch;
 
 pub(super) fn render(out: &mut impl Write, months: &[Month], batches: &[Batch]) -> io::Result<()> {
     write!(out, "{}", include_str!("dashboard.html"))?;

@@ -3,21 +3,15 @@
 
 use std::collections::BTreeSet;
 
+use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::api::{Error, Graph, Result};
 use crate::Seat;
 use crate::config::{EntraGroups, ObjectId};
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Grant {
-    pub(crate) seat: Seat,
-    pub(crate) group_id: ObjectId,
-    pub(crate) role_id: ObjectId,
-}
+pub(crate) use crate::snapshot::EntraGrant as Grant;
 
 pub(crate) struct Mapping {
     pub(crate) grants: Vec<Grant>,

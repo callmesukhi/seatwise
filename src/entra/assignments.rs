@@ -3,23 +3,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::api::{Error, Graph, Result};
-use super::mapping::{Grant, Mapping, ROLE_FIELDS, RoleAssignment};
+use super::mapping::{Mapping, ROLE_FIELDS, RoleAssignment};
 use crate::config::ObjectId;
 use crate::figma::{Block, Inventory};
+pub(crate) use crate::snapshot::EntraAssignment as Assignment;
 use crate::{Seat, SeatChange, UserEmail};
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Assignment {
-    #[serde(rename = "entra_user_id")]
-    pub(crate) user_id: ObjectId,
-    pub(crate) source: Grant,
-    pub(crate) destination: Grant,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Position {

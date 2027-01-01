@@ -94,6 +94,27 @@ Seatwise saves `started` before each attempt. A `result` of `verified` or `alrea
 
 Plans, snapshots and receipts omit names, emails and tokens. IDs, record numbers, activity dates and hashes can still identify people. Seatwise creates new files only (`0600` on Unix). Keep these files out of version control, issues and shared logs. Follow your organization's retention policy.
 
+## Check an archived execution receipt
+
+When closing a batch, record the SHA-256 of **each** original file separately in a trusted, private change record. Hash the receipt only after the writer has stopped. Use those saved values later, not hashes calculated from the copies under review:
+
+```sh
+seatwise check-receipt --snapshot snapshots/before.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt snapshots/before.receipt.jsonl --receipt-sha256 RECEIPT_PIN --json
+```
+
+This is an offline check for Figma Direct, Okta and Entra v1 snapshots (up to 1 MiB) and execution logs (up to 2 MiB). It checks both pins, provider-specific identities and assignments, the approval's snapshot digest and selected records, then the ordered attempts, results and terminal counts. It doesn't need today's policy or credentials. For manual and middleware comparison JSON use [`app replay`](applications.md#replay-a-historical-receipt) instead.
+
+`native_receipt_replay` v1 reports the original UTC day, provider, `state`, `stopped_step` and counts. It doesn't print identifiers or transitions. A rejected destination add is different from a rejected source removal: in the latter case both groups may still grant access.
+
+| Exit | Interpretation |
+|---|---|
+| 0 | `completed`. All records were verified or already at target at the time. A skip isn't a write. |
+| 3 | `stopped` includes the recorded step. `interrupted` has no terminal event, **even if every result is present**. An open attempt is unknown. |
+| 1 | Invalid evidence, including a partial JSONL line, inconsistent record order, a future UTC day or changed bytes. No summary. |
+
+Pins detect changes relative to a trusted copy. They don't authenticate a writer, prove who approved a move, establish current access or authorize a retry. For unresolved outcomes, recheck the actual assignments.
+
 ## Recheck a snapshot
 
 Keep dry run on. Choose **only the matching command** with the original pre-change JSON snapshot, not the plan or receipt:

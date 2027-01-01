@@ -3,34 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Assignment, Change, Client, Error, Policy, Position, api};
-use crate::config::ObjectId;
+use super::{Change, Client, Error, Policy, Position, api};
 use crate::figma::ScimError;
-use crate::snapshot::{Verification, valid_batch};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Record {
-    record: usize,
-    figma_user_id: String,
-    assignment: Assignment,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    version: u8,
-    provider: String,
-    created_at: String,
-    export_date: String,
-    tenant_id: ObjectId,
-    service_principal_id: ObjectId,
-    figma_tenant_id: String,
-    changes: Vec<Record>,
-}
+use crate::snapshot::{
+    EntraRecord as Record, EntraSnapshot as Snapshot, Verification, valid_batch,
+};
 
 const INVALID: &str = "invalid Entra snapshot; use an unmodified pre-change JSON file";
 const MISMATCH: &str =
