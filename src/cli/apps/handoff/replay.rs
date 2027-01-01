@@ -36,6 +36,12 @@ pub struct Options {
     /// Separately retained digest of the workflow observations, not the simulation.
     #[arg(long, requires = "middleware_observed", value_name = "SHA256")]
     middleware_sha256: Option<String>,
+    /// Original receiver route for a single submitted assignment (v6 only).
+    #[arg(long, requires_all = ["middleware_observed", "route_sha256"], value_name = "JSON")]
+    route: Option<PathBuf>,
+    /// Independent SHA-256 of the receiver route, not the submission.
+    #[arg(long, requires = "route", value_name = "SHA256")]
+    route_sha256: Option<String>,
     /// Print only historical dates, scope and grouped assignment counts.
     #[arg(long)]
     json: bool,
@@ -54,11 +60,20 @@ impl Options {
         let (summary, middleware, exact) =
             match (&self.middleware_observed, &self.middleware_sha256) {
                 (Some(path), Some(pin)) if !replay.is_portfolio() => {
-                    let both = replay.check_with_middleware(
-                        &read_artifact(&self.observed, "original effective-access CSV", 64)?,
-                        &read_artifact(path, "middleware observations", 16)?,
-                        pin,
-                    )?;
+                    let effective =
+                        read_artifact(&self.observed, "original effective-access CSV", 64)?;
+                    let workflow = read_artifact(path, "middleware observations", 16)?;
+                    let both = match (&self.route, &self.route_sha256) {
+                        (Some(file), Some(hash)) => replay.check_with_route(
+                            &effective,
+                            &workflow,
+                            pin,
+                            &read_artifact(file, "workflow route", 1)?,
+                            hash,
+                        )?,
+                        (None, None) => replay.check_with_middleware(&effective, &workflow, pin)?,
+                        _ => return Err("supply both workflow route options".into()),
+                    };
                     let exact = both.exact_match();
                     (both.effective, Some(both.middleware), exact)
                 }
@@ -87,8 +102,9 @@ impl Options {
             };
         if self.json {
             if let Some(grants) = &middleware {
+                let version = if self.route.is_some() { 3 } else { 2 };
                 let report = serde_json::json!({
-                    "kind": "historical_receipt_replay", "version": 2, "exact_match": exact,
+                    "kind": "historical_receipt_replay", "version": version, "exact_match": exact,
                     "effective": summary, "middleware": grants,
                 });
                 writeln!(ui.out, "{report}")?;
@@ -129,6 +145,9 @@ impl Options {
                 )?;
             }
             if let Some(grants) = middleware {
+                if self.route.is_some() {
+                    writeln!(ui.out, "Compared against the pinned receiver route.")?;
+                }
                 writeln!(
                     ui.out,
                     "Middleware grants: {} matched | {} differ | {} incomplete | {} unexpected effects",
@@ -157,7 +176,13 @@ fn display(ui: &mut Terminal<'_>, app: &str, scope: &str, c: &Outcomes) -> Resul
     Ok(())
 }
 
-pub(super) fn guided(ui: &mut Terminal<'_>, middleware: bool) -> Result<()> {
+pub(super) enum Evidence {
+    Application,
+    Grants,
+    Route,
+}
+
+pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
     ui.step("Replay historical evidence only. Use independently saved digests. Enter cancels.")?;
     let prompts = [
         "Original worklist or workflow request JSON:",
@@ -182,12 +207,25 @@ pub(super) fn guided(ui: &mut Terminal<'_>, middleware: bool) -> Result<()> {
         receipt_sha256,
         observed,
     ] = answers;
-    let (middleware_observed, middleware_sha256) = if middleware {
+    let (middleware_observed, middleware_sha256) = if !matches!(evidence, Evidence::Application) {
         let path = ui.prompt("Independent middleware grant observations JSON (not a dry run):")?;
         if path.is_empty() {
             return Ok(());
         }
         let pin = ui.prompt("Middleware observations SHA-256:")?;
+        if pin.is_empty() {
+            return Ok(());
+        }
+        (Some(path.into()), Some(pin))
+    } else {
+        (None, None)
+    };
+    let (route, route_sha256) = if matches!(evidence, Evidence::Route) {
+        let path = ui.prompt("Archived receiver route JSON:")?;
+        if path.is_empty() {
+            return Ok(());
+        }
+        let pin = ui.prompt("Receiver route SHA-256:")?;
         if pin.is_empty() {
             return Ok(());
         }
@@ -204,6 +242,8 @@ pub(super) fn guided(ui: &mut Terminal<'_>, middleware: bool) -> Result<()> {
         observed: observed.into(),
         middleware_observed,
         middleware_sha256,
+        route,
+        route_sha256,
         json: false,
     };
     if options.run(ui)? != ExitCode::SUCCESS {

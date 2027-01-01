@@ -58,6 +58,7 @@ impl Review {
         pin: &str,
         receipt_sha256: &str,
         observed_date: &str,
+        route: Option<&super::Route>,
     ) -> Result<GrantSummary, &'static str> {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err("middleware observations exceed 16 MiB");
@@ -133,7 +134,9 @@ impl Review {
                 (None, []) => true,
                 (Some(_), [grant]) => {
                     let id = grant.to_ascii_lowercase();
-                    !sources.contains(&id) && destinations[&id].is_some()
+                    !sources.contains(&id)
+                        && destinations[&id].is_some()
+                        && route.is_none_or(|r| r.target_grant_id.as_ref() == Some(grant))
                 }
                 _ => false,
             };

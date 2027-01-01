@@ -202,6 +202,7 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
                 &sheet,
                 review.include_access_loss,
                 &saved,
+                None,
             )?;
             Some(DecisionBinding {
                 audit_sha256: sheet.audit_sha256().into(),

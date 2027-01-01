@@ -548,6 +548,66 @@ Seatwise rechecks every audited subscription, including pending, declined and he
 
 Keep the v2 `middleware_assignment_snapshot` and its digest separately. Use `verify --app ops` as above, substituting `ops-reviewed.json` and its digest. The v6 receipt adds `decisions.audit_sha256` and `decisions.sheet_sha256` to the v4 evidence. Check all digests against your retained copies. Neither a digest nor a matching simulation identifies the reviewer, approves a change or proves it took effect.
 
+### Submit a request to local middleware
+
+Use this only with a workflow owner who reviews each submission **before** acting. The file asks for approval. It never directs an automatic write. Seatwise neither runs a script nor calls a service. For a rehearsal use a new, unwatched directory with synthetic inputs.
+
+Start from the [decision-bound snapshot](#check-a-simulation-against-external-decisions). The proposal audit, every included inventory, simulation and snapshot must all be from **today UTC**. Finish all decisions and accept exactly one downgrade, unassignment or add-on removal that preserves access. Reconcile ownership for every assignment in that profile, including protected people. No deactivation, suspension, access loss or Figma submission qualifies.
+
+Ask the receiver to confirm the source and destination rules against the actual workflow, then provide `seatwise-route.json` in a dedicated, privately administered local outbox. Trust the directory and its parents separately. Use a filesystem with hard links, owner-only access (`0700` on Unix) or a private Windows ACL, and no symlink for the directory or route. Verify the receiver, path and digests through a separate trusted channel. A matching hash alone authenticates neither party.
+
+Here the owner confirms that removing `rule-pro` leaves the user's account and application access intact. Replace `SNAPSHOT_PIN` with the lowercase SHA-256 of `ops-reviewed.json` **before** recording the route's own SHA-256. Keep the exact route bytes (up to 1 MiB) separately for replay.
+
+```json
+{
+  "kind": "middleware_route",
+  "version": 1,
+  "snapshot_sha256": "SNAPSHOT_PIN",
+  "application": "custom",
+  "workspace": "ops",
+  "account": "orgA",
+  "authority_id": "workflow-A",
+  "grant_id": "rule-pro",
+  "license": "pro",
+  "action": "unassign",
+  "target": null,
+  "target_grant_id": null,
+  "dedicated": true,
+  "preserves_access": true
+}
+```
+
+For `remove_addon` also supply both target fields as `null`. For `downgrade` supply the exact tier and a different dedicated rule, for example `"target": "basic", "target_grant_id": "rule-basic"`. The independent bound grant export must already corroborate that rule for an existing assignment on that tier under the same workflow. If the tier is empty or the rule is shared across entitlements, stop and investigate.
+
+Preview with **35** or:
+
+```sh
+seatwise app submit --app ops --from proposals.json \
+  --decisions reviewed.decisions.json --worklist dry-run.json --dry-run effects.json \
+  --snapshot ops-reviewed.json --snapshot-sha256 SNAPSHOT_PIN \
+  --outbox workflow-outbox --route-sha256 ROUTE_PIN
+```
+
+Add `--hold-figma` exactly when the audit includes Figma. Seatwise uses the snapshot's decision and simulation digests, rechecks the reviewed portfolio including declines and holds, and must reproduce the snapshot byte for byte. Check the accepted-only forecast against the contract. No file is created during preview.
+
+To queue the request, repeat with `--send` in a private terminal or choose to review private IDs in **35**. Verify the displayed path, account, user and rules, then type exactly `SUBMIT ops 1` for this example. Enter cancels. Seatwise checks the inputs again before publishing `request-ID.json` without overwriting. Record the printed submission digest independently. **Queued does not mean received, approved or executed.**
+
+The outbox retains `.seatwise-ID.reserved`, an independent private copy that blocks another request for the same day, application, account, user and source license in that directory. The receiver must ignore hidden files, including `.seatwise-ID.tmp`. Do not remove reservations to retry. After interruption, an error or missing confirmation, reconcile with the receiver before taking any further action. A new day or different outbox does not deduplicate earlier requests.
+
+#### Check a received request
+
+On the same UTC day, use the original request reviewed for simulation, the receiver's archived route and independently confirmed digests. Replace `ID` with the exact request ID. No workspace, full roster or credentials are needed.
+
+```sh
+seatwise app check-submission --submission request-ID.json --submission-sha256 SUBMISSION_PIN \
+  --worklist dry-run.json --worklist-sha256 REQUEST_PIN \
+  --route seatwise-route.json --route-sha256 ROUTE_PIN --snapshot-sha256 SNAPSHOT_PIN
+```
+
+The check reconstructs the exact `middleware_submission` v1 bytes and filename. The private file includes the application user ID, request ID, date, worklist and route digests, route and `requires_receiver_approval: true`. It omits emails, activity, financial data and reviewer references. Hash the original route file, not the reformatted object inside the submission.
+
+Exit 0 means the file matches, **not permission to apply it**. The receiver must authenticate the sender, deduplicate the ID across all queues, check prior outcomes and current assignments, confirm dedicated rules and continued access, and obtain separate approval. After any change, [verify the entire inventory](#preserve-a-middleware-review) using `ops-reviewed.json` and [compare the actual rules](#check-independent-middleware-grants).
+
 ### Compare assignment owners
 
 Run `seatwise app ownership sales` (home option **20**) before auditing a mapped profile with independent grants. It reads the saved inventory or inbox. To compare a different snapshot without changing the profile, use `seatwise app ownership sales --csv seats.csv --as-of 2026-12-20 --json`. Grant exports must have the same date. This offline check needs no credentials, impact attestations or billing information.
@@ -749,6 +809,8 @@ seatwise app replay --worklist dry-run.json --snapshot ops-before.json \
 ```
 
 JSON v2 keeps the original application results under `effective` and counts workflow outcomes under `middleware`. Do not sum the two. Look for `exact_match: true` (exit 0). A missing selection, stale rule, changed grant, lost access, extra effect or downstream discrepancy requires review (exit 3). Invalid scope, incomplete declarations, duplicate assignments, wrong digests and simulations fail without a report (exit 1). The receipt binds the original snapshot, request and simulation. No workspace or credentials are needed. This checks reported effects, not every unchanged upstream assignment, the operator's identity or any financial savings.
+
+For a [local submission](#submit-a-request-to-local-middleware), use **27** then **8**, or add `--route seatwise-route.json --route-sha256 ROUTE_PIN` to the command above. Use the archived receiver route, the decision-bound `ops-reviewed.json` and its matching whole-inventory v6 receipt and digests. JSON v3 also requires the exact destination rule: another rule granting the same tier counts as a difference (exit 3). This checks the historical route and results, not delivery or approval.
 
 ### Bind a snapshot to external decisions
 

@@ -330,6 +330,18 @@ impl Snapshot {
         self.archive.profiles.keys().map(String::as_str)
     }
 
+    #[cfg(feature = "cli")]
+    pub(crate) fn submission_pins(&self) -> Result<(&str, &str), &'static str> {
+        match (&self.archive.decisions, &self.archive.dry_run_sha256) {
+            (Some(binding), Some(simulation))
+                if self.archive.captured_on == self.as_of.to_string() =>
+            {
+                Ok((&binding.sheet_sha256, simulation))
+            }
+            _ => Err("use today's decision-bound middleware snapshot (v2)"),
+        }
+    }
+
     /// Blank private CSV templates keyed by profile. Never fill them from
     /// the intended changes: observe effective access independently.
     pub fn templates(&self, coverage: Coverage) -> Result<BTreeMap<&str, Vec<u8>>, String> {

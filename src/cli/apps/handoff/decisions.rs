@@ -56,7 +56,9 @@ impl Summary {
     }
 
     pub(in crate::cli::apps) fn display(&self, ui: &mut Terminal<'_>) -> Result<()> {
-        writeln!(ui.out, "Decision sheet SHA-256: {}", self.sheet_sha256)?;
+        if !self.sheet_sha256.is_empty() {
+            writeln!(ui.out, "Decision sheet SHA-256: {}", self.sheet_sha256)?;
+        }
         writeln!(
             ui.out,
             "External decisions: {} accepted | {} declined | {} pending. Not proof of approval.",
@@ -96,8 +98,13 @@ pub(super) fn pinned_review(
 
 enum Mode<'a> {
     Review,
-    Snapshot { middleware: bool },
-    Request { records: &'a [u8] },
+    Snapshot {
+        middleware: bool,
+        route: Option<&'a crate::apps::middleware::Route>,
+    },
+    Request {
+        records: &'a [u8],
+    },
 }
 
 pub(super) fn capture_worklist(
@@ -106,15 +113,17 @@ pub(super) fn capture_worklist(
     sheet: &DecisionSheet,
     include_access_loss: bool,
     saved: &Value,
+    route: Option<&crate::apps::middleware::Route>,
 ) -> Result<BTreeMap<String, snapshot::Entry>> {
     let middleware = saved["kind"] == crate::apps::middleware::REVIEW;
+    let mut summary = Summary::default();
     let checked = recheck(
         ui,
         audit,
         Some(sheet),
         include_access_loss,
-        &mut Summary::default(),
-        Mode::Snapshot { middleware },
+        &mut summary,
+        Mode::Snapshot { middleware, route },
     )?;
     if middleware {
         if checked.worklists.len() != 1 || checked.worklists.values().next() != Some(saved) {
@@ -126,6 +135,9 @@ pub(super) fn capture_worklist(
         || bundle(checked.worklists, Disclosure::Proposals) != *saved
     {
         return Err("bundle does not match the accepted decisions; repeat the review".into());
+    }
+    if route.is_some() {
+        portfolio::preview(ui, &checked.scenarios, false, false, Some(&summary))?;
     }
     Ok(checked.profiles)
 }
@@ -546,6 +558,12 @@ fn recheck<'a>(
             retain_proposals(&mut evaluation.rows, &[], 0)?;
             summarize(&profile, date, &evaluation)?
         } else {
+            if let Mode::Snapshot {
+                route: Some(route), ..
+            } = mode
+            {
+                route.check_grants(evaluation.grants.as_ref(), &evaluation.rows)?;
+            }
             if let Mode::Request { records } = mode {
                 if !checked.worklists.is_empty() {
                     return Err(
@@ -574,7 +592,11 @@ fn recheck<'a>(
                     include_access_loss,
                     middleware: matches!(
                         mode,
-                        Mode::Request { .. } | Mode::Snapshot { middleware: true }
+                        Mode::Request { .. }
+                            | Mode::Snapshot {
+                                middleware: true,
+                                ..
+                            }
                     ),
                 },
             )?;

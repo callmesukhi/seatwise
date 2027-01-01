@@ -3,6 +3,7 @@
 pub(in crate::cli) mod decisions;
 pub(super) mod replay;
 pub(in crate::cli) mod snapshot;
+pub(super) mod submit;
 pub use snapshot::Snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -827,18 +828,20 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     let (capture, template) = match mode {
         Check::Snapshot => {
             ui.step("Private assignment snapshots. Use only your own snapshot and a separately retained digest.")?;
-            match ui.prompt("1 Save without a decision sheet, 2 Prepare blank observations, 3 Compare effective licenses, 4 Save manual bundle against pinned decisions, 5 Save middleware simulation against pinned decisions, 6 Replay a historical receipt, 7 Replay with independent middleware grants (Enter to cancel):")?.as_str() {
+            match ui.prompt("1 Save without a decision sheet, 2 Prepare blank observations, 3 Compare effective licenses, 4 Save manual bundle against pinned decisions, 5 Save middleware simulation against pinned decisions, 6 Replay a historical receipt, 7 Replay with independent middleware grants, 8 Replay with grants and the exact receiver route (Enter to cancel):")?.as_str() {
                 "1" => (true, false),
                 "2" => (false, true),
                 "3" => (false, false),
-                choice @ ("6" | "7") => return replay::guided(ui, choice == "7"),
+                "6" => return replay::guided(ui, replay::Evidence::Application),
+                "7" => return replay::guided(ui, replay::Evidence::Grants),
+                "8" => return replay::guided(ui, replay::Evidence::Route),
                 choice @ ("4" | "5") => {
                     linked = true;
                     linked_workflow = choice == "5";
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1, 2, 3, 4, 5, 6 or 7".into()),
+                _ => return Err("choose 1 through 8".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {

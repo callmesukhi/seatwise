@@ -912,6 +912,76 @@ fn prior_cli_middleware_simulation_and_bound_receipt_replay_without_current_sett
         .unwrap();
     assert!(both.exact_match());
     assert_eq!(both.middleware.matched, 1);
+    // Independent receiver implementation: compact route, sorted two-space envelope.
+    let route = concat!(
+        r#"{"kind":"middleware_route","version":1,"#,
+        r#""snapshot_sha256":"a205e5a630f0b12ef1d3c9b28fd70e62d4f9f23e62a4855ba84fe0ed404400aa","#,
+        r#""application":"custom","workspace":"ops","account":"orgA","authority_id":"flowA","#,
+        r#""grant_id":"rule1","license":"pro","action":"unassign","target":null,"#,
+        r#""target_grant_id":null,"dedicated":true,"preserves_access":true}"#
+    )
+    .as_bytes();
+    let route_pin = "4959c346812838069b68a3e3607bcfddbe89fb0a75be35567208d25c87984e28";
+    assert!(
+        replay
+            .check_with_route(observed, grants.as_bytes(), pin, route, route_pin)
+            .unwrap()
+            .exact_match()
+    );
+    let evidence = seatwise::apps::middleware::SubmissionEvidence {
+        worklist: request,
+        worklist_sha256: "7029db5405f30702f3fd9934d4c467dca611a32e5b5529f1f06d150543d90bfe",
+        route,
+        route_sha256: route_pin,
+        snapshot_sha256: "a205e5a630f0b12ef1d3c9b28fd70e62d4f9f23e62a4855ba84fe0ed404400aa",
+    };
+    let submitted = r#"{
+  "as_of": "2027-01-01",
+  "kind": "middleware_submission",
+  "request_id": "dd375f00277b22ed9db67163d60166147ce43bc365437e750423e58b77377c69",
+  "requires_receiver_approval": true,
+  "route": {
+    "account": "orgA",
+    "action": "unassign",
+    "application": "custom",
+    "authority_id": "flowA",
+    "dedicated": true,
+    "grant_id": "rule1",
+    "kind": "middleware_route",
+    "license": "pro",
+    "preserves_access": true,
+    "snapshot_sha256": "a205e5a630f0b12ef1d3c9b28fd70e62d4f9f23e62a4855ba84fe0ed404400aa",
+    "target": null,
+    "target_grant_id": null,
+    "version": 1,
+    "workspace": "ops"
+  },
+  "route_sha256": "4959c346812838069b68a3e3607bcfddbe89fb0a75be35567208d25c87984e28",
+  "user_id": "app-1",
+  "version": 1,
+  "worklist_sha256": "7029db5405f30702f3fd9934d4c467dca611a32e5b5529f1f06d150543d90bfe"
+}"#;
+    let digest = "10e13f0b7228c63e0e61aa84a420541a45ebd22beb80dca9dcc679f2c49ff2e0";
+    let day = "2027-01-01".parse().unwrap();
+    assert_eq!(
+        evidence.check(day, submitted.as_bytes(), digest).unwrap(),
+        "dd375f00277b22ed9db67163d60166147ce43bc365437e750423e58b77377c69"
+    );
+    assert!(
+        evidence
+            .check("2027-01-02".parse().unwrap(), submitted.as_bytes(), digest)
+            .is_err()
+    );
+    let changed = submitted.replace("app-1", "app-9");
+    assert!(
+        evidence
+            .check(
+                day,
+                changed.as_bytes(),
+                "49afaa153bda915834864d0ef705f35c2b80b196a06d87285b55b61fd976824e"
+            )
+            .is_err()
+    );
     for (rule, changed_pin) in [
         (
             "rule1",

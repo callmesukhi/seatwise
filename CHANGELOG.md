@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Preview a local workflow handoff](docs/applications.md#submit-a-request-to-local-middleware) with `app submit` or **35**. Queue one same-day request only after checking the receiver's route and typing confirmation. `app check-submission` checks the exact file offline, not approval. `app replay --route` (**27**, choice **8**) adds exact rule matching to historical replay JSON v3.
 - [Map a local inventory by number](docs/applications.md#map-an-existing-csv) with `:csv` during custom or template setup. Preview assignment counts, activity gaps and configured costs before saving a profile.
 - [Check independent workflow grants](docs/applications.md#check-independent-middleware-grants) alongside whole-inventory middleware receipts with `app replay --middleware-observed JSON --middleware-sha256 PIN` or **27**, choice **7**. Neither a correct application seat nor a clean simulation clears an upstream conflict. Ordinary replay output stays at v1.
 - Catalog v59 adds [Slack Enterprise+ activity review](docs/applications.md#slack-enterprise-member-activity). `slack-activity` and the optional organization reader recognize quiet readers, match members against a counted roster and leave undated use unknown. No billing estimates or changes. If you used `enterprise-plus` for custom rules, review the new required fields and remove custom pricing before auditing.

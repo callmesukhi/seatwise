@@ -11,6 +11,10 @@
 *.billing.json
 *.decisions.json
 *.assignments.json
+seatwise-route.json
+request-*.json
+.seatwise-*.reserved
+.seatwise-*.tmp
 *.receipt.jsonl
 *.ics
 *.csv

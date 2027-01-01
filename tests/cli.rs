@@ -9714,6 +9714,212 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
 }
 
 #[test]
+fn middleware_submission_needs_closed_decisions_and_the_exact_dedicated_rule() {
+    use seatwise::apps::{
+        middleware::Simulation,
+        portfolio::{Workspace as Offline, decisions::Decision},
+        verification::{Coverage, Replay, Snapshot},
+    };
+    use serde_json::{Value, json};
+
+    let (dir, today, mut effects) = middleware_simulation("middleware-queue");
+    let write = |file: &str, bytes: &[u8]| fs::write(dir.0.join(file), bytes).unwrap();
+    let read = |file: &str| fs::read(dir.0.join(file)).unwrap();
+    let roster = format!(
+        "{}orgA,app-3,ren@example.com,basic,2020-01-01,false,2020-03-01\n",
+        text(&read("roster.csv")).replace("true", "false")
+    );
+    let grants = format!(
+        "{}{today},custom,ops,orgA,app-3,ren@example.com,basic,middleware,middleware,flowA,rule-basic\n",
+        text(&read("rules.csv"))
+    );
+    write("roster.csv", roster.as_bytes());
+    write("rules.csv", grants.as_bytes());
+    let files = review_inputs(&dir, ["seatwise.d/ops.toml", "roster.csv", "rules.csv"]);
+    let workspace =
+        Offline::from_files(files.iter().map(|(key, data)| (*key, data.as_slice()))).unwrap();
+    let mut review = workspace.decision_template(today).unwrap();
+    write("all.json", &review.audit_json);
+    review
+        .sheet
+        .record("ops", 2, Decision::Accepted, Some("case-1"))
+        .unwrap();
+    let (pending, pending_pin) = review.sheet.export().unwrap();
+    let (request, request_pin) = workspace
+        .middleware_request(
+            today,
+            &review.audit_json,
+            &pending,
+            &pending_pin,
+            &workspace.records_audit(today, "ops").unwrap(),
+        )
+        .unwrap();
+    write("request.json", &request);
+    effects["worklist_sha256"] = json!(request_pin);
+    let dry_run = serde_json::to_vec(&effects).unwrap();
+    write("dry.json", &dry_run);
+    let outbox = dir.0.join("queue");
+    fs::create_dir(&outbox).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let archive = |response: &[u8], pin: &str| {
+        write("sheet.json", response);
+        let saved = workspace
+            .archive_middleware_decisions(
+                today,
+                &review.audit_json,
+                response,
+                pin,
+                Simulation {
+                    worklist: &request,
+                    dry_run: &dry_run,
+                    dry_run_sha256: &sha256(&dry_run),
+                },
+            )
+            .unwrap();
+        write("linked.json", &saved.snapshot_json);
+        saved.snapshot_sha256
+    };
+    let route = |pin: &str| {
+        json!({
+            "kind":"middleware_route","version":1,"snapshot_sha256":pin,
+            "application":"custom","workspace":"ops","account":"orgA","authority_id":"flowA",
+            "grant_id":"rule1","license":"pro","action":"downgrade","target":"basic",
+            "target_grant_id":"rule-basic","dedicated":true,"preserves_access":true
+        })
+    };
+    let preview = |pin: &str, mapping: &Value, extra: &[&str]| {
+        let bytes = serde_json::to_vec(mapping).unwrap();
+        write("queue/seatwise-route.json", &bytes);
+        let route_pin = sha256(&bytes);
+        let mut args = vec![
+            "app",
+            "submit",
+            "--app",
+            "ops",
+            "--from",
+            "all.json",
+            "--decisions",
+            "sheet.json",
+            "--worklist",
+            "request.json",
+            "--dry-run",
+            "dry.json",
+            "--snapshot",
+            "linked.json",
+            "--snapshot-sha256",
+            pin,
+            "--outbox",
+            "queue",
+            "--route-sha256",
+            &route_pin,
+        ];
+        args.extend_from_slice(extra);
+        let output = run_in(&dir.0, &args);
+        assert_eq!(fs::read_dir(&outbox).unwrap().count(), 1);
+        assert_eq!(read("queue/seatwise-route.json"), bytes);
+        output
+    };
+    let pending_snapshot = archive(&pending, &pending_pin);
+    let blocked = preview(&pending_snapshot, &route(&pending_snapshot), &[]);
+    assert!(
+        text(&blocked.stderr).contains("finish all decisions"),
+        "{}",
+        text(&blocked.stderr)
+    );
+    review
+        .sheet
+        .record("ops", 3, Decision::Declined, Some("case-2"))
+        .unwrap();
+    let (reply, reply_pin) = review.sheet.export().unwrap();
+    let pin = archive(&reply, &reply_pin);
+    let mapping = route(&pin);
+    let result = preview(&pin, &mapping, &[]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("Nothing queued"));
+    assert!(text(&result.stdout).contains("1 selected proposal"));
+    for private in ["@", "flowA", "orgA", "rule1", "app-1", "case-1", &pin] {
+        assert!(!text(&result.stdout).contains(private));
+    }
+    assert!(text(&preview(&pin, &mapping, &["--send"]).stderr).contains("interactive terminal"));
+    for (field, value) in [
+        ("snapshot_sha256", json!(pending_snapshot)),
+        ("account", json!("orgB")),
+        ("grant_id", json!("rule2")),
+        ("preserves_access", json!(false)),
+        ("dedicated", json!(false)),
+        ("target_grant_id", json!("RULE1")),
+        ("target_grant_id", json!("another-basic-rule")),
+        ("target_grant_id", Value::Null),
+        ("extra", json!(true)),
+    ] {
+        let mut invalid = mapping.clone();
+        invalid[field] = value;
+        let blocked = preview(&pin, &invalid, &[]);
+        assert_eq!(blocked.status.code(), Some(1), "{invalid}");
+        assert!(blocked.stdout.is_empty());
+    }
+    write("rules.csv", grants.replace("rule2", "changed").as_bytes());
+    assert_eq!(preview(&pin, &mapping, &[]).status.code(), Some(1));
+    write("rules.csv", grants.as_bytes());
+    write("dry.json", &pending);
+    assert_eq!(preview(&pin, &mapping, &[]).status.code(), Some(1));
+
+    let before = read("linked.json");
+    let observed = format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,ops,orgA,{today},app-1,lee@example.com,pro,false,true,false\n\
+        custom,ops,orgA,{today},app-1,lee@example.com,basic,true,true,false\n\
+        custom,ops,orgA,{today},app-2,jo@example.com,pro,true,true,false\n\
+        custom,ops,orgA,{today},app-3,ren@example.com,basic,true,true,false\n"
+    );
+    let (receipt, digest) =
+        Snapshot::parse_pinned(&before, &pin, &request, Some("ops"), today, today)
+            .unwrap()
+            .compare(
+                &[("ops", observed.as_bytes())].into(),
+                Coverage::WholeInventory,
+            )
+            .unwrap()
+            .export()
+            .unwrap();
+    let replay = Replay::parse_pinned(&before, &pin, &request, &receipt, &digest, today).unwrap();
+    let route_bytes = read("queue/seatwise-route.json");
+    for rule in ["rule-basic", "unexpected-basic"] {
+        let actual = serde_json::to_vec(&json!({
+            "kind":"middleware_observations","version":1,"receipt_sha256":digest,
+            "application":"custom","workspace":"ops","account":"orgA","authority_id":"flowA",
+            "as_of":today.to_string(),"complete":true,"observations":[{
+                "user_id":"app-1","grant_id":"rule1","license":"pro","source_grants":[],
+                "target":"basic","target_grants":[rule],"identity_active":true,
+                "access_active":true,"admin":false,"dedicated":true
+            }]
+        }))
+        .unwrap();
+        assert!(
+            replay
+                .check_with_middleware(observed.as_bytes(), &actual, &sha256(&actual))
+                .unwrap()
+                .exact_match()
+        );
+        let both = replay
+            .check_with_route(
+                observed.as_bytes(),
+                &actual,
+                &sha256(&actual),
+                &route_bytes,
+                &sha256(&route_bytes),
+            )
+            .unwrap();
+        assert_eq!(both.effective.matched, 3);
+        assert_eq!(both.exact_match(), rule == "rule-basic");
+    }
+}
+
+#[test]
 fn middleware_reviews_bind_one_authority_to_the_original_application_subjects() {
     let dir = Workspace::new("bound-grants");
     let run = |args: &[&str]| run_in(&dir.0, args);

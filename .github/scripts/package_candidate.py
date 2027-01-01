@@ -90,6 +90,46 @@ def cursor_example(example):
     return json.dumps(report)
 
 
+def check_submission(directory, run, guide, today, snapshot_pin, worklist):
+    sample = guide.split("### Submit a request to local middleware\n", 1)[1]
+    route = json.loads(sample.split("```json\n", 1)[1].split("```", 1)[0]
+                       .replace("SNAPSHOT_PIN", snapshot_pin))
+    outbox = directory / "workflow-outbox"
+    outbox.mkdir(mode=0o700)
+    path = outbox / "seatwise-route.json"
+    path.write_bytes(json.dumps(route).encode("ascii"))
+    route_pin = hashlib.sha256(path.read_bytes()).hexdigest()
+    submit = ("app", "submit", "--app", "ops", "--from", "ops-proposals.json",
+              "--decisions", "ops-reply.json", "--worklist", worklist.name, "--dry-run", "effects.json",
+              "--snapshot", "ops-linked.json", "--snapshot-sha256", snapshot_pin,
+              "--outbox", outbox.name, "--route-sha256", route_pin)
+    preview = run(*submit)
+    if ("Nothing queued" not in preview or "1 selected proposal" not in preview
+            or any(s in preview for s in ("@", "app-1", "workflow-A", "rule-pro", "ops-case-42", "orgA"))
+            or run(*submit, "--send", expected=1) or list(outbox.iterdir()) != [path]):
+        raise SystemExit("Preview disclosed private routing or a redirected command queued a request")
+
+    # Encode independently of the sender. The receiver cannot trust the nested
+    # route, approval flag, request ID or envelope hash in isolation.
+    key = ["seatwise-middleware-v1", today, "custom", "orgA", "app-1", "pro"]
+    identity = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode("ascii")).hexdigest()
+    work_pin = hashlib.sha256(worklist.read_bytes()).hexdigest()
+    received = directory / f"request-{identity}.json"
+    for approval in (True, False):
+        envelope = dict(kind="middleware_submission", version=1, request_id=identity, as_of=today,
+                        user_id="app-1", worklist_sha256=work_pin, route_sha256=route_pin,
+                        route=route, requires_receiver_approval=approval)
+        received.write_bytes(json.dumps(envelope, sort_keys=True, indent=2).encode("ascii"))
+        output = run("app", "check-submission", "--submission", received.name,
+                     "--submission-sha256", hashlib.sha256(received.read_bytes()).hexdigest(),
+                     "--worklist", worklist.name, "--worklist-sha256", work_pin,
+                     "--route", path, "--route-sha256", route_pin, "--snapshot-sha256", snapshot_pin,
+                     expected=0 if approval else 1)
+        if (approval and "obtain separate approval" not in output) or (not approval and output):
+            raise SystemExit("Unexpected receiver comparison or approval requirement")
+    return ("--route", path, "--route-sha256", route_pin)
+
+
 def check_evidence(directory, run):
     def complete_roster(profile, source, name, inventory):
         run("app", "roster", profile, "--source", source, "--out", name)
@@ -351,6 +391,8 @@ def check_evidence(directory, run):
             linked = (directory / "ops-linked.json").read_bytes()
             if b"ops-case-42" in linked or b"rule-pro" in linked or b"@" in linked:
                 raise SystemExit("Middleware snapshot disclosed reviewer or grant details")
+            linked_pin = hashlib.sha256(linked).hexdigest()
+            route_args = check_submission(directory, run, guide, today, linked_pin, private)
     (directory / "ops.csv").write_text(roster.replace("app-1", "app-2"), encoding="ascii")
     if json.loads(run("app", "ownership", "ops", "--json", expected=3))["counts"]["blocked"] != {"mismatch": 1}:
         raise SystemExit("Recycled email must not identify a middleware assignment")
@@ -365,7 +407,6 @@ def check_evidence(directory, run):
             or verified["snapshot_sha256"] != pin or verified["records"] != {"2": "matches"}
             or any(value in str(verified) for value in ("app-1", "orgA", "rule-pro", "@"))):
         raise SystemExit("Incorrect middleware snapshot replay or disclosure")
-    linked_pin = hashlib.sha256(linked).hexdigest()
     run("verify", "--app", "ops", "--worklist", private.name, "--snapshot", "ops-linked.json",
         "--snapshot-sha256", linked_pin, "--observed", "ops-observed.csv", "--as-of", today,
         "--whole-inventory", "--export", "ops-linked-verified.json")
@@ -395,8 +436,8 @@ def check_evidence(directory, run):
                 grants["observations"][0]["source_grants"] = ["rule-pro"]
             actual.write_bytes(json.dumps(grants).encode("ascii"))
             grant_pin = hashlib.sha256(actual.read_bytes()).hexdigest()
-            output = run(*replay, "--middleware-observed", actual.name,
-                         "--middleware-sha256", grant_pin, expected=3 if stale else 0)
+            comparison = (*replay, "--middleware-observed", actual.name, "--middleware-sha256", grant_pin)
+            output = run(*comparison, expected=3 if stale else 0)
             both = json.loads(output)
             if (both["version"] != 2 or both["exact_match"] != (not stale)
                     or both["effective"] != {k: v for k, v in history.items() if k not in ("kind", "version")}
@@ -405,6 +446,9 @@ def check_evidence(directory, run):
                     or any(s in output for s in ("@", "ops", "orgA", "app-1", "workflow-A", "rule-pro",
                                                  grant_pin, receipt_pin, dry_run_pin))):
                 raise SystemExit("Workflow grants obscured application outcomes or disclosed private data")
+            routed = run(*comparison, *route_args, expected=1 if version == 4 else (3 if stale else 0))
+            if (version == 4 and routed) or (version == 6 and json.loads(routed) != dict(both, version=3)):
+                raise SystemExit("Only decision-bound receipts can reproduce the receiver route")
 
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),

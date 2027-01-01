@@ -2,8 +2,11 @@
 //! Neither comparison approves or executes a change.
 
 mod observations;
+mod route;
 
 pub use observations::GrantSummary;
+pub(crate) use route::Route;
+pub use route::SubmissionEvidence;
 
 use std::collections::{BTreeMap, BTreeSet};
 

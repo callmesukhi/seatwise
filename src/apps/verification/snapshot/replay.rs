@@ -168,17 +168,57 @@ impl Replay {
         workflow_json: &[u8],
         workflow_sha256: &str,
     ) -> Result<WorkflowReplay, String> {
+        self.compare_workflow(application_csv, workflow_json, workflow_sha256, None)
+    }
+
+    /// Additionally require the exact independently pinned receiver route used
+    /// for one decision-bound request. A correct tier from a different workflow
+    /// rule is a mismatch. This does not establish delivery or receiver approval.
+    pub fn check_with_route(
+        &self,
+        application_csv: &[u8],
+        workflow_json: &[u8],
+        workflow_sha256: &str,
+        route_json: &[u8],
+        route_sha256: &str,
+    ) -> Result<WorkflowReplay, String> {
+        self.compare_workflow(
+            application_csv,
+            workflow_json,
+            workflow_sha256,
+            Some((route_json, route_sha256)),
+        )
+    }
+
+    fn compare_workflow(
+        &self,
+        application_csv: &[u8],
+        workflow_json: &[u8],
+        workflow_sha256: &str,
+        route: Option<(&[u8], &str)>,
+    ) -> Result<WorkflowReplay, String> {
         let review = self
             .workflow
             .as_ref()
             .filter(|_| matches!(self.version, 4 | 6) && self.coverage == Coverage::WholeInventory)
             .ok_or("use a whole-inventory middleware receipt (v4 or v6)")?;
         let effective = self.check_with(|_| Ok(application_csv))?;
+        let route = match route {
+            None => None,
+            Some((bytes, pin)) if self.version == 6 => Some(review.route(
+                bytes,
+                pin,
+                &self.snapshot.sha256,
+                &self.snapshot.archive.captured_on,
+            )?),
+            Some(_) => return Err("a workflow route requires a decision-bound v6 receipt".into()),
+        };
         let middleware = review.compare_grants(
             workflow_json,
             workflow_sha256,
             &self.digest,
             &effective.observed_date,
+            route.as_ref(),
         )?;
         Ok(WorkflowReplay {
             effective,

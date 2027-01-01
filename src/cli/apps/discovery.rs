@@ -43,6 +43,7 @@ const REVIEW: &[(&str, &str)] = &[
         "Check a Figma batch or record independent observations",
     ),
     ("22", "Compare a middleware dry run"),
+    ("35", "Preview a local middleware submission"),
     ("15", "Prepare blank verification templates"),
     ("11", "Verify a manual worklist"),
 ];

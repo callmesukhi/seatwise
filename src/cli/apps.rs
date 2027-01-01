@@ -50,6 +50,10 @@ pub struct AppMenu {
 pub enum AppCommand {
     /// Reproduce a historical verification receipt offline using the original evidence.
     Replay(handoff::replay::Options),
+    /// Preview one middleware submission to a private local outbox. No API calls.
+    Submit(handoff::submit::Options),
+    /// Check a queued request against the receiver's independent evidence offline.
+    CheckSubmission(handoff::submit::Check),
     /// Compare aggregate-only portfolio JSON files by run date.
     History {
         /// Summary files produced by audit --all.
@@ -1794,6 +1798,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
     };
     match &menu.command {
         Some(AppCommand::Replay(options)) => return options.run(ui),
+        Some(AppCommand::Submit(options)) => options.run(ui),
+        Some(AppCommand::CheckSubmission(options)) => options.run(ui),
         Some(AppCommand::History {
             files,
             dashboard,
@@ -2457,6 +2463,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "22" => handoff::guided_verify(ui, handoff::Check::DryRun)?,
             "27" => handoff::guided_verify(ui, handoff::Check::Snapshot)?,
             "34" => super::history::batches::guided(ui)?,
+            "35" => handoff::submit::guided(ui)?,
             "13" => guided_import(ui)?,
             "14" => handoff::guided_portfolio(ui)?,
             "24" | "26" => handoff::decisions::guided(ui, choice == "26")?,
