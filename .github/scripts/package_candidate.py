@@ -1141,6 +1141,27 @@ def check_evidence(directory, binary, run):
     if (directory / "mismatched-greenhouse.csv").exists():
         raise SystemExit("Greenhouse service account mismatch produced a file")
 
+    example = guide.split("### Lever users and sign-ins\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "lever", "--plan", "levertrm", "--account", "talent42",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("lever", "lever-activity", "hiring.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    activity = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0])
+    report = directory / "hiring.json"
+    report.write_text(json.dumps(activity), encoding="ascii")
+    command = ("app", "import", "lever", "--format", "lever-activity", "--roster", "hiring.csv",
+               "--report", "hiring.json", "--as-of", "2026-12-20", "--period", "120", "--out")
+    run(*command, "lever.csv")
+    audit = run("audit", "--app", "lever", "lever.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 8 | proposals: 0 | reviews: 4 | keeps: 4" not in audit
+            or "Inactive: 1 |" not in audit or "login alone" not in audit or "panel feedback" not in audit
+            or "unpriced" not in audit or any(key in audit for key in ("@", "talent42", "2026-08-23", "10000000-"))):
+        raise SystemExit("Unexpected Lever role, sign-in or work evidence review")
+    activity["logins"][0]["type"] = "user.authentication:failed"
+    report.write_text(json.dumps(activity), encoding="ascii")
+    run(*command, "failed-login.csv", expected=1)
+    if (directory / "failed-login.csv").exists():
+        raise SystemExit("Lever failed sign-in produced an inventory")
+
     example = guide.split("### Marketo Engage users\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "marketo", "--plan", "prime", "--account", "engage42",
         "--recommended", "--coverage-days", "120")

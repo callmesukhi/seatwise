@@ -251,6 +251,8 @@ pub(super) fn configure(
             "Verified Mailchimp Marketing account ID (required, not an audience ID):"
         } else if app.id == "greenhouse" && capabilities.preset.is_some() {
             "Verified Greenhouse Recruiting organization label (required, not a job ID):"
+        } else if app.id == "lever" && capabilities.preset.is_some() {
+            "Verified Lever account label (required, not a posting ID):"
         } else if app.id == "marketo" && capabilities.preset.is_some() {
             "Verified Marketo Engage instance label (required, not a workspace or campaign ID):"
         } else if app.id == "semrush" && capabilities.preset.is_some() {

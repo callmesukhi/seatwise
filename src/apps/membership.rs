@@ -18,6 +18,7 @@ pub(super) const CLICKUP: &[&str] = &["enterprise", "max"];
 pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
 pub(super) const GITHUB: &[&str] = &["cloud-personal", "cloud-managed"];
 pub(super) const GREENHOUSE: &[&str] = &["core", "plus", "pro"];
+pub(super) const LEVER: &[&str] = &["basic", "levertrm", "levertrm-enterprise"];
 pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
 pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
 pub(super) const IDEA_PRODUCT: &str = "II";
@@ -64,6 +65,7 @@ pub(super) enum Membership {
     Greenhouse,
     Intercom,
     Jetbrains,
+    Lever,
     Lucid,
     Mailchimp,
     Marketo,
@@ -110,6 +112,7 @@ impl Membership {
             ("slack", "enterprise-plus") => Some(Self::SlackEnterprise),
             ("gong", "foundation") => Some(Self::Gong),
             ("greenhouse", _) if GREENHOUSE.contains(&plan) => Some(Self::Greenhouse),
+            ("lever", _) if LEVER.contains(&plan) => Some(Self::Lever),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             ("marketo", _) if MARKETO.contains(&plan) => Some(Self::Marketo),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
@@ -295,6 +298,20 @@ impl Membership {
                 "all_jobs_checked",
                 "activity_through",
             ],
+            Self::Lever => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "service_account",
+                "active_seats",
+                "super_admins",
+                "approval_chain",
+                "active_responsibilities",
+                "other_work_checked",
+                "activity_through",
+            ],
             Self::Marketo => &[
                 "snapshot_date",
                 "product_scope",
@@ -450,6 +467,10 @@ impl Membership {
             Self::Greenhouse => (
                 "last_recruiting_work",
                 "recent Greenhouse login alone does not establish recruiting work",
+            ),
+            Self::Lever => (
+                "last_recruiting_work",
+                "recent Lever login alone does not establish recruiting work",
             ),
             Self::Marketo => (
                 "last_marketo_work",
@@ -741,6 +762,7 @@ impl Population {
                 | Membership::Microsoft365
                 | Membership::Mailchimp
                 | Membership::Greenhouse
+                | Membership::Lever
                 | Membership::Marketo
                 | Membership::Semrush
                 | Membership::Docusign
@@ -807,6 +829,47 @@ impl Population {
                 get("service_accounts")
                     .parse()
                     .map_err(|_| "confirm the number of active Greenhouse service accounts")?
+            }
+            Membership::Lever => {
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !crate::user::lowercase_uuid(get("user_id"))
+                {
+                    return Err(
+                        "confirm the Lever package, snapshot date and lowercase user UUIDs",
+                    );
+                }
+                for field in [
+                    "service_account",
+                    "approval_chain",
+                    "active_responsibilities",
+                ] {
+                    if !matches!((get(field), protected), ("false", _) | ("true", "true")) {
+                        return Err(
+                            "confirm and protect Lever services, approvers and hiring responsibilities",
+                        );
+                    }
+                }
+                if get("service_account") == "true"
+                    && (!get("last_login").is_empty() || !get("last_recruiting_work").is_empty())
+                {
+                    return Err("do not attribute human activity to Lever services");
+                }
+                review = match get("other_work_checked") {
+                    "false" => {
+                        Some("check Lever work beyond scheduled interviews and panel feedback")
+                    }
+                    "true"
+                        if super::evidence::date(get("activity_through"), as_of) != Some(as_of) =>
+                    {
+                        Some("verify Lever activity coverage through the inventory date")
+                    }
+                    "true" => None,
+                    _ => return Err("confirm whether all Lever recruiting work was checked"),
+                };
+                get("super_admins")
+                    .parse()
+                    .map_err(|_| "confirm the active Lever Super Admin count")?
             }
             Membership::Marketo => {
                 let (api_only, reason) = self.marketo(plan, total, as_of, &get)?;
@@ -1364,6 +1427,16 @@ impl Population {
             (Membership::Greenhouse, _) => {
                 return Err("map Greenhouse permissions to basic, job-admin or site-admin");
             }
+            (Membership::Lever, "super admin") => {
+                self.admins += 1;
+                true
+            }
+            (Membership::Lever, "admin") => true,
+            (Membership::Lever, "team member" | "limited team member" | "interviewer") => false,
+            (Membership::Lever, id) if crate::user::lowercase_uuid(id) => true,
+            (Membership::Lever, _) => {
+                return Err("use a Lever accessRole or a protected custom role UUID");
+            }
             (Membership::Marketo, "admin") => {
                 self.admins += 1;
                 true
@@ -1526,6 +1599,12 @@ impl Population {
                     return Err(
                         "include protected Greenhouse Site Admins and reconcile every service account",
                     );
+                }
+                Ok(None)
+            }
+            Membership::Lever => {
+                if self.admins == 0 || self.admins != other {
+                    return Err("reconcile every protected Lever Super Admin against super_admins");
                 }
                 Ok(None)
             }

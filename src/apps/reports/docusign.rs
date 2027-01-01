@@ -7,14 +7,6 @@ use jiff::civil::Date;
 use super::{Finding, Result, Usage, column, report_headers, user_dates, utc_activity};
 use crate::{UserEmail, audit::recent};
 
-pub(super) fn check_period(end: Date, days: u32) -> Result<()> {
-    let available = (end - jiff::civil::date(1970, 1, 1)).get_days();
-    if end >= crate::people::today() || i64::from(available) < i64::from(days) {
-        return Err("use completed UTC days for the Docusign User Activity Report");
-    }
-    Ok(())
-}
-
 fn count(value: &str) -> Result<u64> {
     value
         .parse()
@@ -29,7 +21,7 @@ pub(super) fn parse(
     date: Date,
     period: u32,
 ) -> Result<BTreeMap<UserEmail, Usage>> {
-    check_period(date, period)?;
+    super::check_completed_period(date, period)?;
     let mut csv = csv::Reader::from_reader(report);
     let fields = report_headers(&mut csv)?;
     let id = column(fields, "Sender User ID")?;

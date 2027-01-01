@@ -325,6 +325,8 @@ pub enum ImportFormat {
     ApolloUsers,
     /// Greenhouse Recruiting Harvest v3 users JSON. Activity comes from the roster.
     GreenhouseUsers,
+    /// Lever users and successful sign-ins JSON (Audit Events add-on). Supply recruiting work separately.
+    LeverActivity,
     /// Marketo Engage users JSON. Roles, allowance and activity come from the roster.
     MarketoUsers,
     /// Lucid Suite subscription, grants and users JSON. Activity comes from the roster.
@@ -399,6 +401,7 @@ impl ImportFormat {
             Self::GithubLicenses => NativeReport::GithubLicenses,
             Self::ApolloUsers => NativeReport::ApolloUsers,
             Self::GreenhouseUsers => NativeReport::GreenhouseUsers,
+            Self::LeverActivity => NativeReport::LeverActivity,
             Self::MarketoUsers => NativeReport::MarketoUsers,
             Self::LucidLicenses => NativeReport::LucidLicenses,
             Self::MicrosoftLicenses => NativeReport::MicrosoftLicenses,
@@ -1093,6 +1096,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Harvest checks identities, not activity. Usage counts can omit jobs and are not last-use dates."
         )?;
+    } else if app.id == "lever" {
+        writeln!(
+            ui.out,
+            "Lever sign-in import requires the Audit Events add-on. Verify recruiting work independently."
+        )?;
     } else if app.id == "marketo" {
         writeln!(
             ui.out,
@@ -1237,6 +1245,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
         NativeReport::ApolloUsers => ImportFormat::ApolloUsers,
         NativeReport::GreenhouseUsers => ImportFormat::GreenhouseUsers,
+        NativeReport::LeverActivity => ImportFormat::LeverActivity,
         NativeReport::MarketoUsers => ImportFormat::MarketoUsers,
         NativeReport::LucidLicenses => ImportFormat::LucidLicenses,
         NativeReport::MicrosoftLicenses => ImportFormat::MicrosoftLicenses,
@@ -1394,6 +1403,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::GreenhouseUsers) => {
             "Greenhouse Recruiting active users (--format greenhouse-users, independent permissions and work dates required)"
+        }
+        SourceKind::Native(NativeReport::LeverActivity) => {
+            "Lever active users and successful sign-ins (--format lever-activity, Audit Events add-on required)"
         }
         SourceKind::Native(NativeReport::MarketoUsers) => {
             "Marketo Engage users and API-only flags (--format marketo-users, independent roster and work dates required)"
@@ -2725,6 +2737,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                 NativeReport::Clickup
                     | NativeReport::ApolloUsers
                     | NativeReport::GreenhouseUsers
+                    | NativeReport::LeverActivity
                     | NativeReport::MarketoUsers
                     | NativeReport::LucidLicenses
                     | NativeReport::MicrosoftLicenses
@@ -2832,6 +2845,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "Trusted Apollo paid roster CSV with permission profile IDs and independent access and work dates:"
         } else if format == Some(ImportFormat::GreenhouseUsers) {
             "Full Greenhouse Site Admin roster CSV with service accounts and independent activity:"
+        } else if format == Some(ImportFormat::LeverActivity) {
+            "Active Lever users CSV with access roles, approvals and independent last_recruiting_work:"
         } else if format == Some(ImportFormat::MarketoUsers) {
             "Complete Marketo roster CSV with API-only accounts, pack counts and independent human activity:"
         } else if format == Some(ImportFormat::NavigatorLicenses) {
@@ -2857,6 +2872,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             ImportFormat::GreenhouseUsers => {
                 "Minimized Harvest v3 active users JSON from both listings, with and without services:"
+            }
+            ImportFormat::LeverActivity => {
+                "Minimized Lever v1 users and successful Audit Events sign-ins JSON for completed UTC days:"
             }
             ImportFormat::MarketoUsers => {
                 "Minimized Marketo Get Users JSON covering all pages of the instance:"

@@ -1524,7 +1524,7 @@ mod tests {
             "lastpass",
             "crowdstrike",
             "datadog",
-            "lever",
+            "servicenow",
             "jamf",
             "workday",
         ] {
@@ -1550,7 +1550,7 @@ mod tests {
         assert!(screen.contains("Subscriptions without estimates: 6 of 6"));
         assert!(screen.contains("33 for all 6"));
         assert!(screen.find("workday").unwrap() < screen.find("crowdstrike").unwrap());
-        assert!(!screen.contains("lever") && !screen.contains("/mo"));
+        assert!(!screen.contains("servicenow") && !screen.contains("/mo"));
     }
 
     #[test]

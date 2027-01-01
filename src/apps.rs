@@ -83,7 +83,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 63;
+pub const CATALOG_VERSION: u32 = 64;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -256,6 +256,7 @@ impl Application {
             | "intercom"
             | "mailchimp"
             | "greenhouse"
+            | "lever"
             | "marketo"
             | "semrush"
             | "docusign"
@@ -333,6 +334,7 @@ impl Application {
             "greenhouse" => Err(
                 "Greenhouse Recruiting permissions do not establish per-user subscription charges",
             ),
+            "lever" => Err("Lever access roles do not establish per-user subscription charges"),
             "marketo" => Err(
                 "reconcile Marketo contacts, included Marketing Users, additional packs and add-ons separately",
             ),
@@ -549,6 +551,11 @@ impl Application {
                 },
                 "Entra SCIM requires Plus or Pro and existing Entra SSO. Users only, not groups. Removing app access can deactivate the Recruiting account.",
                 "https://support.greenhouse.io/hc/en-us/articles/35654588835867-Configure-SCIM-for-Microsoft-Entra-ID",
+            ),
+            "lever" if membership::LEVER.contains(&plan) => (
+                Conditional,
+                "Lever v1 user management requires separate endpoint permissions. Okta SAML sign-in does not provide SCIM group role assignment. Check approval chains before any access change.",
+                "https://help.lever.co/s/article/Enabling-a-SAML-integration-with-Okta",
             ),
             "jetbrains" if membership::JETBRAINS.contains(&plan) => (
                 Conditional,
@@ -1176,13 +1183,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://support.greenhouse.io/hc/en-us/articles/204635815-Greenhouse-usage-report",
         signals: &["last_login", "last_recruiting_work"],
     },
-    template(
-        HR,
-        "lever",
-        "Lever",
-        "https://www.lever.co/",
-        "Check candidate ownership and interview coverage.",
-    ),
+    Application {
+        id: "lever",
+        category: HR,
+        name: "Lever",
+        collection: Collection::Mapped,
+        activity: "Separate successful sign-ins from human recruiting work. Audit Events is an add-on. A scheduled interview or panel completion time is not individual feedback.",
+        actions: "Review only. Protect administrators, custom roles, integrations, approval chains and hiring responsibilities. Deactivation blocks login but does not prove savings.",
+        source: "https://hire.lever.co/developer/documentation#audit-events",
+        signals: &["last_login", "last_recruiting_work"],
+    },
     template(
         HR,
         "linkedin-recruiter",

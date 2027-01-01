@@ -28,6 +28,7 @@ mod github_licenses;
 mod greenhouse_users;
 mod intercom;
 mod jetbrains_licenses;
+mod lever_activity;
 mod lucid_licenses;
 mod marketo_users;
 pub(super) mod microsoft_licenses;
@@ -78,6 +79,9 @@ pub enum NativeReport {
     /// Greenhouse Recruiting active users, including services. No activity dates.
     #[serde(rename = "greenhouse-users")]
     GreenhouseUsers,
+    /// Active Lever users and successful sign-ins from the Audit Events add-on.
+    #[serde(rename = "lever-activity")]
+    LeverActivity,
     /// Marketo Engage user identities and API-only flags, never activity.
     #[serde(rename = "marketo-users")]
     MarketoUsers,
@@ -432,6 +436,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         }
         NativeReport::Chatgpt
         | NativeReport::Docusign
+        | NativeReport::LeverActivity
         | NativeReport::GithubLicenses
         | NativeReport::ApolloUsers
         | NativeReport::GreenhouseUsers
@@ -484,8 +489,8 @@ pub(super) fn check_join(
     if format == NativeReport::Notion {
         notion::check_end(date)?;
     }
-    if format == NativeReport::Docusign {
-        docusign::check_period(date, period)?;
+    if matches!(format, NativeReport::Docusign | NativeReport::LeverActivity) {
+        check_completed_period(date, period)?;
     }
     if format == NativeReport::Gemini {
         gemini::check_period(date, period)?;
@@ -529,6 +534,14 @@ pub(super) fn check_join(
     Ok(format)
 }
 
+fn check_completed_period(end: Date, days: u32) -> Result<()> {
+    let available = (end - jiff::civil::date(1970, 1, 1)).get_days();
+    if end >= crate::people::today() || i64::from(available) < i64::from(days) {
+        return Err("use completed UTC days for the activity report");
+    }
+    Ok(())
+}
+
 impl NativeReport {
     pub(crate) fn bounded_events(self) -> bool {
         matches!(
@@ -537,6 +550,7 @@ impl NativeReport {
                 | Self::SlackActivity
                 | Self::Chatgpt
                 | Self::Docusign
+                | Self::LeverActivity
                 | Self::GithubCopilot
                 | Self::Gemini
                 | Self::Asana
@@ -558,6 +572,7 @@ impl NativeReport {
             Self::GithubLicenses => "github-licenses",
             Self::ApolloUsers => "apollo-users",
             Self::GreenhouseUsers => "greenhouse-users",
+            Self::LeverActivity => "lever-activity",
             Self::MarketoUsers => "marketo-users",
             Self::LucidLicenses => "lucid-licenses",
             Self::MicrosoftLicenses => "microsoft-licenses",
@@ -612,6 +627,7 @@ impl NativeReport {
             Self::Chatgpt
             | Self::SlackActivity
             | Self::Docusign
+            | Self::LeverActivity
             | Self::JetbrainsLicenses
             | Self::Notion
             | Self::Atlassian
@@ -656,6 +672,7 @@ impl NativeReport {
             Self::GithubCopilot => Some("copilot"),
             Self::Outreach
             | Self::Docusign
+            | Self::LeverActivity
             | Self::GithubLicenses
             | Self::ApolloUsers
             | Self::GreenhouseUsers
@@ -712,6 +729,7 @@ impl NativeReport {
                     self,
                     Self::Outreach
                         | Self::Docusign
+                        | Self::LeverActivity
                         | Self::GithubLicenses
                         | Self::ApolloUsers
                         | Self::GreenhouseUsers
@@ -817,6 +835,14 @@ impl NativeReport {
                 &people,
                 scope.account.ok_or("missing Greenhouse organization")?,
                 date,
+            )?,
+            Self::LeverActivity => lever_activity::parse(
+                report,
+                roster,
+                &people,
+                scope.account.ok_or("missing Lever account")?,
+                date,
+                period,
             )?,
             Self::MarketoUsers => marketo_users::parse(
                 report,
@@ -994,6 +1020,7 @@ impl NativeReport {
                 | Self::Zendesk
                 | Self::Docker
                 | Self::Docusign
+                | Self::LeverActivity
                 | Self::GoogleWorkspace
                 | Self::Webex
                 | Self::Smartsheet
@@ -1039,6 +1066,7 @@ impl NativeReport {
                     | Self::Zendesk
                     | Self::Docker
                     | Self::Docusign
+                    | Self::LeverActivity
                     | Self::Gemini
                     | Self::GoogleWorkspace
                     | Self::Webex

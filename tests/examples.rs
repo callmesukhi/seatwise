@@ -5688,6 +5688,149 @@ fn salesloft_reconciles_paid_package_assignments_separately_from_registration_an
 }
 
 #[test]
+fn lever_reconciles_active_roles_and_uses_only_successful_sign_ins_with_independent_work() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("lever").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "hiring",
+        account: Some("talent42"),
+    };
+    let (roster, report) = documented_evidence("### Lever users and sign-ins");
+    let format = NativeReport::LeverActivity;
+    let day = jiff::civil::date(2026, 12, 20);
+    for plan in ["basic", "levertrm", "levertrm-enterprise"] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        let capabilities = app.capabilities(plan);
+        assert_eq!(capabilities.activity_import, Support::Conditional);
+        assert_eq!(capabilities.changes, Support::Unsupported);
+        assert!(capabilities.pricing_models.is_empty());
+        let sources = scope.sources(&policy).unwrap();
+        assert!(!sources.iter().any(|s| s.kind == SourceKind::Api));
+        let native = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Native(format))
+            .unwrap();
+        assert_eq!(native.supplied, ["last_login"]);
+        assert_eq!(native.roster_activity, ["last_recruiting_work"]);
+        let csv = roster.replace(",levertrm,", &format!(",{plan},"));
+        let joined = format
+            .import(scope, &policy, csv.as_bytes(), report.as_bytes(), day, 120)
+            .unwrap();
+        let rows = scope.evaluate(&joined[..], &policy, day, None).unwrap();
+        assert!(rows[..4].iter().all(|row| row.outcome == Outcome::Keep));
+        assert!(rows[4..].iter().all(|row| row.outcome == Outcome::Review));
+        assert_eq!(rows[4].classification, Classification::Inactive);
+        assert_eq!(
+            rows[4].observations[0].last,
+            Some(jiff::civil::date(2026, 8, 23))
+        );
+        assert_eq!(
+            rows[5].observations[0].last,
+            Some(jiff::civil::date(2026, 12, 4))
+        );
+        assert!(rows[5].reason.contains("login alone"));
+        assert!(rows[6].observations[0].last.is_none());
+        assert_eq!(rows[6].classification, Classification::InsufficientEvidence);
+        assert!(rows[7].reason.contains("panel feedback"));
+        let changed = String::from_utf8(joined)
+            .unwrap()
+            .replace("2026-08-23", "2026-08-22");
+        assert!(
+            scope
+                .evaluate(changed.as_bytes(), &policy, day, None)
+                .is_err()
+        );
+        policy.licenses.get_mut("seat").unwrap().inactive = Action::Deactivate;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+    assert!(app.recommended_policy_for("unknown").is_err());
+    assert!(app.capabilities("unknown").native_format.is_none());
+}
+
+#[test]
+fn lever_refuses_partial_or_misattributed_events_and_unprotected_responsibilities() {
+    use seatwise::apps::{NativeReport, collector::Scope, find};
+    let scope = Scope {
+        application: "lever",
+        workspace: "hiring",
+        account: Some("talent42"),
+    };
+    let mut policy = find("lever")
+        .unwrap()
+        .recommended_policy_for("levertrm")
+        .unwrap();
+    policy.coverage_days = Some(120);
+    let day = jiff::civil::date(2026, 12, 20);
+    let (roster, report) = documented_evidence("### Lever users and sign-ins");
+    let import = |csv: &str, data: &str| {
+        NativeReport::LeverActivity.import(
+            scope,
+            &policy,
+            csv.as_bytes(),
+            data.as_bytes(),
+            day,
+            120,
+        )
+    };
+    let original = import(roster, report).unwrap();
+    let mut reordered: serde_json::Value = serde_json::from_str(report).unwrap();
+    reordered["users"].as_array_mut().unwrap().reverse();
+    reordered["logins"].as_array_mut().unwrap().reverse();
+    assert_eq!(import(roster, &reordered.to_string()).unwrap(), original);
+    for bad in [
+        report.replace("talent42", "other"),
+        report.replace("2026-08-23", "2026-08-24"),
+        report.replace("\"complete\":true", "\"complete\":false"),
+        report.replace("\"login_count\":5", "\"login_count\":6"),
+        report.replace("super admin", "admin"),
+        report.replace("admin@", "unmatched@"),
+        report.replace(",\"deactivatedAt\":null", ""),
+        report.replace("\"deactivatedAt\":null", "\"deactivatedAt\":1788134400000"),
+        report.replace("authentication:succeeded", "authentication:failed"),
+        report.replace("\"user_email\":\"noa@", "\"user_email\":\"rio@"),
+        report.replace(
+            "30000000-0000-4000-8000-000000000003",
+            "30000000-0000-4000-8000-000000000004",
+        ),
+        report.replace("1787443200000", "1787443199999"),
+        report.replace("1796342400000", "1797811200000"),
+        report.replace("1788134400000", "1788134400"),
+        report.replace("\"user_id\":", "\"target_id\":"),
+    ] {
+        assert!(import(roster, &bad).is_err(), "{bad}");
+    }
+    for bad in [
+        roster.replace(",levertrm,", ",basic,"),
+        roster.replace("2026-12-20,levertrm", "2026-12-19,levertrm"),
+        roster.replace(",8,1,", ",8,2,"),
+        roster.replace(",8,1,", ",7,1,"),
+        roster.replace(
+            "true,talent42,10000000-0000-4000-8000-000000000001",
+            "false,talent42,10000000-0000-4000-8000-000000000001",
+        ),
+        roster
+            .replace("000000000001,true,false,8", "000000000001,false,false,8")
+            .replace(
+                "true,talent42,10000000-0000-4000-8000-000000000002",
+                "false,talent42,10000000-0000-4000-8000-000000000002",
+            ),
+        roster.replace("8,1,false,false,true", "8,1,true,false,true"),
+        roster.replace("8,1,false,false,true", "8,1,false,true,true"),
+        roster.replace("member,false,false,8", "member,true,false,8"),
+        roster.replace("last_recruiting_work", "candidate_name"),
+    ] {
+        assert!(import(&bad, report).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn greenhouse_reviews_only_unprotected_basic_users_with_complete_job_coverage() {
     use seatwise::apps::{
         Availability, Support,

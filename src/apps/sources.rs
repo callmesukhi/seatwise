@@ -457,6 +457,7 @@ impl Scope<'_> {
                 NativeReport::Notion
                 | NativeReport::SlackActivity
                 | NativeReport::Docusign
+                | NativeReport::LeverActivity
                 | NativeReport::Cursor
                 | NativeReport::Gemini
                 | NativeReport::Asana

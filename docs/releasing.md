@@ -35,6 +35,7 @@ The Intercom example must exclude the Lite teammate, retain four Full assignment
 The Mailchimp Standard example must count five direct users, flag one inactive Author and send the Viewer with missing evidence to review without exposing individual dates or estimating savings.
 The Marketo Engage example must count all six users including the protected API-only account, report one unused pack without pricing and reject a changed API-only flag.
 The Greenhouse Recruiting example must reconcile eight active users, reject a conflicting service listing and distinguish one inactive user from a login-only user and incomplete job coverage without prices or proposals.
+The Lever example must reconcile roles, keep four users, flag only one inactive user across four reviews and reject failed sign-ins without generating an inventory.
 The Salesloft Advanced example must reject a mixed package and distinguish one inactive seller from login-only and onboarding reviews. Confirm no changes or pricing.
 The Canva Enterprise example must reconcile two user pages against five paid assignments and one exclusion. Expect one inactive user, two additional reviews, no proposals and no pricing.
 

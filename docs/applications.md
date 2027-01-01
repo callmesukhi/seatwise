@@ -1046,7 +1046,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v63 contains 60 named products and `custom`. **8 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v64 contains 60 named products and `custom`. **7 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2727,6 +2727,71 @@ seatwise audit --app greenhouse checked.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 The import checks identities, Site Admin status, agency affiliation and service flags. It does not establish job permissions, responsibilities or activity. The period describes the independent activity evidence. Expect five keeps and three reviews: one inactive by local policy, one recent login without recent recruiting work and one incomplete job history. No proposals or savings. [Entra SCIM](https://support.greenhouse.io/hc/en-us/articles/35654588835867-Configure-SCIM-for-Microsoft-Entra-ID) requires Plus or Pro and Entra SSO. It provisions users, not groups. Removing app access can [deactivate the user](https://support.greenhouse.io/hc/en-us/articles/115004791523-Deactivate-a-user), preventing access while retaining historical responsibilities.
+
+### Lever users and sign-ins
+
+Review one Lever Basic (`basic`), LeverTRM (`levertrm`) or LeverTRM for Enterprise (`levertrm-enterprise`) account. `seat` means **active access**, not a billable unit. [Pricing is by quote](https://www.lever.co/pricing). Don't infer a free tier or savings from an Interviewer role. Unknown packages allow Keep only.
+
+```sh
+seatwise app add lever --plan levertrm --account talent42 --recommended --coverage-days 120
+seatwise app roster lever --source lever-activity --out hiring.csv
+```
+
+Confirm every active user in **Settings > Users** with a Super Admin. A Super Admin can also [request a user list](https://help.lever.co/s/article/Visual-Insights-Exports). Resolve pending invitations and deactivations first. Reconcile both population counts independently, including protected people. Bind the same account, package and UTC date throughout. Use lowercase Lever user UUIDs, not external directory or candidate IDs. Keep the exact [access role](https://help.lever.co/s/article/Creating-and-managing-custom-roles) in lowercase or the lowercase UUID of a custom role. Protect all administrators, custom roles, services, integration owners, approvers and people with open responsibilities such as opportunity ownership, upcoming interviews and outstanding feedback.
+
+Use confirmed individual work dates such as [feedback submitted](https://help.lever.co/s/article/Visual-Insights-Feedback-dashboard) matched to the right user. A form's creation date, scheduled interview or **All Panel Feedback Submitted At** is not an individual submission. The [Feedback export](https://help.lever.co/s/article/Visual-Insights-Exports) can include drafts and omit manually added feedback. Check other work, including sourcing, referrals and confidential postings. Set `other_work_checked=false` for gaps. Don't attribute human activity to service accounts. Never include candidate data, responses, IP addresses or credentials.
+
+**Without the Audit Events add-on**, use `--source mapped` instead. Supply `last_login` from independent successful human sign-ins to this account as well as `last_recruiting_work`. Audit that CSV directly with `seatwise audit --app lever hiring.csv --as-of 2026-12-20`. Unknown dates stay blank and require review for unprotected users. Don't substitute a general IdP login.
+
+**With the add-on**, the independent `lever-activity` roster omits `last_login`:
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,service_account,active_seats,super_admins,approval_chain,active_responsibilities,other_work_checked,activity_through,last_recruiting_work
+admin@example.com,seat,2025-01-01,true,talent42,10000000-0000-4000-8000-000000000001,2026-12-20,levertrm,active,super admin,false,false,8,1,false,false,true,2026-12-20,
+custom@example.com,seat,2025-01-01,true,talent42,10000000-0000-4000-8000-000000000002,2026-12-20,levertrm,active,20000000-0000-4000-8000-000000000001,true,false,8,1,false,false,true,2026-12-20,
+panel@example.com,seat,2025-01-01,true,talent42,10000000-0000-4000-8000-000000000003,2026-12-20,levertrm,active,team member,false,false,8,1,true,true,true,2026-12-20,2026-09-02
+rio@example.com,seat,2025-01-01,false,talent42,10000000-0000-4000-8000-000000000004,2026-12-20,levertrm,active,interviewer,false,false,8,1,false,false,true,2026-12-20,2026-12-06
+eli@example.com,seat,2025-01-01,false,talent42,10000000-0000-4000-8000-000000000005,2026-12-20,levertrm,active,limited team member,false,false,8,1,false,false,true,2026-12-20,2026-09-02
+noa@example.com,seat,2025-01-01,false,talent42,10000000-0000-4000-8000-000000000006,2026-12-20,levertrm,active,team member,false,false,8,1,false,false,true,2026-12-20,2026-09-02
+kit@example.com,seat,2025-01-01,false,talent42,10000000-0000-4000-8000-000000000007,2026-12-20,levertrm,active,interviewer,false,false,8,1,false,false,true,2026-12-20,2026-09-02
+lee@example.com,seat,2025-01-01,false,talent42,10000000-0000-4000-8000-000000000008,2026-12-20,levertrm,active,interviewer,false,false,8,1,false,false,false,2026-12-20,2026-09-02
+```
+
+An authorized collector outside Seatwise needs [read-only endpoint access](https://help.lever.co/s/article/Generating-and-using-API-credentials) to [v1 users](https://hire.lever.co/developer/documentation#list-all-users) and [audit events](https://hire.lever.co/developer/documentation#list-all-audit-events) (`users:read:admin`, `audit_events:read:admin` for OAuth). Collect all active users without role or email filters. Retain explicit `deactivatedAt:null`. Independently collect every `user.authentication:succeeded` for those users during the inclusive range of completed UTC days. Check pagination, retention, identity changes and reporting lag. If coverage is uncertain, don't mark the report complete.
+
+Build this **minimized Seatwise wrapper**, not a raw API response. Keep the event ID and `createdAt` (Unix milliseconds); flatten the **actor's** `user.id` and `user.email` to `user_id` and `user_email`, never the target. Confirm `login_count` independently for the same scope. The latest observed success per person supplies `last_login`. No event means unknown, not inactive.
+
+```json
+{
+  "account":"talent42","from":"2026-08-23","as_of":"2026-12-20","complete":true,
+  "users":[
+    {"id":"10000000-0000-4000-8000-000000000001","email":"admin@example.com","accessRole":"super admin","deactivatedAt":null},
+    {"id":"10000000-0000-4000-8000-000000000002","email":"custom@example.com","accessRole":"20000000-0000-4000-8000-000000000001","deactivatedAt":null},
+    {"id":"10000000-0000-4000-8000-000000000003","email":"panel@example.com","accessRole":"team member","deactivatedAt":null},
+    {"id":"10000000-0000-4000-8000-000000000004","email":"rio@example.com","accessRole":"interviewer","deactivatedAt":null},
+    {"id":"10000000-0000-4000-8000-000000000005","email":"eli@example.com","accessRole":"limited team member","deactivatedAt":null},
+    {"id":"10000000-0000-4000-8000-000000000006","email":"noa@example.com","accessRole":"team member","deactivatedAt":null},
+    {"id":"10000000-0000-4000-8000-000000000007","email":"kit@example.com","accessRole":"interviewer","deactivatedAt":null},
+    {"id":"10000000-0000-4000-8000-000000000008","email":"lee@example.com","accessRole":"interviewer","deactivatedAt":null}
+  ],
+  "login_count":5,
+  "logins":[
+    {"id":"30000000-0000-4000-8000-000000000001","type":"user.authentication:succeeded","createdAt":1796342400000,"user_id":"10000000-0000-4000-8000-000000000006","user_email":"noa@example.com"},
+    {"id":"30000000-0000-4000-8000-000000000002","type":"user.authentication:succeeded","createdAt":1796342400000,"user_id":"10000000-0000-4000-8000-000000000004","user_email":"rio@example.com"},
+    {"id":"30000000-0000-4000-8000-000000000003","type":"user.authentication:succeeded","createdAt":1788393600000,"user_id":"10000000-0000-4000-8000-000000000008","user_email":"lee@example.com"},
+    {"id":"30000000-0000-4000-8000-000000000004","type":"user.authentication:succeeded","createdAt":1788134400000,"user_id":"10000000-0000-4000-8000-000000000006","user_email":"noa@example.com"},
+    {"id":"30000000-0000-4000-8000-000000000005","type":"user.authentication:succeeded","createdAt":1787443200000,"user_id":"10000000-0000-4000-8000-000000000005","user_email":"eli@example.com"}
+  ]
+}
+```
+
+```sh
+seatwise app import lever --format lever-activity --roster hiring.csv --report hiring.json \
+  --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app lever checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+Expect four keeps and four reviews: one inactive under the local 90-day policy, one with recent login only, one missing login evidence and one with incomplete work coverage. No proposals or prices. [Okta SAML](https://help.lever.co/s/article/Enabling-a-SAML-integration-with-Okta) isn't group-based role provisioning. [Deactivation](https://help.lever.co/s/article/Adding-and-managing-users) blocks login and may leave approval chains needing updates. Reactivation cannot restore a deleted custom role.
 
 ### Marketo Engage users
 

@@ -198,6 +198,8 @@ For [Marketo Engage](applications.md#marketo-engage-users), confirm the instance
 
 For [Greenhouse Recruiting](applications.md#greenhouse-recruiting-users), verify the Site Admin roster against both active Harvest listings. Omit a service account or change an agency or admin flag and expect rejection. Check a confidential job coverage gap, an active interviewer and a login without dated work. None should count as inactive or yield a savings estimate.
 
+For [Lever](applications.md#lever-users-and-sign-ins), compare the whole active roster against Settings > Users, including custom roles and approvers. Verify Audit Events access and complete UTC coverage. A failed login, different protected role or incorrect success count must stop import. Check that a missing sign-in, a panel timestamp or a recent login alone cannot establish inactivity.
+
 ## Check local inputs
 
 Use a private directory, a complete People CSV and its actual UTC export date. These commands don't read credentials or contact any service:
