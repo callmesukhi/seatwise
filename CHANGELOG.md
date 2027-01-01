@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v66 adds [Lever role checks without Audit Events](docs/applications.md#lever-users-and-sign-ins) through `lever-users`. Supply both activity dates independently. Existing `lever-activity` imports still require the add-on. Regenerate detailed reviews and decisions and independently recheck settings before recapturing scheduled pins.
 - [Check a `signals-v2` response](docs/applications.md#check-a-collector-response) without a workspace using `app check-collector`, task **13** then `:collector`, or `collector::Exchange::check`. Confirm the specification and blank template digests independently. The owner must still check the roster and audit. Both collector versions now reject misaligned Zoom host interval ends at import.
 - Both [external collector formats](docs/applications.md#external-activity-collectors) now reject human dates on Datadog, Greenhouse and Lever service accounts and Marketo API-only users before saving a joined CSV, not just at audit.
 - Catalog v65 replaces the Datadog template with [Incident Response bundle reviews](docs/applications.md#datadog-incident-response) and optional offline `datadog-seats` checks. Rebuild old profiles for this bundle only, without per-user prices or change rules. Regenerate open detailed reviews and decisions, and independently recheck settings before recapturing scheduled pins.

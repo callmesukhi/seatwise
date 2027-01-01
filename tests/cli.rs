@@ -2589,6 +2589,21 @@ fn compare_editions_offline_without_profiles_or_implied_vendor_support() {
         "apollo-users supplies no activity dates; roster: last_access, last_apollo_work"
     ));
     assert!(!body.contains("Import and API refer to native activity sources"));
+    let lever = plans("lever");
+    assert_eq!(lever[0]["capabilities"]["native_format"], "lever-activity");
+    assert_eq!(
+        lever[0]["capabilities"]["inventory_alternative"],
+        "lever-users"
+    );
+    assert!(
+        lever[3]["capabilities"]
+            .get("inventory_alternative")
+            .is_none()
+    );
+    let output = run_in(&dir.0, &["app", "plans", "lever"]);
+    assert!(text(&output.stdout).contains(
+        "lever-users supplies no activity dates; roster: last_login, last_recruiting_work"
+    ));
     let suite = plans("microsoft-365");
     let dates = &suite[0]["capabilities"]["native_activity"];
     assert_eq!(dates["supplied"], serde_json::json!([]));

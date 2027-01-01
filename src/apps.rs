@@ -83,7 +83,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 65;
+pub const CATALOG_VERSION: u32 = 66;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"

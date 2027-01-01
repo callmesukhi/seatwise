@@ -114,22 +114,17 @@ impl SubscriptionIndex {
         let edition = policy.filter(|p| match scope.application {
             "microsoft-365" => {
                 contract.is_none()
-                    && matches!(
-                        reports::requirements(scope, p),
-                        Ok((NativeReport::MicrosoftLicenses, _))
-                    )
+                    && reports::requirements(scope, p, NativeReport::MicrosoftLicenses).is_ok()
             }
             "google-workspace" => {
-                matches!(
-                    reports::requirements(scope, p),
-                    Ok((NativeReport::GoogleWorkspace, _))
-                ) && contract.is_none_or(|c| {
-                    c.meters.is_empty()
-                        && c.tiers.len() == 1
-                        && c.tiers.get(&p.plan).is_some_and(|tier| {
-                            !tier.unlimited && !tier.access_loss_releases_license
-                        })
-                })
+                reports::requirements(scope, p, NativeReport::GoogleWorkspace).is_ok()
+                    && contract.is_none_or(|c| {
+                        c.meters.is_empty()
+                            && c.tiers.len() == 1
+                            && c.tiers.get(&p.plan).is_some_and(|tier| {
+                                !tier.unlimited && !tier.access_loss_releases_license
+                            })
+                    })
             }
             _ => false,
         });

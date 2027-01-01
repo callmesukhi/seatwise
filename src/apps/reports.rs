@@ -54,6 +54,10 @@ const MARKERS: [&str; 4] = [
     "seatwise_period",
 ];
 
+// Legacy native joins have no format field. An inventory-only alternative
+// must never be inferred from a missing or misplaced activity column.
+pub(super) const INVENTORY_FORMAT: &str = "seatwise_inventory_format";
+
 /// Native report formats, distinct from normalized external collector files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,6 +90,9 @@ pub enum NativeReport {
     /// Active Lever users and successful sign-ins from the Audit Events add-on.
     #[serde(rename = "lever-activity")]
     LeverActivity,
+    /// Active Lever users and roles without the Audit Events add-on.
+    #[serde(rename = "lever-users")]
+    LeverUsers,
     /// Marketo Engage user identities and API-only flags, never activity.
     #[serde(rename = "marketo-users")]
     MarketoUsers,
@@ -257,12 +264,18 @@ impl Periods {
     }
 }
 
-pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeReport, Periods)> {
+pub(super) fn requirements(
+    scope: Scope<'_>,
+    policy: &Policy,
+    format: NativeReport,
+) -> Result<Periods> {
     let app = find(scope.application).ok_or("unknown application")?;
-    let format = app
-        .capabilities(&policy.plan)
-        .native_format
-        .ok_or("no native report import for this application and plan")?;
+    let capabilities = app.capabilities(&policy.plan);
+    if capabilities.native_format != Some(format)
+        && capabilities.inventory_alternative != Some(format)
+    {
+        return Err("report format does not match the application and plan");
+    }
     if format == NativeReport::Smartsheet {
         if scope.account.is_none() || !smartsheet::report_policy(policy) {
             return Err(
@@ -290,6 +303,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         NativeReport::GithubLicenses
             | NativeReport::ApolloUsers
             | NativeReport::GreenhouseUsers
+            | NativeReport::LeverUsers
             | NativeReport::DatadogSeats
             | NativeReport::MarketoUsers
             | NativeReport::LucidLicenses
@@ -442,6 +456,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         NativeReport::Chatgpt
         | NativeReport::Docusign
         | NativeReport::LeverActivity
+        | NativeReport::LeverUsers
         | NativeReport::GithubLicenses
         | NativeReport::ApolloUsers
         | NativeReport::GreenhouseUsers
@@ -463,15 +478,14 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             maximum: None,
         },
     };
-    Ok((format, periods))
+    Ok(periods)
 }
 
-fn validate(scope: Scope<'_>, policy: &Policy, period: u32) -> Result<NativeReport> {
-    let (format, periods) = requirements(scope, policy)?;
-    if !periods.accepts(period) {
+fn validate(scope: Scope<'_>, policy: &Policy, format: NativeReport, period: u32) -> Result<()> {
+    if !requirements(scope, policy, format)?.accepts(period) {
         return Err("report period is unsupported or too short; see `seatwise app check PROFILE`");
     }
-    Ok(format)
+    Ok(())
 }
 
 pub(super) fn check_join(
@@ -482,13 +496,25 @@ pub(super) fn check_join(
     fields: &StringRecord,
     people: &[Finding],
 ) -> Result<NativeReport> {
-    let format = validate(scope, policy, period)?;
+    let capabilities = scope.validate()?.capabilities(&policy.plan);
+    let format = if capabilities.inventory_alternative.is_some()
+        && fields.iter().any(|h| h == INVENTORY_FORMAT)
+    {
+        capabilities.inventory_alternative
+    } else {
+        capabilities.native_format
+    }
+    .ok_or("no native report import for this application and plan")?;
+    validate(scope, policy, format, period)?;
     let supplied = format.supplied(scope, policy, fields, people)?;
-    let offset = fields.len().saturating_sub(MARKERS.len() + supplied.len());
+    let alternative = format.inventory_marker();
+    let offset = fields
+        .len()
+        .saturating_sub(MARKERS.len() + alternative.iter().len() + supplied.len());
     if !fields
         .iter()
         .skip(offset)
-        .eq(MARKERS.into_iter().chain(supplied))
+        .eq(MARKERS.into_iter().chain(alternative).chain(supplied))
     {
         return Err("native report columns do not match the current profile; import again");
     }
@@ -549,6 +575,10 @@ fn check_completed_period(end: Date, days: u32) -> Result<()> {
 }
 
 impl NativeReport {
+    fn inventory_marker(self) -> Option<&'static str> {
+        (self == Self::LeverUsers).then_some(INVENTORY_FORMAT)
+    }
+
     pub(crate) fn bounded_events(self) -> bool {
         matches!(
             self,
@@ -580,6 +610,7 @@ impl NativeReport {
             Self::GreenhouseUsers => "greenhouse-users",
             Self::DatadogSeats => "datadog-seats",
             Self::LeverActivity => "lever-activity",
+            Self::LeverUsers => "lever-users",
             Self::MarketoUsers => "marketo-users",
             Self::LucidLicenses => "lucid-licenses",
             Self::MicrosoftLicenses => "microsoft-licenses",
@@ -624,6 +655,7 @@ impl NativeReport {
             Self::GithubLicenses
             | Self::ApolloUsers
             | Self::GreenhouseUsers
+            | Self::LeverUsers
             | Self::DatadogSeats
             | Self::MarketoUsers
             | Self::LucidLicenses
@@ -681,6 +713,7 @@ impl NativeReport {
             Self::Outreach
             | Self::Docusign
             | Self::LeverActivity
+            | Self::LeverUsers
             | Self::GithubLicenses
             | Self::ApolloUsers
             | Self::GreenhouseUsers
@@ -739,6 +772,7 @@ impl NativeReport {
                     Self::Outreach
                         | Self::Docusign
                         | Self::LeverActivity
+                        | Self::LeverUsers
                         | Self::GithubLicenses
                         | Self::ApolloUsers
                         | Self::GreenhouseUsers
@@ -807,17 +841,14 @@ impl NativeReport {
         period: u32,
     ) -> Result<Vec<u8>> {
         scope.validate_policy(policy)?;
-        if validate(scope, policy, period)? != self {
-            return Err("report format does not match the application");
-        }
+        validate(scope, policy, self, period)?;
         let mut input = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .from_reader(roster);
         let fields = input.headers().map_err(|_| "invalid roster")?;
-        if fields
-            .iter()
-            .any(|h| MARKERS.contains(&h) || h == "seatwise_collector")
-        {
+        if fields.iter().any(|h| {
+            MARKERS.contains(&h) || h == "seatwise_collector" || self.inventory_marker() == Some(h)
+        }) {
             return Err("use the original roster without previously imported evidence");
         }
         let people = scope.evaluate(roster, policy, date, None)?;
@@ -853,13 +884,13 @@ impl NativeReport {
                 scope.account.ok_or("missing Greenhouse organization")?,
                 date,
             )?,
-            Self::LeverActivity => lever_activity::parse(
+            Self::LeverActivity | Self::LeverUsers => lever_activity::parse(
                 report,
                 roster,
                 &people,
                 scope.account.ok_or("missing Lever account")?,
                 date,
-                period,
+                (self == Self::LeverActivity).then_some(period),
             )?,
             Self::MarketoUsers => marketo_users::parse(
                 report,
@@ -1039,6 +1070,7 @@ impl NativeReport {
                 | Self::Docker
                 | Self::Docusign
                 | Self::LeverActivity
+                | Self::LeverUsers
                 | Self::GoogleWorkspace
                 | Self::Webex
                 | Self::Smartsheet
@@ -1059,6 +1091,7 @@ impl NativeReport {
                     .iter()
                     .map(|&i| &fields[i])
                     .chain(MARKERS)
+                    .chain(self.inventory_marker())
                     .chain(supplied),
             )
             .map_err(|_| failed)?;
@@ -1085,6 +1118,7 @@ impl NativeReport {
                     | Self::Docker
                     | Self::Docusign
                     | Self::LeverActivity
+                    | Self::LeverUsers
                     | Self::Gemini
                     | Self::GoogleWorkspace
                     | Self::Webex
@@ -1118,6 +1152,7 @@ impl NativeReport {
                         .iter()
                         .map(|&i| &row[i])
                         .chain([scope.application, scope.workspace, &stamp, &days])
+                        .chain(self.inventory_marker().map(|_| self.key()))
                         .map(str::to_owned)
                         .chain(values),
                 )

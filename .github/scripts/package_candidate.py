@@ -1182,7 +1182,8 @@ def check_evidence(directory, binary, run):
     example = guide.split("### Lever users and sign-ins\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "lever", "--plan", "levertrm", "--account", "talent42",
         "--recommended", "--coverage-days", "120")
-    complete_roster("lever", "lever-activity", "hiring.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    hiring = example.split("```csv\n", 1)[1].split("```", 1)[0]
+    complete_roster("lever", "lever-activity", "hiring.csv", hiring)
     activity = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0])
     report = directory / "hiring.json"
     report.write_text(json.dumps(activity), encoding="ascii")
@@ -1199,6 +1200,24 @@ def check_evidence(directory, binary, run):
     run(*command, "failed-login.csv", expected=1)
     if (directory / "failed-login.csv").exists():
         raise SystemExit("Lever failed sign-in produced an inventory")
+
+    users = {k: activity[k] for k in ("account", "as_of", "complete", "users")}
+    report.write_text(json.dumps(users), encoding="ascii")
+    independent = "\n".join(line + (",last_login" if i == 0 else ",")
+                            for i, line in enumerate(hiring.splitlines()))
+    complete_roster("lever", "lever-users", "lever-roles.csv", independent)
+    command = ("app", "import", "lever", "--format", "lever-users", "--roster", "lever-roles.csv",
+               "--report", "hiring.json", "--as-of", "2026-12-20", "--period", "120", "--out")
+    run(*command, "roles-checked.csv")
+    audit = run("audit", "--app", "lever", "roles-checked.csv", "--as-of", "2026-12-20")
+    if ("assignments: 8 | proposals: 0 | reviews: 5 | keeps: 3" not in audit
+            or "Inactive: 0 |" not in audit or "@" in audit):
+        raise SystemExit("Lever users alone must not supply missing login evidence")
+    users["users"][0]["accessRole"] = "admin"
+    report.write_text(json.dumps(users), encoding="ascii")
+    run(*command, "changed-role.csv", expected=1)
+    if (directory / "changed-role.csv").exists():
+        raise SystemExit("Lever protected role drift produced an inventory")
 
     example = guide.split("### Marketo Engage users\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "marketo", "--plan", "prime", "--account", "engage42",

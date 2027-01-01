@@ -1,4 +1,5 @@
-//! Active users and minimized sign-ins from the Lever Audit Events add-on.
+//! Active users with or without sign-ins from the Lever Audit Events add-on.
+//! <https://hire.lever.co/developer/documentation#list-all-users>
 //! <https://hire.lever.co/developer/documentation#list-all-audit-events>
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,12 +12,21 @@ use crate::{UserEmail, apps::usage, audit::recent, user::lowercase_uuid};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Inventory {
+    account: String,
+    as_of: String,
+    complete: bool,
+    users: Vec<User>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Snapshot {
     account: String,
     as_of: String,
-    from: String,
     complete: bool,
     users: Vec<User>,
+    from: String,
     login_count: usize,
     logins: Vec<Login>,
 }
@@ -57,26 +67,45 @@ pub(super) fn parse(
     people: &[Finding],
     account: &str,
     date: Date,
-    period: u32,
+    event_period: Option<u32>,
 ) -> Result<BTreeMap<UserEmail, Usage>> {
-    super::check_completed_period(date, period)?;
-    let snapshot: Snapshot = crate::apps::parse_named_report(
-        report,
-        &["users", "logins"],
-        "expected minimized active Lever users and successful login events",
-    )?;
-    let start = evidence::date(&snapshot.from, date).ok_or("invalid Lever start date")?;
-    if snapshot.account != account
-        || snapshot.as_of != date.to_string()
-        || i64::from((date - start).get_days()) + 1 != i64::from(period)
-        || !snapshot.complete
-        || snapshot.users.len() != people.len()
-        || snapshot.logins.len() != snapshot.login_count
+    let (inventory, logins) = if let Some(period) = event_period {
+        super::check_completed_period(date, period)?;
+        let snapshot: Snapshot = crate::apps::parse_named_report(
+            report,
+            &["users", "logins"],
+            "expected minimized active Lever users and successful login events",
+        )?;
+        let start = evidence::date(&snapshot.from, date).ok_or("invalid Lever start date")?;
+        if i64::from((date - start).get_days()) + 1 != i64::from(period)
+            || snapshot.logins.len() != snapshot.login_count
+        {
+            return Err("verify the Lever report period and login count");
+        }
+        let inventory = Inventory {
+            account: snapshot.account,
+            as_of: snapshot.as_of,
+            complete: snapshot.complete,
+            users: snapshot.users,
+        };
+        (inventory, Some((snapshot.logins, period)))
+    } else {
+        let inventory = crate::apps::parse_named_report(
+            report,
+            &["users"],
+            "expected only minimized active Lever users without login events",
+        )?;
+        (inventory, None)
+    };
+    if inventory.account != account
+        || inventory.as_of != date.to_string()
+        || !inventory.complete
+        || inventory.users.len() != people.len()
     {
-        return Err("verify the Lever account, period, active population and login count");
+        return Err("verify the Lever account, export day and active population");
     }
     let mut users = BTreeMap::new();
-    for user in snapshot.users {
+    for user in inventory.users {
         if users
             .insert(
                 user.id,
@@ -87,22 +116,24 @@ pub(super) fn parse(
             return Err("duplicate Lever user");
         }
     }
-    let mut seen = BTreeSet::new();
-    for event in snapshot.logins {
-        let (actor, _, latest) = users.get_mut(&event.user_id).ok_or("unknown Lever actor")?;
-        if event.kind != "user.authentication:succeeded"
-            || !lowercase_uuid(&event.id)
-            || !seen.insert(event.id)
-            || *actor != email(&event.user_email)?
-        {
-            return Err("expected unique successful Lever sign-ins matching the active users");
+    if let Some((logins, period)) = logins {
+        let mut seen = BTreeSet::new();
+        for event in logins {
+            let (actor, _, latest) = users.get_mut(&event.user_id).ok_or("unknown Lever actor")?;
+            if event.kind != "user.authentication:succeeded"
+                || !lowercase_uuid(&event.id)
+                || !seen.insert(event.id)
+                || *actor != email(&event.user_email)?
+            {
+                return Err("expected unique successful Lever sign-ins matching the active users");
+            }
+            let instant = Timestamp::from_millisecond(event.created_at)
+                .map_err(|_| "invalid Lever login timestamp")?;
+            let day = usage::utc(instant, date)?
+                .filter(|&d| recent(d, date, period))
+                .ok_or("expected Lever event milliseconds within the report period")?;
+            *latest = (*latest).max(Some(day));
         }
-        let instant = Timestamp::from_millisecond(event.created_at)
-            .map_err(|_| "invalid Lever login timestamp")?;
-        let day = usage::utc(instant, date)?
-            .filter(|&d| recent(d, date, period))
-            .ok_or("expected Lever event milliseconds within the report period")?;
-        *latest = (*latest).max(Some(day));
     }
 
     let mut csv = csv::ReaderBuilder::new()
@@ -126,7 +157,11 @@ pub(super) fn parse(
             email,
             Usage {
                 id: Some(id.clone()),
-                dates: vec![last],
+                dates: if event_period.is_some() {
+                    vec![last]
+                } else {
+                    Vec::new()
+                },
             },
         );
     }

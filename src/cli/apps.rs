@@ -331,6 +331,8 @@ pub enum ImportFormat {
     DatadogSeats,
     /// Lever users and successful sign-ins JSON (Audit Events add-on). Supply recruiting work separately.
     LeverActivity,
+    /// Lever active users JSON without Audit Events. Supply both activity dates separately.
+    LeverUsers,
     /// Marketo Engage users JSON. Roles, allowance and activity come from the roster.
     MarketoUsers,
     /// Lucid Suite subscription, grants and users JSON. Activity comes from the roster.
@@ -407,6 +409,7 @@ impl ImportFormat {
             Self::GreenhouseUsers => NativeReport::GreenhouseUsers,
             Self::DatadogSeats => NativeReport::DatadogSeats,
             Self::LeverActivity => NativeReport::LeverActivity,
+            Self::LeverUsers => NativeReport::LeverUsers,
             Self::MarketoUsers => NativeReport::MarketoUsers,
             Self::LucidLicenses => NativeReport::LucidLicenses,
             Self::MicrosoftLicenses => NativeReport::MicrosoftLicenses,
@@ -1025,6 +1028,14 @@ fn activity_notes(c: &apps::Capabilities) -> Vec<String> {
             note.push_str(&format!("; roster: {}", dates.roster_activity.join(", ")));
         }
         notes.push(note);
+        if let Some(alternative) = c.inventory_alternative {
+            let independent = [dates.supplied, dates.roster_activity].concat();
+            notes.push(format!(
+                "{} supplies no activity dates; roster: {}",
+                alternative.key(),
+                independent.join(", ")
+            ));
+        }
         if !dates.supplemental.is_empty() {
             let source = match format {
                 NativeReport::MicrosoftLicenses => "--graph-usage",
@@ -1168,7 +1179,7 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
     } else if app.id == "lever" {
         writeln!(
             ui.out,
-            "Lever sign-in import requires the Audit Events add-on. Verify recruiting work independently."
+            "Without the Audit Events add-on, use lever-users to check active roles only. Verify recruiting work independently."
         )?;
     } else if app.id == "marketo" {
         writeln!(
@@ -1261,6 +1272,13 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
         let key = format.key();
         writeln!(ui.out, "  Native report: `app import --format {key}`")?;
     }
+    if let Some(format) = c.inventory_alternative {
+        writeln!(
+            ui.out,
+            "  Inventory only: `app import --format {}`",
+            format.key()
+        )?;
+    }
     for note in activity_notes(&c) {
         writeln!(ui.out, "  Dates: {note}")?;
     }
@@ -1316,6 +1334,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::GreenhouseUsers => ImportFormat::GreenhouseUsers,
         NativeReport::DatadogSeats => ImportFormat::DatadogSeats,
         NativeReport::LeverActivity => ImportFormat::LeverActivity,
+        NativeReport::LeverUsers => ImportFormat::LeverUsers,
         NativeReport::MarketoUsers => ImportFormat::MarketoUsers,
         NativeReport::LucidLicenses => ImportFormat::LucidLicenses,
         NativeReport::MicrosoftLicenses => ImportFormat::MicrosoftLicenses,
@@ -1479,6 +1498,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::LeverActivity) => {
             "Lever active users and successful sign-ins (--format lever-activity, Audit Events add-on required)"
+        }
+        SourceKind::Native(NativeReport::LeverUsers) => {
+            "Lever active users and roles only (--format lever-users, no Audit Events needed)"
         }
         SourceKind::Native(NativeReport::MarketoUsers) => {
             "Marketo Engage users and API-only flags (--format marketo-users, independent roster and work dates required)"
@@ -2773,19 +2795,16 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     }
     let p = load(&profile)?;
     let app = p.validate()?;
-    if p.policy.is_none() {
+    let Some(policy) = p.policy.as_ref() else {
         writeln!(
             ui.out,
             "Use Audit one profile with your Figma People export."
         )?;
         return Ok(());
-    }
+    };
     let sources = p.sources()?;
     let collector = sources.iter().find(|s| s.kind == SourceKind::Collector);
-    if p.policy
-        .as_ref()
-        .is_some_and(|p| p.collector_spec_sha256.is_some())
-    {
+    if policy.collector_spec_sha256.is_some() {
         writeln!(
             ui.out,
             "Only signals-v2 matching the reviewed tier mapping is accepted."
@@ -2801,11 +2820,18 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "A date column conflicts with a signals-v1 header. Use a mapped CSV or rename the column."
         )?;
     }
-    let native = sources.iter().find_map(|s| match s.kind {
-        SourceKind::Native(format) => Some((format, s)),
-        _ => None,
-    });
-    if let Some((format, _)) = native {
+    let capabilities = app.capabilities(&policy.plan);
+    let report = |format| {
+        sources.iter().find_map(|s| match s.kind {
+            SourceKind::Native(f) if Some(f) == format => Some((f, s)),
+            _ => None,
+        })
+    };
+    let native = report(capabilities.native_format);
+    let inventory = report(capabilities.inventory_alternative);
+    if let Some((NativeReport::LeverActivity, source)) = native {
+        writeln!(ui.out, "3  Import {}", source_label(source.kind))?;
+    } else if let Some((format, _)) = native {
         writeln!(
             ui.out,
             "3  Import a native {} {} (--format {})",
@@ -2816,7 +2842,6 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                     | NativeReport::ApolloUsers
                     | NativeReport::GreenhouseUsers
                     | NativeReport::DatadogSeats
-                    | NativeReport::LeverActivity
                     | NativeReport::MarketoUsers
                     | NativeReport::LucidLicenses
                     | NativeReport::MicrosoftLicenses
@@ -2857,12 +2882,16 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "6  Save a private signals-v2 specification with subscription IDs and tier mappings\n7  Create a blank signals-v2 template\n8  Import a completed signals-v2 file"
         )?;
     }
+    if let Some((_, source)) = inventory {
+        writeln!(ui.out, "9  Import {}", source_label(source.kind))?;
+    }
     let choice = ui.prompt("Choose a number (Enter to cancel):")?;
-    let (format, source) = match (choice.as_str(), collector, native, bound) {
+    let selected = if choice == "9" { inventory } else { native };
+    let (format, source) = match (choice.as_str(), collector, selected, bound) {
         ("", ..) => return Ok(()),
         ("1", Some(s), ..) => (None, s),
         ("2", Some(s), ..) => (Some(ImportFormat::SignalsV1), s),
-        ("3", _, Some((format, s)), _) => (Some(native_import(format)), s),
+        ("3" | "9", _, Some((format, s)), _) => (Some(native_import(format)), s),
         ("4", ..) if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
         ("5", ..) => {
             for (i, source) in sources.iter().enumerate() {
@@ -2928,6 +2957,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "Full Greenhouse Site Admin roster CSV with service accounts and independent activity:"
         } else if format == Some(ImportFormat::LeverActivity) {
             "Active Lever users CSV with access roles, approvals and independent last_recruiting_work:"
+        } else if format == Some(ImportFormat::LeverUsers) {
+            "Active Lever users CSV with roles, approvals, independent last_login and last_recruiting_work:"
         } else if format == Some(ImportFormat::MarketoUsers) {
             "Complete Marketo roster CSV with API-only accounts, pack counts and independent human activity:"
         } else if format == Some(ImportFormat::NavigatorLicenses) {
@@ -2959,6 +2990,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             ImportFormat::LeverActivity => {
                 "Minimized Lever v1 users and successful Audit Events sign-ins JSON for completed UTC days:"
+            }
+            ImportFormat::LeverUsers => {
+                "Minimized Lever v1 active users JSON without Audit Events:"
             }
             ImportFormat::MarketoUsers => {
                 "Minimized Marketo Get Users JSON covering all pages of the instance:"

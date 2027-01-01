@@ -293,6 +293,11 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Lever
+                && uses_reserved(&[super::reports::INVENTORY_FORMAT])
+            {
+                return Err("reserve seatwise_inventory_format for Lever imports");
+            }
             if product == super::membership::Membership::Apollo
                 && !self.account.is_some_and(super::membership::apollo_id)
             {

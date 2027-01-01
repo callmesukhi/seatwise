@@ -91,6 +91,10 @@ pub struct Capabilities {
     /// Date coverage when a native report format is available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_activity: Option<NativeActivity>,
+    /// Alternate native inventory check without the activity add-on. All dates
+    /// come from the independent roster, including the primary report's dates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inventory_alternative: Option<NativeReport>,
     /// Standalone `app` subcommand for pooled usage, not named assignments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pool_report: Option<&'static str>,
@@ -760,7 +764,7 @@ impl Application {
             Collection::Mapped if membership == Some(Membership::Lever) => (
                 Unsupported,
                 Some(
-                    "Offline Lever v1 users:read:admin plus the Audit Events add-on with audit_events:read:admin for successful logins. Without the add-on, map dates independently.",
+                    "Offline Lever v1 users:read:admin for active roles. Only lever-activity also needs the Audit Events add-on and audit_events:read:admin for successful logins.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::Datadog) => (
@@ -1042,6 +1046,8 @@ impl Application {
         };
         Capabilities {
             native_format,
+            inventory_alternative: (native_format == Some(NativeReport::LeverActivity))
+                .then_some(NativeReport::LeverUsers),
             pool_report: (self.id == "jetbrains").then_some("jetbrains-usage"),
             native_sku: match native_format {
                 Some(NativeReport::MicrosoftLicenses) => {

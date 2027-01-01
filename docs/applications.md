@@ -1048,9 +1048,9 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v65 contains 60 named products and `custom`. **6 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v66 contains 60 named products and `custom`. **6 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
-In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
+In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
@@ -2817,16 +2817,29 @@ Review one Lever Basic (`basic`), LeverTRM (`levertrm`) or LeverTRM for Enterpri
 
 ```sh
 seatwise app add lever --plan levertrm --account talent42 --recommended --coverage-days 120
-seatwise app roster lever --source lever-activity --out hiring.csv
 ```
 
 Confirm every active user in **Settings > Users** with a Super Admin. A Super Admin can also [request a user list](https://help.lever.co/s/article/Visual-Insights-Exports). Resolve pending invitations and deactivations first. Reconcile both population counts independently, including protected people. Bind the same account, package and UTC date throughout. Use lowercase Lever user UUIDs, not external directory or candidate IDs. Keep the exact [access role](https://help.lever.co/s/article/Creating-and-managing-custom-roles) in lowercase or the lowercase UUID of a custom role. Protect all administrators, custom roles, services, integration owners, approvers and people with open responsibilities such as opportunity ownership, upcoming interviews and outstanding feedback.
 
 Use confirmed individual work dates such as [feedback submitted](https://help.lever.co/s/article/Visual-Insights-Feedback-dashboard) matched to the right user. A form's creation date, scheduled interview or **All Panel Feedback Submitted At** is not an individual submission. The [Feedback export](https://help.lever.co/s/article/Visual-Insights-Exports) can include drafts and omit manually added feedback. Check other work, including sourcing, referrals and confidential postings. Set `other_work_checked=false` for gaps. Don't attribute human activity to service accounts. Never include candidate data, responses, IP addresses or credentials.
 
-**Without the Audit Events add-on**, use `--source mapped` instead. Supply `last_login` from independent successful human sign-ins to this account as well as `last_recruiting_work`. Audit that CSV directly with `seatwise audit --app lever hiring.csv --as-of 2026-12-20`. Unknown dates stay blank and require review for unprotected users. Don't substitute a general IdP login.
+**Without the Audit Events add-on**, use `lever-users` (task **13**, choice **9**). An authorized collector needs only [v1 Users](https://hire.lever.co/developer/documentation#list-all-users) read access (`users:read:admin` for OAuth). Collect all active users across all pages, without filters. From the minimized JSON example below, keep exactly `account`, `as_of`, `complete` and `users`, including each explicit `deactivatedAt:null`. Omit `from`, `login_count` and `logins` entirely, even if empty. A changed role or missing protected user stops the import.
+
+```sh
+seatwise app roster lever --source lever-users --out roles.csv
+# Independently fill roles.csv and prepare users.json for the same account and UTC day.
+seatwise app import lever --format lever-users --roster roles.csv --report users.json \
+  --as-of 2026-12-20 --period 120 --out roles-checked.csv
+seatwise audit --app lever roles-checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+This roster adds `last_login` before `last_recruiting_work`. Supply both dates independently. Use only successful human sign-ins to this Lever account, not a general IdP login. `--period` describes the independent coverage, not the age of the Users listing. The joined file marks `seatwise_inventory_format=lever-users`. With the eight rows below and all login dates blank, expect five reviews, three keeps and **no inactive users**. If you lack Users access too, use `--source mapped` and audit the completed CSV directly, without claiming independent role reconciliation.
 
 **With the add-on**, the independent `lever-activity` roster omits `last_login`:
+
+```sh
+seatwise app roster lever --source lever-activity --out hiring.csv
+```
 
 ```csv
 email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,service_account,active_seats,super_admins,approval_chain,active_responsibilities,other_work_checked,activity_through,last_recruiting_work

@@ -451,7 +451,15 @@ impl Scope<'_> {
                 interval.unwrap_or(ActivityHistory::OperatorDefined),
             );
         }
-        if let Ok((format, periods)) = reports::requirements(*self, policy) {
+        let capabilities = self.validate()?.capabilities(&policy.plan);
+        for format in capabilities
+            .native_format
+            .into_iter()
+            .chain(capabilities.inventory_alternative)
+        {
+            let Ok(periods) = reports::requirements(*self, policy, format) else {
+                continue;
+            };
             let date = match format {
                 NativeReport::Graph | NativeReport::Docker => EvidenceDate::Refresh,
                 NativeReport::Notion
@@ -472,6 +480,7 @@ impl Scope<'_> {
                 | NativeReport::GithubLicenses
                 | NativeReport::ApolloUsers
                 | NativeReport::GreenhouseUsers
+                | NativeReport::LeverUsers
                 | NativeReport::DatadogSeats
                 | NativeReport::MarketoUsers
                 | NativeReport::LucidLicenses

@@ -69,7 +69,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Included owner and additional seats](docs/applications.md#semrush-one-seats), sign-ins and human work | Semrush One Starter, Pro+ and Advanced (review only) |
 | [Marketing Users and additional packs](docs/applications.md#marketo-engage-users), optional offline identity and API-only checks | Adobe Marketo Engage standard Select, Prime and Ultimate (review only) |
 | [Recruiting permissions and human work](docs/applications.md#greenhouse-recruiting-users), optional offline Harvest v3 user checks | Greenhouse Recruiting Core, Plus and Pro (review only) |
-| [Active roles and recruiting work](docs/applications.md#lever-users-and-sign-ins), optional offline Audit Events sign-ins | Lever Basic, LeverTRM and LeverTRM for Enterprise (review only) |
+| [Active users and roles](docs/applications.md#lever-users-and-sign-ins) with or without Audit Events sign-ins, plus independent recruiting work | Lever Basic, LeverTRM and LeverTRM for Enterprise (review only) |
 | [User Activity CSV and separate account work](docs/applications.md#docusign-esignature-senders) | Docusign eSignature Standard and Business Pro (sender review only; Viewers still use seats) |
 | [Team and Adoption Reports](docs/applications.md#1password-business) mapped to members and guests | 1Password Business (review only) |
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |

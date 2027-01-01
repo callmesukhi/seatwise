@@ -6255,6 +6255,127 @@ fn lever_reconciles_active_roles_and_uses_only_successful_sign_ins_with_independ
 }
 
 #[test]
+fn lever_users_checks_protected_roles_but_never_supplies_login_dates() {
+    use seatwise::apps::{
+        ActivityHistory, EvidenceDate, NativeReport, SourceKind, collector::Scope,
+        evidence::Classification, find,
+    };
+    let app = find("lever").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "hiring",
+        account: Some("talent42"),
+    };
+    let (roster, report) = documented_evidence("### Lever users and sign-ins");
+    let mut users: serde_json::Value = serde_json::from_str(report).unwrap();
+    for key in ["from", "logins", "login_count"] {
+        users.as_object_mut().unwrap().remove(key);
+    }
+    users["users"].as_array_mut().unwrap().reverse();
+    let day = jiff::civil::date(2026, 12, 20);
+    let format = NativeReport::LeverUsers;
+    for plan in ["basic", "levertrm", "levertrm-enterprise"] {
+        let mut policy = app.recommended_policy_for(plan).unwrap();
+        policy.coverage_days = Some(120);
+        policy
+            .signal_days
+            .insert("last_recruiting_work".into(), 100);
+        let sources = scope.sources(&policy).unwrap();
+        let source = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Native(format))
+            .unwrap();
+        assert_eq!(source.date, EvidenceDate::Export);
+        assert_eq!(source.history, ActivityHistory::OperatorDefined);
+        assert!(source.supplied.is_empty());
+        assert_eq!(
+            source.roster_activity,
+            ["last_login", "last_recruiting_work"]
+        );
+        assert!(!source.periods.as_ref().unwrap().accepts(99));
+        let roster = roster.replace(",levertrm,", &format!(",{plan},"));
+        let csv = roster
+            .lines()
+            .map(|line| {
+                let login = match line.split(',').next().unwrap() {
+                    "email" => "last_login",
+                    "eli@example.com" => "2026-04-05",
+                    _ => "",
+                };
+                format!("{line},{login}\n")
+            })
+            .collect::<String>();
+        let import = |roster: &str, data: &str, period| {
+            format.import(
+                scope,
+                &policy,
+                roster.as_bytes(),
+                data.as_bytes(),
+                day,
+                period,
+            )
+        };
+        let data = users.to_string();
+        let joined = String::from_utf8(import(&csv, &data, 120).unwrap()).unwrap();
+        let rows = scope
+            .evaluate(joined.as_bytes(), &policy, day, None)
+            .unwrap();
+        assert_eq!(
+            rows[4].observations[0].last,
+            Some(jiff::civil::date(2026, 4, 5))
+        );
+        assert!(rows[5].observations[0].last.is_none());
+        assert_eq!(rows[4].classification, Classification::Inactive);
+        assert_eq!(rows[5].classification, Classification::InsufficientEvidence);
+        assert!(import(&roster, &data, 120).is_err());
+        assert!(import(&joined, &data, 120).is_err());
+        assert!(import(&csv, &data, 99).is_err());
+        assert!(import(&csv, report, 120).is_err());
+        assert!(
+            NativeReport::LeverActivity
+                .import(scope, &policy, roster.as_bytes(), data.as_bytes(), day, 120)
+                .is_err()
+        );
+        for bad in [
+            data.replace("super admin", "admin"),
+            data.replace("admin@", "other@"),
+            data.replace("talent42", "other"),
+            data.replace("2026-12-20", "2026-12-19"),
+            data.replace("000000000001\"", "000000000002\""),
+            data.replace("\"complete\":true", "\"complete\":false"),
+            data.replace("\"deactivatedAt\":null", "\"deactivatedAt\":1"),
+            data.replace("\"deactivatedAt\":null,", ""),
+        ] {
+            assert!(import(&csv, &bad, 120).is_err(), "{bad}");
+        }
+        for altered in [
+            joined.replacen(",lever-users", ",lever-activity", 1),
+            joined.replacen(",lever-users", ",", 1),
+            joined
+                .replace(",seatwise_inventory_format", "")
+                .replace(",lever-users", ""),
+            joined.replace(",120,lever-users", ",99,lever-users"),
+        ] {
+            assert!(
+                scope
+                    .evaluate(altered.as_bytes(), &policy, day, None)
+                    .is_err()
+            );
+        }
+        policy.collector_spec_sha256 = Some(scope.collector_spec(&policy).unwrap().1);
+        let pinned = scope.sources(&policy).unwrap();
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].kind, SourceKind::BoundCollector);
+        assert!(
+            format
+                .import(scope, &policy, csv.as_bytes(), data.as_bytes(), day, 120)
+                .is_err()
+        );
+    }
+    assert!(app.capabilities("unknown").inventory_alternative.is_none());
+}
+
+#[test]
 fn lever_refuses_partial_or_misattributed_events_and_unprotected_responsibilities() {
     use seatwise::apps::{NativeReport, collector::Scope, find};
     let scope = Scope {

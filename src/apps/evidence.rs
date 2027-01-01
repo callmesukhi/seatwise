@@ -775,6 +775,10 @@ fn inspect_csv(
     let membership =
         profile.and_then(|p| super::membership::Membership::for_plan(p.application, &policy.plan));
     let datadog = membership == Some(super::membership::Membership::Datadog);
+    let lever_inventory = membership == Some(super::membership::Membership::Lever)
+        && imported
+        && !collector
+        && headers.contains_key(super::reports::INVENTORY_FORMAT);
     if membership.is_none()
         && profile.is_some_and(|p| p.application == "microsoft-365")
         && (headers.contains_key("assignment_paths")
@@ -833,6 +837,7 @@ fn inspect_csv(
                 && !(membership == Some(super::membership::Membership::Jetbrains)
                     && !enriched
                     && header == "jetbrains_license_id")
+                && !(lever_inventory && header == super::reports::INVENTORY_FORMAT)
                 && !super::collector::MARKERS.contains(&header.as_str())
             {
                 return Err(if workplace {
@@ -880,6 +885,11 @@ fn inspect_csv(
         }
         row.trim();
         let get = |h: &str| headers.get(h).and_then(|idx| row.get(*idx)).unwrap_or("");
+        if lever_inventory
+            && get(super::reports::INVENTORY_FORMAT) != super::NativeReport::LeverUsers.key()
+        {
+            return Err("expected a consistent Lever users-only import");
+        }
         if account.is_some_and(|account| get("account") != account) {
             return Err("inventory account does not match the configured account");
         }
