@@ -183,8 +183,9 @@ fn approval_binds_the_compared_preview_before_exclusions_without_reopening_the_p
         .unwrap();
     fs::write(&files.plan, b"replaced after comparison").unwrap();
     preview.eligible.remove(0);
+    let mut answer = &b"APPLY 1\n"[..];
     let mut ui = Terminal {
-        input: Some(&mut &b"APPLY 1\n"[..]),
+        input: Some(&mut answer),
         out: &mut Vec::new(),
         color: false,
     };
