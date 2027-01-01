@@ -168,6 +168,7 @@ impl Application {
                 | "canva"
                 | "lucidchart"
                 | "salesloft"
+                | "apollo"
                 | "linkedin-sales-navigator",
                 _,
             ) => &[KEEP],
@@ -453,6 +454,7 @@ impl Application {
             "lucidchart" => &["enterprise-suite"],
             "mailchimp" => super::membership::MAILCHIMP,
             "salesloft" => super::membership::SALESLOFT,
+            "apollo" => &["organization"],
             "linkedin-sales-navigator" => super::membership::NAVIGATOR,
             "docusign" => super::membership::DOCUSIGN,
             "github-copilot" => &["business", "enterprise"],
@@ -732,6 +734,12 @@ impl Application {
                     "Team admin: map User Management by license, check Pending separately and confirm registration. Team Analytics needs full scope and export permission. No raw export or API reader.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Apollo) => (
+                Unsupported,
+                Some(
+                    "Admin: verify Users and permission profiles. Optional offline v1 users/search pages (endpoint-specific key or users_list OAuth) corroborate identities only. Verify Analytics access separately. No live reader.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Navigator) => (
                 Unsupported,
                 Some(
@@ -920,6 +928,7 @@ impl Application {
             "intercom" if membership.is_some() => Some(NativeReport::Intercom),
             "canva" if membership.is_some() => Some(NativeReport::Canva),
             "lucidchart" if membership.is_some() => Some(NativeReport::LucidLicenses),
+            "apollo" if membership.is_some() => Some(NativeReport::ApolloUsers),
             "docusign" if membership.is_some() => Some(NativeReport::Docusign),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
@@ -957,6 +966,7 @@ impl Application {
                     native_format,
                     Some(
                         NativeReport::GithubLicenses
+                            | NativeReport::ApolloUsers
                             | NativeReport::LucidLicenses
                             | NativeReport::MicrosoftLicenses
                             | NativeReport::NavigatorLicenses
@@ -975,6 +985,7 @@ impl Application {
                 native_format,
                 Some(
                     NativeReport::GithubLicenses
+                        | NativeReport::ApolloUsers
                         | NativeReport::LucidLicenses
                         | NativeReport::NavigatorLicenses
                         | NativeReport::SlackBilling
@@ -1044,6 +1055,9 @@ impl Application {
                 ),
                 "salesloft" if membership.is_some() => Some(
                     "seat: count active paid users of one package, including unregistered users. Protect Admin, custom roles, services and integration owners. No pricing or changes.",
+                ),
+                "apollo" if membership.is_some() => Some(
+                    "seat: reconcile full paid users separately from free Billing and Seat Managers. Protect admins, custom profiles, services and integration owners. No pricing or changes.",
                 ),
                 "jetbrains" if membership.is_some() => Some(
                     "seat: review assigned commercial IntelliJ IDEA Ultimate licenses (II) only. Protect administrators and services. Verify offline code use separately. No pricing or changes.",

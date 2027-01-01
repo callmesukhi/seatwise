@@ -5046,6 +5046,188 @@ inactive="review"
 }
 
 #[test]
+fn apollo_paid_seats_require_independent_counts_profiles_and_human_work() {
+    use seatwise::apps::{
+        Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("apollo").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "sales",
+        account: Some("aaaaaaaaaaaaaaaaaaaaaaaa"),
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let (roster, _) = documented_evidence("### Apollo Organization");
+    let mut policy = app.recommended_policy_for("organization").unwrap();
+    policy.coverage_days = Some(120);
+    for account in [None, Some("team"), Some("000000000000000000000000")] {
+        assert!(Scope { account, ..scope }.validate_policy(&policy).is_err());
+    }
+    for bad in [
+        roster.lines().take(4).collect::<Vec<_>>().join("\n"),
+        roster.replace(",4,1,5,", ",4,6,10,"),
+        roster.replace(",4,1,5,", ",4,1,4,"),
+        roster.replacen(",4,1,5,", ",4,0,4,", 1),
+        roster.replace(",5,0,0,", ",5,1,0,"),
+        roster.replace(",5,0,0,", ",5,0,1,"),
+        roster.replace("2026-12-20", "2026-12-19"),
+        roster.replace("organization", "basic"),
+        roster.replace("aaaaaaaaaaaaaaaaaaaaaaaa", "eeeeeeeeeeeeeeeeeeeeeeee"),
+        roster.replace("100000000000000000000002", "100000000000000000000001"),
+        roster.replace("bbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccc"),
+        roster.replacen(",user,c", ",user, c", 1),
+        roster.replace(",active,", ",pending,"),
+        roster.replace(",false,true,4", ",false,false,4"),
+        roster.replace(",false,true,4", ",true,true,4"),
+        roster.replace(",user,", ",billing-manager,"),
+        roster.replace(",user,", ",admin,"),
+        roster.replace(",user,", ",custom,"),
+        roster.replace(",user,", ",service,"),
+    ] {
+        assert!(
+            scope.evaluate(bad.as_bytes(), &policy, day, None).is_err(),
+            "{bad}"
+        );
+    }
+    for (work, coverage) in [
+        ("", Some(120)),
+        ("2024-12-01", Some(120)),
+        ("2026-12-21", Some(120)),
+        ("2026-09-02", Some(60)),
+        ("2026-09-02", None),
+    ] {
+        policy.coverage_days = coverage;
+        let csv = roster.replace("2026-09-02", work);
+        let rows = scope.evaluate(csv.as_bytes(), &policy, day, None).unwrap();
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert_eq!(rows[1].classification, Classification::InsufficientEvidence);
+    }
+    for plan in ["organization", "unknown", "basic"] {
+        policy.plan = plan.into();
+        let caps = app.capabilities(plan);
+        assert!(caps.pricing_models.is_empty());
+        assert_eq!(caps.changes, Support::Unsupported);
+        assert_eq!(caps.preset.is_some(), plan == "organization");
+        for action in [Action::Unassign, Action::Deactivate, Action::RemoveAccess] {
+            policy.licenses.get_mut("seat").unwrap().inactive = action;
+            assert!(scope.validate_policy(&policy).is_err());
+        }
+    }
+}
+
+#[test]
+fn apollo_user_pages_bind_paid_and_excluded_identities_without_importing_usage() {
+    use seatwise::apps::{
+        NativeReport, SourceKind,
+        collector::Scope,
+        evidence::{Classification, Outcome},
+        find,
+    };
+    use serde_json::json;
+    let scope = Scope {
+        application: "apollo",
+        workspace: "sales",
+        account: Some("aaaaaaaaaaaaaaaaaaaaaaaa"),
+    };
+    let mut policy = find("apollo")
+        .unwrap()
+        .recommended_policy_for("organization")
+        .unwrap();
+    policy.coverage_days = Some(120);
+    let day = jiff::civil::date(2026, 12, 20);
+    let (roster, report) = documented_evidence("### Apollo Organization");
+    let format = NativeReport::ApolloUsers;
+    let sources = scope.sources(&policy).unwrap();
+    assert!(!sources.iter().any(|s| s.kind == SourceKind::Api));
+    let native = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Native(format))
+        .unwrap();
+    assert!(native.supplied.is_empty());
+    assert_eq!(native.roster_activity, ["last_access", "last_apollo_work"]);
+    let import =
+        |data: &str| format.import(scope, &policy, roster.as_bytes(), data.as_bytes(), day, 120);
+    let checked = String::from_utf8(import(report).unwrap()).unwrap();
+    assert!(!checked.contains("ops@example.com") && !checked.contains("dddddddddddddddddddddddd"));
+    for csv in [roster, &checked] {
+        let rows = scope.evaluate(csv.as_bytes(), &policy, day, None).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].outcome, Outcome::Keep);
+        assert_eq!(rows[1].classification, Classification::Inactive);
+        assert_eq!(rows[1].outcome, Outcome::Review);
+        assert!(rows[2].reason.contains("access alone"));
+        assert_eq!(rows[3].outcome, Outcome::Keep);
+    }
+    let mut sample: serde_json::Value = serde_json::from_str(report).unwrap();
+    let mut no_managers = sample.clone();
+    no_managers["billing_managers"] = json!([]);
+    let pages = no_managers["pages"].as_array_mut().unwrap();
+    let last = pages[1]["users"].as_array_mut().unwrap().pop().unwrap();
+    pages[0]["users"][0] = last;
+    for page in pages {
+        page["pagination"]["total_entries"] = json!(4);
+    }
+    let paid = roster.replace(",4,1,5,", ",4,0,4,");
+    let joined = format
+        .import(
+            scope,
+            &policy,
+            paid.as_bytes(),
+            no_managers.to_string().as_bytes(),
+            day,
+            120,
+        )
+        .unwrap();
+    assert_eq!(joined, checked.replace(",4,1,5,", ",4,0,4,").as_bytes());
+    sample["pages"][0]["users"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    assert_eq!(import(&sample.to_string()).unwrap(), checked.as_bytes());
+    for (path, value) in [
+        ("/as_of", json!("2026-12-19")),
+        ("/billing_managers", json!([])),
+        ("/billing_managers/0/email", json!("ren@example.com")),
+        ("/pages/0/pagination", json!(["1", "3", 5, 2])),
+        ("/pages/1/pagination/page", json!("1")),
+        ("/pages/1/pagination/total_entries", json!(4)),
+        ("/pages/1/pagination/per_page", json!("2")),
+        (
+            "/pages/1/users/0/team_id",
+            json!("eeeeeeeeeeeeeeeeeeeeeeee"),
+        ),
+        ("/pages/0/users/0/id", json!("100000000000000000000009")),
+        ("/pages/0/users/0/deleted", json!(true)),
+        ("/pages/0/users/0/current_email_verified", json!(false)),
+        ("/pages/0/users/2/email", json!("tay@example.com")),
+        (
+            "/pages/1/users/0/permission_set_id",
+            json!("bbbbbbbbbbbbbbbbbbbbbbbb"),
+        ),
+    ] {
+        let mut invalid = sample.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(import(&invalid.to_string()).is_err(), "{path}");
+    }
+    for invalid in [
+        report.replace("dddddddddddddddddddddddd", "cccccccccccccccccccccccc"),
+        report.replacen("\"deleted\":false", "\"deleted\":true,\"deleted\":false", 1),
+        report.replacen(
+            "\"deleted\":false",
+            "\"title\":\"private\",\"deleted\":false",
+            1,
+        ),
+    ] {
+        assert!(import(&invalid).is_err());
+    }
+    sample["pages"].as_array_mut().unwrap().pop();
+    assert!(import(&sample.to_string()).is_err());
+}
+
+#[test]
 fn salesloft_reconciles_paid_package_assignments_separately_from_registration_and_login() {
     use seatwise::apps::{
         SourceKind,

@@ -40,6 +40,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | Offline [active User query](docs/applications.md#salesforce-base-licenses) plus independent activity | Salesforce base licenses (review only) |
 | [Unlocked users](docs/applications.md#outreach-unlocked-seats) from offline JSON or an optional read-only API, plus independent work | Outreach (review only) |
 | Mapped [paid package seats](docs/applications.md#salesloft-package-seats), registration, login and human work | Salesloft Advanced and Premier (review only) |
+| [Full paid seats](docs/applications.md#apollo-organization) and optional offline identity checks, excluding free Billing and Seat Managers | Apollo Organization (review only) |
 | [Activated sales licenses](docs/applications.md#linkedin-sales-navigator), optional Admin Center CSV and independent work | LinkedIn Sales Navigator Advanced and Advanced Plus (review only) |
 | Offline [Show Many Users JSON](docs/applications.md#zendesk-agent-seats) plus independent agent work | Zendesk Suite and Support (paid agent review only) |
 | [Accepted Full seats](docs/applications.md#intercom-full-seats), independent work and optional offline teammate and login JSON | Intercom Essential, Advanced and Expert (review only; Lite counted separately) |
@@ -66,7 +67,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | Claude |
-| Operator-supplied named-seat evidence and rules | 12 CSV templates and custom applications |
+| Operator-supplied named-seat evidence and rules | 11 CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

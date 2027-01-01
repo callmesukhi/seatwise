@@ -830,6 +830,8 @@ fn inspect_csv(
                     h.as_str(),
                     "assignment_paths" | "sku_id" | "sku_part_number"
                 ))
+                || (membership == Some(super::membership::Membership::Apollo)
+                    && h.as_str() == "permission_set_id")
         })
         .map(|(_, &index)| index)
         .collect();
@@ -1473,6 +1475,8 @@ fn inspect_csv(
                     item.reason = "inactive by policy; check Microsoft 365 security, device, add-on and retention needs";
                 } else if membership == Some(super::membership::Membership::Lucid) {
                     item.reason = "inactive across Lucid Suite; check document and shape library transfers and automatic licensing";
+                } else if membership == Some(super::membership::Membership::Apollo) {
+                    item.reason = "inactive by policy; check Apollo sequences, deals, scheduled messages and mailbox ownership";
                 } else {
                     item.reason = "inactive by policy; investigate without changing the license";
                 }

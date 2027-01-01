@@ -12,6 +12,7 @@ use super::{find, graph};
 use crate::UserEmail;
 
 mod airtable;
+mod apollo_users;
 mod asana;
 mod atlassian;
 mod box_users;
@@ -68,6 +69,9 @@ pub enum NativeReport {
     /// GitHub Enterprise Cloud license CSV, without activity dates.
     #[serde(rename = "github-licenses")]
     GithubLicenses,
+    /// Apollo Organization user identities, not seat or activity evidence.
+    #[serde(rename = "apollo-users")]
+    ApolloUsers,
     /// Lucid Suite subscription, grants and enabled users, without activity dates.
     #[serde(rename = "lucid-licenses")]
     LucidLicenses,
@@ -264,6 +268,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
     let minimum = if matches!(
         format,
         NativeReport::GithubLicenses
+            | NativeReport::ApolloUsers
             | NativeReport::LucidLicenses
             | NativeReport::MicrosoftLicenses
             | NativeReport::NavigatorLicenses
@@ -408,6 +413,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         NativeReport::Chatgpt
         | NativeReport::Docusign
         | NativeReport::GithubLicenses
+        | NativeReport::ApolloUsers
         | NativeReport::LucidLicenses
         | NativeReport::MicrosoftLicenses
         | NativeReport::NavigatorLicenses
@@ -524,6 +530,7 @@ impl NativeReport {
             Self::Box => "box",
             Self::GithubCopilot => "github-copilot",
             Self::GithubLicenses => "github-licenses",
+            Self::ApolloUsers => "apollo-users",
             Self::LucidLicenses => "lucid-licenses",
             Self::MicrosoftLicenses => "microsoft-licenses",
             Self::NavigatorLicenses => "navigator-licenses",
@@ -562,6 +569,7 @@ impl NativeReport {
     pub(super) fn activity(self, policy: &Policy) -> Vec<&str> {
         match self {
             Self::GithubLicenses
+            | Self::ApolloUsers
             | Self::LucidLicenses
             | Self::MicrosoftLicenses
             | Self::NavigatorLicenses
@@ -608,6 +616,7 @@ impl NativeReport {
             Self::Outreach
             | Self::Docusign
             | Self::GithubLicenses
+            | Self::ApolloUsers
             | Self::LucidLicenses
             | Self::MicrosoftLicenses
             | Self::NavigatorLicenses
@@ -660,6 +669,7 @@ impl NativeReport {
                     Self::Outreach
                         | Self::Docusign
                         | Self::GithubLicenses
+                        | Self::ApolloUsers
                         | Self::LucidLicenses
                         | Self::MicrosoftLicenses
                         | Self::NavigatorLicenses
@@ -747,6 +757,13 @@ impl NativeReport {
             Self::Box => box_users::parse(report, date)?,
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::GithubLicenses => github_licenses::parse(report, roster, &people, &policy.plan)?,
+            Self::ApolloUsers => apollo_users::parse(
+                report,
+                roster,
+                &people,
+                scope.account.ok_or("missing Apollo team ID")?,
+                date,
+            )?,
             Self::LucidLicenses => lucid_licenses::parse(
                 report,
                 roster,
@@ -888,6 +905,7 @@ impl NativeReport {
                 | Self::Box
                 | Self::GithubCopilot
                 | Self::GithubLicenses
+                | Self::ApolloUsers
                 | Self::LucidLicenses
                 | Self::MicrosoftLicenses
                 | Self::NavigatorLicenses
@@ -955,6 +973,7 @@ impl NativeReport {
                     | Self::Webex
                     | Self::Smartsheet
                     | Self::GithubLicenses
+                    | Self::ApolloUsers
                     | Self::LucidLicenses
                     | Self::MicrosoftLicenses
                     | Self::NavigatorLicenses

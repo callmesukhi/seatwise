@@ -304,6 +304,8 @@ pub enum ImportFormat {
     GithubCopilot,
     /// GitHub.com Enterprise licenses CSV. Activity comes from the roster.
     GithubLicenses,
+    /// Apollo Organization users JSON. Paid status and activity come from the roster.
+    ApolloUsers,
     /// Lucid Suite subscription, grants and users JSON. Activity comes from the roster.
     LucidLicenses,
     /// Microsoft 365 E3/E5 SKU and user assignment JSON. Optionally add --graph-usage.
@@ -372,6 +374,7 @@ impl ImportFormat {
             Self::Box => NativeReport::Box,
             Self::GithubCopilot => NativeReport::GithubCopilot,
             Self::GithubLicenses => NativeReport::GithubLicenses,
+            Self::ApolloUsers => NativeReport::ApolloUsers,
             Self::LucidLicenses => NativeReport::LucidLicenses,
             Self::MicrosoftLicenses => NativeReport::MicrosoftLicenses,
             Self::NavigatorLicenses => NativeReport::NavigatorLicenses,
@@ -1124,6 +1127,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Box => ImportFormat::Box,
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
+        NativeReport::ApolloUsers => ImportFormat::ApolloUsers,
         NativeReport::LucidLicenses => ImportFormat::LucidLicenses,
         NativeReport::MicrosoftLicenses => ImportFormat::MicrosoftLicenses,
         NativeReport::NavigatorLicenses => ImportFormat::NavigatorLicenses,
@@ -1273,6 +1277,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::GithubLicenses) => {
             "GitHub.com Enterprise license inventory (--format github-licenses, independent activity required)"
+        }
+        SourceKind::Native(NativeReport::ApolloUsers) => {
+            "Apollo Organization user identities (--format apollo-users, independent paid roster and activity required)"
         }
         SourceKind::Native(NativeReport::LucidLicenses) => {
             "Lucid Suite license inventory (--format lucid-licenses, independent work dates required)"
@@ -2569,6 +2576,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             if matches!(
                 format,
                 NativeReport::Clickup
+                    | NativeReport::ApolloUsers
                     | NativeReport::LucidLicenses
                     | NativeReport::MicrosoftLicenses
                     | NativeReport::SlackBilling
@@ -2668,6 +2676,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "Trusted roster CSV with Entra IDs, assignment paths and all five activity dates:"
         } else if format == Some(ImportFormat::LucidLicenses) {
             "Trusted paid Suite roster CSV with Lucid user IDs, grant dates and independent work in both products:"
+        } else if format == Some(ImportFormat::ApolloUsers) {
+            "Trusted Apollo paid roster CSV with permission profile IDs and independent access and work dates:"
         } else if format == Some(ImportFormat::NavigatorLicenses) {
             "Trusted roster CSV with activated Seat IDs, permissions and independent Sales Navigator work:"
         } else if format == Some(ImportFormat::GithubLicenses) {
@@ -2685,6 +2695,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             ImportFormat::LucidLicenses => {
                 "Minimized Lucid subscription, licenses and assigned users JSON:"
+            }
+            ImportFormat::ApolloUsers => {
+                "Minimized Apollo users JSON with all pages and separately verified Billing and Seat Managers:"
             }
             ImportFormat::GithubLicenses => {
                 "GitHub.com Enterprise license CSV (verify enterprise and date separately):"

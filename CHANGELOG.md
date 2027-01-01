@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v58 replaces the Apollo template with [Organization seat review](docs/applications.md#apollo-organization) and optional offline `apollo-users` reconciliation. Separate free managers from paid users. Existing Apollo profiles with pricing or change rules must be revised. Regenerate detailed reviews.
 - Catalog v57 adds an optional [Outreach sign-in reader](docs/applications.md#outreach-unlocked-seats). The live reader and offline import reconcile the full unlocked roster by GUID and email, reject error pages and require separate work evidence. Both are review only. Regenerate detailed reviews.
 - Detect [Figma identity, seat and protection changes](docs/applications.md#check-figma-assignment-continuity) with `app check --all --show-figma-pin` and `--expect-figma-pin` on scheduled checks and audits. Combine it with either mapped guard. Only Figma pin requests use readiness JSON v7.
 - [Save a complete verified Figma directory and optional Activity Logs extract](docs/applications.md#save-figma-evidence) with `app add figma --figma-directory CSV [--figma-activity JSON]` or `app edit` setting **3**. Portfolio audits, scheduled runs, inbox delivery and offline reviews now honor these sources. Changes to either file invalidate the detailed review.

@@ -1464,7 +1464,7 @@ mod tests {
         let mut files = Vec::new();
         for app in [
             "greenhouse",
-            "apollo",
+            "crowdstrike",
             "datadog",
             "lever",
             "jamf",
@@ -1491,7 +1491,7 @@ mod tests {
         assert!(screen.contains("assigned: 6 | proposals: 0 | reviews: 1"));
         assert!(screen.contains("Subscriptions without estimates: 6 of 6"));
         assert!(screen.contains("33 for all 6"));
-        assert!(screen.find("workday").unwrap() < screen.find("apollo").unwrap());
+        assert!(screen.find("workday").unwrap() < screen.find("crowdstrike").unwrap());
         assert!(!screen.contains("lever") && !screen.contains("/mo"));
     }
 

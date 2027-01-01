@@ -288,6 +288,11 @@ impl Scope<'_> {
         if let Some(product) =
             super::membership::Membership::for_plan(self.application, &policy.plan)
         {
+            if product == super::membership::Membership::Apollo
+                && !self.account.is_some_and(super::membership::apollo_id)
+            {
+                return Err("bind the Apollo team_id with --account (24 lowercase hex digits)");
+            }
             if product == super::membership::Membership::Microsoft365
                 && !self.account.is_some_and(crate::user::lowercase_uuid)
             {

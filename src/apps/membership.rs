@@ -1,5 +1,7 @@
 //! Organization rosters with independent counts, not activity-report populations.
 
+use std::collections::BTreeMap;
+
 use jiff::civil::Date;
 
 use super::{
@@ -45,6 +47,7 @@ pub(super) const CALENDLY: &[&str] = &[
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Membership {
     Adobe,
+    Apollo,
     AirtableWorkspace,
     AirtableOrganization,
     Linear,
@@ -93,6 +96,7 @@ impl Membership {
                 Some(Self::Microsoft365)
             }
             ("adobe-creative-cloud", _) if ADOBE.contains(&plan) => Some(Self::Adobe),
+            ("apollo", "organization") => Some(Self::Apollo),
             ("canva", "enterprise") => Some(Self::Canva),
             ("lucidchart", "enterprise-suite") => Some(Self::Lucid),
             ("slack", _) if SLACK_FAIR.contains(&plan) => Some(Self::Slack),
@@ -214,6 +218,20 @@ impl Membership {
                 "org_users",
                 "pending_invites",
                 "activity_through",
+            ],
+            Self::Apollo => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "permission_set_id",
+                "integration_owner",
+                "paid",
+                "active_seats",
+                "billing_managers",
+                "active_users",
+                "pending_invites",
+                "call_assistants",
             ],
             Self::Salesloft => &[
                 "snapshot_date",
@@ -362,6 +380,10 @@ impl Membership {
                 "last_salesloft_work",
                 "recent Salesloft login alone does not establish human work",
             ),
+            Self::Apollo => (
+                "last_apollo_work",
+                "recent Apollo access alone does not establish human work",
+            ),
             Self::Jetbrains => (
                 "last_ide_work",
                 "recent JetBrains license contact alone does not establish paid IDE use",
@@ -420,6 +442,12 @@ impl Membership {
     }
 }
 
+pub(super) fn apollo_id(id: &str) -> bool {
+    id.len() == 24
+        && id != "000000000000000000000000"
+        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub(super) fn airtable_id(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix)
         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -471,6 +499,7 @@ fn postman_privileged(roles: &str, plan: &str) -> Result<bool, &'static str> {
 #[derive(Default)]
 pub(super) struct Population {
     expected: Option<(usize, usize)>,
+    apollo_profiles: BTreeMap<String, String>,
     pub(super) creative_cloud: Option<CreativeCloud>,
     pub(super) microsoft_365: Option<Microsoft365>,
     owners: usize,
@@ -574,6 +603,7 @@ impl Population {
         if matches!(
             product,
             Membership::Adobe
+                | Membership::Apollo
                 | Membership::Microsoft365
                 | Membership::Mailchimp
                 | Membership::Docusign
@@ -746,6 +776,40 @@ impl Population {
                     review = Some("confirm Canva activity coverage through the inventory date");
                 }
                 users
+            }
+            Membership::Apollo => {
+                let managers: usize = get("billing_managers")
+                    .parse()
+                    .map_err(|_| "count Apollo Billing and Seat Managers separately")?;
+                let users = get("active_users")
+                    .parse()
+                    .map_err(|_| "include the total active Apollo user count")?;
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !apollo_id(get("user_id"))
+                    || !apollo_id(get("permission_set_id"))
+                    || get("paid") != "true"
+                    || get("pending_invites") != "0"
+                    || get("call_assistants") != "0"
+                    || managers > 5
+                    || total.checked_add(managers) != Some(users)
+                {
+                    return Err(
+                        "verify Apollo Organization IDs, date, paid seats and up to five billing managers; resolve invitations and Call Assistant seats separately",
+                    );
+                }
+                let role = get("member_role");
+                // Service is an account protection, not a permission profile.
+                if role != "service"
+                    && self
+                        .apollo_profiles
+                        .entry(get("permission_set_id").to_owned())
+                        .or_insert_with(|| role.to_owned())
+                        != role
+                {
+                    return Err("one Apollo permission profile cannot map to different roles");
+                }
+                managers
             }
             Membership::Salesloft => {
                 if get("product_scope") != plan
@@ -1050,6 +1114,7 @@ impl Population {
             }
             (
                 Membership::Adobe
+                | Membership::Apollo
                 | Membership::Microsoft365
                 | Membership::Salesloft
                 | Membership::Jetbrains
@@ -1082,7 +1147,10 @@ impl Population {
             (Membership::Canva, _) => {
                 return Err("use the Canva organization role: admin, brand_designer or member");
             }
-            (Membership::Salesloft, "admin" | "custom" | "service") => true,
+            (Membership::Apollo | Membership::Salesloft, "admin" | "custom" | "service") => true,
+            (Membership::Apollo, _) => {
+                return Err("map paid Apollo profiles only to user, admin, custom or service");
+            }
             (Membership::Salesloft, _) => {
                 return Err("map Salesloft roles to user, admin, custom or service");
             }
@@ -1225,6 +1293,7 @@ impl Population {
             }
             Membership::AirtableWorkspace
             | Membership::AirtableOrganization
+            | Membership::Apollo
             | Membership::Gong
             | Membership::Microsoft365
             | Membership::Intercom

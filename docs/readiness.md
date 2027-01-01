@@ -106,6 +106,8 @@ For [Lucid Suite Enterprise](applications.md#lucidchart-and-lucidspark), confirm
 
 For [Salesloft](applications.md#salesloft-package-seats), confirm the team, snapshot, active paid assignments by package and zero pending invitations. Mix packages, drop a protected user or substitute a buyer identifier for a seller in a collector response. Each must block reconciliation. Check unregistered accounts, login-only activity and automated sends separately. No change or pricing should be offered.
 
+For [Apollo Organization](applications.md#apollo-organization), independently count paid seats and free managers. Confirm permission profiles and IDs for both populations. Replace a protected user, change a manager's profile or omit a page. Each must block the import. Access alone needs review, not a role change or savings estimate.
+
 For [Mailchimp Marketing](applications.md#mailchimp-marketing-seats), reconcile direct seats with the Users page, not audience contacts. Try an agency connection, an unprotected integration owner and a Manager on Standard. Each must block the audit. A Viewer with no verified work date needs review, not revocation or an estimate.
 
 For [Docusign eSignature](applications.md#docusign-esignature-senders), verify the account, sender IDs, complete UTC range, role assignments and purchased seats independently. Try a missing Viewer, a changed sender ID and a send outside the range. All should stop the import. Confirm that zero sends do not establish inactivity, and no review changes permissions or forecasts savings.

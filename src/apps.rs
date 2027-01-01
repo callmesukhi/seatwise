@@ -60,7 +60,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 57;
+pub const CATALOG_VERSION: u32 = 58;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -228,6 +228,7 @@ impl Application {
             | "canva"
             | "lucidchart"
             | "salesloft"
+            | "apollo"
             | "linkedin-sales-navigator" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
@@ -277,6 +278,7 @@ impl Application {
             "salesloft" => {
                 Err("reconcile Salesloft package commitments and available invitations separately")
             }
+            "apollo" => Err("Apollo user status does not establish subscription or credit savings"),
             "linkedin-sales-navigator" => Err(
                 "Sales Navigator license assignments do not establish renewal or reassignment terms",
             ),
@@ -426,6 +428,11 @@ impl Application {
                 Conditional,
                 "Okta SCIM can deactivate users. Verify entitlement, assignment rules and ownership separately. A username edit can replace the account.",
                 "https://help.salesloft.com/s/article/Auto-User-Provisioning-Integration-with-Okta",
+            ),
+            "apollo" if plan == "organization" => (
+                Conditional,
+                "Check SAML SSO and provisioning with Okta or Entra. SCIM changes active status, not permission profiles. Apollo does not support SCIM Groups.",
+                "https://knowledge.apollo.io/hc/en-us/articles/15570877535757-Configure-SCIM-User-Provisioning-for-SSO",
             ),
             "linkedin-sales-navigator" if membership::NAVIGATOR.contains(&plan) => (
                 Documented,
@@ -862,13 +869,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://help.salesloft.com/s/article/Manage-Users",
         signals: &["last_login", "last_salesloft_work"],
     },
-    template(
-        SALES,
-        "apollo",
-        "Apollo",
-        "https://www.apollo.io/",
-        "Review sequences and credit commitments separately.",
-    ),
+    Application {
+        id: "apollo",
+        category: SALES,
+        name: "Apollo",
+        collection: Collection::Mapped,
+        activity: "Compare successful access with dated human work in Apollo. Automated sends, credit totals and user creation do not establish use.",
+        actions: "Review only. Billing and Seat Manager grants privileges, not a safe free tier. Check deal and sequence ownership, mailboxes and scheduled messages. Deactivation does not resize the contract.",
+        source: "https://knowledge.apollo.io/hc/en-us/articles/4409130537101-Add-Manage-and-Deactivate-Users",
+        signals: &["last_access", "last_apollo_work"],
+    },
     Application {
         id: "linkedin-sales-navigator",
         category: SALES,

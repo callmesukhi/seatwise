@@ -236,6 +236,8 @@ pub(super) fn configure(
             "Numeric Lucid account ID and lowercase subscription UUID (required, NUMBER-UUID):"
         } else if app.id == "salesloft" && capabilities.preset.is_some() {
             "Verified Salesloft team ID (required, not a buyer account or CRM ID):"
+        } else if app.id == "apollo" && capabilities.preset.is_some() {
+            "Verified Apollo team_id (required, 24 lowercase hex digits, not a sales team name):"
         } else if app.id == "linkedin-sales-navigator" && capabilities.preset.is_some() {
             "Numeric Sales Navigator contract ID (required, not a Seat ID):"
         } else if app.id == "docusign" && capabilities.preset.is_some() {

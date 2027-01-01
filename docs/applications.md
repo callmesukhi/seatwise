@@ -772,7 +772,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v57 contains 60 named products and `custom`. **12 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v58 contains 60 named products and `custom`. **11 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -826,6 +826,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `gong` | [Foundation seat review](#gong-foundation-seats), [daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Don't substitute a monthly total for a call date. |
 | `outreach` | [Unlocked users JSON or REST v2](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
 | `salesloft` | [Assigned package seats](#salesloft-package-seats), not available invitations. Separate human work from logins and automated sends. |
+| `apollo` | [Organization paid users](#apollo-organization), optional offline user pages and separate work dates. Free managers have administrative access. |
 | `linkedin-sales-navigator` | [Activated sales licenses](#linkedin-sales-navigator) on one contract. Admin Center checks assignments; Days Active can include LinkedIn.com. |
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
 | `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center and local Users API responses. A recent login can be token traffic. |
@@ -2253,6 +2254,59 @@ kit@example.com,seat,2026-12-15,false,team42,105,2026-12-20,advanced,active,user
 ```
 
 `seatwise audit --app salesloft sellers.csv --as-of 2026-12-20 --show follow-ups` keeps the protected admin and the seller with recent work. Only record 3 is inactive by policy. Record 4 has a recent login but no recent work, and record 6 needs onboarding review. No proposal or savings estimate follows. [Deactivation](https://help.salesloft.com/s/article/Deactivate-Users) disables access even when a license becomes reusable. Check cadence ownership, mailboxes and [upstream provisioning](https://help.salesloft.com/s/article/Auto-User-Provisioning-Integration-with-Okta) separately.
+
+### Apollo Organization
+
+Use this review for **one Organization workspace** with full paid users and, if included in the plan, up to five free [Billing and Seat Managers](https://knowledge.apollo.io/hc/en-us/articles/21231183878797-Assign-and-Manage-Billing-and-Seat-Managers-on-Apollo). Managers can change billing, users and integrations. Never assign that role to reclaim a seller's license. Resolve invitations and [legacy Call Assistant seats](https://knowledge.apollo.io/hc/en-us/articles/33728462295309-Assign-Call-Assistants-to-Your-Team) separately before auditing. No prices, changes or live reads. Other plans allow `keep` only. Back up any older Apollo template, remove contracts and change rules and rebuild the mapping before using this plan.
+
+```sh
+seatwise app add apollo --plan organization --account aaaaaaaaaaaaaaaaaaaaaaaa --recommended --coverage-days 120
+seatwise app roster apollo --out paid.csv
+```
+
+From **Settings > Users & teams > Users**, verify each assignment, account `team_id` (not a sales team name), user ID and permission profile independently. This workflow accepts nonzero 24-character lowercase hexadecimal IDs. Repeat the UTC snapshot date and independent counts on every row. `active_seats` counts active **paid** users, including protected people, not purchased capacity. `active_users` must equal `active_seats` plus `billing_managers`. Omit managers from the paid CSV. Protect `admin`, `custom`, `service` and every integration owner. Only map verified ordinary sellers to `user`.
+
+Use `last_access` for the latest confirmed successful human access, and `last_apollo_work` for the latest dated human work such as a prospect search, manually completed task or seller-placed call. Check [Analytics](https://knowledge.apollo.io/hc/en-us/articles/4410826842381-Use-Analytics-Reports) visibility, dates and attribution for the entire period. Automated sends, credit limits, period totals and account creation do not supply those dates. Leave unknown dates empty; do not use the end of a reporting period. The example assumes 120 continuous days of evidence for both signals.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,permission_set_id,integration_owner,paid,active_seats,billing_managers,active_users,pending_invites,call_assistants,last_access,last_apollo_work
+ari@example.com,seat,2025-01-01,true,aaaaaaaaaaaaaaaaaaaaaaaa,100000000000000000000001,2026-12-20,organization,active,admin,bbbbbbbbbbbbbbbbbbbbbbbb,true,true,4,1,5,0,0,,
+ren@example.com,seat,2025-01-01,false,aaaaaaaaaaaaaaaaaaaaaaaa,100000000000000000000002,2026-12-20,organization,active,user,cccccccccccccccccccccccc,false,true,4,1,5,0,0,2026-09-03,2026-09-02
+kit@example.com,seat,2025-01-01,false,aaaaaaaaaaaaaaaaaaaaaaaa,100000000000000000000003,2026-12-20,organization,active,user,cccccccccccccccccccccccc,false,true,4,1,5,0,0,2026-12-18,2026-09-01
+tay@example.com,seat,2025-01-01,false,aaaaaaaaaaaaaaaaaaaaaaaa,100000000000000000000004,2026-12-20,organization,active,user,cccccccccccccccccccccccc,false,true,4,1,5,0,0,2026-12-19,2026-12-18
+```
+
+Run `seatwise audit --app apollo paid.csv --as-of 2026-12-20 --show follow-ups`. The protected admin and active seller keep their seats. Ren is inactive by policy; Kit has recent access but no recent work. Both need review.
+
+**Optional identity check.** An authorized collector can use [GET /api/v1/users/search](https://docs.apollo.io/reference/get-a-list-of-users) with endpoint-specific permission or OAuth `users_list`. Do not submit raw responses. In a private `users.json`, supply the verified UTC date, an independently checked `billing_managers` list (`[]` if none), and every page in order, minimized to these fields. Use decimal strings for `page` and `per_page`. The API does not prove which profiles are paid. If pages also include deleted, unverified or other out-of-scope users, stop; never filter pages or adjust totals to make them match.
+
+```json
+{
+  "as_of": "2026-12-20",
+  "billing_managers": [
+    {"id":"100000000000000000000005","email":"ops@example.com","permission_set_id":"dddddddddddddddddddddddd"}
+  ],
+  "pages": [
+    {"pagination":{"page":"1","per_page":"3","total_entries":5,"total_pages":2},"users":[
+      {"id":"100000000000000000000005","team_id":"aaaaaaaaaaaaaaaaaaaaaaaa","email":"ops@example.com","permission_set_id":"dddddddddddddddddddddddd","deleted":false,"current_email_verified":true},
+      {"id":"100000000000000000000003","team_id":"aaaaaaaaaaaaaaaaaaaaaaaa","email":"kit@example.com","permission_set_id":"cccccccccccccccccccccccc","deleted":false,"current_email_verified":true},
+      {"id":"100000000000000000000001","team_id":"aaaaaaaaaaaaaaaaaaaaaaaa","email":"ari@example.com","permission_set_id":"bbbbbbbbbbbbbbbbbbbbbbbb","deleted":false,"current_email_verified":true}
+    ]},
+    {"pagination":{"page":"2","per_page":"3","total_entries":5,"total_pages":2},"users":[
+      {"id":"100000000000000000000004","team_id":"aaaaaaaaaaaaaaaaaaaaaaaa","email":"tay@example.com","permission_set_id":"cccccccccccccccccccccccc","deleted":false,"current_email_verified":true},
+      {"id":"100000000000000000000002","team_id":"aaaaaaaaaaaaaaaaaaaaaaaa","email":"ren@example.com","permission_set_id":"cccccccccccccccccccccccc","deleted":false,"current_email_verified":true}
+    ]}
+  ]
+}
+```
+
+```sh
+seatwise app import apollo --format apollo-users --roster paid.csv --report users.json \
+  --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app apollo checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+The result contains only the four paid assignments and their independent dates. `--period` describes that evidence, not API history. Before any separate [administrative decision](https://knowledge.apollo.io/hc/en-us/articles/4409130537101-Add-Manage-and-Deactivate-Users), check sequences, deals, scheduled messages, mailboxes and reporting lines. [SCIM](https://knowledge.apollo.io/hc/en-us/articles/15570877535757-Configure-SCIM-User-Provisioning-for-SSO) requires SAML SSO with Okta or Entra and does not manage permission profiles or SCIM groups. Deactivation does not itself [reduce the subscription](https://knowledge.apollo.io/hc/en-us/articles/4677130104333-Customize-and-Manage-Your-Apollo-Plan).
 
 ### Mailchimp Marketing seats
 

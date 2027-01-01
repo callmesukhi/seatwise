@@ -701,6 +701,28 @@ def check_evidence(directory, run):
     (directory / "mixed-sales.csv").write_text(sellers.replace("advanced", "premier", 1), encoding="ascii")
     run("audit", "--app", "salesloft", "mixed-sales.csv", "--as-of", "2026-12-20", expected=1)
 
+    example = guide.split("### Apollo Organization\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "apollo", "--plan", "organization", "--account", "a" * 24,
+        "--recommended", "--coverage-days", "120")
+    complete_roster("apollo", "apollo-users", "paid-apollo.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    (directory / "apollo.json").write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    run("app", "import", "apollo", "--format", "apollo-users", "--roster", "paid-apollo.csv",
+        "--report", "apollo.json", "--as-of", "2026-12-20", "--period", "120", "--out", "apollo.csv")
+    audit = run("audit", "--app", "apollo", "apollo.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 4 | proposals: 0 | reviews: 2 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "access alone" not in audit or "unpriced" not in audit
+            or "@" in audit or "a" * 24 in audit or "2026-09-02" in audit
+            or "ops@example.com" in (directory / "apollo.csv").read_text()):
+        raise SystemExit("Unexpected Apollo seat, manager, work evidence or disclosure")
+    users = json.loads((directory / "apollo.json").read_text(encoding="ascii"))
+    users["pages"][0]["users"][-1]["permission_set_id"] = "c" * 24
+    (directory / "changed-apollo.json").write_text(json.dumps(users), encoding="ascii")
+    run("app", "import", "apollo", "--format", "apollo-users", "--roster", "paid-apollo.csv",
+        "--report", "changed-apollo.json", "--as-of", "2026-12-20", "--period", "120",
+        "--out", "mismatched-apollo.csv", expected=1)
+    if (directory / "mismatched-apollo.csv").exists():
+        raise SystemExit("Apollo permission profile mismatch produced a file")
+
     example = guide.split("### Adobe Creative Cloud\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "adobe-creative-cloud", "--name", "studio", "--plan", "enterprise-named",
         "--account", "org42", "--workspace", "suite42", "--recommended", "--coverage-days", "120")
