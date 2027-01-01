@@ -1212,8 +1212,11 @@ def check_evidence(directory, binary, run):
         raise SystemExit("Collector attributed human work to a Datadog service account")
 
     example = guide.split("### Lever users and sign-ins\n", 1)[1].split("\n### ", 1)[0]
-    run("app", "add", "lever", "--plan", "levertrm", "--account", "talent42",
-        "--recommended", "--coverage-days", "120")
+    added = run("app", "add", "lever", "--plan", "levertrm", "--account", "talent42",
+                "--recommended", "--coverage-days", "120")
+    if ("lever-activity" not in added or "lever-users" not in added
+            or "app fetch" in added or "talent42" in added):
+        raise SystemExit("Unexpected first-inventory options for Lever")
     hiring = example.split("```csv\n", 1)[1].split("```", 1)[0]
     complete_roster("lever", "lever-activity", "hiring.csv", hiring)
     activity = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0])
@@ -1240,13 +1243,16 @@ def check_evidence(directory, binary, run):
     complete_roster("lever", "lever-users", "lever-roles.csv", independent)
     command = ("app", "import", "lever", "--format", "lever-users", "--roster", "lever-roles.csv",
                "--report", "hiring.json", "--as-of", "2026-12-20", "--period", "120", "--out")
+    direct = run(*command[:-1], "--audit")
     run(*command, "roles-checked.csv")
     audit = run("audit", "--app", "lever", "roles-checked.csv", "--as-of", "2026-12-20")
-    if ("assignments: 8 | proposals: 0 | reviews: 5 | keeps: 3" not in audit
+    if (direct.replace("No file written. ", "") != audit
+            or "assignments: 8 | proposals: 0 | reviews: 5 | keeps: 3" not in audit
             or "Inactive: 0 |" not in audit or "@" in audit):
         raise SystemExit("Lever users alone must not supply missing login evidence")
     users["users"][0]["accessRole"] = "admin"
     report.write_text(json.dumps(users), encoding="ascii")
+    run(*command[:-1], "--audit", expected=1)
     run(*command, "changed-role.csv", expected=1)
     if (directory / "changed-role.csv").exists():
         raise SystemExit("Lever protected role drift produced an inventory")
@@ -2121,6 +2127,10 @@ def check_connector(directory, run):
     run(*upgrade, expected=1)
     candidate.unlink()
     run("app", "import", *args, "--report", "dates-v2.csv", "--check-only")
+    run(*join, signals, "--audit", expected=1)
+    if "proposals: 1 | reviews: 1 | keeps: 2" not in run(
+            "app", "import", *args, "--report", "dates-v2.csv", "--audit"):
+        raise SystemExit("In-memory audit did not honor the pinned activity mapping")
     run("audit", "--app", "workshop", "joined-v2.csv", "--as-of", "2026-01-31")
     run("audit", "--app", "workshop", "joined.csv", "--as-of", "2026-01-31", expected=1)
     profile.write_bytes(original_profile)
@@ -2144,7 +2154,8 @@ def check_connector(directory, run):
                        b"kit@example.com,plus,okta,group,demo-idp,group-pro\n")
     blocked = json.loads(run(*owners, expected=3))
     if (blocked["mapped_reconciled"] or blocked["checked"]["workshop"]["counts"]["blocked"] != {"shared": 1}
-            or "proposals: 0 | reviews: 2 | keeps: 2" not in run("audit", "--all")):
+            or "proposals: 0 | reviews: 2 | keeps: 2" not in run("audit", "--all")
+            or "proposals: 0 | reviews: 2 | keeps: 2" not in run(*join, signals, "--audit")):
         raise SystemExit("Shared group must prevent the downgrade")
     grants.write_bytes(original)
     profile.unlink()

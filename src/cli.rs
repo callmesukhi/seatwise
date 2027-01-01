@@ -815,9 +815,11 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 .and_then(|p| p.config.as_deref())
                 .unwrap_or(&cli.config);
             if ui.input.is_none() && inbox.is_none() && (csv.is_none() || as_of.is_none()) {
-                return Err(
-                    "without a terminal, use `seatwise audit <CSV> --as-of YYYY-MM-DD`".into(),
-                );
+                return Err(format!(
+                    "without a terminal, use `{}`",
+                    apps::dated_audit(app.as_deref())
+                )
+                .into());
             }
             if let Some(profile) = profile.as_ref().filter(|p| p.policy.is_some()) {
                 if cli.directory.is_some() || cli.activity.is_some() || *departments {

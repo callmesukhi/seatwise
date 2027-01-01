@@ -1696,6 +1696,10 @@ fn offline_check_distinguishes_vendor_provisioning_from_read_eligibility() {
             ],
         );
         assert!(add.status.success(), "{}", text(&add.stderr));
+        let hint = text(&add.stdout);
+        assert_eq!(hint.contains("app fetch"), allowed);
+        assert_eq!(hint.contains("Reader unavailable:"), !allowed);
+        assert!(!hint.contains("T123"));
         let check = run_in(&dir.0, &["app", "check", plan]);
         assert_eq!(check.status.success(), allowed);
         assert!(text(&check.stdout).contains(scope));
@@ -1812,6 +1816,83 @@ fn assignment_templates_are_private_and_do_not_require_a_working_profile() {
 }
 
 #[test]
+fn first_inventory_guidance_keeps_the_selected_subscription_and_only_eligible_sources() {
+    let dir = report_workspace("first-inventory");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let added = run(&[
+        "app",
+        "add",
+        "lever",
+        "--name",
+        "hiring",
+        "--workspace",
+        "west",
+        "--plan",
+        "levertrm",
+        "--account",
+        "talent42",
+        "--recommended",
+        "--coverage-days",
+        "120",
+    ]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let hint = text(&added.stdout);
+    assert!(hint.contains("No inventory saved") && hint.contains("seatwise app check hiring"));
+    assert!(hint.contains("lever-activity") && hint.contains("lever-users"));
+    assert!(!hint.contains("talent42") && !hint.contains("app fetch"));
+    assert!(!dir.0.join("inventory.csv").exists());
+    let figma = run(&["app", "add", "figma", "--name", "design"]);
+    let people = text(&figma.stdout);
+    assert!(people.contains("Figma admin People CSV") && !people.contains("roster"));
+    for (key, added) in [("design", people), ("hiring", hint)] {
+        let command = format!("seatwise audit --app {key} inventory.csv --as-of YYYY-MM-DD");
+        let missing = run(&["audit", "--app", key]);
+        assert_eq!(missing.status.code(), Some(1));
+        assert!(added.contains(&command) && text(&missing.stderr).contains(&command));
+        assert!(missing.stdout.is_empty() && !text(&missing.stderr).contains("talent42"));
+    }
+    let mapped = run(&[
+        "app", "add", "custom", "--name", "ops", "--signal", "format",
+    ]);
+    let hint = text(&mapped.stdout);
+    assert!(hint.contains("No license rules") && !hint.contains("app import"));
+    assert!(hint.contains("seatwise app roster ops --out inventory.csv"));
+    assert!(
+        run(&["app", "roster", "ops", "--out", "inventory.csv"])
+            .status
+            .success()
+    );
+    let file = dir.0.join("inventory.csv");
+    let header = fs::read_to_string(&file).unwrap();
+    fs::write(
+        &file,
+        format!("{header}kit@example.com,paid,2025-01-01,false,2026-12-01\n"),
+    )
+    .unwrap();
+    let result = run(&[
+        "audit",
+        "--app",
+        "ops",
+        "inventory.csv",
+        "--as-of",
+        "2026-12-20",
+    ]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("custom / ops") && !text(&result.stdout).contains('@'));
+    let inbox = run(&[
+        "app",
+        "add",
+        "custom",
+        "--name",
+        "daily",
+        "--inbox",
+        "private-inbox",
+    ]);
+    assert!(text(&inbox.stdout).contains("Run `seatwise audit --app daily`."));
+    assert!(!text(&inbox.stdout).contains("private-inbox"));
+}
+
+#[test]
 fn starter_rosters_match_the_selected_source_and_never_copy_account_data() {
     let dir = Workspace::new("rosters");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -1836,6 +1917,10 @@ fn starter_rosters_match_the_selected_source_and_never_copy_account_data() {
         "missing-members.csv",
     ]);
     assert!(add.status.success(), "{}", text(&add.stderr));
+    assert!(text(&add.stdout).contains(
+        "seatwise app fetch github-copilot --roster roster.csv --as-of YYYY-MM-DD --check-only"
+    ));
+    assert!(!text(&add.stdout).contains("sample-org"));
     let roster = |source: &str, path: &str| {
         run(&[
             "app",
@@ -1895,11 +1980,10 @@ fn starter_rosters_match_the_selected_source_and_never_copy_account_data() {
             .contains("last_copilot_activity")
     );
 
-    assert!(
-        run(&["app", "add", "custom", "--signal", "=formula"])
-            .status
-            .success()
-    );
+    let unsafe_header = run(&["app", "add", "custom", "--signal", "=formula"]);
+    assert!(unsafe_header.status.success());
+    assert!(text(&unsafe_header.stdout).contains("Rename formula-like mapped headers"));
+    assert!(!text(&unsafe_header.stdout).contains("app roster custom --out"));
     assert!(
         !run(&["app", "roster", "custom", "--out", "unsafe.csv"])
             .status
@@ -2169,6 +2253,16 @@ fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_co
     let earlier = fetch(&["--check-only"]);
     assert!(earlier.status.success() && text(&earlier.stdout).contains("activity on 2."));
     assert_eq!(fetch(&[]).status.code(), Some(2));
+    for conflict in [
+        &["--audit", "--out", "joined.csv"][..],
+        &["--audit", "--check-only"],
+    ] {
+        assert_eq!(fetch(conflict).status.code(), Some(2));
+    }
+    assert_eq!(
+        fetch(&["--audit", "--config", "other.toml"]).status.code(),
+        Some(1)
+    );
     assert_eq!(
         fetch(&["--check-only", "--out", "joined.csv"])
             .status
@@ -2206,6 +2300,9 @@ fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_co
             "{}",
             text(&failed.stderr)
         );
+        let blocked = fetch(&["--audit"]);
+        assert_eq!(blocked.status.code(), Some(1));
+        assert!(blocked.stdout.is_empty() && text(&blocked.stderr).contains(expected));
     }
     assert!(!dir.0.join("joined.csv").exists());
 }
@@ -7888,7 +7985,9 @@ fn named_figma_audit_reuses_policy_and_never_mixes_export_dates() {
         "--as-of",
         "2026-12-20",
     ];
-    assert!(run_in(&dir.0, &add).status.success());
+    let added = run_in(&dir.0, &add);
+    assert!(added.status.success());
+    assert!(text(&added.stdout).contains("Run `seatwise audit --app design`."));
     assert!(!run_in(&dir.0, &add).status.success());
     let named = run_in(&dir.0, &["audit", "--app", "design"]);
     let legacy = run_in(&dir.0, &["audit", "people.csv", "--as-of", "2026-12-20"]);
@@ -8377,6 +8476,22 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
         "Import checked: 3 assignments. No file written. Check ownership and other subscriptions separately."
     );
     assert!(result.stderr.is_empty() && !dir.0.join("joined.csv").exists());
+    for conflict in [
+        &["--audit", "--check-only"][..],
+        &["--audit", "--deliver"],
+        &["--audit", "--out", "joined.csv"],
+    ] {
+        assert_eq!(join(&report, conflict).status.code(), Some(2));
+    }
+    let wrong_policy = join(&report, &["--audit", "--config", "other.toml"]);
+    assert_eq!(wrong_policy.status.code(), Some(1));
+    assert!(wrong_policy.stdout.is_empty());
+    let direct = join(&report, &["--audit"]);
+    assert!(direct.status.success(), "{}", text(&direct.stderr));
+    let totals = text(&direct.stdout);
+    assert!(totals.contains("USD | current monthly 109.00") && totals.contains("No file written."));
+    assert!(!totals.contains('@') && !totals.contains("2026-12-19") && !totals.contains("private"));
+    assert!(!dir.0.join("joined.csv").exists());
     fs::write(
         dir.0.join("roster.csv"),
         roster.replace("protected", "unknown"),
@@ -8386,6 +8501,9 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
     assert_eq!(incomplete.status.code(), Some(1));
     assert!(incomplete.stdout.is_empty());
     assert!(text(&incomplete.stderr).contains("every mapped roster"));
+    let incomplete = join(&report, &["--audit"]);
+    assert_eq!(incomplete.status.code(), Some(1));
+    assert!(incomplete.stdout.is_empty());
     fs::write(dir.0.join("roster.csv"), roster).unwrap();
     for invalid in [
         report.replace("signals-v1", "signals-v2"),
@@ -8432,6 +8550,7 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
     assert!(audit.status.success(), "{}", text(&audit.stderr));
     assert!(text(&audit.stdout).contains("proposals: 1 | reviews: 1 | keeps: 1"));
     assert!(!text(&audit.stdout).contains('@'));
+    assert_eq!(totals.replace("No file written. ", ""), text(&audit.stdout));
 }
 
 #[test]

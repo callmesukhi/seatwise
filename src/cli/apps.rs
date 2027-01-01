@@ -261,7 +261,7 @@ pub enum AppCommand {
         out: PathBuf,
     },
     /// Reconcile an offline license or activity report with a trusted inventory.
-    #[command(group(clap::ArgGroup::new("destination").args(["out", "check_only", "deliver"]).required(true)))]
+    #[command(group(clap::ArgGroup::new("destination").args(["out", "check_only", "audit", "deliver"]).required(true)))]
     Import {
         /// Profile, roster, date and reporting period.
         #[command(flatten)]
@@ -278,6 +278,9 @@ pub enum AppCommand {
         /// Check the join and mapped columns in memory without saving a CSV.
         #[arg(long)]
         check_only: bool,
+        /// Audit the joined inventory with this profile's dependencies and pricing. Totals only, no file.
+        #[arg(long)]
+        audit: bool,
         /// Validate the joined inventory and publish it directly to this profile's saved inbox.
         #[arg(long)]
         deliver: bool,
@@ -286,6 +289,7 @@ pub enum AppCommand {
         out: Option<PathBuf>,
     },
     /// Read live activity and add a dated signal to a trusted assignment CSV.
+    #[command(group(clap::ArgGroup::new("destination").args(["out", "check_only", "audit"]).required(true)))]
     Fetch {
         /// Local profile key.
         profile: String,
@@ -296,10 +300,13 @@ pub enum AppCommand {
         #[arg(long,value_parser=parse_date)]
         as_of: Date,
         /// Check the roster offline. No credential access, vendor request or output file.
-        #[arg(long, conflicts_with = "out")]
+        #[arg(long)]
         check_only: bool,
+        /// Read the vendor API and audit the result in memory. Totals only, no file.
+        #[arg(long)]
+        audit: bool,
         /// New private enriched CSV. Never overwrites input.
-        #[arg(long, required_unless_present = "check_only")]
+        #[arg(long)]
         out: Option<PathBuf>,
     },
     /// Create a local profile. Use --config to reference an existing Figma policy.
@@ -930,6 +937,10 @@ fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
     if let Some(config) = &profile.config {
         profile_config(profile, config)?;
     }
+    let needs_inventory = profile.csv.is_none() && profile.inbox.is_none();
+    let sources = (needs_inventory && profile.policy.is_some())
+        .then(|| profile.sources())
+        .transpose()?;
     fs::create_dir_all(ROOT)?;
     let text = toml::to_string_pretty(profile)?;
     write_private_file(&file, "profile", |mut f| {
@@ -937,12 +948,88 @@ fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
         f.sync_all()?;
         Ok(())
     })?;
+    if !needs_inventory {
+        writeln!(
+            ui.out,
+            "Added {} as {key}. Run `seatwise audit --app {key}`.",
+            app.name
+        )?;
+        return Ok(());
+    }
+    writeln!(ui.out, "Added {} as {key}. No inventory saved.", app.name)?;
+    if let (Some(sources), Some(policy)) = (sources, &profile.policy) {
+        if policy.licenses.is_empty() {
+            writeln!(
+                ui.out,
+                "No license rules. Unmapped assignments need review."
+            )?;
+        }
+        match check_reader(app, profile, policy) {
+            Ok(()) => writeln!(
+                ui.out,
+                "Check the required columns and dates: `seatwise app check {key}`."
+            )?,
+            Err(reason) => writeln!(
+                ui.out,
+                "Reader unavailable: {reason}. Use the offline sources below."
+            )?,
+        }
+        if let Some(mapped) = sources.iter().find(|s| s.kind == SourceKind::Mapped) {
+            if can_export_roster(mapped) {
+                writeln!(
+                    ui.out,
+                    "Blank mapped CSV: `seatwise app roster {key} --out inventory.csv`. Fill one row per assignment."
+                )?;
+            } else {
+                writeln!(
+                    ui.out,
+                    "Rename formula-like mapped headers before exporting a roster."
+                )?;
+            }
+        }
+        let reports = sources
+            .iter()
+            .filter(|s| !matches!(s.kind, SourceKind::Mapped | SourceKind::Api))
+            .map(|s| roster_key(s.kind))
+            .collect::<Vec<_>>();
+        if !reports.is_empty() {
+            writeln!(
+                ui.out,
+                "File imports with a trusted roster: {}. Use `seatwise app import --help` for options.",
+                reports.join(", ")
+            )?;
+        }
+        if sources.iter().any(|s| s.kind == SourceKind::Api) {
+            writeln!(
+                ui.out,
+                "Optional API reader: check the roster offline with `seatwise app fetch {key} --roster roster.csv --as-of YYYY-MM-DD --check-only`."
+            )?;
+        }
+        if ui.input.is_some() && sources.iter().any(can_export_roster) {
+            writeln!(
+                ui.out,
+                "For a source-specific roster, choose 13, enter {key}, then choose 5."
+            )?;
+        }
+    } else {
+        writeln!(
+            ui.out,
+            "Use the Figma admin People CSV and its UTC export date."
+        )?;
+    }
     writeln!(
         ui.out,
-        "Added {} as {key}. Run `seatwise audit --app {key}`.",
-        app.name
+        "With a complete inventory: `{}`.",
+        dated_audit(Some(key))
     )?;
     Ok(())
+}
+
+pub(super) fn dated_audit(key: Option<&str>) -> String {
+    match key {
+        Some(key) => format!("seatwise audit --app {key} inventory.csv --as-of YYYY-MM-DD"),
+        None => "seatwise audit <CSV> --as-of YYYY-MM-DD".into(),
+    }
 }
 
 fn matches_query(app: &apps::Application, q: &str) -> bool {
@@ -1383,11 +1470,19 @@ fn roster_key(kind: SourceKind) -> &'static str {
     }
 }
 
+fn can_export_roster(source: &apps::Source<'_>) -> bool {
+    !source
+        .roster
+        .iter()
+        .chain(&source.roster_activity)
+        .any(|h| crate::formula_like(h))
+}
+
 fn write_roster(ui: &mut Terminal<'_>, source: &apps::Source<'_>, out: &Path) -> Result<()> {
-    let headers = source.roster.iter().chain(&source.roster_activity);
-    if headers.clone().any(|h| crate::formula_like(h)) {
+    if !can_export_roster(source) {
         return Err("rename formula-like mapped headers before exporting a roster".into());
     }
+    let headers = source.roster.iter().chain(&source.roster_activity);
     write_csv_header(out, "assignment roster", headers.copied())?;
     writeln!(
         ui.out,
@@ -1646,6 +1741,21 @@ fn save_collector_spec(ui: &mut Terminal<'_>, profile: &Profile, out: &Path) -> 
     Ok(())
 }
 
+fn check_reader(
+    app: &apps::Application,
+    profile: &Profile,
+    policy: &Policy,
+) -> std::result::Result<(), &'static str> {
+    if let Some(account) = profile
+        .account
+        .as_deref()
+        .filter(|_| app.requires_reader(policy))
+    {
+        apps::usage::Adapter::for_policy(app.id, account, policy)?;
+    }
+    Ok(())
+}
+
 fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     let profile = load(key)?;
     let app = profile.validate()?;
@@ -1678,13 +1788,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         .policy
         .as_ref()
         .map(|p| {
-            if let Some(account) = profile
-                .account
-                .as_deref()
-                .filter(|_| app.requires_reader(p))
-            {
-                apps::usage::Adapter::for_policy(app.id, account, p)?;
-            }
+            check_reader(app, &profile, p)?;
             profile.sources()
         })
         .transpose()?;
@@ -1809,6 +1913,13 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         writeln!(ui.out, "Available with this profile:")?;
         for source in &sources {
             show_source(ui, source)?;
+            if !can_export_roster(source) {
+                writeln!(
+                    ui.out,
+                    "  Rename formula-like mapped headers before exporting a roster."
+                )?;
+                continue;
+            }
             writeln!(
                 ui.out,
                 "  Starter CSV: seatwise app roster {key} --source {} --out roster.csv",
@@ -1964,7 +2075,8 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     } else if profile.csv.is_none() {
         writeln!(
             ui.out,
-            "No saved source. Supply a dated CSV for each audit."
+            "No saved source. Supply a dated CSV for each audit: `{}`.",
+            dated_audit(Some(key))
         )?;
     }
     writeln!(ui.out, "Offline settings check only. No credentials read.")?;
@@ -2135,19 +2247,26 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             report,
             graph_usage,
             check_only,
+            audit,
             deliver,
             out,
         }) => {
-            let target = match (*check_only, *deliver, out) {
-                (true, false, None) => ImportTarget::Check,
-                (false, true, None) => {
+            let target = match (*check_only, *audit, *deliver, out) {
+                (true, false, false, None) => ImportTarget::Check,
+                (false, true, false, None) => {
+                    if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
+                        return Err("an import audit uses the profile's own configuration".into());
+                    }
+                    ImportTarget::Audit(None)
+                }
+                (false, false, true, None) => {
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                         return Err("delivery uses the profile's own configuration".into());
                     }
                     ImportTarget::Inbox(None)
                 }
-                (false, false, Some(path)) => ImportTarget::File(path),
-                _ => return Err("choose one of --out, --check-only or --deliver".into()),
+                (false, false, false, Some(path)) => ImportTarget::File(path),
+                _ => return Err("choose one of --out, --check-only, --audit or --deliver".into()),
             };
             import(
                 ui,
@@ -2169,12 +2288,19 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             roster,
             as_of,
             check_only,
+            audit,
             out,
         }) => {
-            let destination = if *check_only {
-                None
-            } else {
-                Some(out.as_deref().ok_or("choose --out or --check-only")?)
+            let destination = match (*check_only, *audit, out) {
+                (true, false, None) => reader::Destination::Check,
+                (false, true, None) => {
+                    if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
+                        return Err("a reader audit uses the profile's own configuration".into());
+                    }
+                    reader::Destination::Audit
+                }
+                (false, false, Some(path)) => reader::Destination::File(path),
+                _ => return Err("choose one of --out, --check-only or --audit".into()),
             };
             reader::Reader::new(profile, &reader_profile(profile)?)?.fetch(
                 ui,
@@ -2445,7 +2571,17 @@ fn guided_jetbrains(ui: &mut Terminal<'_>) -> Result<()> {
 enum ImportTarget<'a> {
     File(&'a Path),
     Check,
+    Audit(Option<&'a Profile>),
     Inbox(Option<&'a Profile>),
+}
+
+fn check_collection_profile(original: Option<&Profile>, current: &Profile) -> Result<()> {
+    if let Some(original) = original {
+        if serde_json::to_vec(original)? != serde_json::to_vec(current)? {
+            return Err("profile changed during setup; review the source again".into());
+        }
+    }
+    Ok(())
 }
 
 fn import(
@@ -2505,13 +2641,15 @@ fn import(
             let mut sources = vec![roster.as_path(), file];
             sources.extend(graph_usage);
             portfolio::delivery::publish(profile, *as_of, &sources, |current| {
-                if let Some(original) = original {
-                    if serde_json::to_vec(original)? != serde_json::to_vec(current)? {
-                        return Err("profile changed during setup; review the import again".into());
-                    }
-                }
+                check_collection_profile(original, current)?;
                 prepare(current)
             })?
+        }
+        ImportTarget::Audit(original) => {
+            let current = load(profile)?;
+            check_collection_profile(original, &current)?;
+            let csv = prepare(&current)?;
+            audit_joined(ui, &current, &csv, *as_of)?.into()
         }
         ImportTarget::File(path) => {
             let csv = prepare(&load(profile)?)?;
@@ -2788,6 +2926,31 @@ fn report_period(input: &str, source: &apps::Source<'_>, graph_usage: bool) -> R
     Ok(days)
 }
 
+fn choose_roster<'a>(
+    ui: &mut Terminal<'_>,
+    sources: &'a [apps::Source<'a>],
+) -> Result<Option<&'a apps::Source<'a>>> {
+    for (i, source) in sources.iter().enumerate() {
+        writeln!(ui.out, "{}  {}", i + 1, source_label(source.kind))?;
+    }
+    loop {
+        let selected = ui.prompt("Roster source number (Enter to cancel):")?;
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        if let Some(source) = selected
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| sources.get(i))
+        {
+            show_source(ui, source)?;
+            return Ok(Some(source));
+        }
+        writeln!(ui.out, "Choose an available roster source.")?;
+    }
+}
+
 fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     let profile = ui.prompt("Profile key or :collector to check a signals-v2 response without a profile (Enter to cancel):")?;
     if profile.is_empty() {
@@ -2897,20 +3060,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         ("3" | "9", _, Some((format, s)), _) => (Some(native_import(format)), s),
         ("4", ..) if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
         ("5", ..) => {
-            for (i, source) in sources.iter().enumerate() {
-                writeln!(ui.out, "{}  {}", i + 1, source_label(source.kind))?;
-            }
-            let selected = ui.prompt("Roster source number (Enter to cancel):")?;
-            if selected.is_empty() {
+            let Some(source) = choose_roster(ui, &sources)? else {
                 return Ok(());
-            }
-            let source = selected
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| i.checked_sub(1))
-                .and_then(|i| sources.get(i))
-                .ok_or("choose an available roster source")?;
-            show_source(ui, source)?;
+            };
             let out = ui.prompt("New private roster .csv path (Enter to cancel):")?;
             if out.is_empty() {
                 return Ok(());
@@ -3078,9 +3230,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     }
     let period = report_period(&days, source, graph_usage.is_some())?;
     let out = ui.prompt(if report.is_some() && p.inbox.is_some() {
-        "New private CSV path, :check to validate or :deliver to send to the saved inbox (Enter to cancel):"
+        "New private CSV path, :check to validate, :audit for totals only or :deliver to the saved inbox (Enter to cancel):"
     } else if report.is_some() {
-        "New private CSV path or :check to validate without saving (Enter to cancel):"
+        "New private CSV path, :check to validate or :audit for totals without saving (Enter to cancel):"
     } else {
         "New private CSV path (Enter to cancel):"
     })?;
@@ -3089,6 +3241,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     }
     let target = match out.as_str() {
         ":check" if report.is_some() => ImportTarget::Check,
+        ":audit" if report.is_some() => ImportTarget::Audit(Some(&p)),
         ":deliver" if report.is_some() && p.inbox.is_some() => {
             if !ui.confirm(
                 "Publish this private inventory for scheduled audits?",
@@ -3659,6 +3812,29 @@ fn evaluate_bytes(
     })
 }
 
+fn audit_joined(
+    ui: &mut Terminal<'_>,
+    profile: &Profile,
+    bytes: &[u8],
+    date: Date,
+) -> Result<&'static str> {
+    profile.check_mapped_headers(bytes)?;
+    audit_summary(ui, profile, bytes, date)?;
+    Ok("No file written. No licenses changed.")
+}
+
+fn audit_summary(
+    ui: &mut Terminal<'_>,
+    profile: &Profile,
+    bytes: &[u8],
+    date: Date,
+) -> Result<(Summary, Evaluation)> {
+    let evaluation = evaluate_bytes(profile, bytes, date, &mut portfolio::Coverage::default())?;
+    let summary = summarize(profile, date, &evaluation)?;
+    display_mapped_summary(ui, &summary, &evaluation)?;
+    Ok((summary, evaluation))
+}
+
 pub(super) fn audit(
     ui: &mut Terminal<'_>,
     profile: &Profile,
@@ -3669,9 +3845,7 @@ pub(super) fn audit(
     level: ReportDetails,
 ) -> Result<Summary> {
     let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
-    let evaluation = evaluate_bytes(profile, &bytes, date, &mut portfolio::Coverage::default())?;
-    let summary = summarize(profile, date, &evaluation)?;
-    display_mapped_summary(ui, &summary, &evaluation)?;
+    let (summary, evaluation) = audit_summary(ui, profile, &bytes, date)?;
     if let Some(file) = export {
         export_json(
             file,

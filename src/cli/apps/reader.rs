@@ -10,6 +10,12 @@ use crate::apps::{EvidenceDate, SourceKind};
 use crate::cli::credential::Credential;
 use crate::people::today;
 
+pub(super) enum Destination<'a> {
+    Check,
+    Audit,
+    File(&'a Path),
+}
+
 pub(super) struct Reader<'a> {
     key: &'a str,
     profile: &'a Profile,
@@ -70,11 +76,24 @@ impl<'a> Reader<'a> {
         ui: &mut Terminal<'_>,
         roster: &Path,
         as_of: Date,
-        out: Option<&Path>,
+        destination: Destination<'_>,
+    ) -> Result<()> {
+        self.fetch_with(ui, roster, as_of, destination, || {
+            Ok((crate::http::agent(), self.credential.read()?))
+        })
+    }
+
+    fn fetch_with(
+        &self,
+        ui: &mut Terminal<'_>,
+        roster: &Path,
+        as_of: Date,
+        destination: Destination<'_>,
+        connect: impl FnOnce() -> Result<(ureq::Agent, zeroize::Zeroizing<String>)>,
     ) -> Result<()> {
         let adapter = self.adapter()?;
         check_date(&adapter, as_of)?;
-        if let Some(out) = out {
+        if let Destination::File(out) = destination {
             if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
                 return Err("use a new .csv output path".into());
             }
@@ -85,7 +104,7 @@ impl<'a> Reader<'a> {
         if let Some(days) = adapter.event_period() {
             super::warn_event_limit(ui, days, self.policy.window_for(adapter.signal()))?;
         }
-        let Some(out) = out else {
+        if matches!(destination, Destination::Check) {
             writeln!(
                 ui.out,
                 "{} assignments checked locally. Missing or invalid independent activity on {}.\nNo credential read or vendor contacted. Permissions and roster completeness not verified.",
@@ -93,9 +112,16 @@ impl<'a> Reader<'a> {
                 prepared.missing_activity
             )?;
             return Ok(());
+        }
+        let csv = {
+            let (agent, token) = connect()?;
+            prepared.enrich(&agent, &token)?
         };
-        let token = self.credential.read()?;
-        let csv = prepared.enrich(&crate::http::agent(), &token)?;
+        let Destination::File(out) = destination else {
+            let message = super::audit_joined(ui, self.profile, &csv, as_of)?;
+            writeln!(ui.out, "{message}")?;
+            return Ok(());
+        };
         write_private_file(out, "enriched roster", |mut f| {
             f.write_all(&csv)?;
             f.sync_all()?;
@@ -162,13 +188,17 @@ impl<'a> Reader<'a> {
                     _ => "Today's UTC inventory date (YYYY-MM-DD):",
                 })?)?;
                 if choice == "4" {
-                    return self.fetch(ui, Path::new(&roster), as_of, None);
+                    return self.fetch(ui, Path::new(&roster), as_of, Destination::Check);
                 }
                 check_date(&adapter, as_of)?;
-                let out = ui.prompt("New private CSV path (Enter to cancel):")?;
-                if out.is_empty() {
-                    return Ok(());
-                }
+                let out = ui.prompt(
+                    "New private CSV path or :audit for totals without saving (Enter to cancel):",
+                )?;
+                let destination = match out.as_str() {
+                    "" => return Ok(()),
+                    ":audit" => Destination::Audit,
+                    path => Destination::File(Path::new(path)),
+                };
                 writeln!(
                     ui.out,
                     "This reads the saved OS credential and may retrieve activity for the whole account. Your roster stays local. No licenses change."
@@ -180,7 +210,8 @@ impl<'a> Reader<'a> {
                     writeln!(ui.out, "Cancelled. No credential read or vendor contacted.")?;
                     return Ok(());
                 }
-                self.fetch(ui, Path::new(&roster), as_of, Some(Path::new(&out)))
+                super::check_collection_profile(Some(self.profile), &super::load(self.key)?)?;
+                self.fetch(ui, Path::new(&roster), as_of, destination)
             }
             "3" => self.forget(ui),
             _ => Err("choose an available reader operation".into()),
@@ -239,5 +270,70 @@ mod tests {
         assert!(cancelled.contains("admin user token") && cancelled.contains("Omit last_access"));
         assert!(cancelled.contains("Fetch from Slack for account T1 now? [y/N]"));
         assert!(cancelled.contains("Cancelled. No credential read or vendor contacted."));
+        let cancelled = guided("pro", &format!("2\nabsent.csv\n{}\n:audit\n\n", today()));
+        assert!(cancelled.contains("Fetch from Slack for account T1 now? [y/N]"));
+        assert!(cancelled.contains("Cancelled. No credential read or vendor contacted."));
+    }
+
+    #[test]
+    fn reader_audit_checks_the_roster_before_connecting_and_only_displays_totals() {
+        use crate::figma::mock::{Requests, agent, response};
+        use serde_json::json;
+
+        let profile = super::super::parse_profile(
+            "dev",
+            "version=1\napplication='github-copilot'\nworkspace='dev'\naccount='sample-org'\n\
+             [policy]\nplan='business'\ndays=60\ncoverage_days=90\n\
+             signals=['last_copilot_activity','last_active']\nlicenses.copilot.inactive='remove_addon'",
+        )
+        .unwrap();
+        let reader = Reader::new("dev", &profile).unwrap();
+        let dir = std::env::temp_dir().join(format!("seatwise-fetch-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let roster = dir.join("roster.csv");
+        let day = today();
+        let input = "account,user_id,email,license,protected,assigned_on,last_active\n\
+                     sample-org,42,kit@example.com,copilot,false,2025-01-01,2025-01-02\n";
+        let requests = Requests::default();
+        let mut screen = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut &b""[..]),
+            out: &mut screen,
+            color: false,
+        };
+        fs::write(&roster, input.replace("sample-org", "other-org")).unwrap();
+        let err = reader
+            .fetch_with(&mut ui, &roster, day, Destination::Audit, || {
+                panic!("invalid roster opened credentials")
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("account does not match"));
+        fs::write(&roster, input).unwrap();
+        reader
+            .fetch_with(&mut ui, &roster, day, Destination::Check, || {
+                panic!("offline check opened credentials")
+            })
+            .unwrap();
+        reader.fetch_with(&mut ui, &roster, day, Destination::Audit, || {
+            let reply = response(200, json!({
+                "total_seats":1,
+                "seats":[{"assignee":{"id":42},"last_activity_at":format!("{day}T00:00:00Z")}]
+            }));
+            Ok((agent("api.github.com", "Bearer sample", [reply], &requests),
+                zeroize::Zeroizing::new("sample".into())))
+        }).unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        let text = String::from_utf8(screen).unwrap();
+        assert!(
+            text.contains("assignments: 1 | proposals: 0 | reviews: 0 | keeps: 1"),
+            "{text}"
+        );
+        assert!(text.contains("No file written.") && !text.contains("Show individual"));
+        assert!(
+            !text.contains('@') && !text.contains("sample-org") && !text.contains("2025-01-02")
+        );
+        assert_eq!(fs::read_to_string(&roster).unwrap(), input);
+        fs::remove_file(roster).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

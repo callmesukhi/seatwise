@@ -1199,7 +1199,24 @@ pub(super) fn figma_sources(ui: &mut Terminal<'_>, profile: &mut Profile) -> Res
 }
 
 pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
-    let csv = ui.prompt("Inventory CSV path or :inbox for daily deliveries (Enter to skip):")?;
+    let csv = if profile.policy.is_some() {
+        loop {
+            let path = ui.prompt("Complete inventory CSV path, :inbox for daily deliveries or ? for source requirements (Enter to skip):")?;
+            if path != "?" {
+                break path;
+            }
+            if let Some(source) = super::choose_roster(ui, &profile.sources()?)? {
+                if source.kind != crate::apps::SourceKind::Mapped {
+                    writeln!(
+                        ui.out,
+                        "Use task 13 to combine this roster with activity or license evidence. Only enter the completed CSV here."
+                    )?;
+                }
+            }
+        }
+    } else {
+        ui.prompt("Inventory CSV path or :inbox for daily deliveries (Enter to skip):")?
+    };
     if csv == ":inbox" {
         writeln!(
             ui.out,
@@ -1695,6 +1712,28 @@ pub(super) fn prompt_commitment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guided_inventory_requirements_leave_the_saved_source_unchanged() {
+        let mut profile =
+            Profile::parse("training", include_str!("../../../examples/custom.toml")).unwrap();
+        let original = toml::to_string(&profile).unwrap();
+        let mut screen = Vec::new();
+        source(
+            &mut Terminal {
+                input: Some(&mut &b"?\n0\n2\n?\n\n\n"[..]),
+                out: &mut screen,
+                color: false,
+            },
+            &mut profile,
+        )
+        .unwrap();
+        let text = String::from_utf8(screen).unwrap();
+        assert!(text.contains("Choose an available roster source."));
+        assert!(text.contains("Omit last_login, last_use, last_premium from roster"));
+        assert!(text.contains("Use task 13") && !text.contains("app fetch"));
+        assert_eq!(toml::to_string(&profile).unwrap(), original);
+    }
 
     #[test]
     fn guided_plan_comparison_does_not_overwrite_the_selection_or_guess_an_owner() {

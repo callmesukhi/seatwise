@@ -10,7 +10,9 @@ When connecting, accept the suggested profile key, enter a new one for a separat
 
 After setup the home screen shows common audit and reporting tasks. Type `?` for the full menu, including verification and shared agreements. Existing task numbers and saved profile keys work without expanding it.
 
-At the inventory prompt, enter a CSV path and its actual UTC export date, type `:inbox` to [receive recurring deliveries](#deliver-an-inventory), or press Enter to choose later. To switch sources after setup, use **10** then setting **1**. Skipping the prompt while editing preserves the previous source.
+At the inventory prompt, enter a complete CSV path and its actual UTC export date, type `:inbox` to [receive recurring deliveries](#deliver-an-inventory), or press Enter to choose later. For mapped apps, enter `?` to inspect the columns and date requirements of each eligible source without selecting one. To switch sources after setup, use **10** then setting **1**. Skipping the prompt while editing preserves the previous source.
+
+If you skipped inventory during setup, use the **profile key** printed by `app add`, not the vendor name. For example, `seatwise app check sales` lists the requirements for `sales`. Choose **13**, enter `sales`, then **5** for a blank roster. A starter CSV contains only headers. Fill every assignment, including protected users. For a complete mapped inventory, run `seatwise audit --app sales inventory.csv --as-of YYYY-MM-DD` with the real filename and UTC date. For a roster that needs a separate report, use **13** to combine them first.
 
 ### Map an existing CSV
 
@@ -1194,11 +1196,21 @@ signals-v1,custom,sample,,2026-12-20,120,u2,jo@example.com,pro,2026-09-01,,2026-
 
 ```sh
 seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --check-only
+seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --audit
 seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --out joined.csv
 seatwise audit --app training joined.csv --as-of 2026-12-20
 ```
 
-For **any file import**, use `--check-only` instead of `--out` (or enter `:check` at the guided destination prompt). This performs the join in memory, checks the resulting inventory against the profile, and prints the assignment count without saving a CSV. It requires all mapped columns needed for inbox delivery, even if a regular import could produce a partial roster. Leave unknown activity cells blank. A passing check doesn't verify the source, independent grants, linked subscriptions, scheduling freshness or costs. Import again to save the file, then audit the complete workspace.
+For **any completed file report**, choose one destination per import:
+
+| Option | Result |
+|---|---|
+| `--check-only` or `:check` | Check the join and count assignments offline. Does not check independent grants, linked subscriptions, scheduling freshness or costs. |
+| `--audit` or `:audit` | Run the single-profile audit offline, including configured grant checks, linked add-ons and applicable pricing. Show totals without individual details or a saved file. Shared agreements still require a portfolio audit for pricing. |
+| `--out FILE` | Save a new private joined CSV for separate audits, review or history. |
+| `--deliver` or `:deliver` | Validate and [publish to the saved inbox](#deliver-an-inventory) for recurring audits. |
+
+Enter the `:` choices at the guided output prompt. Both in-memory options require every mapped header. Leave unknown dates blank. Neither replaces a saved inventory, creates an approval or proves that the source is complete. To use the result in `audit --all`, configure the saved CSV and date or deliver to the configured inbox.
 
 Expect one downgrade proposal and one review. `period` is the shortest continuous coverage in days through `as_of`, not the age of the oldest event. A missing date means unknown, never a zero-usage claim. Don't invent a date for an empty log. Keep the template, report and joined file private. They contain identities and may contain spreadsheet formulas from your inputs. Use a CSV parser, not a spreadsheet.
 
@@ -3454,7 +3466,7 @@ Use one Graph v1.0 CSV period (90 or 180 days; D7 and D28 cannot cover the minim
 
 Use only after authorizing the integration. No background reads. `app login` uses a hidden prompt and the native credential manager. Only an explicit fetch sends a token to the vendor; no local roster is uploaded. `app logout` forgets the local credential; separately revoke it with the vendor.
 
-In a terminal choose **13**, enter an account-bound profile, then choose **4** to see the reader's scope and permissions. Storing a token and fetching activity are separate operations. Check the account, independent signals and UTC date before confirming a fetch (default **no**). The reader may retrieve data for the whole account, not just the people in the roster. The output is a new file; audit it with the matching date or set it as the saved source in `app edit`. Use the equivalent commands for scripted collection:
+In a terminal choose **13**, enter an account-bound profile, then choose **4** to see the reader's scope and permissions. Storing a token and fetching activity are separate operations. Check the account, independent signals and UTC date before confirming a fetch (default **no**). The reader may retrieve data for the whole account, not just the people in the roster. To save a new private CSV, supply a filename. Audit it with the matching date or set it as the saved source in `app edit`. For scripted collection:
 
 ```sh
 seatwise app add google-workspace --name office --account C123 --plan business-standard --recommended --coverage-days 120
@@ -3464,6 +3476,8 @@ seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --out enriched
 seatwise audit --app office enriched.csv --as-of YYYY-MM-DD
 seatwise app logout office
 ```
+
+For totals only, replace the `--out` fetch and subsequent audit with `seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --audit`, or enter `:audit` instead of a filename. **This still reads the credential and contacts the vendor.** It applies the same local dependencies and pricing as a single-profile audit, without saving an inventory, changing your saved source or displaying individual assignments.
 
 Use **Check a roster offline without a token** or `--check-only` instead of `--out` before login. This checks the inventory date, mapped headers, account and stable identity relationships. It reports the number of assignments missing independent activity, not names or dates. Missing activity values remain unknown. It neither opens the credential store nor writes a file. A live fetch repeats these checks before reading the token. Neither operation establishes that the roster is complete, grants are safe or the evidence covers the policy window.
 
