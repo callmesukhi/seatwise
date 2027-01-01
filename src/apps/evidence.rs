@@ -874,6 +874,8 @@ fn inspect_csv(
                     "unexpected Mural column; map only the required roster and activity evidence"
                 } else if membership == Some(super::membership::Membership::LastPass) {
                     "unexpected LastPass column; use only the starter roster, never vault contents or raw events"
+                } else if membership == Some(super::membership::Membership::Recruiter) {
+                    "unexpected Recruiter column; use only the starter roster, never candidate data or messages"
                 } else if membership.is_some() {
                     "unexpected workspace column; use only the starter roster, never issue or meeting contents"
                 } else if docker {
@@ -1142,6 +1144,9 @@ fn inspect_csv(
         let assigned = date(get(&policy.assigned), as_of);
         if datadog && assigned.is_none() {
             return Err("confirm every Datadog bundle seat assignment date");
+        }
+        if membership == Some(super::membership::Membership::Recruiter) && assigned.is_none() {
+            return Err("confirm every current Recruiter Searcher permission assignment date");
         }
         if slack_enterprise && assigned.is_none() {
             return Err("confirm the current assignment date of every Slack Enterprise+ member");
@@ -1590,6 +1595,8 @@ fn inspect_csv(
                     item.reason = "inactive by policy; check Greenhouse interviews, referrals and upcoming hiring responsibilities";
                 } else if membership == Some(super::membership::Membership::Lever) {
                     item.reason = "inactive by policy; check Lever approval chains, opportunity ownership and upcoming interviews";
+                } else if membership == Some(super::membership::Membership::Recruiter) {
+                    item.reason = "inactive by policy; check Recruiter projects, jobs and conversations before considering any transfer";
                 } else if membership == Some(super::membership::Membership::LastPass) {
                     item.reason = "inactive by policy; verify LastPass recovery, shared access and SSO needs without disabling access";
                 } else if datadog {

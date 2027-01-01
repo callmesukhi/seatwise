@@ -83,7 +83,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 67;
+pub const CATALOG_VERSION: u32 = 68;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -268,6 +268,7 @@ impl Application {
             | "lucidchart"
             | "salesloft"
             | "apollo"
+            | "linkedin-recruiter"
             | "linkedin-sales-navigator" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
                 &[]
@@ -318,6 +319,9 @@ impl Application {
                 Err("reconcile Salesloft package commitments and available invitations separately")
             }
             "apollo" => Err("Apollo user status does not establish subscription or credit savings"),
+            "linkedin-recruiter" => {
+                Err("Recruiter Searcher assignments do not establish contract or invoice savings")
+            }
             "linkedin-sales-navigator" => Err(
                 "Sales Navigator license assignments do not establish renewal or reassignment terms",
             ),
@@ -490,6 +494,11 @@ impl Application {
                 Conditional,
                 "Check SAML SSO and provisioning with Okta or Entra. SCIM changes active status, not permission profiles. Apollo does not support SCIM Groups.",
                 "https://knowledge.apollo.io/hc/en-us/articles/15570877535757-Configure-SCIM-User-Provisioning-for-SSO",
+            ),
+            "linkedin-recruiter" if plan == "recruiter" => (
+                Unknown,
+                "Check Admin Center user and license management separately from billing. Verify upstream ownership; Recruiter SCIM control is unverified.",
+                "https://www.linkedin.com/help/recruiter/answer/a419308",
             ),
             "linkedin-sales-navigator" if membership::NAVIGATOR.contains(&plan) => (
                 Documented,
@@ -1214,13 +1223,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://hire.lever.co/developer/documentation#audit-events",
         signals: &["last_login", "last_recruiting_work"],
     },
-    template(
-        HR,
-        "linkedin-recruiter",
-        "LinkedIn Recruiter",
-        "https://business.linkedin.com/talent-solutions/recruiter",
-        "Review candidate projects and active conversations.",
-    ),
+    Application {
+        id: "linkedin-recruiter",
+        category: HR,
+        name: "LinkedIn Recruiter",
+        collection: Collection::Mapped,
+        activity: "Separate visits from verified human use of Recruiter Searcher. Usage counts are not last-use dates. Reports can lag by 48 hours and include parked users.",
+        actions: "Review only. Parking interrupts access. Reassignment transfers permissions, projects and conversations and cannot be undone.",
+        source: "https://www.linkedin.com/help/recruiter/answer/a416468",
+        signals: &["last_recruiter_visit", "last_searcher_work"],
+    },
     Application {
         id: "onepassword",
         category: SECURITY,

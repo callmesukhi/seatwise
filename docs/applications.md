@@ -1074,7 +1074,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v67 contains 60 named products and `custom`. **5 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v68 contains 60 named products and `custom`. **4 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -1129,6 +1129,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `cursor` | [Paid team seats](#cursor-team-seats), daily activity and independent paid work. Neither request counts nor an active day establish the need for a paid tier. |
 | `datadog` | [Incident Response bundle](#datadog-incident-response) assignments, not organization logins. Verify on-call duties and qualifying incident actions separately. |
 | `greenhouse`, `lever` | [Greenhouse Recruiting](#greenhouse-recruiting-users) and [Lever](#lever-users-and-sign-ins) access reviews. Verify recruiting work independently of sign-ins. |
+| `linkedin-recruiter` | [Activated Recruiter Searchers](#linkedin-recruiter-searchers). A visit alone does not establish paid search use. |
 | `marketo` | [Marketing Users](#marketo-engage-users) include API-only identities, not contacts. Verify human activity independently of automation. |
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
 | `monday` | [Work Management](#monday-work-management) account day and independent board work. Confirm the single-product scope and reconcile guest groups separately. |
@@ -2660,6 +2661,39 @@ Supply verified UTC work dates across the entire bundle, either here or via `sig
 `seatwise audit --app studio creative.csv --as-of 2026-12-20 --show follow-ups` reconciles five users, six user allocations and one API allocation against seven used of nine purchased. Only record 3 is inactive. Check overlapping profiles on record 4 and incomplete coverage on record 6. The single-profile console and Rust `Scope::evaluate_inventory` expose the allocation totals. Portfolio assignments and mapped continuity pins reflect named-user rows, not profile paths or API allocations.
 
 Before any separate administrative decision, check cloud assets, storage, all services and the upstream owner. [Entra ID Sync](https://helpx.adobe.com/business/enterprise/identity-sso/integrate-with-microsoft-entra/add-microsoft-entra-id-sync.html) can manage users and groups independently of the product profiles. Never disable a directory identity to reclaim one license.
+
+### LinkedIn Recruiter Searchers
+
+Use one standard **LinkedIn Recruiter** contract without Hiring Assistant. Do not use this mapping for Lite, Recruiter+, staffing editions or Sales Navigator. Other plans allow only `keep`. Rebuild older generic profiles; Seatwise does not price, park, reassign or remove these licenses.
+
+```sh
+seatwise app add linkedin-recruiter --name recruiting --plan recruiter \
+  --account hiring42 --recommended --coverage-days 120
+seatwise app roster recruiting --out searchers.csv
+```
+
+Use a non-secret contract label. In [Admin Center](https://www.linkedin.com/help/recruiter/answer/a419308), verify license management and billing permissions separately. Reconcile **all activated Hiring Project Creators with the paid Recruiter Searcher permission** on the snapshot day, including protected and inactive people. This is the population represented by `seat`, not every Recruiter user. Exclude invitations, parked users, Hiring Collaborators and creators without that permission. [Candidate Pipeline Searcher is different](https://www.linkedin.com/help/recruiter/answer/a416468). Never infer a paid assignment from an admin role.
+
+Use a stable user ID, the current permission assignment date and one row per person. Repeat the independently verified activated Searcher count (`active_seats`) and total contracted Searcher permission limit (`searcher_limit`). The difference need not be available: check outstanding invitations and allocations separately. Map creators with any administrative rights to `creator-admin`. Protect them, billing and integration owners, and people responsible for open jobs, projects, interviews or ongoing candidate conversations. Do not supply candidate names, profiles, job details or message contents.
+
+Compare the roster with contract-wide [Usage Details](https://www.linkedin.com/help/recruiter/answer/a412232), not the default report population, which can include parked and inactive seats. Reporting uses UTC, covers up to two years and can lag by 48 hours. Wait for the period to settle or corroborate the gap independently. Set `report_lag_checked=false` if unresolved and `activity_through` to the last fully verified UTC day, not the download date. Never advance the inventory date to meet a schedule.
+
+Map the latest confirmed human visit to this contract (`last_recruiter_visit`) and independently verify use of the paid permission (`last_searcher_work`), such as a human-initiated network search or an InMail requiring Recruiter Searcher. A LinkedIn sign-in, automated message, visit or [aggregate count](https://www.linkedin.com/help/recruiter/answer/a418124) is not a paid work date. Leave unverified dates blank, including when a name is hidden or only totals are available. These are normalized inputs, not a raw XLS import or API connection.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,search_permission,hiring_assistant,billing_owner,integration_owner,active_responsibilities,active_seats,searcher_limit,report_lag_checked,activity_through,last_recruiter_visit,last_searcher_work
+kit@example.com,seat,2025-01-01,true,hiring42,r1,2026-12-20,recruiter,active,creator-admin,recruiter-searcher,false,true,true,false,7,10,true,2026-12-20,,
+ren@example.com,seat,2025-01-01,true,hiring42,r2,2026-12-20,recruiter,active,creator,recruiter-searcher,false,false,false,true,7,10,true,2026-12-20,,
+tay@example.com,seat,2025-01-01,false,hiring42,r3,2026-12-20,recruiter,active,creator,recruiter-searcher,false,false,false,false,7,10,true,2026-12-20,2026-12-18,2026-12-15
+lee@example.com,seat,2025-01-01,false,hiring42,r4,2026-12-20,recruiter,active,creator,recruiter-searcher,false,false,false,false,7,10,true,2026-12-20,2026-09-02,2026-09-01
+sol@example.com,seat,2025-01-01,false,hiring42,r5,2026-12-20,recruiter,active,creator,recruiter-searcher,false,false,false,false,7,10,true,2026-12-20,2026-12-17,2026-09-01
+jo@example.com,seat,2025-01-01,false,hiring42,r6,2026-12-20,recruiter,active,creator,recruiter-searcher,false,false,false,false,7,10,false,2026-12-18,2026-09-02,2026-09-01
+ash@example.com,seat,2025-01-01,false,hiring42,r7,2026-12-20,recruiter,active,creator,recruiter-searcher,false,false,false,false,7,10,true,2026-12-20,2026-09-02,
+```
+
+Run `seatwise audit --app recruiting searchers.csv --as-of 2026-12-20 --show follow-ups`. Of seven Searchers, three are kept and four need review. Only record 5 is inactive by policy. The others have visits without recent paid work, unresolved reporting lag or missing evidence.
+
+[Parking](https://www.linkedin.com/help/recruiter/answer/a404905) frees a license but interrupts dashboard access. [Reassignment](https://www.linkedin.com/help/recruiter/answer/a404904) transfers permissions and work, including projects, jobs and InMails, and cannot simply be undone. Check [contract action limits and restoration capacity](https://www.linkedin.com/help/recruiter/answer/a414508) with the administrator. Neither action proves invoice savings.
 
 ### LinkedIn Sales Navigator
 

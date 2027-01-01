@@ -1346,6 +1346,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks user identities and API-only status, not activity. Supply successful human sign-ins and work dates separately."
         )?;
+    } else if app.id == "linkedin-recruiter" {
+        writeln!(
+            ui.out,
+            "Only standard Recruiter without Hiring Assistant, not Lite, Recruiter+ or staffing editions. Verify paid Searcher use, not Active days."
+        )?;
     } else if app.id == "linkedin-sales-navigator" {
         writeln!(
             ui.out,

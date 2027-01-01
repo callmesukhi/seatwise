@@ -1614,9 +1614,14 @@ mod tests {
             "jamf",
             "workday",
         ] {
+            let action = if app == "linkedin-recruiter" {
+                "keep"
+            } else {
+                "unassign"
+            };
             files.push((format!("seatwise.d/{app}.toml"), format!(
                 "version=1\napplication='{app}'\nworkspace='private'\ncsv='{app}.csv'\nas_of='{day}'\n\
-                 policy.licenses.pro.inactive='unassign'\npolicy.coverage_days=120"
+                 policy.licenses.pro.inactive='{action}'\npolicy.coverage_days=120"
             )));
             let activity = if app == "workday" { "" } else { "2026-12-11" };
             files.push((format!("{app}.csv"), format!(

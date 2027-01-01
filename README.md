@@ -70,13 +70,14 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Marketing Users and additional packs](docs/applications.md#marketo-engage-users), optional offline identity and API-only checks | Adobe Marketo Engage standard Select, Prime and Ultimate (review only) |
 | [Recruiting permissions and human work](docs/applications.md#greenhouse-recruiting-users), optional offline Harvest v3 user checks | Greenhouse Recruiting Core, Plus and Pro (review only) |
 | [Active users and roles](docs/applications.md#lever-users-and-sign-ins) with or without Audit Events sign-ins, plus independent recruiting work | Lever Basic, LeverTRM and LeverTRM for Enterprise (review only) |
+| [Activated Searcher permissions](docs/applications.md#linkedin-recruiter-searchers), visits and paid search work | LinkedIn Recruiter without Hiring Assistant (review only) |
 | [User Activity CSV and separate account work](docs/applications.md#docusign-esignature-senders) | Docusign eSignature Standard and Business Pro (sender review only; Viewers still use seats) |
 | [Team and Adoption Reports](docs/applications.md#1password-business) mapped to members and guests | 1Password Business (review only) |
 | [Enrolled users, reservations and available licenses](docs/applications.md#lastpass-company-licenses) | LastPass Teams, Business and Business Max (review only) |
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | Claude |
-| Operator-supplied named-seat evidence and rules | 5 CSV templates and custom applications |
+| Operator-supplied named-seat evidence and rules | 4 CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

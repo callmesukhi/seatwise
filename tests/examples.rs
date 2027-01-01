@@ -6911,6 +6911,147 @@ fn marketo_inventory_checks_every_api_flag_and_identity_without_supplying_activi
 }
 
 #[test]
+fn recruiter_reviews_searcher_work_not_visits_or_unsettled_reports() {
+    use seatwise::apps::{
+        Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    let app = find("linkedin-recruiter").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "recruiting",
+        account: Some("hiring42"),
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let roster = documented_block("### LinkedIn Recruiter Searchers", "```csv");
+    let audit = |csv: &str, policy: &_| scope.evaluate(csv.as_bytes(), policy, day, None);
+    let mut policy = app.recommended_policy_for("recruiter").unwrap();
+    let caps = app.capabilities("recruiter");
+    assert!(caps.pricing_models.is_empty() && caps.native_format.is_none());
+    assert_eq!(caps.changes, Support::Unsupported);
+    assert_eq!(caps.activity_api, Support::Unsupported);
+    assert_eq!(
+        audit(roster, &policy).unwrap()[3].classification,
+        Classification::InsufficientEvidence
+    );
+    policy.coverage_days = Some(120);
+    let rows = audit(roster, &policy).unwrap();
+    assert!(rows[..3].iter().all(|r| r.outcome == Outcome::Keep));
+    assert!(rows[3..].iter().all(|r| r.outcome == Outcome::Review));
+    assert_eq!(rows[3].classification, Classification::Inactive);
+    assert!(rows[3].reason.contains("projects"));
+    assert!(rows[4].reason.contains("visits alone"));
+    assert!(rows[5].reason.contains("48-hour"));
+    assert!(
+        rows[4..]
+            .iter()
+            .all(|r| r.classification == Classification::InsufficientEvidence)
+    );
+    let late = roster.replace("true,2026-12-20,2026-09-02", "true,2026-12-19,2026-09-02");
+    assert!(
+        audit(&late, &policy).unwrap()[3]
+            .reason
+            .contains("coverage")
+    );
+    policy.signal_days.insert("last_searcher_work".into(), 120);
+    let extended = audit(roster, &policy).unwrap();
+    assert_eq!(extended[3].outcome, Outcome::Keep);
+    assert_eq!(extended[5].outcome, Outcome::Review);
+    for action in [Action::Unassign, Action::RemoveAccess, Action::Deactivate] {
+        policy.licenses.get_mut("seat").unwrap().inactive = action;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+    for plan in ["unknown", "lite", "recruiter-plus"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+    }
+    let profile = "version=1\napplication='linkedin-recruiter'\nworkspace='recruiting'\n\
+        account='hiring42'\npolicy.plan='recruiter'\npolicy.licenses.seat.inactive='review'\n\
+        policy.signals=['last_recruiter_visit','last_searcher_work']\n";
+    let path = "seatwise.d/recruiting.toml";
+    assert!(workspace(&[(path, profile)]).is_ok());
+    for terms in [
+        "model='per_assignment'",
+        "model='prepaid'\ntiers.seat.purchased=10",
+    ] {
+        let priced =
+            format!("{profile}[contract]\ncurrency='USD'\n{terms}\ntiers.seat.monthly_cents=1000");
+        assert!(
+            workspace(&[(path, &priced)])
+                .is_err_and(|e| e.contains("Recruiter Searcher assignments"))
+        );
+    }
+    let legacy = "version=1\napplication='linkedin-recruiter'\nworkspace='recruiting'\n\
+        policy.licenses.seat.inactive='unassign'";
+    assert!(workspace(&[(path, legacy)]).is_err());
+}
+
+#[test]
+fn recruiter_limits_inventory_to_one_complete_protected_searcher_population() {
+    use seatwise::apps::{collector::Scope, find};
+    let scope = Scope {
+        application: "linkedin-recruiter",
+        workspace: "recruiting",
+        account: Some("hiring42"),
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let roster = documented_block("### LinkedIn Recruiter Searchers", "```csv");
+    let mut policy = find(scope.application)
+        .unwrap()
+        .recommended_policy_for("recruiter")
+        .unwrap();
+    let audit = |csv: &str| scope.evaluate(csv.as_bytes(), &policy, day, None);
+    assert!(audit(&roster.replace(",creator-admin,", ",creator,")).is_ok());
+    for bad in [
+        roster.replacen("hiring42", "other42", 1),
+        roster.replacen("2025-01-01", "", 1),
+        roster.replace(",r4,", ",r3,"),
+        roster.replace(",2026-12-20,recruiter,", ",2026-12-19,recruiter,"),
+        roster.replace(",recruiter,", ",lite,"),
+        roster.replacen(",active,", ",parked,", 1),
+        roster.replacen(",active,", ",invited,", 1),
+        roster.replacen(",creator,", ",collaborator,", 1),
+        roster.replace(",recruiter-searcher,", ",pipeline-searcher,"),
+        roster.replacen("searcher,false,", "searcher,true,", 1),
+        roster.replace(",creator,", ",creator-admin,"),
+        roster.replace("true,hiring42,r2", "false,hiring42,r2"),
+        roster.replace("false,false,false,false,7", "false,true,false,false,7"),
+        roster.replace("false,false,false,false,7", "false,false,true,false,7"),
+        roster.replace(",7,10,", ",7,6,"),
+        roster.replace(",7,10,", ",8,10,"),
+        roster.replacen(",7,10,", ",7,11,", 1),
+        roster.replace("last_searcher_work", "candidate_notes"),
+    ] {
+        assert!(audit(&bad).is_err(), "{bad}");
+    }
+    let trusted = roster
+        .lines()
+        .map(|line| line.rsplitn(3, ',').last().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let parked = trusted.replacen(",active,", ",parked,", 1);
+    for (template, import) in [Scope::template, Scope::bound_template]
+        .into_iter()
+        .zip([Scope::import, Scope::import_bound])
+    {
+        let blank = template(&scope, &policy, trusted.as_bytes(), day, 120).unwrap();
+        assert!(import(&scope, &policy, trusted.as_bytes(), &blank, day, 120).is_ok());
+        assert!(import(&scope, &policy, parked.as_bytes(), &blank, day, 120).is_err());
+    }
+    assert!(
+        Scope {
+            account: None,
+            ..scope
+        }
+        .validate_policy(&policy)
+        .is_err()
+    );
+    policy.signals.pop();
+    assert!(scope.validate_policy(&policy).is_err());
+}
+
+#[test]
 fn lastpass_separates_reservations_from_available_licenses_and_reviews_only_human_use() {
     use seatwise::apps::{
         Support,

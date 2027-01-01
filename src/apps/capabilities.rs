@@ -199,6 +199,7 @@ impl Application {
                 | "lucidchart"
                 | "salesloft"
                 | "apollo"
+                | "linkedin-recruiter"
                 | "linkedin-sales-navigator",
                 _,
             ) => &[KEEP],
@@ -493,6 +494,7 @@ impl Application {
             "semrush" => super::membership::SEMRUSH_ONE,
             "salesloft" => super::membership::SALESLOFT,
             "apollo" => &["organization"],
+            "linkedin-recruiter" => &["recruiter"],
             "linkedin-sales-navigator" => super::membership::NAVIGATOR,
             "docusign" => super::membership::DOCUSIGN,
             "github-copilot" => &["business", "enterprise"],
@@ -767,6 +769,12 @@ impl Application {
                 Unsupported,
                 Some(
                     "Offline Lever v1 users:read:admin for active roles. Only lever-activity also needs the Audit Events add-on and audit_events:read:admin for successful logins.",
+                ),
+            ),
+            Collection::Mapped if membership == Some(Membership::Recruiter) => (
+                Unsupported,
+                Some(
+                    "Reconcile Admin Center with contract-wide Usage Details. Map verified UTC dates only, not XLS totals or candidate data.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::LastPass) => (
@@ -1191,6 +1199,9 @@ impl Application {
                 ),
                 "lever" if membership.is_some() => Some(
                     "seat: active users, not priced units. Protect Super Admins, Admins, custom roles, services, integration owners, approvers and active hiring responsibilities. No pricing or changes.",
+                ),
+                "linkedin-recruiter" if membership.is_some() => Some(
+                    "seat: activated Hiring Project Creators with Recruiter Searcher on one standard contract without Hiring Assistant. Protect admins, billing and integration owners and active hiring responsibilities. No pricing or changes.",
                 ),
                 "lastpass" if membership.is_some() => Some(
                     "seat: all enabled, enrolled company users. Protect administrators, services, recovery, integration and shared access owners. No pricing or changes.",

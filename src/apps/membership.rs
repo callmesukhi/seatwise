@@ -74,6 +74,7 @@ pub(super) enum Membership {
     Mailchimp,
     Marketo,
     Microsoft365,
+    Recruiter,
     Salesloft,
     Semrush,
     Slack,
@@ -123,6 +124,7 @@ impl Membership {
             ("marketo", _) if MARKETO.contains(&plan) => Some(Self::Marketo),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
             ("semrush", _) if SEMRUSH_ONE.contains(&plan) => Some(Self::Semrush),
+            ("linkedin-recruiter", "recruiter") => Some(Self::Recruiter),
             ("linkedin-sales-navigator", _) if NAVIGATOR.contains(&plan) => Some(Self::Navigator),
             (_, "free") => None,
             ("airtable", "team" | "business-self-serve") => Some(Self::AirtableWorkspace),
@@ -206,6 +208,21 @@ impl Membership {
                 "purchased_seats",
                 "collaborators",
                 "team_members",
+                "activity_through",
+            ],
+            Self::Recruiter => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "search_permission",
+                "hiring_assistant",
+                "billing_owner",
+                "integration_owner",
+                "active_responsibilities",
+                "active_seats",
+                "searcher_limit",
+                "report_lag_checked",
                 "activity_through",
             ],
             Self::Navigator => &[
@@ -535,6 +552,10 @@ impl Membership {
                 "last_recruiting_work",
                 "recent Lever login alone does not establish recruiting work",
             ),
+            Self::Recruiter => (
+                "last_searcher_work",
+                "recent Recruiter visits alone do not establish a need for Recruiter Searcher",
+            ),
             Self::LastPass => (
                 "last_vault_use",
                 "recent LastPass login alone does not establish company vault use",
@@ -830,6 +851,7 @@ impl Population {
                 | Membership::Mailchimp
                 | Membership::Greenhouse
                 | Membership::Lever
+                | Membership::Recruiter
                 | Membership::LastPass
                 | Membership::Datadog
                 | Membership::Marketo
@@ -1095,6 +1117,39 @@ impl Population {
                     _ => return Err("confirm whether each Gong user holds any application seat"),
                 };
                 purchased
+            }
+            Membership::Recruiter => {
+                let limit = get("searcher_limit")
+                    .parse()
+                    .map_err(|_| "confirm the contract's Recruiter Searcher permission limit")?;
+                if total > limit
+                    || get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || get("search_permission") != "recruiter-searcher"
+                    || get("hiring_assistant") != "false"
+                {
+                    return Err(
+                        "verify the Recruiter contract, snapshot and activated Recruiter Searchers within the limit; exclude contracts with Hiring Assistant",
+                    );
+                }
+                for field in ["billing_owner", "active_responsibilities"] {
+                    if !matches!((get(field), protected), ("false", _) | ("true", "true")) {
+                        return Err(
+                            "confirm and protect Recruiter billing owners and active hiring responsibilities",
+                        );
+                    }
+                }
+                review = match get("report_lag_checked") {
+                    "false" => Some("check the Recruiter Usage Report's 48-hour reporting lag"),
+                    "true"
+                        if super::evidence::date(get("activity_through"), as_of) != Some(as_of) =>
+                    {
+                        Some("verify Recruiter activity coverage through the inventory date")
+                    }
+                    "true" => None,
+                    _ => return Err("confirm whether the Recruiter reporting lag was checked"),
+                };
+                limit
             }
             Membership::Navigator => {
                 if !matches!(
@@ -1613,6 +1668,11 @@ impl Population {
             (Membership::Marketo, _) => {
                 return Err("map Marketo roles to user, admin, service or api-only");
             }
+            (Membership::Recruiter, "creator") => false,
+            (Membership::Recruiter, "creator-admin") => true,
+            (Membership::Recruiter, _) => {
+                return Err("include only Hiring Project Creators; map admins to creator-admin");
+            }
             (Membership::Navigator, "admin" | "reporting") => true,
             (Membership::Navigator, _) => {
                 return Err("map Sales Navigator permissions to user, admin or reporting");
@@ -1819,6 +1879,7 @@ impl Population {
             | Membership::Microsoft365
             | Membership::Intercom
             | Membership::Navigator
+            | Membership::Recruiter
             | Membership::Canva
             | Membership::Lucid
             | Membership::Salesloft

@@ -828,6 +828,21 @@ def check_evidence(directory, binary, run):
             if waiting.get("billing") is not None or "pending" not in waiting["limitation"]:
                 raise SystemExit("Pending Calendly invitations must block pricing")
 
+    example = guide.split("### LinkedIn Recruiter Searchers\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "linkedin-recruiter", "--name", "recruiting", "--plan", "recruiter",
+        "--account", "hiring42", "--recommended", "--coverage-days", "120")
+    complete_roster("recruiting", "mapped", "searchers.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    command = ("audit", "--app", "recruiting", "searchers.csv", "--as-of", "2026-12-20")
+    audit = run(*command, "--show", "follow-ups")
+    if ("assignments: 7 | proposals: 0 | reviews: 4 | keeps: 3" not in audit
+            or "Inactive: 1 |" not in audit or "visits alone" not in audit or "48-hour" not in audit
+            or "unpriced" not in audit or any(key in audit for key in ("@", "hiring42", "2026-09-02"))):
+        raise SystemExit("Unexpected Recruiter Searcher findings or disclosure")
+    searchers = directory / "searchers.csv"
+    searchers.write_text(searchers.read_text(encoding="ascii").replace(",creator,", ",collaborator,", 1),
+                         encoding="ascii")
+    run(*command, expected=1)
+
     example = guide.split("### LastPass company licenses\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "lastpass", "--plan", "business", "--account", "company42",
         "--recommended", "--coverage-days", "120")
