@@ -78,6 +78,8 @@ Rehearse [directory group verification](applications.md#verify-a-directory-group
 
 For [pre-change routing](applications.md#recheck-both-systems-before-sharing-routing), give `app group-review` both fresh exports. Try an already assigned destination and a new effective group on the protected assignment. Neither may create a file. With unchanged assignments, compare the v2 routing digests to the original inputs. Confirm the same inputs cannot pass as a successful post-change comparison.
 
+Rehearse [group overlap](applications.md#check-a-directory-group-overlap) offline with synthetic files. The destination alone in the application and both direct and effective groups on the selected directory identity should yield a checkpoint. Lose one effective grant, change the protected person's access or leave both seats active: each must block the checkpoint. Retain the original checkpoint pin. Replay with later final observations and confirm that even a valid checkpoint cannot clear a lingering source grant.
+
 For [checked replay](applications.md#replay-checked-routing-and-outcomes), retain the routing digest independently and use a later observation day. Try a snapshot-only routing digest and a reformatted pre-change export. Neither may produce a summary. With original files, a stale upstream grant must still require review even if the handoff reproduced.
 
 Put a second authority's assignment for the selected workspace in another profile's export. The selected audit must stop, even if the selected profile has no grant source. Supply both authorities together. Check that competing assignments for one person and license stay in review while unrelated assignments can still be priced.

@@ -11,16 +11,16 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Coverage, Evaluation, Profile, Result, Terminal, decisions, fresh_export, hex_digest,
-    read_artifact, rebuild_entry, source, today, verification_entries, write_private_file,
+    prompt_artifacts, read_artifact, rebuild_entry, source, today, verification_entries,
+    write_private_file,
 };
 use crate::apps::middleware;
-use crate::apps::verification::Baseline;
 pub(super) use crate::apps::verification::snapshot::Entry;
 use crate::apps::verification::snapshot::{DecisionBinding, encode, parse_worklist};
+use crate::apps::verification::{Baseline, GroupOverlap, Snapshot as PinnedSnapshot};
 
-/// Private routing for an administrator, not a directory write request.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-pub struct GroupReview {
+struct GroupInputs {
     /// Original accepted manual bundle.
     #[arg(long)]
     worklist: PathBuf,
@@ -30,6 +30,42 @@ pub struct GroupReview {
     /// Separately recorded digest of that snapshot.
     #[arg(long)]
     snapshot_sha256: String,
+}
+
+impl GroupInputs {
+    fn load(&self, day: Date) -> Result<PinnedSnapshot> {
+        Ok(PinnedSnapshot::parse_pinned(
+            &read_artifact(&self.snapshot, "directory group snapshot", 64)?,
+            &self.snapshot_sha256,
+            &read_artifact(&self.worklist, "accepted bundle", 64)?,
+            None,
+            day,
+            day,
+        )?)
+    }
+
+    fn prompt(ui: &mut Terminal<'_>) -> Result<Option<Self>> {
+        let prompts = [
+            "Accepted manual worklist bundle JSON:",
+            "Today's private directory group snapshot JSON:",
+            "Separately saved snapshot SHA-256:",
+        ];
+        let Some([worklist, snapshot, snapshot_sha256]) = prompt_artifacts(ui, prompts)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            worklist: worklist.into(),
+            snapshot: snapshot.into(),
+            snapshot_sha256,
+        }))
+    }
+}
+
+/// Private routing for an administrator, not a directory write request.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct GroupReview {
+    #[command(flatten)]
+    inputs: GroupInputs,
     /// Recheck every original seat against today's independent application CSV.
     #[arg(long, requires = "before_directory", value_name = "CSV")]
     before_app: Option<PathBuf>,
@@ -44,14 +80,7 @@ pub struct GroupReview {
 impl GroupReview {
     pub(in crate::cli::apps) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
         let day = today();
-        let snapshot = crate::apps::verification::Snapshot::parse_pinned(
-            &read_artifact(&self.snapshot, "directory group snapshot", 64)?,
-            &self.snapshot_sha256,
-            &read_artifact(&self.worklist, "accepted bundle", 64)?,
-            None,
-            day,
-            day,
-        )?;
+        let snapshot = self.inputs.load(day)?;
         let (review, evidence) = match (&self.before_app, &self.before_directory) {
             (Some(app), Some(directory)) => (
                 snapshot.checked_group_review(
@@ -77,19 +106,9 @@ impl GroupReview {
     }
 
     pub(super) fn guided(ui: &mut Terminal<'_>, recheck: bool) -> Result<()> {
-        let prompts = [
-            "Accepted manual worklist bundle JSON:",
-            "Today's private directory group snapshot JSON:",
-            "Separately saved snapshot SHA-256:",
-        ];
-        let mut answers = prompts.map(|_| String::new());
-        for (prompt, answer) in prompts.into_iter().zip(&mut answers) {
-            *answer = ui.prompt(prompt)?;
-            if answer.is_empty() {
-                return Ok(());
-            }
-        }
-        let [worklist, snapshot, snapshot_sha256] = answers;
+        let Some(inputs) = GroupInputs::prompt(ui)? else {
+            return Ok(());
+        };
         let (before_app, before_directory) = if recheck {
             let app =
                 ui.prompt("Today's pre-change application observations CSV (Enter to cancel):")?;
@@ -111,13 +130,127 @@ impl GroupReview {
         }
         if ui.confirm("Save the selected person's application, directory and group IDs for separate administrator review?", false)? {
             Self {
-                worklist: worklist.into(),
-                snapshot: snapshot.into(),
-                snapshot_sha256,
+                inputs,
                 before_app,
                 before_directory,
                 export: export.into(),
             }.run(ui)?;
+        }
+        Ok(())
+    }
+}
+
+/// Offline intermediate check only. Never removes a group or authorizes a change.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct CheckGroupOverlap {
+    #[command(flatten)]
+    inputs: GroupInputs,
+    /// Independently saved digest of checked v2 routing, not snapshot-only routing.
+    #[arg(long, value_name = "SHA256")]
+    group_review_sha256: String,
+    /// Exact original application CSV from the checked routing.
+    #[arg(long, value_name = "CSV")]
+    before_app: PathBuf,
+    /// Exact original directory JSON from the checked routing.
+    #[arg(long, value_name = "JSON")]
+    before_directory: PathBuf,
+    /// Fresh application observations for everyone during the overlap.
+    #[arg(long, value_name = "CSV")]
+    overlap_app: PathBuf,
+    /// Fresh directory bindings and memberships for everyone during the overlap.
+    #[arg(long, value_name = "JSON")]
+    overlap_directory: PathBuf,
+    /// New private .json checkpoint, not a final receipt.
+    #[arg(long)]
+    export: PathBuf,
+}
+
+impl CheckGroupOverlap {
+    pub(in crate::cli::apps) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        if !self.export.extension().is_some_and(|ext| ext == "json") {
+            return Err("choose a new private .json file for the overlap checkpoint".into());
+        }
+        let day = today();
+        let snapshot = self.inputs.load(day)?;
+        let (bytes, pin) = snapshot.check_group_overlap(
+            day,
+            GroupOverlap {
+                before_app: &read_artifact(
+                    &self.before_app,
+                    "pre-change application observations",
+                    64,
+                )?,
+                before_directory: &read_artifact(
+                    &self.before_directory,
+                    "pre-change directory observations",
+                    16,
+                )?,
+                review_sha256: &self.group_review_sha256,
+                overlap_app: &read_artifact(
+                    &self.overlap_app,
+                    "overlap application observations",
+                    64,
+                )?,
+                overlap_directory: &read_artifact(
+                    &self.overlap_directory,
+                    "overlap directory observations",
+                    16,
+                )?,
+            },
+        )?;
+        if today() != day {
+            return Err("UTC date changed during the overlap check; stop and reassess".into());
+        }
+        write_private_file(&self.export, "group overlap checkpoint", |mut file| {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })?;
+        writeln!(
+            ui.out,
+            "Private checkpoint saved. Both groups observed, destination seat effective. Not approval or a final receipt. No changes applied.\nGroup overlap SHA-256: {pin}"
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+        ui.step("Check a separately approved transition on the capture day. Enter cancels. This does not authorize removal.")?;
+        let Some(inputs) = GroupInputs::prompt(ui)? else {
+            return Ok(());
+        };
+        let prompts = [
+            "Independent Group review SHA-256 from checked routing (v2):",
+            "Original pre-change application CSV:",
+            "Original pre-change directory JSON:",
+            "New application CSV while both groups are present:",
+            "New directory JSON while both groups are present:",
+            "New private overlap checkpoint (.json):",
+        ];
+        let Some(answers) = prompt_artifacts(ui, prompts)? else {
+            return Ok(());
+        };
+        let [
+            group_review_sha256,
+            before_app,
+            before_directory,
+            overlap_app,
+            overlap_directory,
+            export,
+        ] = answers;
+        if ui.confirm(
+            "Check everyone and save a private intermediate checkpoint?",
+            false,
+        )? {
+            Self {
+                inputs,
+                group_review_sha256,
+                before_app: before_app.into(),
+                before_directory: before_directory.into(),
+                overlap_app: overlap_app.into(),
+                overlap_directory: overlap_directory.into(),
+                export: export.into(),
+            }
+            .run(ui)?;
         }
         Ok(())
     }

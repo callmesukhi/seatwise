@@ -8765,6 +8765,121 @@ fn checked_group_routing_requires_the_original_state_on_both_sides() {
 }
 
 #[test]
+fn group_overlap_requires_both_grants_and_only_the_destination_seat() {
+    use seatwise::apps::verification::{GroupOverlap, Snapshot};
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let (host, audit, reply, pin) = group_decisions(day);
+    let archive = host
+        .archive_group_decisions(day, &audit, &reply, &pin, false)
+        .unwrap();
+    let snapshot = Snapshot::parse_pinned(
+        &archive.snapshot_json,
+        &archive.snapshot_sha256,
+        &archive.worklist_json,
+        None,
+        day,
+        day,
+    )
+    .unwrap();
+    let [_, _, _, effective, before] = group_csvs();
+    let final_groups = documented_block(GROUP_EXAMPLE, "```json")
+        .replace("SNAPSHOT_PIN", &archive.snapshot_sha256);
+    let mut groups: Value = serde_json::from_str(&final_groups).unwrap();
+    for field in ["direct_groups", "effective_groups"] {
+        groups["observations"][0][field] = json!(["group-pro"]);
+    }
+    let original = groups.to_string();
+    let routing = snapshot
+        .checked_group_review(day, before.as_bytes(), original.as_bytes())
+        .unwrap();
+    let review = digest(serde_json::to_vec_pretty(&routing).unwrap());
+    groups["observations"][0]["direct_groups"] = json!(["group-basic", "group-pro"]);
+    groups["observations"][0]["effective_groups"] = json!(["group-pro", "group-basic"]);
+    let overlap = groups.to_string();
+    let check = |today, csv: &str, directory: &str, review_sha256: &str| {
+        snapshot.check_group_overlap(
+            today,
+            GroupOverlap {
+                before_app: before.as_bytes(),
+                before_directory: original.as_bytes(),
+                review_sha256,
+                overlap_app: csv.as_bytes(),
+                overlap_directory: directory.as_bytes(),
+            },
+        )
+    };
+    let (bytes, pin) = check(day, effective, &overlap, &review.to_uppercase()).unwrap();
+    assert_eq!(pin, digest(&bytes));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({
+            "kind":"directory_group_overlap_check", "version":1, "as_of":"2026-12-20",
+            "assignments":2, "group_review_sha256":review,
+            "overlap_app_sha256":digest(effective), "overlap_directory_sha256":digest(&overlap),
+        })
+    );
+    assert_eq!(
+        snapshot
+            .compare_groups(effective.as_bytes(), overlap.as_bytes())
+            .unwrap()
+            .needs_review,
+        1
+    );
+    assert!(
+        snapshot
+            .checked_group_review(day, before.as_bytes(), overlap.as_bytes())
+            .is_err()
+    );
+    assert!(check(day, effective, &overlap, &pin).is_err());
+    assert!(check(day.tomorrow().unwrap(), effective, &overlap, &review).is_err());
+    assert!(check(day, effective, &original, &review).is_err());
+    assert!(check(day, effective, &final_groups, &review).is_err());
+    for csv in [
+        before.to_owned(),
+        effective.replace("pro,false", "pro,true"),
+        effective.replace("2026-12-20", "2026-12-19"),
+        effective.replace(
+            "ira@example.com,basic,true,true",
+            "ira@example.com,basic,true,false",
+        ),
+        effective
+            .lines()
+            .filter(|line| !line.contains(",pro,"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ] {
+        assert!(check(day, &csv, &overlap, &review).is_err());
+    }
+    for (path, value) in [
+        ("/observations/0/direct_groups", json!(["group-basic"])),
+        ("/observations/0/effective_groups", json!(["group-pro"])),
+        (
+            "/observations/0/direct_groups",
+            json!(["group-pro", "group-basic", "other"]),
+        ),
+        ("/observations/0/identity_active", json!(false)),
+        (
+            "/observations/1/effective_groups",
+            json!(["group-basic", "group-pro"]),
+        ),
+        ("/observations/1/app_assigned", json!(false)),
+        ("/observations/1/directory_user_id", json!("replacement")),
+        ("/observations", json!([groups["observations"][0]])),
+        ("/bindings/0/dedicated_static", json!(false)),
+        ("/bindings", json!([groups["bindings"][0]])),
+        ("/as_of", json!("2026-12-19")),
+    ] {
+        let mut changed = groups.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(
+            check(day, effective, &changed.to_string(), &review).is_err(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn historical_group_routing_checks_capture_day_even_after_later_sync() {
     use seatwise::apps::verification::{Replay, Snapshot};
     use serde_json::{Value, json};
@@ -8798,9 +8913,25 @@ fn historical_group_routing_checks_capture_day_even_after_later_sync() {
         .checked_group_review(day, before.as_bytes(), pre.as_bytes())
         .unwrap();
     let proof = digest(serde_json::to_string_pretty(&checked).unwrap());
+    let mut intermediate: Value = serde_json::from_str(&post).unwrap();
+    for field in ["direct_groups", "effective_groups"] {
+        intermediate["observations"][0][field] = json!(["group-pro", "group-basic"]);
+    }
+    let intermediate = intermediate.to_string();
+    let during = after.as_bytes();
+    let evidence = || seatwise::apps::verification::GroupOverlap {
+        before_app: before.as_bytes(),
+        before_directory: pre.as_bytes(),
+        review_sha256: &proof,
+        overlap_app: during,
+        overlap_directory: intermediate.as_bytes(),
+    };
+    let (_, checkpoint) = snapshot.check_group_overlap(day, evidence()).unwrap();
     let after = after.replace("2026-12-20", "2026-12-21");
     let post = post.replace("2026-12-20", "2026-12-21");
     let next = parse(sync);
+    assert!(next.check_group_overlap(day, evidence()).is_err());
+    assert!(next.check_group_overlap(sync, evidence()).is_err());
     assert!(
         next.checked_group_review(day, before.as_bytes(), pre.as_bytes())
             .is_err()
@@ -8829,6 +8960,18 @@ fn historical_group_routing_checks_capture_day_even_after_later_sync() {
         )
     };
     let summary = verify(before, &pre, &proof).unwrap();
+    let full = |evidence, pin: &str| {
+        replay.check_groups_with_overlap(after.as_bytes(), post.as_bytes(), evidence, pin)
+    };
+    assert_eq!(full(evidence(), &checkpoint).unwrap().matched, 2);
+    assert!(full(evidence(), &proof).is_err());
+    let mut edited = evidence();
+    let changed = format!("{intermediate}\n");
+    edited.overlap_directory = changed.as_bytes();
+    assert!(full(edited, &checkpoint).is_err());
+    let mut late = evidence();
+    late.overlap_app = after.as_bytes();
+    assert!(full(late, &checkpoint).is_err());
     assert_eq!((summary.matched, summary.needs_review), (2, 0));
     assert_eq!(summary.observed_date, "2026-12-21");
     let unchecked =

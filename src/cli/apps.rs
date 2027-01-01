@@ -52,6 +52,8 @@ pub enum AppCommand {
     Replay(handoff::replay::Options),
     /// Export only the accepted member and group IDs from today's private group snapshot.
     GroupReview(handoff::snapshot::GroupReview),
+    /// Check that the destination seat is effective while both directory groups are present.
+    CheckGroupOverlap(handoff::snapshot::CheckGroupOverlap),
     /// Preview one middleware submission to a private local outbox. No API calls.
     Submit(handoff::submit::Options),
     /// Check a queued request against the receiver's independent evidence offline.
@@ -2005,6 +2007,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
     match &menu.command {
         Some(AppCommand::Replay(options)) => return options.run(ui),
         Some(AppCommand::GroupReview(options)) => options.run(ui),
+        Some(AppCommand::CheckGroupOverlap(options)) => options.run(ui),
         Some(AppCommand::Submit(options)) => options.run(ui),
         Some(AppCommand::CheckSubmission(options)) => options.run(ui),
         Some(AppCommand::History {

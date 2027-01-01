@@ -893,7 +893,7 @@ seatwise app group-review --worklist queue.json --snapshot groups.json \
 
 Keep the printed snapshot SHA-256 separately. **Do not send the snapshot to the administrator.** The private `directory_group_snapshot` v3 includes *everyone's* identifiers. The optional `directory_group_review_only` v1 file includes only the selected person's application and directory IDs, scope, source and destination tiers and group IDs, snapshot digest and checks. It is available on the capture day only. Confirm its digest separately. It describes the saved evidence, not current membership or authorization.
 
-Obtain separate approval and recheck both identities, protected status, role precedence, group dependencies, costs and recovery. Stop if access cannot be preserved. Confirm the destination before removing any source grant. Never disable a directory account or change administrator rights.
+Obtain separate approval and recheck both identities, protected status, role precedence, group dependencies, costs and recovery. Stop if access cannot be preserved. Confirm the destination before removing any source grant. Where both groups may safely coexist, [check the intermediate state](#check-a-directory-group-overlap). Never disable a directory account or change administrator rights.
 
 To prepare both files without the original workspace, choose **27** then **2** for the application CSV (all profiles, whole inventory) and **27** then **15** for the directory JSON. Use the actual observation date and keep the JSON outside the CSV directory:
 
@@ -973,6 +973,28 @@ Use the same `directory_group_observations` v1 schema for `before.json`. Collect
 
 The private v2 routing file adds `before_app_sha256` and `before_directory_sha256` to the v1 fields. Retain both original files privately and check these digests separately. Matching files do not prove collection time, current protections, activity, authorization or future synchronization. Verify those independently and collect **new** observations after any change.
 
+#### Check a directory group overlap
+
+Use this optional check **only** if the administrator has verified that both groups can safely coexist and that the destination takes precedence in the application. Do not create an overlap just to pass the check. If priority, other effects or recovery are uncertain, stop. Seatwise does not add or remove memberships.
+
+After a separately approved destination assignment, while the original grant remains, collect **new** observations for everyone on the UTC capture day. Use the same formats as above. In the example:
+
+- `overlap.json`: both `direct_groups` and `effective_groups` for `person-1` contain exactly `group-pro` and `group-basic`, in either order. Protected `person-2` still has only `group-basic`. Check all dedicated static bindings again.
+- `overlap.csv`: the application already shows Basic assigned and Pro explicitly unassigned for Lea, even with both directory groups. Ira still has Basic. Everyone has active, non-administrator access. A second active seat, a missing observation or a direct grant that isn't effective stops the check.
+
+Choose **27** then **16** or run:
+
+```sh
+seatwise app check-group-overlap --worklist queue.json --snapshot groups.json \
+  --snapshot-sha256 SNAPSHOT_PIN --group-review-sha256 GROUP_REVIEW_PIN \
+  --before-app before.csv --before-directory before.json \
+  --overlap-app overlap.csv --overlap-directory overlap.json --export checkpoint.json
+```
+
+Use the original pre-change exports and the independent **Group review SHA-256** from checked v2 routing. Each application CSV is limited to 64 MiB and each directory JSON to 16 MiB. A failed check writes no checkpoint. Investigate rather than removing the original grant.
+
+Keep the **Group overlap SHA-256** separately. The private `directory_group_overlap_check` v1 contains the date, assignment count and digests of the checked routing and both intermediate exports. It does not prove event order or authorize removal. Verify timing, live access and approval independently. After synchronization, collect **fresh** final evidence for `verify`: the selected person must now have only the destination group. An overlap still fails final verification.
+
 #### Replay checked routing and outcomes
 
 Keep the **Group review SHA-256** printed for `checked-routing.json` separately at handoff. To reproduce that exact routing and the subsequent v7 comparison without loading today's profiles, choose **27** then **14**, or run:
@@ -987,6 +1009,8 @@ seatwise app replay --worklist queue.json --snapshot groups.json --snapshot-sha2
 Use the single original CSV and directory JSON from **capture day** for `--before-*`. Use the original observation folder and directory JSON from **after sync** for the outcome, even if sync completed later. Seatwise checks everyone in both systems and reconstructs the routing privately. It doesn't need the routing file itself or expose it again. A snapshot-only routing digest, a changed export (even just new line endings) or missing evidence stops replay without a summary.
 
 The opt-in `historical_receipt_replay` v4 summary adds `checked_group_review: true` to the v1 counts. It means the checked routing was reproduced, not that someone received or approved it. Inspect `needs_review`: a stale effective group still returns exit 3. Without the three additional options, v1 replay checks the outcome only.
+
+If you also recorded an intermediate checkpoint, choose **27** then **17** or add `--overlap-app overlap.csv --overlap-directory overlap.json --overlap-sha256 CHECKPOINT_PIN` to the checked replay above. This reproduces the exact checkpoint on capture day before checking the v7 receipt on its own observation date. The v5 summary adds `checked_group_overlap: true` to the checked-routing result. This flag never overrides discrepancies in the final observations. Keep distinct files for all three stages and verify collection order independently.
 
 ### Compare the outcome of manual work
 

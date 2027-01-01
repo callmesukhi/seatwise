@@ -6,7 +6,9 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Coverage, MAX_SIZE, Receipts, Snapshot, Status, hex_digest, parse_export_date};
+use super::{
+    Coverage, GroupOverlap, MAX_SIZE, Receipts, Snapshot, Status, hex_digest, parse_export_date,
+};
 use crate::apps::middleware;
 
 /// A pinned historical comparison. The private snapshot cannot be reused to
@@ -200,13 +202,39 @@ impl Replay {
             return Err("checked group routing requires a joint v7 receipt");
         }
         let captured = parse_export_date(&self.snapshot.archive.captured_on)?;
-        let review =
-            self.snapshot
-                .reconstruct_group_review(captured, application_csv, directory_json)?;
-        let bytes = serde_json::to_vec_pretty(&review)
-            .map_err(|_| "cannot encode checked group routing")?;
-        if !hex_digest(Sha256::digest(bytes)).eq_ignore_ascii_case(pin) {
-            return Err("original observations did not reproduce the checked group review SHA-256");
+        self.snapshot
+            .reproduce_group_review(captured, application_csv, directory_json, pin)?;
+        Ok(())
+    }
+
+    /// Reproduce both the checked routing and intermediate checkpoint on capture
+    /// day, then the final joint receipt on its own observation day. A verified
+    /// checkpoint cannot excuse a remaining source grant in the final result.
+    pub fn check_groups_with_overlap(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+        evidence: GroupOverlap<'_>,
+        overlap_sha256: &str,
+    ) -> Result<ReplaySummary, String> {
+        self.check_overlap_pin(evidence, overlap_sha256)?;
+        self.check_groups(application_csv, directory_json)
+    }
+
+    pub(crate) fn check_overlap_pin(
+        &self,
+        evidence: GroupOverlap<'_>,
+        pin: &str,
+    ) -> Result<(), &'static str> {
+        if self.version != 7 {
+            return Err("group overlap requires a joint v7 receipt");
+        }
+        let captured = parse_export_date(&self.snapshot.archive.captured_on)?;
+        let (_, digest) = self
+            .snapshot
+            .reconstruct_group_overlap(captured, evidence)?;
+        if !digest.eq_ignore_ascii_case(pin) {
+            return Err("original observations did not reproduce the group overlap SHA-256");
         }
         Ok(())
     }

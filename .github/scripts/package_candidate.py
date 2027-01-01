@@ -277,6 +277,30 @@ def check_directory_groups(directory, run, guide):
     before_groups.write_bytes(upstream.read_bytes())
     proof = ("--before-app", original.name, "--before-directory", before_groups.name,
              "--group-review-sha256", hashlib.sha256(checked.read_bytes()).hexdigest())
+    checkpoint = directory / "studio-overlap-check.json"
+    intermediate = directory / "studio-overlap.json"
+    effective = directory / "studio-overlap.csv"
+    effective.write_text(actual, encoding="ascii")
+    during = ("--overlap-app", effective.name, "--overlap-directory", intermediate.name)
+    check = ("app", "check-group-overlap", *inputs, *proof, *during, "--export", checkpoint.name)
+    initial["observations"][0]["direct_groups"].append("group-basic")
+    intermediate.write_bytes(json.dumps(initial).encode("ascii"))
+    run(*check, expected=1)
+    if checkpoint.exists():
+        raise SystemExit("Direct membership without the effective grant passed the overlap check")
+    initial["observations"][0]["effective_groups"].insert(0, "group-basic")
+    intermediate.write_bytes(json.dumps(initial).encode("ascii"))
+    output += run(*check)
+    checkpoint_pin = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    expected = {"kind": "directory_group_overlap_check", "version": 1, "as_of": today,
+                "assignments": 2, "group_review_sha256": proof[-1],
+                "overlap_app_sha256": hashlib.sha256(effective.read_bytes()).hexdigest(),
+                "overlap_directory_sha256": hashlib.sha256(intermediate.read_bytes()).hexdigest()}
+    if (json.loads(checkpoint.read_bytes()) != expected or checkpoint_pin not in output
+            or (os.name != "nt" and checkpoint.stat().st_mode & 0o077)):
+        raise SystemExit("Expected a private, independently pinned intermediate checkpoint")
+    run(*check, expected=1)
+    overlap = (*during, "--overlap-sha256", checkpoint_pin)
     observed = (*inputs, "--observed", folder.name, "--directory-observed", upstream.name)
     for code in (0, 3):
         if code:
@@ -290,11 +314,19 @@ def check_directory_groups(directory, run, guide):
         replay = run(*command, expected=code)
         summary = json.loads(replay)
         combined = run(*command, *proof, expected=code)
+        full = run(*command, *proof, *overlap, expected=code)
         if (summary["version"] != 1 or summary["receipt_version"] != 7 or summary["needs_review"] != int(bool(code))
                 or json.loads(combined) != dict(summary, version=4, checked_group_review=True)
-                or any(s in output + replay + combined for s in ("@", "app-1", "person-1", "group-pro", "studio-case"))
-                or pin in combined or proof[-1] in combined):
+                or json.loads(full) != dict(summary, version=5, checked_group_review=True, checked_group_overlap=True)
+                or any(s in output + replay + combined + full for s in ("@", "app-1", "person-1", "group-pro", "studio-case"))
+                or any(s in combined + full for s in (pin, proof[-1], checkpoint_pin))):
             raise SystemExit("Expected joint group and application results without private IDs")
+    run(*command, *overlap, expected=2)
+    for i in range(0, len(overlap), 2):
+        run(*command, *proof, *overlap[:i], *overlap[i + 2:], expected=2)
+    effective.write_bytes(effective.read_bytes() + b"\n")
+    if run(*command, *proof, *overlap, expected=1):
+        raise SystemExit("Edited overlap evidence produced a replay result")
     for i in range(0, len(proof), 2):
         run(*command, *proof[:i], *proof[i + 2:], expected=2)
     if run(*command, *proof[:-1], hashlib.sha256(route.read_bytes()).hexdigest(), expected=1):

@@ -79,7 +79,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 
-For a [directory-managed downgrade](docs/applications.md#verify-a-directory-group-downgrade), use **27** then **9** to save the original groups, **13** to recheck both systems before sharing one person's routing, and **11-12** to verify and replay the outcome. A Basic seat doesn't pass if the directory still grants Pro.
+For a [directory-managed downgrade](docs/applications.md#verify-a-directory-group-downgrade), use **27** then **9** to save the original groups, **13** to recheck both systems before sharing one person's routing, and **11-12** to verify and replay the outcome. If both groups may safely coexist, **16** [checks the destination seat during overlap](docs/applications.md#check-a-directory-group-overlap). A Basic seat still fails final verification if the directory grants Pro.
 
 ```sh
 seatwise app plans slack
@@ -142,7 +142,7 @@ After separately approved manual work, use [`verify --template`](docs/applicatio
 
 Keep the receipt digest separately when you verify an assignment snapshot. [Replay a past comparison](docs/applications.md#replay-a-historical-receipt) with `seatwise app replay` or **27** then **6** to check the original evidence without reopening the workspace. For a workflow-managed change, choose **27** then **7** to [check for rules that could restore the old license](docs/applications.md#check-independent-middleware-grants) even when the app shows the right seat.
 
-For a directory downgrade, keep the **Group review SHA-256** from the pre-change check. Use **27** then **14** to [replay the handoff and both systems' outcomes](docs/applications.md#replay-checked-routing-and-outcomes) without exposing the member's IDs again.
+For a directory downgrade, keep the **Group review SHA-256** from the pre-change check. Use **27** then **14** to [replay the handoff and both systems' outcomes](docs/applications.md#replay-checked-routing-and-outcomes) without exposing the member's IDs again. Use **17** with the separate **Group overlap SHA-256** to include the intermediate check.
 
 ## Quick start
 

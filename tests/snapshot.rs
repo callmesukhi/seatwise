@@ -7,7 +7,7 @@ use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
 fn joint_directory_receipt_replays_with_an_independently_encoded_stale_grant() {
-    use seatwise::apps::verification::Replay;
+    use seatwise::apps::verification::{GroupOverlap, Replay};
 
     // Minimal v2 bundle and v3 snapshot. The pins were calculated outside
     // Seatwise with compact snapshot JSON and sorted, two-space receipt JSON.
@@ -96,6 +96,29 @@ fn joint_directory_receipt_replays_with_an_independently_encoded_stale_grant() {
     );
     // Independent pretty, sorted v2 routing, including both exact pre-change digests.
     let review_pin = "95b693fac943da6600f213ab257b7b5b8cbabf83402641a7866cf30453a46dd0";
+    let overlap = std::str::from_utf8(directory).unwrap().replacen(
+        r#""direct_groups":["group-basic"]"#,
+        r#""direct_groups":["group-pro","group-basic"]"#,
+        1,
+    );
+    let evidence = || GroupOverlap {
+        before_app: original.as_bytes(),
+        before_directory: upstream.as_bytes(),
+        review_sha256: review_pin,
+        overlap_app: app,
+        overlap_directory: overlap.as_bytes(),
+    };
+    // Sorted checkpoint JSON encoded independently, with distinct membership order.
+    let overlap_pin = "617150709fbe25fe5210bc087b464a07be3d5877f66d84bc5df33583d94e307f";
+    assert_eq!(
+        snapshot.check_group_overlap(date, evidence()).unwrap().1,
+        overlap_pin
+    );
+    let with_overlap = replay
+        .check_groups_with_overlap(app, directory, evidence(), overlap_pin)
+        .unwrap();
+    assert_eq!(with_overlap.needs_review, 1);
+    assert_eq!(with_overlap.applications["custom"].selected.differs, 1);
     let summary = replay
         .check_groups_with_review(
             app,

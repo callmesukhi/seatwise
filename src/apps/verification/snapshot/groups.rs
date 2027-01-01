@@ -17,6 +17,27 @@ const SCOPE: &str =
     "use one directory, one dedicated static group per tier and one seat per person";
 const SELECTION: &str = "select one directory group downgrade to an independently populated tier";
 
+pub(super) enum Stage {
+    Before,
+    Overlap,
+    After,
+}
+
+/// Evidence for a destination-first group move on the snapshot date.
+/// Never derive observations from the reviewed routing or the desired state.
+pub struct GroupOverlap<'a> {
+    /// Exact original application export used for checked routing.
+    pub before_app: &'a [u8],
+    /// Exact original directory export used for checked routing.
+    pub before_directory: &'a [u8],
+    /// Independently retained SHA-256 of the checked v2 routing.
+    pub review_sha256: &'a str,
+    /// New whole-inventory application CSV while both grants are present.
+    pub overlap_app: &'a [u8],
+    /// New directory observations including direct and effective memberships.
+    pub overlap_directory: &'a [u8],
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Directory {
@@ -143,7 +164,7 @@ impl Directory {
         baseline: &Baseline,
         snapshot: &Snapshot,
         bytes: &[u8],
-        phase: Phase,
+        stage: Stage,
     ) -> Result<BTreeMap<usize, Status>, &'static str> {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err("directory observations exceed 16 MiB");
@@ -154,9 +175,9 @@ impl Directory {
             "expected named directory observations with explicit group lists",
         )?;
         let scope = baseline.scope();
-        let date_matches = match phase {
-            Phase::Before => report.as_of == snapshot.archive.captured_on,
-            Phase::After => report.as_of == snapshot.as_of.to_string(),
+        let date_matches = match stage {
+            Stage::Before | Stage::Overlap => report.as_of == snapshot.archive.captured_on,
+            Stage::After => report.as_of == snapshot.as_of.to_string(),
         };
         if report.kind != "directory_group_observations"
             || report.version != 1
@@ -208,19 +229,27 @@ impl Directory {
             let [assignment] = member.assignments.as_slice() else {
                 return Err(SCOPE);
             };
-            let tier = match phase {
-                Phase::Before => &assignment.license,
-                Phase::After => assignment.target.as_ref().unwrap_or(&assignment.license),
+            let source = self.groups.get(&assignment.license).ok_or(SCOPE)?;
+            let target = assignment
+                .target
+                .as_ref()
+                .map(|tier| self.groups.get(tier).ok_or(SCOPE))
+                .transpose()?;
+            let matches_groups = |ids: &[String]| match (&stage, target) {
+                (Stage::Overlap, Some(target)) => {
+                    ids.len() == 2 && ids.contains(source) && ids.contains(target)
+                }
+                (Stage::After, Some(target)) => ids == std::slice::from_ref(target),
+                _ => ids == std::slice::from_ref(source),
             };
-            let group = self.groups.get(tier).ok_or(SCOPE)?;
             let membership = match observed.get(user) {
                 None => Status::Incomplete,
                 Some(row)
                     if row.identity_active
                         && row.app_assigned
                         && row.group_only
-                        && row.direct_groups == std::slice::from_ref(group)
-                        && row.effective_groups == std::slice::from_ref(group) =>
+                        && matches_groups(&row.direct_groups)
+                        && matches_groups(&row.effective_groups) =>
                 {
                     Status::Matches
                 }
@@ -340,7 +369,7 @@ impl Snapshot {
         self.reconstruct_group_review(today, application_csv, directory_json)
     }
 
-    pub(super) fn reconstruct_group_review(
+    fn reconstruct_group_review(
         &self,
         captured: Date,
         application_csv: &[u8],
@@ -367,7 +396,7 @@ impl Snapshot {
             baseline,
             self,
             directory_json,
-            Phase::Before,
+            Stage::Before,
         )?;
         if groups.values().any(|s| *s != Status::Matches) {
             return Err(
@@ -379,5 +408,86 @@ impl Snapshot {
         review["before_directory_sha256"] = json!(hex_digest(Sha256::digest(directory_json)));
         review.sort_all_objects();
         Ok(review)
+    }
+
+    pub(super) fn reproduce_group_review(
+        &self,
+        captured: Date,
+        application_csv: &[u8],
+        directory_json: &[u8],
+        pin: &str,
+    ) -> Result<String, &'static str> {
+        let review = self.reconstruct_group_review(captured, application_csv, directory_json)?;
+        let bytes = serde_json::to_vec_pretty(&review)
+            .map_err(|_| "cannot encode checked group routing")?;
+        let digest = hex_digest(Sha256::digest(bytes));
+        if !digest.eq_ignore_ascii_case(pin) {
+            return Err("original observations did not reproduce the checked group review SHA-256");
+        }
+        Ok(digest)
+    }
+
+    /// Check the intermediate state for a single reviewed downgrade. The selected
+    /// user must have both directory groups but only the destination seat.
+    /// Returns private checkpoint JSON bytes and the SHA-256 to retain separately,
+    /// not authorization to remove a membership. Verify collection order independently.
+    pub fn check_group_overlap(
+        &self,
+        today: Date,
+        evidence: GroupOverlap<'_>,
+    ) -> Result<(Vec<u8>, String), &'static str> {
+        if self.as_of != today {
+            return Err("compare group overlap on the snapshot date");
+        }
+        self.reconstruct_group_overlap(today, evidence)
+    }
+
+    pub(super) fn reconstruct_group_overlap(
+        &self,
+        captured: Date,
+        evidence: GroupOverlap<'_>,
+    ) -> Result<(Vec<u8>, String), &'static str> {
+        let review = self.reproduce_group_review(
+            captured,
+            evidence.before_app,
+            evidence.before_directory,
+            evidence.review_sha256,
+        )?;
+        if evidence.overlap_app.len() > super::MAX_SIZE {
+            return Err("application observations exceed 64 MiB");
+        }
+        let entry = self.archive.profiles.values().next().ok_or(SELECTION)?;
+        let baseline = &entry.baseline;
+        // The destination must already be effective in the application. The
+        // temporary second group is permitted only in this directory check.
+        let seats = baseline.compare(evidence.overlap_app, captured, Coverage::WholeInventory)?;
+        if seats.values().any(|s| *s != Status::Matches) {
+            return Err(
+                "stop: verify the destination seat, continued access and every other assignment during overlap",
+            );
+        }
+        let groups = entry.directory.as_ref().ok_or(SELECTION)?.compare(
+            baseline,
+            self,
+            evidence.overlap_directory,
+            Stage::Overlap,
+        )?;
+        if groups.values().any(|s| *s != Status::Matches) {
+            return Err(
+                "stop: verify both dedicated groups for the selected person and unchanged grants for everyone else",
+            );
+        }
+        let mut checkpoint = json!({
+            "kind": "directory_group_overlap_check", "version": 1,
+            "as_of": self.archive.captured_on, "assignments": seats.len(),
+            "group_review_sha256": review,
+            "overlap_app_sha256": hex_digest(Sha256::digest(evidence.overlap_app)),
+            "overlap_directory_sha256": hex_digest(Sha256::digest(evidence.overlap_directory)),
+        });
+        checkpoint.sort_all_objects();
+        let bytes = serde_json::to_vec_pretty(&checkpoint)
+            .map_err(|_| "cannot encode group overlap checkpoint")?;
+        let digest = hex_digest(Sha256::digest(&bytes));
+        Ok((bytes, digest))
     }
 }

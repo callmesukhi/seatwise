@@ -34,6 +34,20 @@ use crate::cli::export_source;
 use crate::cli::managed::{hex_digest, read_artifact};
 use crate::people::{fresh_export, today};
 
+fn prompt_artifacts<const N: usize>(
+    ui: &mut Terminal<'_>,
+    prompts: [&str; N],
+) -> Result<Option<[String; N]>> {
+    let mut answers = prompts.map(|_| String::new());
+    for (prompt, answer) in prompts.into_iter().zip(&mut answers) {
+        *answer = ui.prompt(prompt)?;
+        if answer.is_empty() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(answers))
+}
+
 /// Review selected proposals without connecting to an application.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("destination").args(["preview", "export"])))]
@@ -849,6 +863,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
             ui.step("Directory groups: 9 Save one downgrade against pinned decisions, 10 Export snapshot-only routing, 11 Compare both exports, 12 Replay both exports")?;
             ui.step("13 Recheck both systems before exporting one person's routing, 14 Replay checked routing and both outcomes")?;
             ui.step("15 Prepare blank directory observations for everyone in a group snapshot")?;
+            ui.step("16 Check the destination seat while both groups are present, 17 Replay before, overlap and final evidence")?;
             match ui
                 .prompt("Choose a snapshot task (Enter to cancel):")?
                 .as_str()
@@ -870,6 +885,8 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     directory_template = true;
                     (false, false)
                 }
+                "16" => return snapshot::CheckGroupOverlap::guided(ui),
+                "17" => return replay::guided(ui, replay::Evidence::Overlap),
                 choice @ ("4" | "5" | "9") => {
                     linked = true;
                     linked_workflow = choice == "5";
@@ -877,7 +894,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1 through 15".into()),
+                _ => return Err("choose 1 through 17".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {
