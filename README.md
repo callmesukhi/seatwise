@@ -66,12 +66,13 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Full and Limited Members](docs/applications.md#mural-tiered-members), company activity and platform fee | Mural Enterprise with confirmed tiered pricing (manual proposals only) |
 | Mapped [direct users and account work](docs/applications.md#mailchimp-marketing-seats) | Mailchimp Marketing Free, Essentials, Standard and Premium (review only, no per-seat savings) |
 | [Included owner and additional seats](docs/applications.md#semrush-one-seats), sign-ins and human work | Semrush One Starter, Pro+ and Advanced (review only) |
+| [Marketing Users and additional packs](docs/applications.md#marketo-engage-users), optional offline identity and API-only checks | Adobe Marketo Engage standard Select, Prime and Ultimate (review only) |
 | [User Activity CSV and separate account work](docs/applications.md#docusign-esignature-senders) | Docusign eSignature Standard and Business Pro (sender review only; Viewers still use seats) |
 | [Team and Adoption Reports](docs/applications.md#1password-business) mapped to members and guests | 1Password Business (review only) |
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | Claude |
-| Operator-supplied named-seat evidence and rules | 10 CSV templates and custom applications |
+| Operator-supplied named-seat evidence and rules | 9 CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

@@ -81,7 +81,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 60;
+pub const CATALOG_VERSION: u32 = 61;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -253,6 +253,7 @@ impl Application {
             | "cursor"
             | "intercom"
             | "mailchimp"
+            | "marketo"
             | "semrush"
             | "docusign"
             | "jetbrains"
@@ -325,6 +326,9 @@ impl Application {
             }
             "mailchimp" => Err(
                 "Mailchimp Marketing seats are included; reconcile plan, contacts and sends separately",
+            ),
+            "marketo" => Err(
+                "reconcile Marketo contacts, included Marketing Users, additional packs and add-ons separately",
             ),
             "semrush" => Err(
                 "reconcile the included owner, additional Semrush seats and separately licensed tools with the subscription",
@@ -525,6 +529,11 @@ impl Application {
                 Unknown,
                 "Check User Management and upstream ownership. SCIM not verified. Freeing a user slot does not cancel the subscription charge.",
                 "https://www.semrush.com/kb/1409-user-management",
+            ),
+            "marketo" if membership::MARKETO.contains(&plan) => (
+                Conditional,
+                "User Management API, not verified SCIM. Check Adobe IMS ownership: standard users and API-only users can have different administrators. Review all workspaces and integration dependencies.",
+                "https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/user-management",
             ),
             "jetbrains" if membership::JETBRAINS.contains(&plan) => (
                 Conditional,
@@ -1204,13 +1213,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://knowledge.hubspot.com/account-management/manage-seats",
         signals: &["last_active", "last_paid_feature"],
     },
-    template(
-        MARKETING,
-        "marketo",
-        "Marketo",
-        "https://business.adobe.com/products/marketo/adobe-marketo.html",
-        "Check live campaigns and scheduled programs.",
-    ),
+    Application {
+        id: "marketo",
+        category: MARKETING,
+        name: "Adobe Marketo Engage",
+        collection: Collection::Mapped,
+        activity: "Map successful sign-ins and verified human work across the instance. Audit Trail omits some products and includes failed logins. Exclude automatic campaigns and API traffic.",
+        actions: "Review only. Count API-only users against capacity but protect them. Check live campaigns, scheduled programs, integrations and separate add-ons. User capacity is not contact-based spend.",
+        source: "https://helpx.adobe.com/legal/product-descriptions/adobe-marketo-engage---product-description.html",
+        signals: &["last_login", "last_marketo_work"],
+    },
     Application {
         id: "mailchimp",
         category: MARKETING,

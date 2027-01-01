@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use super::{
     Application,
     contracts::Contract,
-    evidence::{CreativeCloud, Microsoft365, Observation},
+    evidence::{CreativeCloud, Marketo, Microsoft365, Observation},
     reports::microsoft_licenses,
 };
 use crate::audit::recent;
@@ -21,6 +21,7 @@ pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
 pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
 pub(super) const IDEA_PRODUCT: &str = "II";
 pub(super) const MAILCHIMP: &[&str] = &["free", "essentials", "standard", "premium"];
+pub(super) const MARKETO: &[&str] = &["select", "prime", "ultimate"];
 pub(super) const SALESLOFT: &[&str] = &["advanced", "premier"];
 pub(super) const SEMRUSH_ONE: &[&str] = &["one-starter", "one-pro-plus", "one-advanced"];
 pub(super) const SLACK_FAIR: &[&str] = &["pro-fair", "business-plus-fair"];
@@ -63,6 +64,7 @@ pub(super) enum Membership {
     Jetbrains,
     Lucid,
     Mailchimp,
+    Marketo,
     Microsoft365,
     Salesloft,
     Semrush,
@@ -106,6 +108,7 @@ impl Membership {
             ("slack", "enterprise-plus") => Some(Self::SlackEnterprise),
             ("gong", "foundation") => Some(Self::Gong),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
+            ("marketo", _) if MARKETO.contains(&plan) => Some(Self::Marketo),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
             ("semrush", _) if SEMRUSH_ONE.contains(&plan) => Some(Self::Semrush),
             ("linkedin-sales-navigator", _) if NAVIGATOR.contains(&plan) => Some(Self::Navigator),
@@ -274,6 +277,20 @@ impl Membership {
                 "pending_invites",
                 "product_scope",
             ],
+            Self::Marketo => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "active_seats",
+                "api_only_users",
+                "additional_packs",
+                "total_seats",
+                "pending_invites",
+                "other_use_checked",
+                "activity_through",
+            ],
             Self::Semrush => &[
                 "snapshot_date",
                 "product_scope",
@@ -412,6 +429,10 @@ impl Membership {
                 "last_semrush_work",
                 "recent Semrush login alone does not establish human work",
             ),
+            Self::Marketo => (
+                "last_marketo_work",
+                "recent Marketo login alone does not establish human work",
+            ),
             Self::Apollo => (
                 "last_apollo_work",
                 "recent Apollo access alone does not establish human work",
@@ -534,6 +555,7 @@ pub(super) struct Population {
     expected: Option<(usize, usize)>,
     apollo_profiles: BTreeMap<String, String>,
     pub(super) creative_cloud: Option<CreativeCloud>,
+    pub(super) marketo: Option<Marketo>,
     pub(super) microsoft_365: Option<Microsoft365>,
     owners: usize,
     admins: usize,
@@ -611,6 +633,62 @@ impl Population {
         Ok((used_licenses, review))
     }
 
+    fn marketo<'a>(
+        &mut self,
+        plan: &str,
+        total: usize,
+        as_of: Date,
+        get: impl Fn(&str) -> &'a str,
+    ) -> Result<(usize, Option<&'static str>), &'static str> {
+        if get("product_scope") != plan
+            || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+            || !super::usage::numeric_id(get("user_id"))
+            || get("pending_invites") != "0"
+        {
+            return Err(
+                "confirm Marketo plan, UTC snapshot, numeric user IDs and no pending invitations",
+            );
+        }
+        let api_only = get("api_only_users")
+            .parse()
+            .map_err(|_| "confirm the Marketo API-only user count")?;
+        let packs: usize = get("additional_packs")
+            .parse()
+            .map_err(|_| "confirm purchased Marketo user packs")?;
+        let capacity: usize = get("total_seats")
+            .parse()
+            .map_err(|_| "confirm the total Marketo user allowance")?;
+        if packs.checked_mul(5).and_then(|n| n.checked_add(25)) != Some(capacity)
+            || total > capacity
+        {
+            return Err("reconcile 25 included Marketo users plus additional packs of five");
+        }
+        let counts = self.marketo.get_or_insert(Marketo {
+            api_only_users: 0,
+            additional_packs: packs,
+            total_seats: capacity,
+            unused_packs: packs.min((capacity - total) / 5),
+        });
+        if counts.total_seats != capacity {
+            return Err("inconsistent Marketo user allowances");
+        }
+        if get("member_role") == "api-only" {
+            if !get("last_login").is_empty() || !get("last_marketo_work").is_empty() {
+                return Err("do not attribute human activity to Marketo API-only users");
+            }
+            counts.api_only_users += 1;
+        }
+        let review = match get("other_use_checked") {
+            "false" => Some("check Marketo use outside Audit Trail before assessing inactivity"),
+            "true" if super::evidence::date(get("activity_through"), as_of) != Some(as_of) => {
+                Some("verify Marketo activity coverage through the inventory date")
+            }
+            "true" => None,
+            _ => return Err("confirm whether Marketo activity outside Audit Trail was checked"),
+        };
+        Ok((api_only, review))
+    }
+
     pub(super) fn record<'a>(
         &mut self,
         product: Membership,
@@ -639,6 +717,7 @@ impl Population {
                 | Membership::Apollo
                 | Membership::Microsoft365
                 | Membership::Mailchimp
+                | Membership::Marketo
                 | Membership::Semrush
                 | Membership::Docusign
                 | Membership::Gong
@@ -665,6 +744,11 @@ impl Population {
                 let (used, reason) = self.adobe(plan, as_of, &get)?;
                 review = reason;
                 used
+            }
+            Membership::Marketo => {
+                let (api_only, reason) = self.marketo(plan, total, as_of, &get)?;
+                review = reason;
+                api_only
             }
             Membership::Slack | Membership::SlackEnterprise => {
                 if get("product_scope") != plan
@@ -1190,6 +1274,7 @@ impl Population {
                 | Membership::Apollo
                 | Membership::Microsoft365
                 | Membership::Salesloft
+                | Membership::Marketo
                 | Membership::Semrush
                 | Membership::Jetbrains
                 | Membership::Navigator
@@ -1207,6 +1292,14 @@ impl Population {
                 return Err("map Creative Cloud roles to user, admin or service");
             }
             (Membership::Gong, _) => return Err("map Gong roles to user, admin or service"),
+            (Membership::Marketo, "admin") => {
+                self.admins += 1;
+                true
+            }
+            (Membership::Marketo, "service" | "api-only") => true,
+            (Membership::Marketo, _) => {
+                return Err("map Marketo roles to user, admin, service or api-only");
+            }
             (Membership::Navigator, "admin" | "reporting") => true,
             (Membership::Navigator, _) => {
                 return Err("map Sales Navigator permissions to user, admin or reporting");
@@ -1353,6 +1446,14 @@ impl Population {
             Membership::Docusign => {
                 if self.admins == 0 {
                     return Err("include the protected Docusign account administrators");
+                }
+                Ok(None)
+            }
+            Membership::Marketo => {
+                if self.admins == 0 || self.marketo.is_none_or(|c| c.api_only_users != other) {
+                    return Err(
+                        "include protected Marketo administrators and reconcile all API-only users",
+                    );
                 }
                 Ok(None)
             }

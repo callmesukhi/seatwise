@@ -1091,6 +1091,28 @@ def check_evidence(directory, binary, run):
             or "unpriced" not in audit or any(key in audit for key in ("@", "57201", "S12", "2026-09-02"))):
         raise SystemExit("Unexpected Sales Navigator population, work or disclosure")
 
+    example = guide.split("### Marketo Engage users\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "marketo", "--plan", "prime", "--account", "engage42",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("marketo", "marketo-users", "instance.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    users = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0])
+    report = directory / "instance.json"
+    report.write_text(json.dumps(users), encoding="ascii")
+    command = ("app", "import", "marketo", "--format", "marketo-users", "--roster", "instance.csv",
+               "--report", "instance.json", "--as-of", "2026-12-20", "--period", "120", "--out")
+    run(*command, "marketo.csv")
+    audit = run("audit", "--app", "marketo", "marketo.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 6 | proposals: 0 | reviews: 3 | keeps: 3" not in audit
+            or "6 of 30 users including 1 API-only | 1 of 1 additional packs unused" not in audit
+            or "Inactive: 1 |" not in audit or "login alone" not in audit or "outside Audit Trail" not in audit
+            or "unpriced" not in audit or any(key in audit for key in ("@", "engage42", "2026-09-02"))):
+        raise SystemExit("Unexpected Marketo user allowance, activity classification or disclosure")
+    users["users"][0]["apiOnly"] = False
+    report.write_text(json.dumps(users), encoding="ascii")
+    run(*command, "mismatched-marketo.csv", expected=1)
+    if (directory / "mismatched-marketo.csv").exists():
+        raise SystemExit("Marketo API-only mismatch produced a file")
+
     example = guide.split("### Semrush One seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "semrush", "--plan", "one-pro-plus", "--account", "market42",
         "--recommended", "--coverage-days", "120")

@@ -538,6 +538,19 @@ pub struct CreativeCloud {
     pub purchased_seats: usize,
 }
 
+/// Standard Marketo Engage user allowance, independent of contact-based spend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marketo {
+    /// Counted API-only accounts, never candidates for inactivity review.
+    pub api_only_users: usize,
+    /// Confirmed purchased packs of five additional Marketing Users.
+    pub additional_packs: usize,
+    /// Included users plus purchased packs.
+    pub total_seats: usize,
+    /// Whole additional packs not needed at current usage, not invoice savings.
+    pub unused_packs: usize,
+}
+
 /// Microsoft 365 assignments by effective user, not the number of assignment paths.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Microsoft365 {
@@ -557,6 +570,8 @@ pub struct Evaluated {
     pub rows: Vec<Finding>,
     /// Present only for a reconciled Creative Cloud named-user bundle.
     pub creative_cloud: Option<CreativeCloud>,
+    /// Present only for a reconciled standard Marketo Engage instance.
+    pub marketo: Option<Marketo>,
     /// Present only for a reconciled Microsoft 365 suite SKU.
     pub microsoft_365: Option<Microsoft365>,
     pub(super) native: Option<super::NativeReport>,
@@ -1507,6 +1522,8 @@ fn inspect_csv(
                     item.reason = "inactive across Lucid Suite; check document and shape library transfers and automatic licensing";
                 } else if membership == Some(super::membership::Membership::Apollo) {
                     item.reason = "inactive by policy; check Apollo sequences, deals, scheduled messages and mailbox ownership";
+                } else if membership == Some(super::membership::Membership::Marketo) {
+                    item.reason = "inactive by policy; review Marketo campaigns, scheduled programs and separate add-ons";
                 } else if membership == Some(super::membership::Membership::SlackEnterprise) {
                     item.reason =
                         "inactive by policy; verify other Slack use and Enterprise+ contract terms";
@@ -1574,6 +1591,7 @@ fn inspect_csv(
         Evaluated {
             rows: result,
             creative_cloud: population.creative_cloud,
+            marketo: population.marketo,
             microsoft_365: population.microsoft_365,
             native,
         },

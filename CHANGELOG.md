@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v61 replaces the Marketo template with [Marketo Engage user review](docs/applications.md#marketo-engage-users). Count protected API-only users, check a minimized Get Users export and distinguish unused packs from invoice savings. Replace template rules, remove pricing and regenerate detailed reviews.
 - [Directory group verification](docs/applications.md#verify-a-directory-group-downgrade) binds one accepted downgrade to dedicated groups and compares independent directory and application evidence for everyone in scope. Use `app group-review --before-app CSV --before-directory JSON` to recheck original assignments before exporting private single-person routing. No directory writes.
 - Catalog v60 replaces the Semrush template with [Semrush One seat review](docs/applications.md#semrush-one-seats). Reconcile the included owner and purchased slots separately from toolkit access. Replace legacy rules, remove pricing and regenerate detailed reviews.
 - `Workspace::preview_submission` lets an offline host check the reviewed portfolio, workflow simulation and receiver route. It returns the accepted-only forecast and expected submission digest without publishing anything.

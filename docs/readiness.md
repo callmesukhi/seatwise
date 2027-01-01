@@ -192,6 +192,8 @@ For Claude, confirm the actual contract and whether the Team Premium to Standard
 
 For [Semrush One](applications.md#semrush-one-seats), compare User Management with the purchased extra slots and one included owner. Try a missing owner, a pending invitation and a tool add-on counted as another seat. Check that a recent login alone, incomplete coverage or separately licensed access cannot establish inactivity. Never include actual queries or domains.
 
+For [Marketo Engage](applications.md#marketo-engage-users), confirm the instance's standard allowance, purchased packs and total users independently. Include an API-only integration with no logins. Change its API-only flag, omit an admin and try a different instance in the saved report. Each mismatch must stop the import. Check 25 and 26 users against one additional pack: only the first population leaves a whole pack unused. Verify incomplete Audit Trail coverage cannot establish inactivity.
+
 ## Check local inputs
 
 Use a private directory, a complete People CSV and its actual UTC export date. These commands don't read credentials or contact any service:

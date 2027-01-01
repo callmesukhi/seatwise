@@ -312,6 +312,8 @@ pub enum ImportFormat {
     GithubLicenses,
     /// Apollo Organization users JSON. Paid status and activity come from the roster.
     ApolloUsers,
+    /// Marketo Engage users JSON. Roles, allowance and activity come from the roster.
+    MarketoUsers,
     /// Lucid Suite subscription, grants and users JSON. Activity comes from the roster.
     LucidLicenses,
     /// Microsoft 365 E3/E5 SKU and user assignment JSON. Optionally add --graph-usage.
@@ -383,6 +385,7 @@ impl ImportFormat {
             Self::GithubCopilot => NativeReport::GithubCopilot,
             Self::GithubLicenses => NativeReport::GithubLicenses,
             Self::ApolloUsers => NativeReport::ApolloUsers,
+            Self::MarketoUsers => NativeReport::MarketoUsers,
             Self::LucidLicenses => NativeReport::LucidLicenses,
             Self::MicrosoftLicenses => NativeReport::MicrosoftLicenses,
             Self::NavigatorLicenses => NativeReport::NavigatorLicenses,
@@ -1015,6 +1018,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks inventory only. Supply independent paid work dates for both Lucidchart and Lucidspark."
         )?;
+    } else if app.id == "marketo" {
+        writeln!(
+            ui.out,
+            "Import checks user identities and API-only status, not activity. Supply successful human sign-ins and work dates separately."
+        )?;
     } else if app.id == "linkedin-sales-navigator" {
         writeln!(
             ui.out,
@@ -1147,6 +1155,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::GithubCopilot => ImportFormat::GithubCopilot,
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
         NativeReport::ApolloUsers => ImportFormat::ApolloUsers,
+        NativeReport::MarketoUsers => ImportFormat::MarketoUsers,
         NativeReport::LucidLicenses => ImportFormat::LucidLicenses,
         NativeReport::MicrosoftLicenses => ImportFormat::MicrosoftLicenses,
         NativeReport::NavigatorLicenses => ImportFormat::NavigatorLicenses,
@@ -1300,6 +1309,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::ApolloUsers) => {
             "Apollo Organization user identities (--format apollo-users, independent paid roster and activity required)"
+        }
+        SourceKind::Native(NativeReport::MarketoUsers) => {
+            "Marketo Engage users and API-only flags (--format marketo-users, independent roster and work dates required)"
         }
         SourceKind::Native(NativeReport::LucidLicenses) => {
             "Lucid Suite license inventory (--format lucid-licenses, independent work dates required)"
@@ -2607,6 +2619,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                 format,
                 NativeReport::Clickup
                     | NativeReport::ApolloUsers
+                    | NativeReport::MarketoUsers
                     | NativeReport::LucidLicenses
                     | NativeReport::MicrosoftLicenses
                     | NativeReport::SlackBilling
@@ -2711,6 +2724,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "Trusted paid Suite roster CSV with Lucid user IDs, grant dates and independent work in both products:"
         } else if format == Some(ImportFormat::ApolloUsers) {
             "Trusted Apollo paid roster CSV with permission profile IDs and independent access and work dates:"
+        } else if format == Some(ImportFormat::MarketoUsers) {
+            "Complete Marketo roster CSV with API-only accounts, pack counts and independent human activity:"
         } else if format == Some(ImportFormat::NavigatorLicenses) {
             "Trusted roster CSV with activated Seat IDs, permissions and independent Sales Navigator work:"
         } else if format == Some(ImportFormat::GithubLicenses) {
@@ -2731,6 +2746,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             ImportFormat::ApolloUsers => {
                 "Minimized Apollo users JSON with all pages and separately verified Billing and Seat Managers:"
+            }
+            ImportFormat::MarketoUsers => {
+                "Minimized Marketo Get Users JSON covering all pages of the instance:"
             }
             ImportFormat::GithubLicenses => {
                 "GitHub.com Enterprise license CSV (verify enterprise and date separately):"
@@ -3158,6 +3176,7 @@ pub(super) fn renewals(
 struct Evaluation {
     rows: Vec<Finding>,
     creative_cloud: Option<evidence::CreativeCloud>,
+    marketo: Option<evidence::Marketo>,
     microsoft_365: Option<evidence::Microsoft365>,
     grants: Option<apps::grants::Grants>,
     id: String,
@@ -3339,6 +3358,7 @@ fn evaluate_bytes(
     let evidence::Evaluated {
         mut rows,
         creative_cloud,
+        marketo,
         microsoft_365,
         ..
     } = coverage
@@ -3376,6 +3396,7 @@ fn evaluate_bytes(
     Ok(Evaluation {
         rows,
         creative_cloud,
+        marketo,
         microsoft_365,
         grants,
         id: digest.finish(usage.as_deref(), bytes),
@@ -3425,6 +3446,7 @@ fn display_mapped_summary(
     let Evaluation {
         rows,
         creative_cloud,
+        marketo,
         microsoft_365,
         ..
     } = evaluation;
@@ -3446,6 +3468,17 @@ fn display_mapped_summary(
             counts.api_allocations,
             counts.used_licenses,
             counts.purchased_seats,
+        )?;
+    }
+    if let Some(counts) = marketo {
+        writeln!(
+            ui.out,
+            "Marketo: {} of {} users including {} API-only | {} of {} additional packs unused | not invoice savings",
+            rows.len(),
+            counts.total_seats,
+            counts.api_only_users,
+            counts.unused_packs,
+            counts.additional_packs
         )?;
     }
     if let Some(counts) = microsoft_365 {

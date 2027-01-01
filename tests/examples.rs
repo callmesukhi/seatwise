@@ -5501,6 +5501,172 @@ fn salesloft_reconciles_paid_package_assignments_separately_from_registration_an
 }
 
 #[test]
+fn marketo_counts_api_users_but_reviews_only_independent_human_activity() {
+    use seatwise::apps::{
+        Support,
+        collector::Scope,
+        evidence::{Action, Classification, Marketo, Outcome},
+        find,
+    };
+    let app = find("marketo").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "marketing",
+        account: Some("engage42"),
+    };
+    let roster = documented_block("### Marketo Engage users", "```csv");
+    let day = jiff::civil::date(2026, 12, 20);
+    let mut policy = app.recommended_policy_for("prime").unwrap();
+    policy.coverage_days = Some(120);
+    let audit = |csv: &str| scope.evaluate_inventory(csv.as_bytes(), &policy, day, None);
+    let result = audit(roster).unwrap();
+    assert_eq!(
+        result.marketo,
+        Some(Marketo {
+            api_only_users: 1,
+            total_seats: 30,
+            additional_packs: 1,
+            unused_packs: 1,
+        })
+    );
+    let rows = result.rows;
+    assert!(rows[..3].iter().all(|r| r.outcome == Outcome::Keep));
+    assert!(rows[3..].iter().all(|r| r.outcome == Outcome::Review));
+    assert_eq!(rows[3].classification, Classification::Inactive);
+    assert!(rows[4].reason.contains("login alone"));
+    assert!(rows[5].reason.contains("outside Audit Trail"));
+    assert!(
+        rows[4..]
+            .iter()
+            .all(|r| r.classification == Classification::InsufficientEvidence)
+    );
+    for csv in [
+        roster.replace(",2026-09-02", ","),
+        roster.replace("true,2026-12-20,2026-09-01", "true,2026-12-19,2026-09-01"),
+    ] {
+        assert_eq!(
+            audit(&csv).unwrap().rows[3].classification,
+            Classification::InsufficientEvidence
+        );
+    }
+    for (before, after) in [
+        ("true,engage42,102", "false,engage42,102"),
+        ("true,engage42,101", "false,engage42,101"),
+        (",admin,true,", ",user,true,"),
+        (",user,false,", ",user,true,"),
+        (",user,false,", ",service,false,"),
+        (",102,", ",101,"),
+        (",102,", ",0102,"),
+        (",active,", ",locked,"),
+        (",prime,", ",select,"),
+        (",engage42,", ",another,"),
+        ("2026-12-20,prime", "2026-12-19,prime"),
+        (",6,1,1,30,", ",5,1,1,30,"),
+        (",6,1,1,30,", ",6,0,1,30,"),
+        (",6,1,1,30,", ",6,1,0,30,"),
+        (",6,1,1,30,", ",6,1,18446744073709551615,30,"),
+        (",30,0,", ",30,1,"),
+        (",30,0,false,,,", ",30,0,false,,2026-12-01,"),
+    ] {
+        assert!(
+            audit(&roster.replace(before, after)).is_err(),
+            "{before} -> {after}"
+        );
+    }
+    assert!(audit(&roster.replacen(",1,30,", ",0,25,", 1)).is_err());
+    let mut full = roster.to_owned();
+    for n in 7..=26 {
+        full.push_str(&format!("member{n}@example.com,seat,2026-01-01,false,engage42,2{n},2026-12-20,prime,active,user,false,6,1,1,30,0,true,2026-12-20,,\n"));
+        if n >= 25 {
+            let csv = full.replace(",6,1,1,30,", &format!(",{n},1,1,30,"));
+            assert_eq!(
+                audit(&csv).unwrap().marketo.unwrap().unused_packs,
+                usize::from(n == 25)
+            );
+            assert_eq!(audit(&csv.replace(",1,30,", ",0,25,")).is_ok(), n == 25);
+        }
+    }
+    for plan in ["select", "prime", "ultimate"] {
+        let caps = app.capabilities(plan);
+        assert_eq!(caps.changes, Support::Unsupported);
+        assert!(caps.pricing_models.is_empty());
+        let mut p = app.recommended_policy_for(plan).unwrap();
+        p.coverage_days = Some(30);
+        let csv = roster.replace(",prime,", &format!(",{plan},"));
+        let rows = scope.evaluate(csv.as_bytes(), &p, day, None).unwrap();
+        assert_eq!(rows[3].classification, Classification::InsufficientEvidence);
+        p.licenses.get_mut("seat").unwrap().inactive = Action::Deactivate;
+        assert!(scope.validate_policy(&p).is_err());
+    }
+    assert!(app.recommended_policy_for("growth").is_err());
+    policy.plan = "unknown".into();
+    assert!(scope.validate_policy(&policy).is_err());
+}
+
+#[test]
+fn marketo_inventory_checks_every_api_flag_and_identity_without_supplying_activity() {
+    use seatwise::apps::{NativeReport, SourceKind, collector::Scope, find};
+    let scope = Scope {
+        application: "marketo",
+        workspace: "marketing",
+        account: Some("engage42"),
+    };
+    let mut policy = find("marketo")
+        .unwrap()
+        .recommended_policy_for("prime")
+        .unwrap();
+    policy.coverage_days = Some(120);
+    let day = jiff::civil::date(2026, 12, 20);
+    let (roster, report) = documented_evidence("### Marketo Engage users");
+    let format = NativeReport::MarketoUsers;
+    let sources = scope.sources(&policy).unwrap();
+    assert!(!sources.iter().any(|s| s.kind == SourceKind::Api));
+    let source = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Native(format))
+        .unwrap();
+    assert!(source.supplied.is_empty());
+    assert_eq!(source.roster_activity, ["last_login", "last_marketo_work"]);
+    let import =
+        |data: &str| format.import(scope, &policy, roster.as_bytes(), data.as_bytes(), day, 120);
+    let checked = import(report).unwrap();
+    let original = scope
+        .evaluate_inventory(roster.as_bytes(), &policy, day, None)
+        .unwrap();
+    let joined = scope
+        .evaluate_inventory(checked.as_slice(), &policy, day, None)
+        .unwrap();
+    assert_eq!(joined.marketo, original.marketo);
+    assert_eq!(joined.rows.len(), original.rows.len());
+    for (row, expected) in joined.rows.iter().zip(original.rows) {
+        assert_eq!(
+            (row.outcome, row.reason),
+            (expected.outcome, expected.reason)
+        );
+    }
+    for bad in [
+        report.replace("engage42", "other"),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace("sync@", "someone@"),
+        report.replace("102", "101"),
+        report.replace("102", "202"),
+        report.replace(":true", ":false"),
+        report.replace(":true", ":true,\"apiOnly\":true"),
+        report.replace(":true", ":true,\"lastLoginAt\":null"),
+        report.replace(
+            r#"{"id":102,"emailAddress":"sync@example.com","apiOnly":true}"#,
+            r#"[102,"sync@example.com",true]"#,
+        ),
+        report.replace(
+            r#"{"id":102,"emailAddress":"sync@example.com","apiOnly":true},"#,
+            "",
+        ),
+    ] {
+        assert!(import(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn semrush_distinguishes_the_included_owner_extra_slots_and_human_work() {
     use seatwise::apps::{
         Support,

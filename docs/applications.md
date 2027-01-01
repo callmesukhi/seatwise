@@ -1020,7 +1020,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v60 contains 60 named products and `custom`. **10 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v61 contains 60 named products and `custom`. **9 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2625,6 +2625,56 @@ seatwise audit --app apollo checked.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 The result contains only the four paid assignments and their independent dates. `--period` describes that evidence, not API history. Before any separate [administrative decision](https://knowledge.apollo.io/hc/en-us/articles/4409130537101-Add-Manage-and-Deactivate-Users), check sequences, deals, scheduled messages, mailboxes and reporting lines. [SCIM](https://knowledge.apollo.io/hc/en-us/articles/15570877535757-Configure-SCIM-User-Provisioning-for-SSO) requires SAML SSO with Okta or Entra and does not manage permission profiles or SCIM groups. Deactivation does not itself [reduce the subscription](https://knowledge.apollo.io/hc/en-us/articles/4677130104333-Customize-and-Manage-Your-Apollo-Plan).
+
+### Marketo Engage users
+
+Review one production instance on standard `select`, `prime` or `ultimate`. First check the sales order against [Adobe's product description](https://helpx.adobe.com/legal/product-descriptions/adobe-marketo-engage---product-description.html). Use these keys **only** for 25 included Marketing Users plus purchased packs of five. Don't pool packs across instances or count Sales Insight, Sales Connect or chat seats. Growth, Performance, Performance Plus and other terms are outside the preset. Other plan keys allow only `keep`. Remove old template pricing and rules.
+
+```sh
+seatwise app add marketo --plan prime --account engage42 --recommended --coverage-days 120
+seatwise app roster marketo --source marketo-users --out team.csv
+```
+
+Use one row per active user across all workspaces. Independently confirm `active_seats` including administrators and [API-only users](https://experienceleague.adobe.com/en/docs/experience-cloud-kcs/kbarticles/ka-29045), the API-only subset, purchased `additional_packs` and the resulting `total_seats`. If the contractual population differs from the roster, stop. Resolve pending invitations, locked or expired accounts and ambiguous identities first. Use the verified instance label and numeric Marketo `id`, not a login, contact ID or `userid`. Reconcile standard users with Adobe Admin Console where applicable and roles with Marketo. Map API-only accounts to `api-only` regardless of permissions. Protect them, other service accounts (`service`), anyone with administrative privileges (`admin`) and integration owners. Include at least one protected human administrator.
+
+These are Seatwise fields, not raw export headers. Record the most recent [successful human login](https://experienceleague.adobe.com/en/docs/marketo/using/product-docs/administration/audit-trail/user-login-history) and attributable work such as editing a program, Smart Campaign or asset. Exclude failed logins, recipient interactions, scheduled runs, API calls and unknown actors. Leave uncertain dates and both API-only dates blank. Use UTC dates, never campaign contents or contact records.
+
+[Audit Trail](https://experienceleague.adobe.com/en/docs/marketo/using/product-docs/administration/audit-trail/audit-trail-overview) shows 30 days and exports up to six months. It misses changes in Web Personalization, Predictive Content and Sales Insight. Set `other_use_checked=true` only when all relevant activity, including use outside the trail, has been checked for the declared period through `activity_through`. Otherwise use `false`. A gap, short history or recent login alone cannot establish inactivity.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,api_only_users,additional_packs,total_seats,pending_invites,other_use_checked,activity_through,last_login,last_marketo_work
+lee@example.com,seat,2026-01-01,true,engage42,101,2026-12-20,prime,active,admin,true,6,1,1,30,0,false,,,
+sync@example.com,seat,2026-01-01,true,engage42,102,2026-12-20,prime,active,api-only,false,6,1,1,30,0,false,,,
+ara@example.com,seat,2026-02-01,false,engage42,103,2026-12-20,prime,active,user,false,6,1,1,30,0,true,2026-12-20,2026-12-16,2026-12-18
+kit@example.com,seat,2026-02-01,false,engage42,104,2026-12-20,prime,active,user,false,6,1,1,30,0,true,2026-12-20,2026-09-01,2026-09-02
+ren@example.com,seat,2026-02-01,false,engage42,105,2026-12-20,prime,active,user,false,6,1,1,30,0,true,2026-12-20,2026-12-19,2026-09-02
+sam@example.com,seat,2026-02-01,false,engage42,106,2026-12-20,prime,active,user,false,6,1,1,30,0,false,2026-12-20,2026-09-01,2026-09-02
+```
+
+Audit `team.csv` directly or cross-check it with an independently collected [Get Users](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/user-management) list. An authorized administrator needs Access Users and Access User Management Api. Check HTTP success and all pages of `GET /userservice/management/v1/users/allusers.json`. Combine the returned arrays, keeping only the three fields below. Add the verified account label and export date in this local wrapper. Seatwise checks every ID, email and API-only flag, not the source's authenticity, permissions or activity. No live calls or credentials.
+
+```json
+{
+  "account": "engage42",
+  "as_of": "2026-12-20",
+  "users": [
+    {"id":102,"emailAddress":"sync@example.com","apiOnly":true},
+    {"id":101,"emailAddress":"lee@example.com","apiOnly":false},
+    {"id":103,"emailAddress":"ara@example.com","apiOnly":false},
+    {"id":104,"emailAddress":"kit@example.com","apiOnly":false},
+    {"id":105,"emailAddress":"ren@example.com","apiOnly":false},
+    {"id":106,"emailAddress":"sam@example.com","apiOnly":false}
+  ]
+}
+```
+
+```sh
+seatwise app import marketo --format marketo-users --roster team.csv --report users.json \
+  --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app marketo checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+`--period` covers the independent activity, not the user list. This example keeps three users and flags three for review. Only one meets the inactivity rule. Six users consume capacity, including one API-only account. One whole additional pack is unused today. That is a contract review prompt, not savings: the base subscription is licensed by contacts. Check future needs, live campaigns, scheduled programs, integrations and add-ons separately. No changes are proposed.
 
 ### Semrush One seats
 
