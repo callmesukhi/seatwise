@@ -24,6 +24,11 @@ impl ActivityInterval {
             .ok()
     }
 
+    pub(super) fn accepts_end(self, as_of: Date, day: Date) -> bool {
+        crate::audit::recent(day, as_of, self.period_days)
+            && (as_of - day).get_days() % self.interval_days as i32 == 0
+    }
+
     pub(super) fn check_dates(
         self,
         as_of: Date,
@@ -33,8 +38,7 @@ impl ActivityInterval {
         for signal in signals {
             let Some(day) = signal.last else { continue };
             if signal.column == self.signal {
-                if !crate::audit::recent(day, as_of, self.period_days)
-                    || (as_of - day).get_days() % self.interval_days as i32 != 0
+                if !self.accepts_end(as_of, day)
                     || assigned.is_none_or(|start| self.start(day).is_none_or(|d| d < start))
                 {
                     return Err("activity requires a complete reporting interval after assignment");

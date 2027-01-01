@@ -3112,6 +3112,33 @@ fn zoom_workplace_reconciles_paid_assignments_before_recommending_basic() {
     ] {
         let mut host = app.host_period_policy(plan).unwrap();
         host.coverage_days = Some(120);
+        let seat_list = roster.replace("pro-workplace", plan);
+        let (spec, pin) = scope.collector_spec(&host).unwrap();
+        let template = scope
+            .bound_template(&host, seat_list.as_bytes(), day, 120)
+            .unwrap();
+        let template_pin = digest(&template);
+        let exchange = seatwise::apps::collector::Exchange {
+            spec: &spec,
+            spec_sha256: &pin,
+            template: &template,
+            template_sha256: &template_pin,
+        };
+        let report = String::from_utf8(template.clone()).unwrap();
+        for (end, valid) in [
+            ("2026-04-06", true),
+            ("2026-04-05", false),
+            ("2025-12-31", false),
+        ] {
+            let response = report.replacen(",,,\n", &format!(",,{end},\n"), 1);
+            assert_eq!(exchange.check(response.as_bytes(), day, 120).is_ok(), valid);
+            assert_eq!(
+                scope
+                    .import_bound(&host, seat_list.as_bytes(), response.as_bytes(), day, 120)
+                    .is_ok(),
+                valid
+            );
+        }
         let reader = scope
             .sources(&host)
             .unwrap()
@@ -5738,6 +5765,62 @@ fn salesloft_reconciles_paid_package_assignments_separately_from_registration_an
 }
 
 #[test]
+fn isolated_collector_counts_shared_columns_per_assignment_and_checks_the_template() {
+    use seatwise::apps::{
+        collector::{Exchange, Scope},
+        evidence::Policy,
+    };
+    let scope = Scope {
+        application: "custom",
+        workspace: "design",
+        account: None,
+    };
+    let policy: Policy = toml::from_str(
+        "licenses.pro = { inactive = 'review', premium_activity = 'editor', bundled_activity = ['drive'] }\n\
+         licenses.extra = { inactive = 'review', bundled_activity = ['editor'], requires = 'pro' }\n\
+         signal_days.editor = 100",
+    ).unwrap();
+    let roster = b"user_id,email,license,assigned_on,protected\n\
+        u1,lee@example.com,extra,2025-01-01,true\n\
+        u1,lee@example.com,pro,2025-01-01,true\n";
+    let day = jiff::civil::date(2026, 12, 20);
+    let (spec, pin) = scope.collector_spec(&policy).unwrap();
+    let blank =
+        String::from_utf8(scope.bound_template(&policy, roster, day, 120).unwrap()).unwrap();
+    let check = |template: &str, report: &str, period| {
+        Exchange {
+            spec: &spec,
+            spec_sha256: &pin,
+            template: template.as_bytes(),
+            template_sha256: &digest(template),
+        }
+        .check(report.as_bytes(), day, period)
+    };
+    let unknown = check(&blank, &blank, 120).unwrap();
+    assert_eq!(
+        (
+            unknown.assignments,
+            unknown.dated_fields,
+            unknown.unknown_fields
+        ),
+        (2, 0, 5)
+    );
+    let dated = blank.replace(",,,\n", ",,,2026-12-19\n");
+    assert_eq!(check(&blank, &dated, 120).unwrap().unknown_fields, 3);
+    for invalid in [
+        blank.replacen("u1,", "u2,", 1),
+        blank.replacen("lee@", "pat@", 1),
+        blank.replace("u1,", "=code,"),
+        blank.replace(",pro,", ",extra,"),
+        blank.lines().next().unwrap().to_owned(),
+    ] {
+        assert!(check(&invalid, &invalid, 120).is_err());
+    }
+    let short = blank.replace(",120,", ",99,");
+    assert!(check(&short, &short, 99).is_err());
+}
+
+#[test]
 fn external_collectors_check_human_dates_against_the_original_service_identity() {
     use seatwise::apps::{collector::Scope, find};
     let day = jiff::civil::date(2026, 12, 20);
@@ -5817,7 +5900,19 @@ fn external_collectors_check_human_dates_against_the_original_service_identity()
                     .evaluate(joined.as_slice(), &policy, day, None)
                     .is_ok()
             );
-            let error = import(&scope, &policy, &roster, &report(1), day, 120).unwrap_err();
+            let service = report(1);
+            if header.iter().any(|name| name == "spec_sha256") {
+                let (spec, pin) = scope.collector_spec(&policy).unwrap();
+                let exchange = seatwise::apps::collector::Exchange {
+                    spec: &spec,
+                    spec_sha256: &pin,
+                    template: &blank,
+                    template_sha256: &digest(&blank),
+                };
+                // Only the owner's roster distinguishes the two identities.
+                assert_eq!(exchange.check(&service, day, 120).unwrap().dated_fields, 1);
+            }
+            let error = import(&scope, &policy, &roster, &service, day, 120).unwrap_err();
             assert!(error.contains("human activity"), "{application}: {error}");
         }
     }

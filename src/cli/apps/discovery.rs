@@ -1,8 +1,8 @@
 //! Offline application and task selection for interactive sessions.
 
 use super::{
-    CATALOG, CompareConnector, Profile, Result, Terminal, load, matches_query, parse_date,
-    roster_key, show_source,
+    CATALOG, CheckCollector, CompareConnector, Profile, Result, Terminal, load, matches_query,
+    parse_date, roster_key, show_source,
 };
 use crate::apps::{Application, Collection, SourceKind, collector, find, grants::schema, graph};
 
@@ -108,6 +108,46 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
             _ => writeln!(ui.out, "Choose a task number or a saved profile key.")?,
         }
     }
+}
+
+pub(super) fn check_collector(ui: &mut Terminal<'_>) -> Result<()> {
+    ui.step("Use both original exports and independently confirmed digests. Enter cancels.")?;
+    let prompts = [
+        "Collector specification JSON:",
+        "Specification SHA-256:",
+        "Original blank signals-v2 CSV:",
+        "Blank template SHA-256:",
+        "Completed signals-v2 CSV:",
+        "Agreed UTC inventory date (YYYY-MM-DD):",
+        "Agreed coverage in days:",
+    ];
+    let mut answers = prompts.map(|_| String::new());
+    for (prompt, value) in prompts.into_iter().zip(&mut answers) {
+        *value = ui.prompt(prompt)?;
+        if value.is_empty() {
+            return Ok(());
+        }
+    }
+    let [
+        spec,
+        spec_sha256,
+        template,
+        template_sha256,
+        report,
+        date,
+        period,
+    ] = answers;
+    CheckCollector {
+        spec: spec.into(),
+        spec_sha256,
+        template: template.into(),
+        template_sha256,
+        report: report.into(),
+        as_of: parse_date(&date)?,
+        period: period.parse().map_err(|_| "enter coverage in whole days")?,
+        json: false,
+    }
+    .run(ui)
 }
 
 pub(super) fn compare_connector(ui: &mut Terminal<'_>) -> Result<()> {

@@ -8420,6 +8420,136 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
 }
 
 #[test]
+fn isolated_collector_needs_both_owner_pins_but_no_workspace() {
+    let owner = mapped_workspace("owner-exports");
+    let dir = Workspace::new("isolated-collector");
+    fs::write(
+        owner.0.join("team.csv"),
+        "user_id,email,license,assigned_on,protected\n\
+        u1,lee@example.com,pro,2025-01-01,false\n\
+        u2,jo@example.com,basic,2025-02-01,true\n",
+    )
+    .unwrap();
+    let spec = run_in(
+        &owner.0,
+        &["app", "check", "training", "--collector-spec", "spec.json"],
+    );
+    let template = run_in(
+        &owner.0,
+        &[
+            "app",
+            "template",
+            "training",
+            "--format",
+            "signals-v2",
+            "--roster",
+            "team.csv",
+            "--period",
+            "120",
+            "--as-of",
+            "2026-12-20",
+            "--out",
+            "blank.csv",
+        ],
+    );
+    for (output, name) in [(spec, "spec.json"), (template, "blank.csv")] {
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let bytes = fs::read(owner.0.join(name)).unwrap();
+        assert!(text(&output.stdout).contains(&sha256(&bytes)));
+        fs::write(dir.0.join(name), bytes).unwrap();
+    }
+    drop(owner);
+    let spec = fs::read_to_string(dir.0.join("spec.json")).unwrap();
+    let blank = fs::read_to_string(dir.0.join("blank.csv")).unwrap();
+    let spec_pin = sha256(spec.as_bytes());
+    let template_pin = sha256(blank.as_bytes());
+    let report = blank.replacen(",,,\n", ",2026-12-10,2026-12-11,2025-01-01\n", 1);
+    let check = |spec_pin: &str, template_pin: &str, report: &str| {
+        fs::write(dir.0.join("report.csv"), report).unwrap();
+        run_in(
+            &dir.0,
+            &[
+                "app",
+                "check-collector",
+                "--spec",
+                "spec.json",
+                "--spec-sha256",
+                spec_pin,
+                "--template",
+                "blank.csv",
+                "--template-sha256",
+                template_pin,
+                "--report",
+                "report.csv",
+                "--period",
+                "120",
+                "--as-of",
+                "2026-12-20",
+                "--json",
+            ],
+        )
+    };
+    let good = check(&spec_pin, &template_pin, &report);
+    assert!(good.status.success(), "{}", text(&good.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&good.stdout).unwrap(),
+        serde_json::json!({"kind":"collector_check","version":1,"format":"signals-v2",
+            "assignments":2,"dated_fields":3,"unknown_fields":2})
+    );
+    let reject = |output: Output| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert!(
+            !error.contains('@')
+                && !error.contains("sample")
+                && !error.contains(&spec_pin)
+                && !error.contains(&template_pin)
+                && !error.contains("2026-12-10"),
+            "{error}"
+        );
+    };
+    reject(check(&spec_pin, &spec_pin, &report));
+    reject(check(&template_pin, &template_pin, &report));
+    for altered in [
+        report.replace(",,,\n", ",,,2026-12-12\n"),
+        report.replace(&spec_pin, &template_pin),
+        report.replace("2026-12-20", "2026-12-19"),
+        report.replace("120,", "119,"),
+        report.replace("signals-v2", "signals-v1"),
+        report.replace("last_login,last_use", "last_use,last_login"),
+    ] {
+        reject(check(&spec_pin, &template_pin, &altered));
+    }
+    let truncate = |csv: &str| csv.lines().take(2).collect::<Vec<_>>().join("\n");
+    fs::write(dir.0.join("blank.csv"), truncate(&blank)).unwrap();
+    reject(check(&spec_pin, &template_pin, &truncate(&report)));
+    fs::write(dir.0.join("blank.csv"), &report).unwrap();
+    reject(check(&spec_pin, &sha256(report.as_bytes()), &report));
+    for bad in [
+        spec.replace("\"version\": 1", "\"version\": 2"),
+        spec.replace("\"version\": 1", "\"version\": 1, \"version\": 1"),
+        spec.replace("\"minimum_period_days\": 90", "\"minimum_period_days\": 30"),
+        spec.replace(
+            "\"coverage_days\": null,",
+            "\"coverage_days\": null, \"private\": 1,",
+        ),
+        format!("{spec}\n"),
+    ] {
+        let pin = sha256(bad.as_bytes());
+        let changed = blank.replace(&spec_pin, &pin);
+        fs::write(dir.0.join("spec.json"), bad).unwrap();
+        fs::write(dir.0.join("blank.csv"), &changed).unwrap();
+        reject(check(
+            &pin,
+            &sha256(changed.as_bytes()),
+            &report.replace(&spec_pin, &pin),
+        ));
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+}
+
+#[test]
 fn collector_spec_blocks_reinterpreting_the_same_columns_after_import() {
     let dir = mapped_workspace("collector-spec");
     let run = |args: &[&str]| run_in(&dir.0, args);

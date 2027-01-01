@@ -1210,6 +1210,24 @@ The joined `seatwise_collector` marker is `signals-v2:` followed by the digest. 
 
 The digest checks agreement about collection, not the origin, completeness or truth of evidence. It does not lock prices, proposed actions or authorization. Use trusted sources and review the current policy independently.
 
+### Check a collector response
+
+The person supplying activity dates can check their `signals-v2` report **without the owner's workspace**. The owner shares the original `spec.json` and `blank-v2.csv` from the [export above](#bind-activity-to-the-tier-mapping) privately. The template contains IDs, email addresses and licenses. Confirm each printed SHA-256, the UTC day and the period with the owner over a separate trusted channel. Don't calculate your expected digests from the files you received.
+
+Keep the blank template unchanged and fill only the activity fields in a copy. From a directory containing just these three files, enter `:collector` at the profile prompt in task **13**, or substitute the confirmed digests below:
+
+```sh
+seatwise app check-collector --spec spec.json --spec-sha256 SPEC_SHA256 \
+  --template blank-v2.csv --template-sha256 TEMPLATE_SHA256 \
+  --report activity-v2.csv --as-of 2026-12-20 --period 120 --json
+```
+
+The check accepts a specification up to 1 MiB and two CSVs up to 64 MiB each. It checks scope, column order, coverage length, tier applicability, dates and every ID/license pair, including protected assignments. Rows can move. Zoom host interval ends must align with the exported reporting intervals. An incorrect file exits 1 without a summary. Nothing is written.
+
+`collector_check` v1 JSON reports `format`, `assignments`, `dated_fields` and `unknown_fields`. Blank fields for other tiers don't count. In the [workshop example](#check-a-custom-connector), four assignments have 11 dated fields and one unknown. An entirely blank response can also pass; **unknown is not inactive**.
+
+This checks the file, not the evidence. The template doesn't identify services, assignment dates, protections or access owners. The owner must still verify the source and actual coverage, run `app import --check-only` with the original roster and profile, then import and audit. A report that passes here can still fail that check.
+
 ### Require a reviewed mapping
 
 By default a subscription still accepts other compatible sources, including an entire replacement CSV without a v2 marker. To require the reviewed activity definition even for unattended inbox deliveries:

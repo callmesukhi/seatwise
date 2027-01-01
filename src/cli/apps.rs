@@ -197,6 +197,8 @@ pub enum AppCommand {
     },
     /// Compare two offline connector outputs from the same snapshot. Exit 3 on drift.
     CompareConnector(Box<CompareConnector>),
+    /// Check a signals-v2 response against private exports, without a profile or full roster.
+    CheckCollector(Box<CheckCollector>),
     /// Compare a mapped inventory with independent grant evidence. Exit 3 for unresolved assignments.
     Ownership {
         /// Local profile key with a configured grant source.
@@ -446,6 +448,65 @@ pub struct ImportSource {
     /// Actual activity coverage in days. See `app check PROFILE` for accepted periods.
     #[arg(long)]
     period: u32,
+}
+
+/// Offline collector-side preflight, separate from the owner's import.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct CheckCollector {
+    /// Original collector_spec JSON.
+    #[arg(long)]
+    spec: PathBuf,
+    /// Specification digest confirmed independently with the owner.
+    #[arg(long, value_name = "SHA256")]
+    spec_sha256: String,
+    /// Original blank signals-v2 CSV, not a full roster.
+    #[arg(long)]
+    template: PathBuf,
+    /// Blank template digest confirmed independently with the owner.
+    #[arg(long, value_name = "SHA256")]
+    template_sha256: String,
+    /// Completed signals-v2 CSV.
+    #[arg(long)]
+    report: PathBuf,
+    /// Agreed UTC inventory date.
+    #[arg(long, value_parser = parse_date)]
+    as_of: Date,
+    /// Agreed days of continuous coverage.
+    #[arg(long)]
+    period: u32,
+    /// Print aggregate assignment and field counts only.
+    #[arg(long)]
+    json: bool,
+}
+
+impl CheckCollector {
+    fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        use super::managed::read_artifact;
+        if self.as_of > crate::people::today() {
+            return Err("use a non-future export date".into());
+        }
+        let result = apps::collector::Exchange {
+            spec: &read_artifact(&self.spec, "collector specification", 1)?,
+            spec_sha256: &self.spec_sha256,
+            template: &read_artifact(&self.template, "blank collector template", 64)?,
+            template_sha256: &self.template_sha256,
+        }
+        .check(
+            &read_artifact(&self.report, "collector response", 64)?,
+            self.as_of,
+            self.period,
+        )?;
+        if self.json {
+            writeln!(ui.out, "{}", serde_json::to_string(&result)?)?;
+        } else {
+            writeln!(
+                ui.out,
+                "signals-v2 | assignments: {} | dated fields: {} | unknown fields: {}\nFile check only. The owner must still import against the original roster.",
+                result.assignments, result.dated_fields, result.unknown_fields
+            )?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -2007,6 +2068,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             _ => Err("use --template and --out together".into()),
         },
         Some(AppCommand::CompareConnector(args)) => return args.run(ui, &load(&args.profile)?),
+        Some(AppCommand::CheckCollector(args)) => args.run(ui),
         Some(AppCommand::Ownership {
             profile,
             csv,
@@ -2434,6 +2496,13 @@ fn import(
                 Ok(())
             })?;
             if input.is_none() {
+                if kind == SourceKind::BoundCollector {
+                    writeln!(
+                        ui.out,
+                        "Private blank template SHA-256: {}",
+                        crate::hex_digest(Sha256::digest(&csv))
+                    )?;
+                }
                 let name = roster_key(kind);
                 format!(
                     "Private template saved. Fill only the activity dates, then use `seatwise app import {profile} --format {name}`."
@@ -2695,9 +2764,12 @@ fn report_period(input: &str, source: &apps::Source<'_>, graph_usage: bool) -> R
 }
 
 fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
-    let profile = ui.prompt("Profile key (Enter to cancel):")?;
+    let profile = ui.prompt("Profile key or :collector to check a signals-v2 response without a profile (Enter to cancel):")?;
     if profile.is_empty() {
         return Ok(());
+    }
+    if profile == ":collector" {
+        return discovery::check_collector(ui);
     }
     let p = load(&profile)?;
     let app = p.validate()?;

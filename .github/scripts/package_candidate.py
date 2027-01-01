@@ -2027,7 +2027,21 @@ def check_connector(directory, run):
         raise SystemExit("Unexpected private workshop activity specification")
     args = ("workshop", "--format", "signals-v2", "--roster", roster,
             "--period", "120", "--as-of", "2026-01-31")
-    run("app", "template", *args, "--out", "blank-v2.csv")
+    saved_template = run("app", "template", *args, "--out", "blank-v2.csv")
+    template_pin = hashlib.sha256((directory / "blank-v2.csv").read_bytes()).hexdigest()
+    if (template_pin != "888490ba0c8bd5329938673fbdf49e54d12b9d5ad35359e5f02702b9fc6d5383"
+            or template_pin not in saved_template):
+        raise SystemExit("Unexpected workshop template digest")
+    standalone = ("app", "check-collector", "--spec", "collector.json", "--spec-sha256", pin,
+                  "--template", "blank-v2.csv", "--template-sha256", template_pin,
+                  "--as-of", "2026-01-31", "--period", "120", "--json", "--report")
+    if json.loads(run(*standalone, "candidate.csv")) != {
+            "kind": "collector_check", "version": 1, "format": "signals-v2",
+            "assignments": 4, "dated_fields": 11, "unknown_fields": 1}:
+        raise SystemExit("Unexpected collector response counts or disclosure")
+    candidate.write_bytes(bound_report.replace(b"app-9", b"other"))
+    run(*standalone, "candidate.csv", expected=1)
+    candidate.write_bytes(bound_report)
     with (directory / "blank-v2.csv").open(newline="", encoding="utf-8") as source:
         columns, *rows = csv.reader(source)
     if columns != bound["collector_columns"] or len(rows) != 4 or any(row[9] != pin for row in rows):

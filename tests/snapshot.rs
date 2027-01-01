@@ -662,6 +662,59 @@ const JOINED: &[u8] = b"email,license,assigned_on,protected,account,user_id,seat
     sol@example.com,pro,2025-05-08,false,demo-team,app-3,signals-v1,custom,workshop,2026-01-31,120,2026-01-20,2026-01-20,2026-01-19\n";
 
 #[test]
+fn isolated_collector_checks_the_frozen_workshop_exchange_without_a_roster() {
+    use seatwise::apps::collector::Exchange;
+    use seatwise::apps::portfolio::Workspace;
+
+    // Independently encoded from the workshop instructions, including LF.
+    let pin = "76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7";
+    let template = format!(
+        "format,application,workspace,account,as_of,period,user_id,email,license,spec_sha256,last_use,last_login,last_export\n\
+        signals-v2,custom,workshop,demo-team,2026-01-31,120,app-7,kit@example.com,pro,{pin},,,\n\
+        signals-v2,custom,workshop,demo-team,2026-01-31,120,app-2,ren@example.com,pro,{pin},,,\n\
+        signals-v2,custom,workshop,demo-team,2026-01-31,120,app-9,tay@example.com,pro,{pin},,,\n\
+        signals-v2,custom,workshop,demo-team,2026-01-31,120,app-3,sol@example.com,pro,{pin},,,\n"
+    );
+    let (spec, _) = Workspace::from_files([(
+        "seatwise.d/workshop.toml",
+        include_bytes!("../examples/connector.toml").as_slice(),
+    )])
+    .unwrap()
+    .collector_spec("workshop")
+    .unwrap();
+    let exchange = Exchange {
+        spec: &spec,
+        spec_sha256: pin,
+        template: template.as_bytes(),
+        template_sha256: "888490ba0c8bd5329938673fbdf49e54d12b9d5ad35359e5f02702b9fc6d5383",
+    };
+    let report = include_str!("../examples/connector.signals-v2.csv");
+    let day = "2026-01-31".parse().unwrap();
+    let result = exchange.check(report.as_bytes(), day, 120).unwrap();
+    assert_eq!(
+        (
+            result.assignments,
+            result.dated_fields,
+            result.unknown_fields
+        ),
+        (4, 11, 1)
+    );
+    for wrong in [
+        report.replace("app-9", "app-8"),
+        report.replace("tay@", "kit@"),
+        report.replace("2025-10-09", "2026-02-01"),
+        report.replace("app-9,tay", "app-2,ren"),
+        report
+            .lines()
+            .filter(|line| !line.contains("app-9"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ] {
+        assert!(exchange.check(wrong.as_bytes(), day, 120).is_err());
+    }
+}
+
+#[test]
 fn independently_encoded_tier_mapping_binds_every_workshop_assignment() {
     use seatwise::apps::{SourceKind, portfolio::Workspace};
 

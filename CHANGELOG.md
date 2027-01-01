@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Check a `signals-v2` response](docs/applications.md#check-a-collector-response) without a workspace using `app check-collector`, task **13** then `:collector`, or `collector::Exchange::check`. Confirm the specification and blank template digests independently. The owner must still check the roster and audit. Both collector versions now reject misaligned Zoom host interval ends at import.
 - Both [external collector formats](docs/applications.md#external-activity-collectors) now reject human dates on Datadog, Greenhouse and Lever service accounts and Marketo API-only users before saving a joined CSV, not just at audit.
 - Catalog v65 replaces the Datadog template with [Incident Response bundle reviews](docs/applications.md#datadog-incident-response) and optional offline `datadog-seats` checks. Rebuild old profiles for this bundle only, without per-user prices or change rules. Regenerate open detailed reviews and decisions, and independently recheck settings before recapturing scheduled pins.
 - [Plan renewals after review](docs/applications.md#plan-renewals-after-review) with `review --all --decisions ... --preview --notice-within 90`, **24** then `:outlook`, or `Workspace::decision_forecast`. The window starts on the recheck date. Only accepted changes affect the forecast.

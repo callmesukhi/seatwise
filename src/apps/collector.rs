@@ -14,6 +14,9 @@ use super::grants::{Grants, valid_user_id};
 use super::{ActivityHistory, find, valid_key};
 use crate::{UserEmail, hex_digest};
 
+mod exchange;
+pub use exchange::{Exchange, ExchangeSummary};
+
 /// Version of the offline collector CSV, independent of the application catalog.
 pub const FORMAT: &str = "signals-v1";
 /// Activity report carrying the SHA-256 of the exact collection specification.
@@ -669,30 +672,12 @@ impl Scope<'_> {
         let fields = StringRecord::from(columns(&signals, bound));
         let mut output = csv::Writer::from_writer(Vec::new());
         let failed = "cannot write collector CSV";
-        let mut activity = BTreeMap::new();
-        if let Some(report) = report {
-            let mut file = csv::Reader::from_reader(report);
-            if file.headers().map_err(|_| "invalid collector file")? != &fields {
-                return Err("expected the exact headers for the selected collector format");
-            }
-            for record in file.records() {
-                let record = record.map_err(|_| "malformed collector row")?;
-                if !record.iter().take(scope.len()).eq(scope) || activity.len() >= rows.len() {
-                    return Err("collector scope, date, coverage or assignment count mismatch");
-                }
-                if bound && record.get(FIELDS.len()) != pin.as_deref() {
-                    return Err(
-                        "collector specification changed; review the mapping and collect again",
-                    );
-                }
-                let key = (record[6].to_owned(), record[8].to_owned());
-                if activity.insert(key, record).is_some() {
-                    return Err("duplicate collector assignment");
-                }
-            }
+        let mut activity = if let Some(report) = report {
+            let activity = read_activity(report, &fields, scope, pin.as_deref(), rows.len())?;
             output
                 .write_record(headers.iter().chain(MARKERS).chain(signals.iter().copied()))
                 .map_err(|_| failed)?;
+            activity
         } else {
             if fields.iter().chain(scope).any(crate::formula_like)
                 || rows.iter().any(|row| {
@@ -705,8 +690,10 @@ impl Scope<'_> {
                 );
             }
             output.write_record(&fields).map_err(|_| failed)?;
-        }
+            BTreeMap::new()
+        };
         identities(&rows)?;
+        let interval = self.activity_interval(policy);
         for (record, row) in input.records().zip(&rows) {
             let record = record.map_err(|_| "invalid roster")?;
             if account.and_then(|i| record.get(i)).unwrap_or_default()
@@ -723,10 +710,7 @@ impl Scope<'_> {
                     return Err("collector principal does not match the roster");
                 }
                 let dates = facts.iter().skip(FIELDS.len() + usize::from(bound));
-                if bound {
-                    check_tier(policy, &row.license, &signals, dates.clone())?;
-                }
-                if dates.clone().any(|date| !date.is_empty()) {
+                if check_activity(&facts, policy, &signals, bound, date, interval)? > 0 {
                     if let Some(product) = membership {
                         let field = |index: Option<usize>| {
                             index.and_then(|i| record.get(i)).unwrap_or_default()
@@ -738,12 +722,6 @@ impl Scope<'_> {
                     {
                         return Err(super::onepassword::MEMBERS_ONLY);
                     }
-                }
-                if dates
-                    .clone()
-                    .any(|v| !v.is_empty() && evidence::date(v, date).is_none())
-                {
-                    return Err("use a valid nonfuture activity date or leave it blank for review");
                 }
                 output
                     .write_record(
@@ -773,6 +751,61 @@ impl Scope<'_> {
         }
         output.into_inner().map_err(|_| failed)
     }
+}
+
+fn read_activity(
+    report: &[u8],
+    fields: &StringRecord,
+    scope: [&str; 6],
+    pin: Option<&str>,
+    maximum: usize,
+) -> Result<BTreeMap<(String, String), StringRecord>> {
+    let mut file = csv::Reader::from_reader(report);
+    if file.headers().map_err(|_| "invalid collector file")? != fields {
+        return Err("expected the exact headers for the selected collector format");
+    }
+    let mut activity = BTreeMap::new();
+    for record in file.records() {
+        let record = record.map_err(|_| "malformed collector row")?;
+        if !record.iter().take(scope.len()).eq(scope) || activity.len() >= maximum {
+            return Err("collector scope, date, coverage or assignment count mismatch");
+        }
+        if pin.is_some() && record.get(FIELDS.len()) != pin {
+            return Err("collector specification changed; review the mapping and collect again");
+        }
+        let key = (record[6].to_owned(), record[8].to_owned());
+        if activity.insert(key, record).is_some() {
+            return Err("duplicate collector assignment");
+        }
+    }
+    Ok(activity)
+}
+
+fn check_activity(
+    record: &StringRecord,
+    policy: &Policy,
+    signals: &[&str],
+    bound: bool,
+    date: Date,
+    interval: Option<super::usage::ActivityInterval>,
+) -> Result<usize> {
+    let dates = record.iter().skip(FIELDS.len() + usize::from(bound));
+    if bound {
+        check_tier(policy, &record[8], signals, dates.clone())?;
+    }
+    let mut count = 0;
+    for (&column, value) in signals.iter().zip(dates) {
+        if value.is_empty() {
+            continue;
+        }
+        let day = evidence::date(value, date)
+            .ok_or("use a valid nonfuture activity date or leave it blank for review")?;
+        if interval.is_some_and(|i| i.signal == column && !i.accepts_end(date, day)) {
+            return Err("activity requires a valid reporting interval end");
+        }
+        count += 1;
+    }
+    Ok(count)
 }
 
 pub(super) fn check_tier<'a>(
