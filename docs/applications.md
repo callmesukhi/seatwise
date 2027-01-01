@@ -266,6 +266,15 @@ The mapped preview (`manual_selection_preview` v5) lists counts and SHA-256 dige
 
 Unlike `--select`, this forecast includes the entire audited scope. If East is accepted and West declined, both remain on the invoice but only East changes. With no acceptances, existing unused capacity may still have renewal value; no worklist can be exported. Accepted items obey each profile's limit and a combined cap of 500. Don't combine a sheet with `--select`, `--unchanged`, `--emails` or `--middleware`.
 
+To [group a selection by application](#compare-applications), add `--by-application` to `review --all --preview`. In **24**, enter the proposal audit, then `:apps` at the decision sheet prompt and supply the complete response. This view never saves a worklist. For a digest check before display, use:
+
+```sh
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json \
+  --sheet-sha256 RESPONSE_SHA256 --preview --by-application --json
+```
+
+`application_selection_preview` v1 uses the same currency and prepaid fields as the application overview. `scope` is `reviewed_portfolio` for decisions (including both file digests and counts) or `selected_subscriptions` for `--select` (only the selections and any explicit `--unchanged` members). A shared invoice still needs every member. `access_loss` counts affected assignments by application, and `figma_non_scim_changes` counts selected Figma moves without confirmed provisioning. Keep the normal preview for tier details. Neither a forecast nor a digest authorizes access changes.
+
 If a single workflow manages all accepted changes, you can [prepare its private request from the sheet](#prepare-a-workflow-request-from-decisions) instead of a manual bundle. This requires a separate records audit and a trusted response digest.
 
 The exported [manual bundle](#review-proposals-without-activity-dates) contains only accepted proposals, without review references. Keep the sheet and preview separately. Before acting, [check the bundle against the pinned decisions](#bind-a-snapshot-to-external-decisions). After independently approved manual work, [verify the actual result](#compare-the-outcome-of-manual-work) against the original rosters and independent observations.

@@ -8920,6 +8920,14 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     assert!(text(&acknowledged.stdout).contains("access loss: separate review required"));
     let pin = sha256(&fs::read(dir.0.join("external.json")).unwrap());
     let reviewed = ["--decisions", "external.json", "--sheet-sha256", &pin];
+    let grouped = [&reviewed[..], &["--preview", "--by-application"]].concat();
+    let refused = review_all(&grouped);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    let allowed = [&grouped[..], &["--include-access-loss"]].concat();
+    assert!(text(&review_all(&allowed).stdout).contains("1 with potential access loss"));
+    let result = review_all(&[&allowed[..], &["--json"]].concat());
+    let risk: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(risk["access_loss"], serde_json::json!({"custom":1}));
     assert!(
         review_all(
             &[
@@ -11211,6 +11219,73 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
         sha256(sheet.to_string().as_bytes())
     );
     let pin = forecast["decisions"]["sheet_sha256"].as_str().unwrap();
+    let grouped = ["--preview", "--by-application", "--sheet-sha256", pin];
+    let screen = check(&sheet, &grouped);
+    assert!(screen.status.success(), "{}", text(&screen.stderr));
+    assert!(text(&screen.stdout).contains("Cross-application invoices"));
+    let report = check(&sheet, &[&grouped[..], &["--json"]].concat());
+    let grouped_json: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(grouped_json["kind"], "application_selection_preview");
+    assert_eq!(grouped_json["scope"], "reviewed_portfolio");
+    assert_eq!(grouped_json["decisions"], forecast["decisions"]);
+    assert_eq!(grouped_json["currencies"], forecast["totals"]["currencies"]);
+    assert_eq!(
+        grouped_json["cross_application"],
+        grouped_json["currencies"]
+    );
+    assert_eq!(grouped_json["applications"]["gong"]["changes"], 0);
+    assert_eq!(grouped_json["applications"]["custom"]["changes"], 1);
+    assert_eq!(
+        grouped_json["applications"],
+        serde_json::to_value(offline.by_application().unwrap()).unwrap()["applications"]
+    );
+    for private in [
+        "east",
+        "west",
+        "suite",
+        "review-12",
+        "review-21",
+        "@",
+        "last_active",
+    ] {
+        assert!(
+            !text(&report.stdout).contains(&format!("\"{private}\"")),
+            "{private}"
+        );
+        assert!(!text(&screen.stdout).contains(private), "{private}");
+    }
+    assert!(!text(&report.stdout).contains('@'));
+    let partial = review(&[
+        "--select",
+        "east:2",
+        "--preview",
+        "--by-application",
+        "--json",
+    ]);
+    let scope: Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(scope["scope"], "selected_subscriptions");
+    assert_eq!(scope["without_estimate"], 1);
+    assert_eq!(scope["currencies"], json!({}));
+    assert!(scope.get("decisions").is_none());
+    let complete = review(&[
+        "--select",
+        "east:2",
+        "--unchanged",
+        "west",
+        "--preview",
+        "--by-application",
+        "--json",
+    ]);
+    let held: Value = serde_json::from_slice(&complete.stdout).unwrap();
+    assert_eq!(held["applications"], grouped_json["applications"]);
+    assert_eq!(held["cross_application"], grouped_json["cross_application"]);
+    assert_eq!(
+        check(&sheet, &["--by-application", "--export", "no.json"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(!dir.0.join("no.json").exists());
     assert!(
         DecisionSheet::parse_pinned(sheet.to_string().as_bytes(), &pin.to_ascii_uppercase())
             .is_ok()
@@ -11286,6 +11361,8 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     let original = fs::read_to_string(&west).unwrap();
     fs::write(&west, original.replace("kim@", "new@")).unwrap();
     let drift = check(&sheet, &preview);
+    assert!(!drift.status.success() && drift.stdout.is_empty());
+    let drift = check(&sheet, &grouped);
     assert!(!drift.status.success() && drift.stdout.is_empty());
     assert!(!check(&sheet, &export).status.success());
     assert!(!dir.0.join("bundle.json").exists());
@@ -13755,6 +13832,20 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
         json!({"subscriptions":1,"proposals":native.len()})
     );
     assert_eq!(output["scenarios"]["figma"]["seat_transitions"], json!([]));
+    let grouped = review(&[
+        "--decisions",
+        "combined.json",
+        "--preview",
+        "--by-application",
+        "--json",
+    ]);
+    let apps: Value = serde_json::from_slice(&grouped.stdout).unwrap();
+    assert_eq!(apps["decisions"], output["decisions"]);
+    assert_eq!(apps["applications"]["figma"]["changes"], 0);
+    assert_eq!(apps["applications"]["custom"]["changes"], 1);
+    assert_eq!(apps["currencies"], output["totals"]["currencies"]);
+    assert_eq!(apps["figma_non_scim_changes"], 0);
+    assert!(!text(&grouped.stdout).contains("training"));
     assert_eq!(output["totals"]["audited"], 17);
     assert_eq!(output["totals"]["changes"], 1);
     let usd = &output["totals"]["currencies"]["USD"];
@@ -13938,6 +14029,23 @@ fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
             ])
         );
         assert_eq!(design["non_scim_changes"], 1);
+        if level == "proposals" {
+            let by_app = run(&[
+                "review",
+                "--all",
+                "--from",
+                &file,
+                "--select",
+                selection,
+                "--preview",
+                "--by-application",
+                "--json",
+            ]);
+            let apps: serde_json::Value = serde_json::from_slice(&by_app.stdout).unwrap();
+            assert_eq!(apps["figma_non_scim_changes"], 1);
+            assert_eq!(apps["applications"]["figma"]["changes"], 2);
+            assert_eq!(apps["currencies"], result["totals"]["currencies"]);
+        }
         assert!(design.get("by_license").is_none());
         assert_eq!(
             result["scenarios"]["training"]["by_license"]["pro"]["assignments"],

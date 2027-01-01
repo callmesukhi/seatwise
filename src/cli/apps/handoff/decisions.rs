@@ -211,6 +211,7 @@ enum Output<'a> {
     },
     Preview {
         json: bool,
+        by_application: bool,
     },
     Export(&'a Path),
     Guided,
@@ -243,7 +244,10 @@ pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Resu
             replies: Replies::parse(&options.collect_decisions)?,
         },
         (false, Some(path)) => Output::Export(path),
-        (false, None) if options.preview => Output::Preview { json: options.json },
+        (false, None) if options.preview => Output::Preview {
+            json: options.json,
+            by_application: options.by_application,
+        },
         _ => return Err("choose a decision template, preview or worklist".into()),
     };
     process(
@@ -272,7 +276,7 @@ fn process(
 ) -> Result<()> {
     let bytes = read_artifact(from, "proposal audit", 64)?;
     let audit = portfolio::Portfolio::proposals(&bytes)?;
-    match (has_figma(&audit), figma) {
+    match (has_figma(&audit), &figma) {
         (true, FigmaScope::MappedOnly) => {
             return Err("Figma uses separate approvals; use --hold-figma to include its costs unchanged or audit only mapped profiles with --only".into());
         }
@@ -300,7 +304,7 @@ fn process(
         if sheet.audit_sha256() != summary.audit_sha256 {
             return Err(MISMATCH.into());
         }
-        if matches!(output, Output::Guided)
+        if matches!(figma, FigmaScope::Prompt)
             && sheet
                 .items()
                 .iter()
@@ -365,12 +369,15 @@ fn process(
             }
             return Ok(());
         }
-        Output::Preview { json } => {
-            return portfolio::preview(ui, &scenarios, json, Some(&summary));
+        Output::Preview {
+            json,
+            by_application,
+        } => {
+            return portfolio::preview(ui, &scenarios, json, by_application, Some(&summary));
         }
         Output::Export(path) => path,
         Output::Guided => {
-            portfolio::preview(ui, &scenarios, false, Some(&summary))?;
+            portfolio::preview(ui, &scenarios, false, false, Some(&summary))?;
             if worklists.is_empty() {
                 return Ok(());
             }
@@ -634,8 +641,24 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
             profile = Some(choice);
         }
     } else {
-        let response =
-            ui.prompt("External decision sheet JSON (Enter to prepare a pending sheet):")?;
+        let response = ui.prompt(
+            "External decision sheet JSON, :apps to preview by application, or Enter to prepare a pending sheet:",
+        )?;
+        let (response, output) = if response == ":apps" {
+            let path = ui.prompt("Complete returned decision sheet JSON (Enter to cancel):")?;
+            if path.is_empty() {
+                return Ok(());
+            }
+            (
+                path,
+                Output::Preview {
+                    json: false,
+                    by_application: true,
+                },
+            )
+        } else {
+            (response, Output::Guided)
+        };
         if !response.is_empty() {
             return process(
                 ui,
@@ -644,7 +667,7 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
                 None,
                 false,
                 FigmaScope::Prompt,
-                Output::Guided,
+                output,
             );
         }
     }

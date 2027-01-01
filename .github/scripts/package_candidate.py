@@ -1130,6 +1130,16 @@ def check_manual_bundle(directory, run):
             or forecast["decisions"]["figma_held"] != {"subscriptions": 1, "proposals": len(reports["design"]["records"])}
             or forecast["scenarios"]["design"]["seat_transitions"]):
         raise SystemExit("External decisions must keep the full unchanged Figma inventory")
+    products = run(*checked, "--sheet-sha256", forecast["decisions"]["sheet_sha256"],
+                   "--preview", "--by-application", "--json")
+    selected = json.loads(products)
+    if (selected["kind"] != "application_selection_preview" or selected["version"] != 1
+            or selected["scope"] != "reviewed_portfolio" or selected["decisions"] != forecast["decisions"]
+            or selected["applications"]["figma"]["changes"] != 0
+            or selected["applications"]["custom"]["changes"] != 2
+            or selected["without_estimate"] != 1 or selected["currencies"] != forecast["totals"]["currencies"]
+            or any(s in products for s in ('"east"', '"west"', '"design"', "case-42", "@", "review_id"))):
+        raise SystemExit("Incorrect grouped decision forecast or private scope disclosed")
     run(*checked, "--export", "mixed-bundle.json")
     if (directory / "mixed-bundle.json").read_text(encoding="utf-8") != queue:
         raise SystemExit("Holding Figma changed the mapped worklists")
@@ -1357,6 +1367,10 @@ def check_agreement(directory, run):
     review = ("review", "--all", "--from", "joint.json", "--select", "east:2", "--preview", "--json")
     partial = json.loads(run(*review))["totals"]
     held = json.loads(run(*review, "--unchanged", "west"))["totals"]
+    selected = json.loads(run(*review, "--unchanged", "west", "--by-application"))
+    if (selected["applications"]["custom"]["changes"] != 1
+            or selected["applications"]["custom"]["currencies"] != held["currencies"]):
+        raise SystemExit("Grouped selection must include held stock and price the shared bill once")
     run("report", "--all", "--only", "east,west", "--export", "joint-summary.json")
     data = (directory / "joint-summary.json").read_bytes()
     totals = json.loads(data)["totals"]

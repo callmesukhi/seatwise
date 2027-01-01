@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Group [selected or accepted changes](docs/applications.md#record-external-review-decisions) with `review --all --preview --by-application` or **24** then `:apps`. Keep shared invoices, unpriced subscriptions and potential access loss visible without naming profiles or agreements.
 - [Prepare a private workflow request from accepted decisions](docs/applications.md#prepare-a-workflow-request-from-decisions) with `review --middleware-records` or task 24 then `:middleware`. Requires a separate matching records audit. No manual re-selection or transmission.
 - [Check a middleware simulation against the full external review](docs/applications.md#check-a-simulation-against-external-decisions) with `snapshot --app`, task 27 then 5 or `Workspace::archive_middleware_decisions`. The v6 verification receipt retains both review digests and the simulation digest. Existing unlinked snapshots remain readable.
 - Catalog v54 adds [Canva Enterprise](docs/applications.md#canva-enterprise) paid roster reviews and optional offline Admin API JSON. Reconcile all teams and check both activity and login. Replace older Canva template change rules and pricing with the counted `seat` policy, then regenerate detailed audits and worklists.

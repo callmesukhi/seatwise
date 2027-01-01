@@ -85,6 +85,9 @@ pub struct Handoff {
     /// Print aggregate selection estimates in JSON, without individual records.
     #[arg(long, requires = "preview", conflicts_with = "export")]
     json: bool,
+    /// Group forecast costs and selected changes without subscription or agreement names.
+    #[arg(long, requires_all = ["all", "preview"], conflicts_with_all = ["app", "export", "middleware_records"])]
+    by_application: bool,
     /// Include emails in the new handoff. Requires a records or emails audit.
     #[arg(long, requires = "export", conflicts_with = "preview")]
     emails: bool,
@@ -240,7 +243,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         for key in &options.unchanged {
             include_unchanged(ui, key, &saved, &mut scenarios, &mut coverage)?;
         }
-        return portfolio::preview(ui, &scenarios, options.json, None);
+        return portfolio::preview(ui, &scenarios, options.json, options.by_application, None);
     }
     if worklists.len() != scenarios.len() {
         return Err("Figma is preview-only here; use its separate approval workflow".into());
@@ -711,7 +714,7 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
             include_unchanged(ui, key, &saved, &mut scenarios, &mut coverage)?;
         }
     }
-    portfolio::preview(ui, &scenarios, false, None)?;
+    portfolio::preview(ui, &scenarios, false, false, None)?;
     if scenarios.values().any(portfolio::Scenario::is_figma) {
         writeln!(
             ui.out,

@@ -164,10 +164,14 @@ pub(super) fn preview(
     ui: &mut Terminal<'_>,
     scenarios: &BTreeMap<&str, Scenario>,
     json: bool,
+    by_application: bool,
     decisions: Option<&super::handoff::decisions::Summary>,
 ) -> Result<()> {
     let (version, preview_version) = report_versions(scenarios.values().map(|s| &s.summary));
     let totals = totals(scenarios.values().map(|s| &s.summary), version)?;
+    if by_application {
+        return preview_applications(ui, scenarios, &totals, json, decisions);
+    }
     if json {
         #[derive(Serialize)]
         struct Preview<'a> {
@@ -279,6 +283,95 @@ pub(super) fn preview(
         "Preview only. No worklist saved or changes authorized."
     )?;
     Ok(())
+}
+
+fn preview_applications(
+    ui: &mut Terminal<'_>,
+    scenarios: &BTreeMap<&str, Scenario>,
+    totals: &Totals,
+    json: bool,
+    decisions: Option<&super::handoff::decisions::Summary>,
+) -> Result<()> {
+    #[derive(Serialize)]
+    struct Preview<'a> {
+        kind: &'static str,
+        version: u8,
+        scope: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        decisions: Option<&'a super::handoff::decisions::Summary>,
+        access_loss: BTreeMap<&'a str, usize>,
+        figma_non_scim_changes: usize,
+        #[serde(flatten)]
+        overview: ApplicationOverview<'a>,
+    }
+    let overview =
+        crate::apps::portfolio::overview(scenarios.values().map(|s| &s.summary), totals)?;
+    let mut access_loss = BTreeMap::new();
+    let mut figma_non_scim_changes = 0;
+    for scenario in scenarios.values() {
+        match &scenario.movements {
+            Movements::Mapped { by_license } => {
+                for m in by_license.values().filter(|m| m.access_loss_review) {
+                    *access_loss
+                        .entry(scenario.summary.application.as_str())
+                        .or_default() += m.assignments;
+                }
+            }
+            Movements::Figma {
+                non_scim_changes, ..
+            } => figma_non_scim_changes += non_scim_changes,
+        }
+    }
+    if json {
+        let report = Preview {
+            kind: "application_selection_preview",
+            version: 1,
+            scope: if decisions.is_some() {
+                "reviewed_portfolio"
+            } else {
+                "selected_subscriptions"
+            },
+            decisions,
+            access_loss,
+            figma_non_scim_changes,
+            overview,
+        };
+        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
+    }
+    if let Some(summary) = decisions {
+        summary.display(ui)?;
+        writeln!(
+            ui.out,
+            "Accepted changes only. All reviewed subscriptions included."
+        )?;
+    } else {
+        writeln!(
+            ui.out,
+            "Selected subscriptions and explicitly unchanged agreement members only."
+        )?;
+    }
+    for (app, n) in access_loss {
+        writeln!(
+            ui.out,
+            "{app}: {n} with potential access loss. Separate review required."
+        )?;
+    }
+    if overview
+        .applications
+        .get("figma")
+        .is_some_and(|a| a.changes > 0)
+    {
+        writeln!(
+            ui.out,
+            "Figma: {figma_non_scim_changes} without confirmed SCIM provisioning. Separate approval and verification required."
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Preview only. No worklist saved or changes authorized."
+    )?;
+    display_application_totals(ui, totals, &overview)
 }
 
 fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
@@ -990,13 +1083,21 @@ fn display_applications<Level>(
         p.reports.len(),
         overview.without_estimate
     )?;
+    display_application_totals(ui, &p.totals, overview)
+}
+
+fn display_application_totals(
+    ui: &mut Terminal<'_>,
+    totals: &Totals,
+    overview: &ApplicationOverview<'_>,
+) -> Result<()> {
     writeln!(
         ui.out,
         "Portfolio: {} audited | {} | {} excluded | {} quarantined",
-        p.totals.audited,
-        decision_counts(p.totals.changes, p.totals.reviews, p.totals.keeps),
-        p.totals.excluded,
-        p.totals.quarantined
+        totals.audited,
+        decision_counts(totals.changes, totals.reviews, totals.keeps),
+        totals.excluded,
+        totals.quarantined
     )?;
     display_currencies(ui, overview.currencies)?;
     for (key, a) in &overview.applications {

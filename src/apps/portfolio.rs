@@ -15,6 +15,8 @@ mod readiness;
 mod totals;
 mod workspace;
 
+#[cfg(feature = "cli")]
+pub(crate) use applications::overview;
 pub use applications::{ApplicationOverview, ApplicationSummary};
 pub use follow_ups::{FollowUp, FollowUps, UnresolvedActivity};
 pub(crate) use history::ScheduleGuard;

@@ -93,7 +93,7 @@ impl Summary {
 }
 
 // Inputs have already passed portfolio-wide membership, count and pricing checks.
-fn overview<'a>(
+pub(crate) fn overview<'a>(
     rows: impl Iterator<Item = &'a Summary>,
     totals: &'a Totals,
 ) -> Result<ApplicationOverview<'a>, &'static str> {
