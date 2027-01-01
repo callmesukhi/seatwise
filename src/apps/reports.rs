@@ -30,7 +30,7 @@ mod lucid_licenses;
 pub(super) mod microsoft_licenses;
 mod navigator_licenses;
 mod notion;
-mod outreach;
+pub(super) mod outreach;
 mod postman;
 mod salesforce;
 pub(super) mod slack_billing;
@@ -396,18 +396,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             }
         }
         NativeReport::Outreach => {
-            if scope.account.is_none()
-                || policy.licenses.values().any(|rule| {
-                    !matches!(
-                        rule.inactive,
-                        evidence::Action::Keep | evidence::Action::Review
-                    ) || rule.requires.is_some()
-                })
-            {
-                return Err(
-                    "Outreach imports require an account and only keep or review rules for standalone seats",
-                );
-            }
+            outreach::validate(scope.account, policy)?;
             Periods::Range {
                 minimum,
                 maximum: None,

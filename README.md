@@ -38,7 +38,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | Offline [directory user export](docs/applications.md#atlassian-cloud-directory) plus independent activity | Jira Cloud and Confluence Cloud (one product and site at a time) |
 | Offline [User Details report](docs/applications.md#box-managed-accounts) plus independent activity | Box Business and above (managed users, review only) |
 | Offline [active User query](docs/applications.md#salesforce-base-licenses) plus independent activity | Salesforce base licenses (review only) |
-| Offline [unlocked users JSON](docs/applications.md#outreach-unlocked-seats) plus independent activity | Outreach (review only) |
+| [Unlocked users](docs/applications.md#outreach-unlocked-seats) from offline JSON or an optional read-only API, plus independent work | Outreach (review only) |
 | Mapped [paid package seats](docs/applications.md#salesloft-package-seats), registration, login and human work | Salesloft Advanced and Premier (review only) |
 | [Activated sales licenses](docs/applications.md#linkedin-sales-navigator), optional Admin Center CSV and independent work | LinkedIn Sales Navigator Advanced and Advanced Plus (review only) |
 | Offline [Show Many Users JSON](docs/applications.md#zendesk-agent-seats) plus independent agent work | Zendesk Suite and Support (paid agent review only) |

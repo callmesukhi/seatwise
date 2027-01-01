@@ -51,15 +51,19 @@ pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
-pub(crate) fn read_json<T: DeserializeOwned>(
-    mut response: Response<Body>,
-) -> Result<T, InvalidResponse> {
-    let data = response
+pub(crate) fn json_bytes(mut response: Response<Body>) -> Result<Vec<u8>, InvalidResponse> {
+    response
         .body_mut()
         .with_config()
         .limit(10 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|_| InvalidResponse)?;
+        .map_err(|_| InvalidResponse)
+}
+
+pub(crate) fn read_json<T: DeserializeOwned>(
+    response: Response<Body>,
+) -> Result<T, InvalidResponse> {
+    let data = json_bytes(response)?;
     serde_json::from_slice(&data).map_err(|_| InvalidResponse)
 }
 

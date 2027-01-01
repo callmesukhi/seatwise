@@ -392,6 +392,7 @@ impl Application {
         match self.collection {
             // Foundation always binds the company and both dates, even for offline audits.
             Collection::GongDaily => policy.plan != "foundation" && policy.signals.len() > 1,
+            Collection::OutreachUsers => false,
             Collection::MiroMembers => policy.signals.iter().any(|s| s == "last_miro_activity"),
             Collection::ZoomHosts => policy
                 .signals
@@ -663,10 +664,10 @@ impl Application {
                     "Offline SOQL export, API v63.0 or later: full User, Profile and UserLicense visibility; Professional requires API access add-on",
                 ),
             ),
-            Collection::Mapped if self.id == "outreach" => (
-                Unsupported,
+            Collection::OutreachUsers => (
+                Conditional,
                 Some(
-                    "Offline REST v2 users JSON: users.read and complete visibility of unlocked users; confirm API entitlement separately",
+                    "Outreach REST v2: OAuth users.read and visibility of every unlocked user. Verify the token's organization independently; the API returns global user GUIDs, not the account label. Confirm API entitlement separately.",
                 ),
             ),
             Collection::Mapped if self.id == "docker" && plan == "business" => (

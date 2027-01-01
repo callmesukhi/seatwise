@@ -164,6 +164,11 @@ pub(super) fn configure(
         profile.account = Some(ui.prompt(
             "Verified Gong company label (required; use us-<digits> for optional Stats reads):",
         )?);
+    } else if app.collection == crate::apps::Collection::OutreachUsers {
+        let account = ui.prompt(
+            "Confirmed Outreach account label (required for users JSON or optional reads, Enter to skip):",
+        )?;
+        profile.account = (!account.is_empty()).then_some(account);
     } else if capabilities.activity_api == Support::Conditional
         && (!zoom || app.requires_reader(&p))
     {
@@ -235,8 +240,6 @@ pub(super) fn configure(
             "Numeric Sales Navigator contract ID (required, not a Seat ID):"
         } else if app.id == "docusign" && capabilities.preset.is_some() {
             "Lowercase Docusign API account GUID (required, not the account number):"
-        } else if app.id == "outreach" {
-            "Confirmed Outreach account label (required for offline users JSON, Enter to skip):"
         } else if app.id == "zendesk" && capabilities.native_format.is_some() {
             "Lowercase subdomain before .zendesk.com (required for paid seat review):"
         } else if app.id == "freshdesk" && capabilities.preset.is_some() {

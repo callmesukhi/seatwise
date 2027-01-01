@@ -772,7 +772,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v56 contains 60 named products and `custom`. **12 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v57 contains 60 named products and `custom`. **12 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -824,7 +824,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
 | `monday` | [Work Management](#monday-work-management) account day and independent board work. Confirm the single-product scope and reconcile guest groups separately. |
 | `gong` | [Foundation seat review](#gong-foundation-seats), [daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Don't substitute a monthly total for a call date. |
-| `outreach` | [Unlocked users JSON](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
+| `outreach` | [Unlocked users JSON or REST v2](#outreach-unlocked-seats) plus dated product use. The [admin summary](https://support.outreach.io/support/solutions/articles/159000425762-user-details-activities) covers only 30 days and doesn't supply a last-use date. |
 | `salesloft` | [Assigned package seats](#salesloft-package-seats), not available invitations. Separate human work from logins and automated sends. |
 | `linkedin-sales-navigator` | [Activated sales licenses](#linkedin-sales-navigator) on one contract. Admin Center checks assignments; Days Active can include LinkedIn.com. |
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
@@ -2381,9 +2381,9 @@ The import requires every roster identity exactly once. Account, ID, email and s
 
 ### Outreach unlocked seats
 
-Outreach [doesn't include sign-ins in its admin CSV](https://support.outreach.io/support/solutions/articles/159000425489-can-user-login-data-be-exported-from-outreach-). An authorized administrator can save the [REST v2 users response](https://developers.outreach.io/api/reference/user/paths/~1users/get) separately. Confirm API access for your agreement, `users.read` and visibility of **all** unlocked users. Seatwise reads local files only. It doesn't request credentials, follow page links or verify the tenant and capture date for you.
+Outreach [doesn't include sign-ins in its admin CSV](https://support.outreach.io/support/solutions/articles/159000425489-can-user-login-data-be-exported-from-outreach-). Import a saved [REST v2 users response](https://developers.outreach.io/api/reference/user/paths/~1users/get) offline or opt into the experimental reader. Confirm API access for your agreement, `users.read` and visibility of **all** unlocked users. Verify the organization independently: `account` is your local label, not a tenant ID returned by the users endpoint. Both paths require an exact match of all global user GUIDs and normalized emails, including protected users.
 
-Use `GET /api/v2/users` with `filter[locked]=false`, `count=true` and `fields[user]=userGuid,email,locked,currentSignInAt,lastSignInAt`. For [pagination](https://developers.outreach.io/api/making-requests), save each complete JSON response body in order, separated by newlines in one file. Don't include headers, credentials or a surrounding array. Each page needs the same untruncated `meta.count`, with `links.next` present and non-null only on nonfinal pages. Recollect if membership changed during capture.
+For offline import, use `GET /api/v2/users` with `filter[locked]=false`, `count=true` and `fields[user]=userGuid,email,locked,currentSignInAt,lastSignInAt`. For [pagination](https://developers.outreach.io/api/making-requests), save each complete JSON response body in order, separated by newlines in one file. Don't include headers, credentials or a surrounding array. Each page needs the same untruncated `meta.count`, with `links.next` present and non-null only on nonfinal pages. Recollect if membership changed during capture. Import never follows links or reads credentials.
 
 Build `seats.csv` independently for the same UTC day. Use `userGuid` for `user_id`, not the numeric resource ID. Confirm the vendor account, one `seat` per unlocked user and actual assignment dates. Protect privileged and integration accounts. Use dated work such as calls or sequence activity for `last_outreach_activity`, never the sign-in again.
 
@@ -2412,6 +2412,18 @@ seatwise audit --app outreach outreach.csv --as-of 2026-12-20
 ```
 
 Expect one inactive review and one keep, not two inactive users. `currentSignInAt` supplies `last_sign_in` in UTC. `lastSignInAt` is the **previous** sign-in. An absent, malformed, conflicting, pre-assignment or future latest timestamp supplies no date. Confirm the actual continuous coverage separately; a snapshot doesn't establish retention.
+
+For an [explicit read](#explicit-read-only-activity-enrichment-experimental), use the same profile and roster layout, but replace the example with today's independently verified inventory and UTC date. Check the roster first. Store only a short-lived [OAuth access token](https://developers.outreach.io/api/oauth) for the intended organization, never an app secret or refresh token.
+
+```sh
+seatwise app fetch outreach --roster seats.csv --as-of YYYY-MM-DD --check-only
+seatwise app login outreach
+seatwise app fetch outreach --roster seats.csv --as-of YYYY-MM-DD --out current.csv
+seatwise audit --app outreach current.csv --as-of YYYY-MM-DD
+seatwise app logout outreach
+```
+
+The reader requests only the five user fields above from `api.outreach.io`, 50 users per page, at most 100 pages. It extracts a cursor from `links.next` and rebuilds each request at the same endpoint. Count drift, missing or duplicate users, mismatched identities, unreadable cursors and API errors stop the fetch without writing a partial file. The roster stays local. The resulting CSV contains your roster and the dated sign-in signal, not raw responses.
 
 Only `keep` and `review` are accepted for this source, including saved imports. Other mapped policies require separate evidence. [Locking can free a seat](https://support.outreach.io/support/solutions/articles/159000426112-can-users-be-deleted-within-outreach-) but prevents sign-in. Check [prospect and task ownership, sequences and CRM sync](https://support.outreach.io/support/solutions/articles/159000425509-how-to-handle-rep-departures) and contract commitments independently.
 
@@ -2722,6 +2734,7 @@ Use **Check a roster offline without a token** or `--check-only` instead of `--o
 Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the independent activity columns shown by `app check PROFILE`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
 
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
+- [Outreach](#outreach-unlocked-seats): use `users.read`, verify the token's organization separately and supply `last_outreach_activity` for all unlocked seats. The reader appends `last_sign_in`, not a last-work date.
 - Slack: `--account T...` with `pro`, `business-plus` or the corresponding [Fair Billing](#slack-fair-billing) key. Use a workspace user token with the broad `admin` scope or offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
 - GitHub Copilot: `--account example-org --plan business` or `enterprise`, GitHub.com organization owner with read access to Copilot seats (classic token: `read:org`). Use the organization login and numeric assignee IDs. Each billed ID must occur exactly once in both sources. Pending cancellations are protected. Corroborate `last_copilot_activity` with independent Copilot usage, not commits or GitHub logins.
 - GitLab.com: `seatwise app add gitlab --plan premium --account 42` (replace `42` with the numeric top-level group ID). Premium or Ultimate only. Use a group Owner's [read-only API token](https://docs.gitlab.com/api/rest/authentication/) with `read_api`. Supply one row per billed numeric user ID, including the group ID in `account`. Protect owners and automation in the roster. The reader requires exact ID coverage, matching emails where returned and complete pagination counts (at most 10,000 members). Invited, non-removable, non-active and unfamiliar membership types stay protected. No membership changes, account suspension or deactivation.

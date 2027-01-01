@@ -1870,6 +1870,55 @@ fn offline_directory_comparison_requires_the_expected_tenants_and_inventory_date
 }
 
 #[test]
+fn outreach_reader_requires_the_same_review_only_policy_after_reloading() {
+    use seatwise::apps::{
+        EvidenceDate, SourceKind,
+        collector::Scope,
+        evidence::{Action, Outcome, Policy},
+        find,
+    };
+    let scope = Scope {
+        application: "outreach",
+        workspace: "reps",
+        account: Some("sales"),
+    };
+    let mut policy = find("outreach").unwrap().recommended_policy().unwrap();
+    policy.coverage_days = Some(120);
+    let source = scope
+        .sources(&policy)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == SourceKind::Api)
+        .unwrap();
+    assert_eq!(source.date, EvidenceDate::Today);
+    assert_eq!(source.license, Some("seat"));
+    assert_eq!(source.supplied, ["last_sign_in"]);
+    assert_eq!(source.roster_activity, ["last_outreach_activity"]);
+    let csv = "account,user_id,email,license,protected,assigned_on,last_outreach_activity,seatwise_app,seatwise_as_of,last_sign_in\n\
+               sales,g1,lee@example.com,seat,false,2025-01-01,2026-01-01,outreach,2026-12-20,2026-02-01\n";
+    let day = jiff::civil::date(2026, 12, 20);
+    let audit = |input: &str, p: &Policy| scope.evaluate(input.as_bytes(), p, day, None);
+    assert_eq!(audit(csv, &policy).unwrap()[0].outcome, Outcome::Review);
+    assert!(audit(&csv.replace(",seat,", ",other,"), &policy).is_err());
+    assert!(audit(&csv.replace("assigned_on", "missing"), &policy).is_err());
+    for (signal, action) in [
+        ("last_login", Action::Review),
+        ("last_outreach_activity", Action::Unassign),
+    ] {
+        policy.signals[1] = signal.into();
+        policy.licenses.get_mut("seat").unwrap().inactive = action;
+        assert!(
+            scope
+                .sources(&policy)
+                .unwrap()
+                .iter()
+                .all(|s| s.kind != SourceKind::Api)
+        );
+        assert!(audit(csv, &policy).is_err());
+    }
+}
+
+#[test]
 fn offline_engine_rechecks_the_scope_and_identities_of_saved_reader_output() {
     use seatwise::apps::{
         SourceKind,

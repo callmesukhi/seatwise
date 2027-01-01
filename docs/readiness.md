@@ -84,7 +84,7 @@ For [Dropbox](applications.md#dropbox-team-licenses), independently match team m
 
 For [Salesforce](applications.md#salesforce-base-licenses), reconcile active User counts by base license, verify the organization and check the relationship headers and timestamp format. Include a profile change, duplicate email, unverified email and recent CRM use despite an old login. Confirm the native path never offers a handoff or assumes all active accounts are paid.
 
-For [Outreach](applications.md#outreach-unlocked-seats), verify account, timestamp offsets, GUIDs, unlocked-seat counts and page boundaries. Include a missing current sign-in despite a known previous sign-in, a changed email, recent sequence activity and a truncated count. No user should be offered for a change from this source.
+For [Outreach](applications.md#outreach-unlocked-seats), verify the OAuth token's organization and visibility independently. Compare a same-day reader result against a counted offline export across page boundaries. Check timestamp offsets, GUIDs, the full unlocked-seat count and a missing current sign-in despite a known previous sign-in. Include recent sequence activity. A changed email or truncated count must prevent any output file. No user should be offered for a change from either source.
 
 For [ZoomInfo](applications.md#zoominfo-usage-insights), compare the Usage Data filters, time zone and provisioned package against the billed roster. Check a recent user with no credits spent and a missing activity date. Neither should be classified as inactive.
 

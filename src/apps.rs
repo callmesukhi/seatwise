@@ -49,6 +49,8 @@ pub enum Collection {
     GitlabMembers,
     /// Company-wide Gong call activity aggregated by day.
     GongDaily,
+    /// Outreach unlocked users and current sign-in, not product activity.
+    OutreachUsers,
     /// Miro Enterprise active organization membership and last activity.
     MiroMembers,
     /// monday Work Management account activity, not board edits.
@@ -58,7 +60,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 56;
+pub const CATALOG_VERSION: u32 = 57;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -674,9 +676,9 @@ pub const CATALOG: &[Application] = &[
         id: "outreach",
         category: SALES,
         name: "Outreach",
-        collection: Collection::Mapped,
-        activity: "Offline users JSON: currentSignInAt is the latest sign-in, not lastSignInAt. Corroborate with dated usage. A 30-day email count cannot establish 90 days of inactivity.",
-        actions: "Native import is review only. Check mailbox, prospect and sequence ownership before considering a seat lock.",
+        collection: Collection::OutreachUsers,
+        activity: "Unlocked users JSON or optional REST v2 read: currentSignInAt is the latest sign-in, not lastSignInAt. Corroborate with dated work, not a 30-day count.",
+        actions: "Users import and reader are review only. Check mailbox, prospect and sequence ownership before considering a seat lock.",
         source: "https://developers.outreach.io/api/reference/user/paths/~1users/get",
         signals: &["last_sign_in", "last_outreach_activity"],
     },

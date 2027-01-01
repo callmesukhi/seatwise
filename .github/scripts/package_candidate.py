@@ -983,6 +983,10 @@ def check_evidence(directory, run):
     example = guide.split("### Outreach unlocked seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "outreach", "--account", "team-1", "--recommended", "--coverage-days", "120")
     complete_roster("outreach", "outreach", "outreach-seats.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    check = run("app", "fetch", "outreach", "--roster", "outreach-seats.csv", "--check-only",
+                "--as-of", datetime.now(timezone.utc).date().isoformat())
+    if "2 assignments checked locally" not in check or "@" in check or "team-1" in check:
+        raise SystemExit("Unexpected Outreach offline check or identity disclosure")
     (directory / "users.json").write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
     run("app", "import", "outreach", "--format", "outreach", "--roster", "outreach-seats.csv",
         "--report", "users.json", "--as-of", "2026-12-20", "--period", "120", "--out", "outreach.csv")

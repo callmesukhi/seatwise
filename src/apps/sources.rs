@@ -507,7 +507,11 @@ impl Scope<'_> {
                 SourceKind::Api,
                 vec![reader.signal()],
                 true,
-                matches!(reader, Adapter::Zoom(_)).then_some("licensed"),
+                match reader {
+                    Adapter::Zoom(_) => Some("licensed"),
+                    Adapter::Outreach(_) => Some("seat"),
+                    _ => None,
+                },
                 None,
                 reader.evidence_date(),
                 match (interval, reader.event_period()) {

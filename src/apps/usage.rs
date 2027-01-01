@@ -63,6 +63,7 @@ pub(crate) enum Adapter<'a> {
     MicrosoftCopilot(&'a str),
     Gitlab(&'a str),
     Gong(&'a str),
+    Outreach(&'a str),
     Miro(&'a str),
     Monday(&'a str),
     Zoom(&'a str),
@@ -184,6 +185,13 @@ impl<'a> Adapter<'a> {
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
             Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
             Collection::MondayUsers if numeric_id(account) => Self::Monday(account),
+            Collection::OutreachUsers => {
+                super::reports::outreach::validate(Some(account), p)?;
+                if p.signals != application.signals {
+                    return Err("use the exact Outreach sign-in and independent activity signals");
+                }
+                Self::Outreach(account)
+            }
             Collection::ZoomHosts if numeric_id(account) => {
                 zoom::validate_policy(p)?;
                 Self::Zoom(account)
@@ -239,6 +247,7 @@ impl<'a> Adapter<'a> {
             Self::Slack(_) => "last_access",
             Self::Gitlab(_) => "last_gitlab_activity",
             Self::Gong(_) => "last_gong_activity",
+            Self::Outreach(_) => "last_sign_in",
             Self::Miro(_) => "last_miro_activity",
             Self::Monday(_) => "last_account_day",
             Self::Zoom(_) => zoom::HOSTS.signal,
@@ -261,6 +270,7 @@ impl<'a> Adapter<'a> {
             | Self::Monday(a)
             | Self::Zoom(a)
             | Self::Gong(a)
+            | Self::Outreach(a)
             | Self::Slack(a)
             | Self::Copilot(a)
             | Self::MicrosoftCopilot(a)
@@ -281,6 +291,7 @@ impl<'a> Adapter<'a> {
                 | Self::Copilot(_)
                 | Self::Miro(_)
                 | Self::Monday(_)
+                | Self::Outreach(_)
                 | Self::Zoom(_)
         ) && ids.len() != rows.len()
         {
@@ -293,6 +304,7 @@ impl<'a> Adapter<'a> {
                     numeric_id(id)
                 }
                 Self::Gong(_) => gong_id(id),
+                Self::Outreach(_) => super::grants::valid_user_id(id),
                 Self::Zoom(_) => zoom::valid_id(id),
                 Self::Google(_) => google_id(id),
                 Self::Slack(_) => id.bytes().all(|b| b.is_ascii_alphanumeric()),
@@ -306,6 +318,9 @@ impl<'a> Adapter<'a> {
         }
         if matches!(self, Self::Zoom(_)) && rows.iter().any(|r| r.license != "licensed") {
             return Err("Zoom host reports require one licensed assignment per paid host");
+        }
+        if matches!(self, Self::Outreach(_)) && rows.iter().any(|r| r.license != "seat") {
+            return Err("Outreach requires one seat per unlocked user");
         }
         Ok(())
     }
@@ -339,7 +354,7 @@ impl<'a> Adapter<'a> {
         }) {
             return Err("activity outside the reader's reporting period; fetch again");
         }
-        if matches!(self, Self::Zoom(_)) {
+        if matches!(self, Self::Zoom(_) | Self::Outreach(_)) {
             for name in policy.columns().chain([&policy.assigned]) {
                 column(headers, name)?;
             }

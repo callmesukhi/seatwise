@@ -1623,7 +1623,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                     "Workspace JSON needs a listed edition, Google customer ID, last_login and last_active, and one keep or review rule named after the edition."
                 }
                 "outreach" => {
-                    "Outreach users JSON requires an account, catalog signals and only keep or review rules for standalone seats."
+                    "Outreach users JSON and API reads require an account, catalog signals and only keep or review rules for standalone seats."
                 }
                 "asana" => {
                     "Asana login imports require Enterprise+ or Enterprise with Compliance Management and a login window of at most 90 days."

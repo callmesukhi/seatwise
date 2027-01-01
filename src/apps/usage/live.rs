@@ -22,6 +22,7 @@ use crate::{UserEmail, http};
 mod gong;
 mod miro;
 mod monday;
+mod outreach;
 mod zoom;
 
 const INVALID: &str = "incomplete or inconsistent application response";
@@ -432,6 +433,7 @@ impl Adapter<'_> {
             Self::Slack(_) => "slack",
             Self::Gitlab(_) => "gitlab",
             Self::Gong(_) => "gong",
+            Self::Outreach(_) => "outreach",
             Self::Miro(_) => "miro",
             Self::Monday(_) => "monday",
             Self::Zoom(_) => "zoom",
@@ -546,6 +548,7 @@ impl Roster<'_> {
             Adapter::Slack(a) => slack(agent, &auth, a, as_of)?,
             Adapter::Zoom(a) => zoom::fetch(agent, &auth, a, as_of, ids)?,
             Adapter::Monday(a) => monday::fetch(agent, &auth, a, &self)?,
+            Adapter::Outreach(_) => outreach::fetch(agent, &auth, &self)?,
             Adapter::Miro(a) => {
                 let roster = records
                     .iter()
