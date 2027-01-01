@@ -19,10 +19,14 @@ When connecting `custom` or an unverified template, type `:csv` at **Last-use da
 Try [the sample](../examples/licenses.sample.csv) with the export date `2026-12-20`:
 
 1. Choose **1** for email, **2** for license, **4** for protection, **3** for assignment date and **5,6** for last login and use. Confirm the mapping. The numbers are original column positions, even when reserved fields are hidden. The profile stores names, so later exports can reorder columns.
-2. Keep the default windows and manual owner. Optionally display license keys and assignment counts (first 25 keys). Set `pro` to `downgrade` to `basic` with premium column `last_premium`. Add `basic` with `keep`, then finish. Skip pricing and renewal.
+2. Keep the default windows and manual owner. Optionally display license keys and assignment counts (first 25 keys). Set `pro` to `downgrade` to `basic` with premium column **7** (`last_premium`). Add `basic` with `keep`, then finish. Skip window overrides, pricing and renewal.
 3. Expect **2 proposals, 1 review and 2 keeps**. One assignment lacks a usable `last_use` date. The preview uses the ordinary audit rules and any supplied contract and ownership evidence. It shows totals, not individual rows. Missing dates do not prove inactivity.
 
-Press Enter at a column selection or decline either confirmation to cancel. Saving keeps the settings, CSV path and date, not a copy of the data. Setup rejects a file that changed during the preview. Future audits read the file again. Use the ordinary typed mapping instead to configure a subscription without a file or start with a scheduled inbox.
+**Try a different policy on the same data.** Choose only **5** as general activity, **7** as premium use and **6** as a bundled service lost in a Pro downgrade. Recent service use protects the assignment even when the premium date is old. Set `last_login` to 45 days, `last_premium` to 180 and `last_use` to 120, with 365 verified days in this example. Expect **1 proposal, 1 review and 3 keeps**. Increase just `last_use` to 300 days: now there are **0 proposals, 1 review and 4 keeps**. The blank date still needs review.
+
+Use original column numbers for bundled services, separated by commas. The premium prompt also accepts an exact nonnumeric header. You can reuse a column across tiers, but not for different purposes within a tier. Each column has one window across the subscription. Confirm coverage for **all** mapped dates, including services you added. If you opted to show assignment counts and set up prepaid pricing, the preview compares assigned seats with the purchased stock and minimum you entered. Always use the contract for those quantities, not the roster.
+
+Press Enter at a required column selection or decline either confirmation to cancel. Enter skips optional premium and bundled dates. Saving keeps the settings, CSV path and date, not a copy of the data. Setup rejects a file that changed during the preview. Future audits read the file again. Use the ordinary typed mapping instead to configure a subscription without a file or start with a scheduled inbox.
 
 ### Save Figma evidence
 

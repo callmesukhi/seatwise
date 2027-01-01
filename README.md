@@ -11,7 +11,7 @@ Seatwise audits application licenses locally from the command line. It explains 
 
 Run `seatwise` in a private working directory. Choose **0** to compare plans offline or **1** to connect an application. Search by name, key or category and pick a number. Press **?** at home to show all tasks. With inventories configured, type `:refresh` to update the overview from local files or `:list` to see saved profile keys. For scripts, use `seatwise app catalog` for capability notes.
 
-**Already have a CSV?** Choose `custom` or an unverified template and type `:csv` at the last-use prompt. [Pick columns by number](docs/applications.md#map-an-existing-csv), set your rules and preview the audit before saving.
+**Already have a CSV?** Choose `custom` or an unverified template and type `:csv` at the last-use prompt. [Pick columns by number](docs/applications.md#map-an-existing-csv), distinguish premium features from included services, and preview how your inactivity windows and contract affect the audit before saving.
 
 `seatwise app add figma --name design --config seatwise.toml` registers an existing policy. Run `seatwise app list` and `seatwise audit --app design`. Each profile in `seatwise.d/` uses paths relative to that working directory. Supply `--csv FILE --as-of YYYY-MM-DD` or `--inbox DIR` when adding a profile to save a default source. Override both the CSV and its date together. Existing Figma commands continue to work without profiles.
 

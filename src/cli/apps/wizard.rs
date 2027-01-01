@@ -328,12 +328,25 @@ pub(super) fn configure(
     if profile.grants.as_ref().is_some_and(GrantSource::bound) && profile.account.is_none() {
         profile.account = Some(ui.prompt("Vendor account ID (required for bound-flat grants):")?);
     }
-    if let Some(inventory) = &inventory {
+    if let Some(inventory) = &mut inventory {
         inventory.show_tiers(ui, profile, &p)?;
     }
     ui.step("Manual recommendations only. Unmapped licenses require review.")?;
     if !recommended {
-        rules(ui, &mut p, app)?;
+        rules(ui, &mut p, app, inventory.as_ref())?;
+    }
+    if inventory.is_some() {
+        let added = p.columns().count() > p.signals.len();
+        if (added || p.signals.len() > 1)
+            && ui.confirm(
+                "Set different inactivity windows by activity column?",
+                false,
+            )?
+        {
+            activity_windows(ui, &mut p, added)?;
+        } else if added && p.coverage_days.is_some() {
+            reconfirm_coverage(ui, &mut p)?;
+        }
     }
     if p.licenses.values().any(|rule| rule.inactive.access_risk()) {
         writeln!(
@@ -628,6 +641,64 @@ fn map_roster(ui: &mut Terminal<'_>, policy: &mut Policy) -> Result<()> {
     Ok(())
 }
 
+fn reconfirm_coverage(ui: &mut Terminal<'_>, policy: &mut Policy) -> Result<()> {
+    policy.coverage_days = Some(number(
+        ui,
+        "Reconfirm verified coverage in days for all signals including new columns",
+        None,
+        1..=u32::MAX,
+    )?);
+    Ok(())
+}
+
+fn activity_windows(ui: &mut Terminal<'_>, p: &mut Policy, added: bool) -> Result<()> {
+    for column in p.columns().cloned().collect::<BTreeSet<_>>() {
+        let prompt = format!(
+            "{} inactivity days (30-730, - to use default {}) [{}]:",
+            column.escape_debug(),
+            p.days,
+            p.window_for(&column)
+        );
+        loop {
+            match ui.prompt(&prompt)?.as_str() {
+                "" => break,
+                "-" => {
+                    p.signal_days.remove(&column);
+                    break;
+                }
+                value => {
+                    if let Ok(days @ 30..=730) = value.parse::<u32>() {
+                        p.signal_days.insert(column, days);
+                        break;
+                    }
+                    writeln!(ui.out, "Enter 30 to 730 whole days, - or Enter.")?;
+                }
+            }
+        }
+    }
+    if added && p.coverage_days.is_some() {
+        return reconfirm_coverage(ui, p);
+    }
+    let coverage = ui.prompt(&format!(
+        "Shortest verified coverage in days across all columns (- for unknown) [{}]:",
+        p.coverage_days.map_or("unknown".into(), |n| n.to_string())
+    ))?;
+    match coverage.as_str() {
+        "" => {}
+        "-" => p.coverage_days = None,
+        _ => {
+            p.coverage_days = Some(
+                coverage
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or("expected positive coverage or -")?,
+            )
+        }
+    }
+    Ok(())
+}
+
 fn contract_terms(
     ui: &mut Terminal<'_>,
     app: &Application,
@@ -887,40 +958,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         "8" if profile.policy.is_some() => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
-            for column in p.columns().cloned().collect::<BTreeSet<_>>() {
-                let value = ui.prompt(&format!(
-                    "{column} inactivity days (30-730, - to use default {}) [{}]:",
-                    p.days,
-                    p.window_for(&column)
-                ))?;
-                match value.as_str() {
-                    "" => {}
-                    "-" => {
-                        p.signal_days.remove(&column);
-                    }
-                    _ => {
-                        let days = value.parse().map_err(|_| "expected whole days or -")?;
-                        p.signal_days.insert(column, days);
-                    }
-                }
-            }
-            let coverage = ui.prompt(&format!(
-                "Shortest verified coverage in days (- for unknown) [{}]:",
-                p.coverage_days.map_or("unknown".into(), |n| n.to_string())
-            ))?;
-            match coverage.as_str() {
-                "" => {}
-                "-" => p.coverage_days = None,
-                _ => {
-                    p.coverage_days = Some(
-                        coverage
-                            .parse::<u32>()
-                            .ok()
-                            .filter(|n| *n > 0)
-                            .ok_or("expected positive coverage or -")?,
-                    )
-                }
-            }
+            activity_windows(ui, p, false)?;
         }
         "7" if profile.policy.as_ref().is_some_and(|p| app.fixed_signals(&p.plan).is_none()) => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
@@ -977,7 +1015,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         "10" if profile.policy.is_some() => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
-            rules(ui, p, app)?;
+            rules(ui, p, app, None)?;
             if p.licenses.values().any(|rule| rule.inactive.access_risk()) {
                 writeln!(
                     ui.out,
@@ -1031,12 +1069,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             && p.coverage_days.is_some()
             && p.columns().any(|name| !original_signals.contains(name))
         {
-            p.coverage_days = Some(number(
-                ui,
-                "Reconfirm verified coverage in days for all signals including new columns",
-                None,
-                1..=u32::MAX,
-            )?);
+            reconfirm_coverage(ui, p)?;
         }
     }
     if let (Some(p), Some(account)) = (&profile.policy, profile.account.as_deref()) {
@@ -1182,7 +1215,12 @@ pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()>
     Ok(())
 }
 
-fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &Application) -> Result<()> {
+fn rules(
+    ui: &mut Terminal<'_>,
+    p: &mut Policy,
+    app: &Application,
+    inventory: Option<&mapping::Inventory>,
+) -> Result<()> {
     let manual = app
         .manual_policy(&p.plan)
         .ok_or("use the Figma People workflow instead")?;
@@ -1236,7 +1274,9 @@ fn rules(ui: &mut Terminal<'_>, p: &mut Policy, app: &Application) -> Result<()>
             };
             rule.target = Some(target);
         }
-        if matches!(inactive, Action::Downgrade | Action::Review)
+        if let Some(inventory) = inventory {
+            inventory.tier_activity(ui, &key, &mut rule)?;
+        } else if matches!(inactive, Action::Downgrade | Action::Review)
             && app.fixed_signals(&p.plan).is_none()
         {
             let premium = ui.prompt("Last premium use date column (Enter to skip):")?;
@@ -1841,6 +1881,7 @@ mod tests {
                 },
                 &mut p,
                 app,
+                None,
             );
             (result, p, String::from_utf8(out).unwrap())
         };

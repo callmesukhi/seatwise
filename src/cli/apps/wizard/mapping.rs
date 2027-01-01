@@ -5,13 +5,15 @@ use std::path::Path;
 
 use jiff::civil::Date;
 
-use super::{Policy, Profile, Result, Terminal};
+use super::{Action, Policy, Profile, Result, Rule, Terminal};
 use crate::apps::evidence::{RESERVED_HEADERS, header_index, inventory_reader};
 use crate::cli::{apps, managed::read_artifact};
 
 pub(super) struct Inventory {
     bytes: Vec<u8>,
     date: Date,
+    tier_columns: BTreeMap<usize, String>,
+    shown_counts: BTreeMap<String, usize>,
 }
 
 pub(super) fn choose(
@@ -33,15 +35,24 @@ pub(super) fn choose(
     if date > crate::people::today() {
         return Err("inventory cannot be from the future".into());
     }
-    if !pick(ui, &bytes, policy)? {
+    let Some(tier_columns) = pick(ui, &bytes, policy)? else {
         return Ok(None);
-    }
+    };
     profile.csv = Some(path.into());
     profile.as_of = Some(stamp);
-    Ok(Some(Inventory { bytes, date }))
+    Ok(Some(Inventory {
+        bytes,
+        date,
+        tier_columns,
+        shown_counts: BTreeMap::new(),
+    }))
 }
 
-fn pick(ui: &mut Terminal<'_>, bytes: &[u8], policy: &mut Policy) -> Result<bool> {
+fn pick(
+    ui: &mut Terminal<'_>,
+    bytes: &[u8],
+    policy: &mut Policy,
+) -> Result<Option<BTreeMap<usize, String>>> {
     let mut csv = inventory_reader(bytes);
     let headers = csv.headers().map_err(|_| "cannot read CSV headers")?;
     if headers.len() > 256
@@ -58,7 +69,7 @@ fn pick(ui: &mut Terminal<'_>, bytes: &[u8], policy: &mut Policy) -> Result<bool
     let mut available = BTreeMap::new();
     for (i, h) in headers.iter().enumerate() {
         if !RESERVED_HEADERS.contains(&h) {
-            available.insert(i + 1, h);
+            available.insert(i + 1, h.to_owned());
         }
     }
     if available.len() < 5 {
@@ -79,40 +90,29 @@ fn pick(ui: &mut Terminal<'_>, bytes: &[u8], policy: &mut Policy) -> Result<bool
         loop {
             let answer = ui.prompt(&format!("{label} column number:"))?;
             if answer.is_empty() {
-                return Ok(false);
+                return Ok(None);
             }
             if let Some(name) = answer
                 .parse::<usize>()
                 .ok()
                 .and_then(|n| available.remove(&n))
             {
-                name.clone_into(column);
+                *column = name;
                 break;
             }
             writeln!(ui.out, "Choose an unused number from the list.")?;
         }
     }
-    loop {
-        let answer =
-            ui.prompt("Meaningful last-use dates (one or more column numbers, comma separated):")?;
-        if answer.is_empty() {
-            return Ok(false);
-        }
-        let mut used = BTreeSet::new();
-        let names = answer
-            .split(',')
-            .map(|field| {
-                let n = field.trim().parse::<usize>().ok()?;
-                let name = available.get(&n)?;
-                used.insert(n).then(|| name.to_string())
-            })
-            .collect::<Option<Vec<_>>>();
-        if let Some(names) = names {
-            policy.signals = names;
-            break;
-        }
-        writeln!(ui.out, "Choose distinct unused column numbers.")?;
+    let signals = dates(
+        ui,
+        &available,
+        "Meaningful last-use dates (one or more column numbers, comma separated):",
+    )?;
+    if signals.is_empty() {
+        return Ok(None);
     }
+    available.retain(|_, h| !signals.contains(h));
+    policy.signals = signals;
     writeln!(
         ui.out,
         "Email: {} | license: {} | protected: {} | assigned: {} | activity: {:?}",
@@ -122,15 +122,106 @@ fn pick(ui: &mut Terminal<'_>, bytes: &[u8], policy: &mut Policy) -> Result<bool
         policy.assigned.escape_debug(),
         policy.signals
     )?;
-    ui.confirm(
-        "Use these columns? Values must already be normalized.",
-        false,
-    )
+    Ok(ui
+        .confirm(
+            "Use these columns? Values must already be normalized.",
+            false,
+        )?
+        .then_some(available))
+}
+
+fn dates(
+    ui: &mut Terminal<'_>,
+    available: &BTreeMap<usize, String>,
+    prompt: &str,
+) -> Result<Vec<String>> {
+    loop {
+        let answer = ui.prompt(prompt)?;
+        if answer.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut used = BTreeSet::new();
+        let names = answer
+            .split(',')
+            .map(|field| {
+                let n = field.trim().parse::<usize>().ok()?;
+                let name = available.get(&n)?;
+                used.insert(n).then(|| name.clone())
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(names) = names {
+            return Ok(names);
+        }
+        writeln!(ui.out, "Choose distinct unused column numbers.")?;
+    }
 }
 
 impl Inventory {
-    pub(super) fn show_tiers(
+    pub(super) fn tier_activity(
         &self,
+        ui: &mut Terminal<'_>,
+        key: &str,
+        rule: &mut Rule,
+    ) -> Result<()> {
+        if rule.inactive == Action::Keep || self.tier_columns.is_empty() {
+            return Ok(());
+        }
+        // Separate tiers can rely on the same column, but a single tier must
+        // not count one signal as both premium and bundled activity.
+        let mut available = self.tier_columns.clone();
+        writeln!(ui.out, "Additional date columns for {key}:")?;
+        for (n, label) in &available {
+            writeln!(ui.out, "  {n:>3}  {}", label.escape_debug())?;
+        }
+        if matches!(rule.inactive, Action::Downgrade | Action::Review) {
+            writeln!(
+                ui.out,
+                "Stale premium use can flag an otherwise active user."
+            )?;
+            loop {
+                let answer = ui.prompt(
+                    "Last premium use date (column number or nonnumeric header, Enter to skip):",
+                )?;
+                if answer.is_empty() {
+                    break;
+                }
+                let position = answer.parse::<usize>().ok().or_else(|| {
+                    available
+                        .iter()
+                        .find_map(|(&i, h)| (*h == answer).then_some(i))
+                });
+                if let Some(column) = position.and_then(|i| available.remove(&i)) {
+                    rule.premium_activity = Some(column);
+                    break;
+                }
+                writeln!(ui.out, "Choose one unused column from the list.")?;
+            }
+        }
+        if !available.is_empty() {
+            writeln!(
+                ui.out,
+                "Recent use of any service lost with this tier protects the license. Missing dates require review."
+            )?;
+            rule.bundled_activity = dates(
+                ui,
+                &available,
+                "Bundled service dates (unused column numbers, comma separated, Enter to skip):",
+            )?;
+        }
+        writeln!(
+            ui.out,
+            "{key} | premium: {} | bundled: {:?}",
+            rule.premium_activity
+                .as_deref()
+                .unwrap_or("(none)")
+                .escape_debug(),
+            rule.bundled_activity
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn show_tiers(
+        &mut self,
         ui: &mut Terminal<'_>,
         profile: &Profile,
         policy: &Policy,
@@ -144,13 +235,13 @@ impl Inventory {
         let rows = profile
             .scope()
             .evaluate(self.bytes.as_slice(), policy, self.date, None)?;
-        let mut tiers = BTreeMap::<_, usize>::new();
+        let tiers = &mut self.shown_counts;
         for row in rows {
             *tiers.entry(row.license).or_default() += 1;
         }
         writeln!(
             ui.out,
-            "Inventory: {} license keys. No rules inferred.",
+            "Inventory: {} license keys. No rules inferred. Assigned counts are not purchased quantities.",
             tiers.len()
         )?;
         for (tier, count) in tiers.iter().take(25) {
@@ -173,7 +264,44 @@ impl Inventory {
         )?;
         let summary = apps::summarize(profile, self.date, &evaluation)?;
         ui.step("Preview only. No licenses changed or files saved.")?;
+        let policy = profile.policy.as_ref().ok_or("missing mapped policy")?;
+        writeln!(
+            ui.out,
+            "Inactivity: {} days by default | assignment grace: {} days | verified coverage: {}",
+            policy.days,
+            policy.grace_days,
+            policy
+                .coverage_days
+                .map_or("unknown".to_owned(), |d| format!("{d} days"))
+        )?;
+        for (column, days) in &policy.signal_days {
+            writeln!(ui.out, "  {column:?}: {days} days")?;
+        }
+        if policy
+            .coverage_days
+            .is_some_and(|d| d < policy.required_days())
+        {
+            writeln!(
+                ui.out,
+                "Coverage is shorter than some activity windows. Affected proposals require review."
+            )?;
+        }
         apps::display_mapped_summary(ui, &summary, &evaluation)?;
+        if let Some(contract) = &profile.contract {
+            for (key, assigned) in self.shown_counts.iter().take(25) {
+                if let Some(tier) = contract.tiers.get(key) {
+                    if let Some(purchased) = tier.purchased {
+                        writeln!(
+                            ui.out,
+                            "  {key}: {assigned} assigned | {purchased} purchased | minimum {}",
+                            tier.minimum
+                        )?;
+                    }
+                } else {
+                    writeln!(ui.out, "  {key}: {assigned} assigned | no contract tier")?;
+                }
+            }
+        }
         let mut gaps = BTreeMap::<_, usize>::new();
         for observation in evaluation.rows.iter().flat_map(|r| r.unresolved_activity()) {
             *gaps.entry(&observation.column).or_default() += 1;
@@ -208,7 +336,11 @@ mod tests {
             csv,
             &mut policy,
         );
-        (status, policy, String::from_utf8(screen).unwrap())
+        (
+            status.map(|columns| columns.is_some()),
+            policy,
+            String::from_utf8(screen).unwrap(),
+        )
     }
 
     #[test]
@@ -246,6 +378,65 @@ mod tests {
     }
 
     #[test]
+    fn premium_and_bundled_dates_have_separate_windows_and_effects() {
+        let custom = crate::apps::find("custom").unwrap();
+        let configure = |window: &str, coverage: u32| {
+            let mut screen = Vec::new();
+            let mut profile = apps::new_profile(custom, "trial".into(), None);
+            let input = format!(
+                "team\n\n:csv\nexamples/licenses.sample.csv\n2026-12-20\n\
+                 1\n2\n4\n3\n5\ny\n\n\ny\ny\n365\n\n\n\ny\n\
+                 pro\ndowngrade\nbasic\n5\n7\n7\n6,6\n6\nbasic\n\n\n\
+                 y\n29\n45\n180\n{window}\n{coverage}\n\
+                 y\nUSD\nprepaid\n\n\n0\ny\n2000\n6\n2\n\n\n\n\ny\n"
+            );
+            let kept = super::super::configure(
+                &mut Terminal {
+                    input: Some(&mut input.as_bytes()),
+                    out: &mut screen,
+                    color: false,
+                },
+                custom,
+                &mut profile,
+            )
+            .unwrap();
+            assert!(kept);
+            (profile, String::from_utf8(screen).unwrap())
+        };
+        let (profile, screen) = configure("120", 365);
+        let saved: Profile = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
+        let p = saved.policy.unwrap();
+        assert_eq!(
+            p.licenses["pro"].premium_activity.as_deref(),
+            Some("last_premium")
+        );
+        assert_eq!(p.licenses["pro"].bundled_activity, ["last_use"]);
+        assert_eq!(p.window_for("last_login"), 45);
+        assert_eq!(p.window_for("last_premium"), 180);
+        assert_eq!(p.window_for("last_use"), 120);
+        assert!(screen.contains("Reconfirm verified coverage"));
+        assert!(screen.contains("\"last_premium\": 180 days"));
+        assert!(screen.contains("Choose one unused") && screen.contains("distinct unused"));
+        assert!(
+            screen.contains("proposals: 1 | reviews: 1 | keeps: 3"),
+            "{screen}"
+        );
+        assert!(screen.contains("Unknown activity in \"last_use\": 1"));
+        assert!(screen.contains("pro: 4 assigned | 6 purchased | minimum 2"));
+        assert!(screen.contains("current monthly 120.00"));
+        assert!(!screen.contains('@'));
+        // The same bundled use from April now protects the second assignment too.
+        assert!(
+            configure("300", 365)
+                .1
+                .contains("proposals: 0 | reviews: 1 | keeps: 4")
+        );
+        let (_, short) = configure("120", 179);
+        assert!(short.contains("Coverage is shorter"));
+        assert!(short.contains("proposals: 0 | reviews: 2 | keeps: 3"));
+    }
+
+    #[test]
     fn guided_mapping_runs_a_real_summary_and_requires_final_confirmation() {
         let answers = [
             "team",
@@ -269,6 +460,7 @@ mod tests {
             "basic",
             "last_premium",
             "basic",
+            "",
             "",
             "",
             "",
@@ -308,20 +500,28 @@ mod tests {
             assert_eq!(profile.as_of.as_deref(), Some("2026-12-20"));
         }
         let mut profile = apps::new_profile(custom, "trial".into(), None);
-        let input = answers.replace("last_premium", "typo") + "\ny\n";
-        let err = super::super::configure(
+        let input = answers.replace("last_premium", "typo\n7") + "\ny\n";
+        let mut screen = Vec::new();
+        let kept = super::super::configure(
             &mut Terminal {
                 input: Some(&mut input.as_bytes()),
-                out: &mut Vec::new(),
+                out: &mut screen,
                 color: false,
             },
             custom,
             &mut profile,
         )
-        .unwrap_err();
+        .unwrap();
         assert!(
-            err.to_string()
-                .contains("every mapped roster and activity column")
+            kept && String::from_utf8(screen)
+                .unwrap()
+                .contains("Choose one unused")
+        );
+        assert_eq!(
+            profile.policy.unwrap().licenses["pro"]
+                .premium_activity
+                .as_deref(),
+            Some("last_premium")
         );
     }
 }
