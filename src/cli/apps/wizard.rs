@@ -1713,6 +1713,9 @@ mod tests {
             text.contains("Choose a listed number") && text.contains("Owner key [direct_scim]")
         );
         assert!(text.contains("Native report: `app import --format cursor`"));
+        assert!(
+            text.contains("Dates: cursor supplies last_daily_activity; roster: last_paid_work")
+        );
     }
 
     #[test]

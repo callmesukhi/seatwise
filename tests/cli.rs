@@ -2575,6 +2575,40 @@ fn compare_editions_offline_without_profiles_or_implied_vendor_support() {
     assert_eq!(custom.as_array().unwrap().len(), 1);
     assert_eq!(custom[0]["plan"], "unknown");
     assert_eq!(custom[0]["provisioning"]["status"], "unknown");
+    let apollo = plans("apollo");
+    let dates = &apollo[0]["capabilities"]["native_activity"];
+    assert_eq!(dates["supplied"], serde_json::json!([]));
+    assert_eq!(
+        dates["roster_activity"],
+        serde_json::json!(["last_access", "last_apollo_work"])
+    );
+    assert!(apollo[1]["capabilities"].get("native_activity").is_none());
+    let output = run_in(&dir.0, &["app", "plans", "apollo"]);
+    let body = text(&output.stdout);
+    assert!(body.contains(
+        "apollo-users supplies no activity dates; roster: last_access, last_apollo_work"
+    ));
+    assert!(!body.contains("Import and API refer to native activity sources"));
+    let suite = plans("microsoft-365");
+    let dates = &suite[0]["capabilities"]["native_activity"];
+    assert_eq!(dates["supplied"], serde_json::json!([]));
+    assert_eq!(
+        dates["supplemental"],
+        serde_json::json!([
+            "last_exchange",
+            "last_teams",
+            "last_sharepoint",
+            "last_onedrive"
+        ])
+    );
+    assert_eq!(dates["roster_activity"][4], "last_other_use");
+    let figma = run_in(&dir.0, &["app", "plans", "figma"]);
+    let body = text(&figma.stdout);
+    assert!(
+        body.lines()
+            .any(|s| s.starts_with("organization ") && s.contains("People CSV"))
+    );
+    assert!(!body.contains("app fetch"));
     let help = run_in(&dir.0, &["app", "plans", "docker"]);
     let body = text(&help.stdout);
     assert!(body.lines().any(|line| line.starts_with("business ")

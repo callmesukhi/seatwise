@@ -65,6 +65,19 @@ impl ManualPolicy {
     }
 }
 
+/// Normalized dates for a native import, before account and policy checks.
+/// Use [`super::collector::Scope::sources`] for the full configured roster.
+#[derive(Debug, Serialize)]
+pub struct NativeActivity {
+    /// Columns filled by the base report. Empty for inventory or eligibility checks.
+    pub supplied: &'static [&'static str],
+    /// Independent dates for the base import, excluding custom tier-specific rules.
+    pub roster_activity: &'static [&'static str],
+    /// Optional additional evidence, not supplied by the base report.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub supplemental: &'static [&'static str],
+}
+
 /// Machine-readable capabilities, scoped to Seatwise rather than vendor promises.
 #[derive(Debug, Serialize)]
 pub struct Capabilities {
@@ -75,6 +88,9 @@ pub struct Capabilities {
     /// Native report format accepted by `app import --format`. Inventory-only
     /// reports do not supply activity dates.
     pub native_format: Option<NativeReport>,
+    /// Date coverage when a native report format is available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_activity: Option<NativeActivity>,
     /// Standalone `app` subcommand for pooled usage, not named assignments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pool_report: Option<&'static str>,
@@ -85,6 +101,10 @@ pub struct Capabilities {
     pub collector_format: Option<&'static str>,
     /// Optional network activity collection.
     pub activity_api: Support,
+    /// The single date supplied by a conditional `app fetch` reader.
+    /// Figma supplemental logs use the separate People workflow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_signal: Option<&'static str>,
     /// Required read permissions, when known.
     pub read_access: Option<&'static str>,
     /// Edition keys relevant to the current assessment, not all vendor plans.
@@ -965,6 +985,21 @@ impl Application {
             "jira" | "confluence" if plan_keys.contains(&plan) => Some(NativeReport::Atlassian),
             _ => None,
         };
+        let fixed_signals = self.fixed_signals(plan);
+        let signals = fixed_signals.unwrap_or(self.signals);
+        let native_activity = native_format.and_then(|format| {
+            let (supplied, roster_activity) =
+                signals.split_at_checked(format.activity_count(signals.len()))?;
+            Some(NativeActivity {
+                supplied,
+                roster_activity,
+                supplemental: match format {
+                    NativeReport::MicrosoftLicenses => &super::graph::SUITE_SIGNALS,
+                    NativeReport::GoogleWorkspace => &super::reports::workspace::SERVICES,
+                    _ => &[],
+                },
+            })
+        });
         let manual_policy = self.manual_policy(plan);
         let changes = match &manual_policy {
             None if plan == "enterprise" => Conditional,
@@ -1013,20 +1048,12 @@ impl Application {
             },
             activity_import: if native_format == Some(NativeReport::MicrosoftLicenses) {
                 Conditional
-            } else if matches!(
-                native_format,
-                Some(
-                    NativeReport::GithubLicenses
-                        | NativeReport::ApolloUsers
-                        | NativeReport::MarketoUsers
-                        | NativeReport::LucidLicenses
-                        | NativeReport::NavigatorLicenses
-                        | NativeReport::SlackBilling
-                )
-            ) {
-                Unsupported
-            } else if native_format.is_some() {
-                Supported
+            } else if let Some(dates) = &native_activity {
+                if dates.supplied.is_empty() {
+                    Unsupported
+                } else {
+                    Supported
+                }
             } else if matches!(
                 self.id,
                 "chatgpt-enterprise"
@@ -1058,11 +1085,18 @@ impl Application {
             } else {
                 Unsupported
             },
+            native_activity,
             activity_api,
+            api_signal: match (activity_api, self.collection) {
+                (Conditional, Collection::People) => None,
+                (Conditional, Collection::ZoomHosts) => Some(super::usage::zoom::HOSTS.signal),
+                (Conditional, _) => signals.first().copied(),
+                _ => None,
+            },
             read_access,
             plan_keys,
             pricing_models: self.pricing_models(plan),
-            fixed_signals: self.fixed_signals(plan),
+            fixed_signals,
             audit: Supported,
             preset: match self.id {
                 "microsoft-365" if membership.is_some() => Some(

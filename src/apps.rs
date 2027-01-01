@@ -5,7 +5,9 @@ use std::{collections::BTreeMap, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 mod capabilities;
-pub use capabilities::{Capabilities, ManualOption, ManualPolicy, PlanAssessment, Support};
+pub use capabilities::{
+    Capabilities, ManualOption, ManualPolicy, NativeActivity, PlanAssessment, Support,
+};
 pub mod collector;
 mod comparison;
 pub use comparison::{ConnectorComparison, ConnectorInput};
@@ -81,7 +83,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 61;
+pub const CATALOG_VERSION: u32 = 62;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"

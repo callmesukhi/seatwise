@@ -916,6 +916,39 @@ fn pricing_label(models: &[crate::config::BillingModel], both: &'static str) -> 
     }
 }
 
+fn activity_notes(c: &apps::Capabilities) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let (Some(format), Some(dates)) = (c.native_format, &c.native_activity) {
+        let supplied = if dates.supplied.is_empty() {
+            "no activity dates".to_owned()
+        } else {
+            dates.supplied.join(", ")
+        };
+        let mut note = format!("{} supplies {supplied}", format.key());
+        if !dates.roster_activity.is_empty() {
+            note.push_str(&format!("; roster: {}", dates.roster_activity.join(", ")));
+        }
+        notes.push(note);
+        if !dates.supplemental.is_empty() {
+            let source = match format {
+                NativeReport::MicrosoftLicenses => "--graph-usage",
+                NativeReport::GoogleWorkspace => "service_events (positive evidence only)",
+                _ => "supplement",
+            };
+            notes.push(format!(
+                "Optional {source}: {}",
+                dates.supplemental.join(", ")
+            ));
+        }
+    }
+    if let Some(signal) = c.api_signal {
+        notes.push(format!(
+            "app fetch supplies {signal} only; include independent activity on the roster"
+        ));
+    }
+    notes
+}
+
 fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> Result<()> {
     if json {
         let plans = app.plans().collect::<Vec<_>>();
@@ -951,16 +984,21 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
     writeln!(
         ui.out,
         "{:width$}  {:import_width$} {:11} {:11} {:11} Pricing",
-        "Plan", "Import", "API", "Vendor", "Rules"
+        "Plan", "Report", "Live API", "Vendor", "Rules"
     )?;
     let mut notes = BTreeMap::<_, Vec<_>>::new();
     let mut custom = false;
     for row in app.plans() {
         let c = row.capabilities;
-        let import = c.native_format.map_or_else(
-            || format!("{:?}", c.activity_import),
-            |f| f.key().to_owned(),
-        );
+        let import = match (app.collection, row.plan, c.native_format) {
+            (apps::Collection::People, "organization" | "enterprise", _) => "People CSV".to_owned(),
+            (apps::Collection::People, "unknown", _) => "Unknown".to_owned(),
+            (_, _, Some(format)) => format.key().to_owned(),
+            _ => format!("{:?}", c.activity_import),
+        };
+        for note in activity_notes(&c) {
+            notes.entry(("Dates", note)).or_default().push(row.plan);
+        }
         let rules = match c.manual_policy {
             None if c.changes == apps::Support::Conditional => "Seat pilot",
             None => "Seat review",
@@ -990,17 +1028,20 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             pricing_label(c.pricing_models, "both")
         )?;
         notes
-            .entry(("Vendor", row.provisioning.note))
+            .entry(("Vendor", row.provisioning.note.to_owned()))
             .or_default()
             .push(row.plan);
         if let Some(access) = c.read_access {
             notes
-                .entry(("Evidence", access))
+                .entry(("Evidence", access.to_owned()))
                 .or_default()
                 .push(row.plan);
         }
         if let Some(sku) = c.native_sku {
-            notes.entry(("SKU", sku)).or_default().push(row.plan);
+            notes
+                .entry(("SKU", sku.to_owned()))
+                .or_default()
+                .push(row.plan);
         }
     }
     if app.id == "github" {
@@ -1043,11 +1084,6 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks named license assignments and last contact, not IDE work or pooled usage."
         )?;
-    } else {
-        writeln!(
-            ui.out,
-            "Import and API refer to native activity sources, not the inventory."
-        )?;
     }
     for ((topic, note), plans) in notes {
         if plans.len() == app.plan_keys().len() + 1 {
@@ -1083,11 +1119,19 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
 
 fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Result<()> {
     let c = app.capabilities(plan);
-    writeln!(
-        ui.out,
-        "  Seatwise: inventory {:?} | activity import {:?} | activity API {:?} | changes {:?}",
-        c.inventory, c.activity_import, c.activity_api, c.changes
-    )?;
+    if app.collection == apps::Collection::People {
+        writeln!(
+            ui.out,
+            "  Seatwise: People CSV required | supplemental Activity Logs API {:?} | changes {:?}",
+            c.activity_api, c.changes
+        )?;
+    } else {
+        writeln!(
+            ui.out,
+            "  Seatwise: inventory {:?} | activity import {:?} | activity API {:?} | changes {:?}",
+            c.inventory, c.activity_import, c.activity_api, c.changes
+        )?;
+    }
     if !c.plan_keys.is_empty() {
         writeln!(ui.out, "  Known plan keys: {}", c.plan_keys.join(", "))?;
     }
@@ -1105,6 +1149,9 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
     if let Some(format) = c.native_format {
         let key = format.key();
         writeln!(ui.out, "  Native report: `app import --format {key}`")?;
+    }
+    for note in activity_notes(&c) {
+        writeln!(ui.out, "  Dates: {note}")?;
     }
     if let Some(sku) = c.native_sku {
         writeln!(ui.out, "  Required license SKU: {sku}")?;

@@ -2275,6 +2275,76 @@ fn bounded_activity_discovery_distinguishes_importable_from_older_events() {
 }
 
 #[test]
+fn plan_dates_match_eligible_readers_and_native_rosters_before_setup() {
+    use seatwise::apps::{
+        CATALOG, Collection, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Policy, Rule},
+    };
+
+    for app in CATALOG {
+        for row in app.plans() {
+            let c = row.capabilities;
+            assert_eq!(c.native_activity.is_some(), c.native_format.is_some());
+            if c.activity_api != Support::Conditional || app.collection == Collection::People {
+                assert!(c.api_signal.is_none());
+                continue;
+            }
+            let account = match app.collection {
+                Collection::Directory => "C123",
+                Collection::AccessLogs if row.plan == "enterprise-plus" => "E77",
+                Collection::AccessLogs => "T77",
+                Collection::GongDaily => "us-42",
+                Collection::CopilotReport => "11111111-2222-3333-4444-555555555555",
+                _ => "42",
+            };
+            let scope = Scope {
+                application: app.id,
+                workspace: "sample",
+                account: Some(account),
+            };
+            let mut policy = if app.collection == Collection::ZoomHosts {
+                app.host_period_policy(row.plan).unwrap()
+            } else if c.preset.is_some() {
+                app.recommended_policy_for(row.plan).unwrap()
+            } else {
+                Policy {
+                    plan: row.plan.into(),
+                    signals: app.signals.iter().map(|s| s.to_string()).collect(),
+                    licenses: [("seat".into(), Rule::new(Action::Keep))].into(),
+                    ..Policy::default()
+                }
+            };
+            if policy.signals.len() == 1 {
+                policy.signals.push("last_active".into());
+            }
+            policy.coverage_days = Some(90);
+            let name = format!("{} / {}", app.id, row.plan);
+            let sources = scope
+                .sources(&policy)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let api = sources
+                .iter()
+                .find(|s| s.kind == SourceKind::Api)
+                .expect(&name);
+            assert_eq!(api.supplied, [c.api_signal.expect(&name)], "{name}");
+            assert!(!api.roster_activity.is_empty(), "{name}");
+            if let Some(native) = sources
+                .iter()
+                .find(|s| matches!(s.kind, SourceKind::Native(_)))
+            {
+                let dates = c.native_activity.expect(&name);
+                assert_eq!(dates.supplied, native.supplied, "{name}");
+                assert_eq!(dates.roster_activity, native.roster_activity, "{name}");
+                if let Some(events) = native.google_service_events {
+                    assert_eq!(dates.supplemental, events);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn plan_comparison_distinguishes_provisioning_from_local_evidence_and_proposals() {
     use seatwise::apps::{Availability, CATALOG, Support, evidence::Action, find};
     use seatwise::config::BillingModel;

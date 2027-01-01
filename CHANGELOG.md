@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v62 shows which dates each report and optional reader supplies [before setup](docs/applications.md#compare-plans-before-setup). Inventory checks, independent roster dates and optional service evidence are separate. Regenerate detailed portfolio reviews after the catalog change.
 - [Replay checked directory routing](docs/applications.md#replay-checked-routing-and-outcomes) and the joint receipt together with `app replay --group-review-sha256` or **27** then **14**. Both original pre-change exports are required. Ordinary receipt-only replay is unchanged.
 - Catalog v61 replaces the Marketo template with [Marketo Engage user review](docs/applications.md#marketo-engage-users). Count protected API-only users, check a minimized Get Users export and distinguish unused packs from invoice savings. Replace template rules, remove pricing and regenerate detailed reviews.
 - [Directory group verification](docs/applications.md#verify-a-directory-group-downgrade) binds one accepted downgrade to dedicated groups and compares independent directory and application evidence for everyone in scope. Use `app group-review --before-app CSV --before-directory JSON` to recheck original assignments before exporting private single-person routing. No directory writes.

@@ -315,6 +315,7 @@ def check_evidence(directory, binary, run):
         raise SystemExit("Profile capabilities differ from the advertised edition")
     reader, = (s for s in json.loads(guide)["sources"] if s["kind"] == "api")
     if ("987654321" in guide or reader["supplied"] != ["last_miro_activity"]
+            or [editions["enterprise-flp"]["api_signal"]] != reader["supplied"]
             or reader["roster_activity"] != ["last_active"]):
         raise SystemExit("Incorrect reader inputs or unexpected account disclosure")
     complete_roster("miro", "api", "boards.csv",

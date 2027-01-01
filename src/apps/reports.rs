@@ -588,7 +588,9 @@ impl NativeReport {
         }
     }
 
-    pub(super) fn activity(self, policy: &Policy) -> Vec<&str> {
+    // Native imports require catalog signals in order. The report fills a
+    // prefix; the roster must provide the remaining dates independently.
+    pub(super) fn activity_count(self, count: usize) -> usize {
         match self {
             Self::GithubLicenses
             | Self::ApolloUsers
@@ -596,12 +598,9 @@ impl NativeReport {
             | Self::LucidLicenses
             | Self::MicrosoftLicenses
             | Self::NavigatorLicenses
-            | Self::SlackBilling => {
-                return Vec::new();
-            }
-            Self::Smartsheet => return super::SMARTSHEET_SIGNALS.to_vec(),
-            Self::Docker => &policy.signals[..2],
-            Self::Graph | Self::Canva => &policy.signals,
+            | Self::SlackBilling => 0,
+            Self::Docker => 2,
+            Self::Graph | Self::Canva | Self::Smartsheet => count,
             Self::Chatgpt
             | Self::SlackActivity
             | Self::Docusign
@@ -621,11 +620,21 @@ impl NativeReport {
             | Self::Gemini
             | Self::GoogleWorkspace
             | Self::Webex
-            | Self::Salesforce => &policy.signals[..1],
+            | Self::Salesforce => 1,
         }
-        .iter()
-        .map(String::as_str)
-        .collect()
+    }
+
+    pub(super) fn activity(self, policy: &Policy) -> Vec<&str> {
+        if self == Self::Smartsheet {
+            // Paid activity can be a tier-specific signal rather than a general one.
+            return super::SMARTSHEET_SIGNALS.to_vec();
+        }
+        policy
+            .signals
+            .iter()
+            .take(self.activity_count(policy.signals.len()))
+            .map(String::as_str)
+            .collect()
     }
 
     pub(super) fn license(self, plan: &str) -> Option<&'static str> {
