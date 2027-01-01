@@ -1273,7 +1273,7 @@ fn application_history(ui: &mut Terminal<'_>, history: &History, json: bool) -> 
     if json {
         let report = Report {
             kind: "application_history",
-            version: 1,
+            version: 2,
             history: grouped,
         };
         writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
@@ -1293,6 +1293,27 @@ fn application_history(ui: &mut Terminal<'_>, history: &History, json: bool) -> 
                 "{app} | assigned {:+} | proposals {:+} | reviews {:+}",
                 change.assigned_delta, change.proposals_delta, change.reviews_delta
             )?;
+            if let Some(stock) = change.prepaid {
+                writeln!(
+                    ui.out,
+                    "  Prepaid | subscriptions: {} | purchased {:+} | unused now {:+} | reclaimable {:+} | spares used {:+} | reusable after {:+} | extra needed {:+}",
+                    stock.subscriptions,
+                    stock.purchased,
+                    stock.unused_now,
+                    stock.reclaimable,
+                    stock.spares_used,
+                    stock.reusable_after,
+                    stock.additional_needed
+                )?;
+            } else if [interval.from, interval.to]
+                .iter()
+                .any(|date| grouped.runs[date].applications[app].prepaid.is_some())
+            {
+                writeln!(
+                    ui.out,
+                    "  Prepaid: not comparable; subscriptions or tiers changed."
+                )?;
+            }
             for line in change_lines(
                 change.unchanged_dates,
                 change.older_dates,

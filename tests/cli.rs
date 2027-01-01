@@ -13538,7 +13538,7 @@ fn portfolio_history_compares_saved_forecasts_without_exposing_subscription_deta
     assert!(output.status.success() && output.stderr.is_empty());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["kind"], "application_history");
-    assert_eq!(report["version"], 1);
+    assert_eq!(report["version"], 2);
     assert_eq!(
         report["runs"][&yesterday]["applications"]["gong"]["assigned"],
         1
@@ -13552,12 +13552,19 @@ fn portfolio_history_compares_saved_forecasts_without_exposing_subscription_deta
     );
     assert_eq!(interval["applications"]["gong"]["reviews_delta"], 1);
     assert_eq!(interval["applications"]["gong"]["proposals_delta"], -1);
+    assert!(interval["applications"]["gong"]["prepaid"].is_null());
+    let stock = serde_json::json!({
+        "subscriptions":1, "purchased":0, "unused_now":0, "reclaimable":0,
+        "spares_used":0, "reusable_after":0, "additional_needed":0
+    });
+    assert_eq!(interval["applications"]["custom"]["prepaid"], stock);
     assert_eq!(
         interval["applications"]["custom"]["currencies"],
         serde_json::json!({})
     );
     let screen = run(&grouped);
     assert!(text(&screen.stdout).contains("gong | assigned +0 | proposals -1 | reviews +1"));
+    assert!(text(&screen.stdout).contains("Prepaid | subscriptions: 1 | purchased +0"));
     for output in [output, screen] {
         for private in [
             "suite", "\"west\"", "\"east\"", "west /", "east /", "@", "2020-02",
@@ -13581,7 +13588,24 @@ fn portfolio_history_compares_saved_forecasts_without_exposing_subscription_deta
         fs::write(path, profile).unwrap();
     }
     export("split.json");
+    let profile = dir.0.join("seatwise.d/east.toml");
+    fs::write(
+        &profile,
+        fs::read_to_string(&profile)
+            .unwrap()
+            .replace("basic", "starter"),
+    )
+    .unwrap();
+    export("different.json");
     fs::rename(dir.0.join("seatwise.d"), dir.0.join("detached")).unwrap();
+    let changed_tiers = run(&[
+        "app",
+        "history",
+        "--by-application",
+        "earlier.json",
+        "different.json",
+    ]);
+    assert!(text(&changed_tiers.stdout).contains("Prepaid: not comparable"));
     let mut compare = vec!["app", "history", "--json", "earlier.json", "split.json"];
     let overall: serde_json::Value = serde_json::from_slice(&run(&compare).stdout).unwrap();
     assert_eq!(
@@ -13591,6 +13615,7 @@ fn portfolio_history_compares_saved_forecasts_without_exposing_subscription_deta
     compare.push("--by-application");
     let split: serde_json::Value = serde_json::from_slice(&run(&compare).stdout).unwrap();
     let interval = &split["trends"][0];
+    assert_eq!(interval["applications"]["custom"]["prepaid"], stock);
     let changed = serde_json::json!({"USD": null});
     assert_eq!(interval["cross_application"], changed);
     for key in ["custom", "gong"] {

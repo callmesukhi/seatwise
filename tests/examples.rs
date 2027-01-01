@@ -959,6 +959,99 @@ fn history_compares_exact_priced_scopes_per_currency_not_counts_or_local_names()
 }
 
 #[test]
+fn prepaid_history_requires_the_same_finite_tiers_in_each_workspace() {
+    use seatwise::apps::portfolio::History;
+    let day = jiff::civil::date(2026, 12, 20);
+    let next = day.tomorrow().unwrap();
+    let profile = include_str!("../examples/custom.toml");
+    let roster = include_str!("../examples/licenses.sample.csv");
+    let snapshot = |date, name, settings: &str, csv: &str| {
+        workspace(&[(name, settings), ("examples/licenses.sample.csv", csv)])
+            .unwrap()
+            .scheduled(date)
+            .unwrap()
+            .summary_json
+    };
+    let first = snapshot(day, "seatwise.d/original.toml", profile, roster);
+    let compare = |new: &str, csv: &str| {
+        let mut history = History::new(next);
+        history
+            .add(&snapshot(next, "seatwise.d/renamed.toml", new, csv))
+            .unwrap();
+        history.add(&first).unwrap();
+        history
+    };
+    // Both downgrades disappear and the currency changes. Physical inventory
+    // still compares, including a previously needed Basic purchase.
+    let revised = profile
+        .replace("USD", "EUR")
+        .replace("purchased = 5", "purchased = 8")
+        .replace("purchased = 2", "purchased = 1");
+    let recent = roster
+        .replace("2026-06-01", "2026-12-19")
+        .replace("2026-04-01", "2026-12-19");
+    let history = compare(&revised, &recent);
+    let grouped = history.application_history().unwrap();
+    let change = &grouped.trends[0].applications["custom"];
+    assert!(change.currencies["USD"].is_none() && change.currencies["EUR"].is_none());
+    let stock = change.prepaid.as_ref().unwrap();
+    assert_eq!(
+        (stock.subscriptions, stock.purchased, stock.unused_now),
+        (1, 2, 2)
+    );
+    assert_eq!(
+        (
+            stock.reclaimable,
+            stock.spares_used,
+            stock.reusable_after,
+            stock.additional_needed
+        ),
+        (-2, -1, 1, -1)
+    );
+
+    let renamed = compare(
+        &profile.replace("basic", "starter"),
+        &roster.replace("basic", "starter"),
+    );
+    let grouped = renamed.application_history().unwrap();
+    let change = &grouped.trends[0].applications["custom"];
+    assert!(change.prepaid.is_none());
+    assert_eq!(
+        change.currencies["USD"]
+            .as_ref()
+            .unwrap()
+            .current_monthly_cents,
+        0
+    );
+
+    // Identical combined tier names and counts cannot hide a workspace swap.
+    let mut history = History::new(next);
+    for (date, east, west) in [(day, "pro", "plus"), (next, "plus", "pro")] {
+        let settings = |key: &str, tier| {
+            profile
+                .replace("sample", key)
+                .replace(".pro", &format!(".{tier}"))
+        };
+        let assignments = |tier| roster.replace(",pro,", &format!(",{tier},"));
+        let files = [
+            ("seatwise.d/east.toml", settings("east", east)),
+            ("seatwise.d/west.toml", settings("west", west)),
+            ("examples/licenses.east.csv", assignments(east)),
+            ("examples/licenses.west.csv", assignments(west)),
+        ];
+        let saved = Workspace::from_files(files.iter().map(|(k, v)| (*k, v.as_bytes()))).unwrap();
+        history
+            .add(&saved.scheduled(date).unwrap().summary_json)
+            .unwrap();
+    }
+    let grouped = history.application_history().unwrap();
+    for run in grouped.runs.values() {
+        assert_eq!(run.applications["custom"].prepaid.unwrap().subscriptions, 2);
+    }
+    assert!(grouped.trends[0].applications["custom"].prepaid.is_none());
+}
+
+#[test]
 fn application_history_explains_offsetting_changes_in_an_unchanged_portfolio() {
     use seatwise::apps::portfolio::History;
     let earlier = jiff::civil::date(2026, 12, 20);

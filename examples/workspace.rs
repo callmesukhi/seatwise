@@ -233,6 +233,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!((trend.unchanged_dates, trend.proposals_delta), (2, 0));
     let grouped = history.application_history()?;
     assert_eq!(grouped.trends[0].applications["custom"].unchanged_dates, 1);
+    let stock = grouped.trends[0].applications["custom"]
+        .prepaid
+        .as_ref()
+        .ok_or("missing stock comparison")?;
+    assert_eq!((stock.reclaimable, stock.additional_needed), (0, 0));
+    assert!(grouped.trends[0].applications["figma"].prepaid.is_none());
     assert!(
         grouped.trends[0].applications["figma"]
             .currencies

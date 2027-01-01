@@ -21,8 +21,8 @@ pub use applications::{ApplicationOverview, ApplicationSummary};
 pub use follow_ups::{FollowUp, FollowUps, UnresolvedActivity};
 pub(crate) use history::ScheduleGuard;
 pub use history::{
-    ApplicationChange, ApplicationHistory, ApplicationTrend, CostChange, History, ScopeChange,
-    Trend,
+    ApplicationChange, ApplicationHistory, ApplicationTrend, CostChange, History, PrepaidChange,
+    ScopeChange, Trend,
 };
 pub use notices::{Notice, Notices};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};

@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{
-    ApplicationOverview, Costs, Summary, Totals,
+    ApplicationOverview, Costs, Prepaid, Projection, Summary, Totals,
     document::{Document, SUMMARY_LIMIT, VERSION},
     totals::{INVALID, totals},
 };
@@ -263,6 +263,7 @@ impl History {
     /// Compare saved forecasts by application and currency without exposing local keys.
     /// A subscription moving onto or off a multi-application invoice changes
     /// coverage in both subtotals, even if portfolio pricing is still comparable.
+    /// Stock is compared separately, by workspace and finite tier, not currency.
     pub fn application_history(&self) -> Result<ApplicationHistory<'_>, &'static str> {
         let mut runs = BTreeMap::new();
         for p in self.series.values() {
@@ -379,8 +380,45 @@ pub struct ApplicationChange {
     pub unchanged_dates: usize,
     /// Subscriptions whose inventory date went backwards.
     pub older_dates: usize,
+    /// Gross capacity differences, if the same nonempty set of workspace/tier
+    /// pairs had finite prepaid inventory in both runs.
+    pub prepaid: Option<PrepaidChange>,
     /// Attributable costs only. `None` means priced membership changed.
     pub currencies: BTreeMap<String, Option<CostChange>>,
+}
+
+/// Changes in finite seat counts, later minus earlier. These are not payments.
+#[derive(Debug, Serialize)]
+pub struct PrepaidChange {
+    /// Subscriptions with comparable stock, not a delta.
+    pub subscriptions: usize,
+    /// Change in purchased seats.
+    pub purchased: i128,
+    /// Change in unused seats before proposals.
+    pub unused_now: i128,
+    /// Change in seats that proposals could free.
+    pub reclaimable: i128,
+    /// Change in existing spares that proposals would consume.
+    pub spares_used: i128,
+    /// Change in unused stock after proposals.
+    pub reusable_after: i128,
+    /// Change in additional seats needed beyond purchased stock.
+    pub additional_needed: i128,
+}
+
+impl PrepaidChange {
+    fn between(old: Prepaid, new: Prepaid) -> Self {
+        // The 16 MiB input limit bounds sums of validated u32 and usize counts.
+        Self {
+            subscriptions: new.subscriptions,
+            purchased: new.purchased as i128 - old.purchased as i128,
+            unused_now: new.unused_now as i128 - old.unused_now as i128,
+            reclaimable: new.reclaimable as i128 - old.reclaimable as i128,
+            spares_used: new.spares_used as i128 - old.spares_used as i128,
+            reusable_after: new.reusable_after as i128 - old.reusable_after as i128,
+            additional_needed: new.additional_needed as i128 - old.additional_needed as i128,
+        }
+    }
 }
 
 impl Document<String> {
@@ -400,13 +438,23 @@ impl Document<String> {
         })
     }
 
-    fn priced_currency<'a>(&'a self, summary: &'a Summary) -> Option<&'a str> {
+    fn priced_projection<'a>(&self, summary: &'a Summary) -> Option<&'a Projection> {
         if let Some(share) = &summary.agreement {
-            let group = &self.totals.agreements[&share.terms.id];
-            group.billing.as_ref()?;
-            return Some(&group.currency);
+            self.totals.agreements[&share.terms.id].billing.as_ref()?;
+            return share.before_agreement.as_ref();
         }
-        Some(&summary.billing.as_ref()?.currency)
+        summary.billing.as_ref()
+    }
+
+    fn priced_currency<'a>(&self, summary: &'a Summary) -> Option<&'a str> {
+        Some(&self.priced_projection(summary)?.currency)
+    }
+
+    fn prepaid_tiers<'a>(&self, summary: &'a Summary) -> impl Iterator<Item = &'a String> {
+        self.priced_projection(summary)
+            .into_iter()
+            .flat_map(|bill| &bill.inventory)
+            .filter_map(|(tier, stock)| stock.purchased.map(|_| tier))
     }
 }
 
@@ -445,12 +493,16 @@ impl<'a> ApplicationTrend<'a> {
     ) -> Self {
         let mut applications = BTreeMap::new();
         let mut cross_application = BTreeMap::new();
+        let mut changed_stock = BTreeSet::new();
         for (old, new) in a.paired(b) {
             let change = applications
                 .entry(new.application.as_str())
                 .or_insert_with(ApplicationChange::default);
             change.unchanged_dates += usize::from(new.as_of == old.as_of);
             change.older_dates += usize::from(new.as_of < old.as_of);
+            if !a.prepaid_tiers(old).eq(b.prepaid_tiers(new)) {
+                changed_stock.insert(new.application.as_str());
+            }
             let previous = a
                 .priced_currency(old)
                 .map(|code| (code, old.priced_across_applications()));
@@ -474,6 +526,12 @@ impl<'a> ApplicationTrend<'a> {
             change.assigned_delta = new.assigned as i128 - old.assigned as i128;
             change.proposals_delta = new.changes as i128 - old.changes as i128;
             change.reviews_delta = new.reviews as i128 - old.reviews as i128;
+            if !changed_stock.contains(key) {
+                change.prepaid = old
+                    .prepaid
+                    .zip(new.prepaid)
+                    .map(|(a, b)| PrepaidChange::between(a, b));
+            }
             compare_costs(&mut change.currencies, &old.currencies, &new.currencies);
         }
         compare_costs(
