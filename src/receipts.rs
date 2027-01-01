@@ -3,7 +3,9 @@
 //! permission to retry a write. For mapped worklists use [`crate::apps::verification::Replay`].
 
 mod observations;
-pub use observations::{Continuity, ObservationSummary, Observations};
+pub use observations::{
+    CapturedObservations, Continuity, ObservationSummary, Observations, Population,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 

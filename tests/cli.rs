@@ -71,6 +71,7 @@ fn help_lists_every_subcommand() {
         "activity",
         "notify",
         "check-receipt",
+        "capture-observations",
         "history",
         "provider",
         "monthly",
@@ -1143,6 +1144,78 @@ fn check_receipt_compares_all_figma_members_independently_of_okta_outcomes() {
         "before_directory_sha256":save("evidence/before-directory.csv",directory),
         "after_sha256":save("evidence/after.csv",&after),
         "after_directory_sha256":save("evidence/after-directory.csv",&observed)});
+    let path = files.join("observations.json");
+    let capture = |tenant: &str, count: &str, instant: &str, plan_digest: &str, folder: &str| {
+        run_in(
+            &dir.0,
+            &[
+                "capture-observations",
+                "--json",
+                "--snapshot",
+                "batch.json",
+                "--snapshot-sha256",
+                &pin,
+                "--receipt",
+                "run.jsonl",
+                "--receipt-sha256",
+                &log_pin,
+                "--plan",
+                "plan.json",
+                "--plan-sha256",
+                plan_digest,
+                "--observed",
+                folder,
+                "--figma-tenant-id",
+                tenant,
+                "--observed-at",
+                instant,
+                "--before-count",
+                count,
+                "--after-count",
+                "2",
+            ],
+        )
+    };
+    let instant = "2026-01-31T12:00:01Z";
+    for bad in [
+        capture("9813", "2", instant, &plan_pin, "evidence"),
+        capture("9812", "1", instant, &plan_pin, "evidence"),
+        capture("9812", "2", "2026-01-31T12:00:00Z", &plan_pin, "evidence"),
+        capture("9812", "2", "2099-01-31T12:00:01Z", &plan_pin, "evidence"),
+        capture("9812", "2", instant, &pin, "evidence"),
+    ] {
+        assert_eq!(bad.status.code(), Some(1));
+        assert!(bad.stdout.is_empty() && !path.exists());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&files, dir.0.join("alias")).unwrap();
+        for alias in ["alias", "alias/", "alias/."] {
+            let refused = capture("9812", "2", instant, &plan_pin, alias);
+            assert_eq!(refused.status.code(), Some(1));
+            assert!(!path.exists());
+        }
+    }
+    let created = capture("9812", "2", instant, &plan_pin, "evidence");
+    assert!(created.status.success(), "{}", text(&created.stderr));
+    let report: Value = serde_json::from_slice(&created.stdout).unwrap();
+    let saved = fs::read(&path).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), manifest);
+    assert_eq!(report["manifest_sha256"], sha256(&saved));
+    assert_eq!(report["execution"]["state"], "completed");
+    assert!(!text(&created.stdout).contains('@'));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let duplicate = capture("9812", "2", "2026-01-31T12:00:02Z", &plan_pin, "evidence");
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(duplicate.stdout.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), saved);
     let run = |data: &Value, status: i32| {
         let manifest_pin = save("evidence/observations.json", &data.to_string());
         let output = run_in(
@@ -1185,6 +1258,7 @@ fn check_receipt_compares_all_figma_members_independently_of_okta_outcomes() {
         }
     };
     let clean = run(&manifest, 0);
+    assert_eq!(report["observations"], clean["observations"]);
     assert_eq!(
         clean,
         json!({"version":3,"kind":"native_receipt_replay","provider":"okta",

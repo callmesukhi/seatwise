@@ -1,12 +1,18 @@
 //! Read execution artifacts without loading provider settings or credentials.
 
+mod guided;
+pub(in crate::cli) use guided::guided;
+
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::cli::apps::handoff::check_directory;
 use crate::cli::managed::{read_artifact, read_snapshot, receipt};
-use crate::cli::{Result, Terminal, today};
-use crate::receipts::{self, Batch, ObservationSummary, Observations, ReviewedBatch, State};
+use crate::cli::{Result, Terminal, today, write_private_file};
+use crate::receipts::{
+    self, Batch, ObservationSummary, Observations, Population, ReplaySummary, ReviewedBatch, State,
+};
 
 pub(in crate::cli) fn load(path: &Path) -> Result<Batch> {
     let snapshot = read_snapshot(path)?;
@@ -14,9 +20,8 @@ pub(in crate::cli) fn load(path: &Path) -> Result<Batch> {
     receipts::parse(&snapshot, &receipt).ok_or_else(|| receipts::INVALID.into())
 }
 
-/// Historical native batch inputs, separate from mapped assignment comparisons.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
-pub struct CheckReceipt {
+struct BatchInputs {
     /// Original pre-change JSON from a native provider batch.
     #[arg(long)]
     snapshot: PathBuf,
@@ -29,6 +34,13 @@ pub struct CheckReceipt {
     /// Independently retained SHA-256 of the execution log.
     #[arg(long)]
     receipt_sha256: String,
+}
+
+/// Historical native batch inputs, separate from mapped assignment comparisons.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct CheckReceipt {
+    #[command(flatten)]
+    inputs: BatchInputs,
     /// Original full preview. Required for v2 approvals, not accepted for v1.
     #[arg(long, requires = "plan_sha256", value_name = "JSON")]
     plan: Option<PathBuf>,
@@ -46,135 +58,259 @@ pub struct CheckReceipt {
     json: bool,
 }
 
+/// Capture independently confirmed Figma evidence at collection, not during replay.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct CaptureObservations {
+    #[command(flatten)]
+    inputs: BatchInputs,
+    /// Original full preview for the v2 approval.
+    #[arg(long, value_name = "JSON")]
+    plan: PathBuf,
+    /// Independently retained digest of that preview.
+    #[arg(long)]
+    plan_sha256: String,
+    /// Trusted directory with before.csv, after.csv and both corresponding -directory.csv files.
+    #[arg(long, value_name = "DIR")]
+    observed: PathBuf,
+    /// Independently confirmed Figma tenant, not the IdP tenant.
+    #[arg(long)]
+    figma_tenant_id: String,
+    /// Actual post-batch observation instant in canonical UTC (YYYY-MM-DDTHH:MM:SSZ).
+    #[arg(long)]
+    observed_at: String,
+    /// Original population confirmed in the admin view, including admins and guests.
+    #[arg(long)]
+    before_count: usize,
+    /// Observed population independently confirmed in the same tenant.
+    #[arg(long)]
+    after_count: usize,
+    /// Output a private manifest digest and aggregate findings as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+fn read_exports(dir: &Path) -> Result<[Vec<u8>; 4]> {
+    let paths = [
+        "before.csv",
+        "before-directory.csv",
+        "after.csv",
+        "after-directory.csv",
+    ];
+    check_directory(dir, &paths.map(str::to_owned).into()).map_err(
+        |_| "expected only the four original observation CSVs in a trusted directory without links",
+    )?;
+    let [before, before_directory, after, after_directory] = paths.map(|name| dir.join(name));
+    Ok([
+        read_artifact(&before, "original People export", 64)?,
+        read_artifact(&before_directory, "original directory", 64)?,
+        read_artifact(&after, "observed People export", 64)?,
+        read_artifact(&after_directory, "observed directory", 64)?,
+    ])
+}
+
+impl BatchInputs {
+    fn reviewed(&self, plan: &Path, pin: &str) -> Result<ReviewedBatch> {
+        Ok(ReviewedBatch::parse_pinned(
+            &read_snapshot(&self.snapshot)?,
+            &self.snapshot_sha256,
+            &read_artifact(&self.receipt, "receipt", 2)?,
+            &self.receipt_sha256,
+            &read_artifact(plan, "review plan", receipts::PLAN_MIB)?,
+            pin,
+            today(),
+        )?)
+    }
+}
+
+impl CaptureObservations {
+    pub(in crate::cli) fn run(&self, ui: &mut Terminal<'_>, guided: bool) -> Result<ExitCode> {
+        let batch = self.inputs.reviewed(&self.plan, &self.plan_sha256)?;
+        let destination = self.observed.join("observations.json");
+        if destination.try_exists()? {
+            return Err(
+                "observations.json already exists; recheck it with its retained digest".into(),
+            );
+        }
+        let [before, before_directory, after, after_directory] = read_exports(&self.observed)?;
+        let captured = batch.capture_observations(
+            Population {
+                people: &before,
+                directory: &before_directory,
+                count: self.before_count,
+            },
+            Population {
+                people: &after,
+                directory: &after_directory,
+                count: self.after_count,
+            },
+            &self.figma_tenant_id,
+            &self.observed_at,
+            jiff::Timestamp::now(),
+        )?;
+        let summary = batch.summary();
+        let code = outcome(&summary, Some(&captured.summary));
+        if guided {
+            display(ui, &summary, Some(&captured.summary), false)?;
+            if code != ExitCode::SUCCESS {
+                ui.step(
+                    "This evidence needs investigation. Saving it does not resolve the findings.",
+                )?;
+            }
+            if !ui.confirm(
+                "Save a new private observations.json with tenant, time, counts and file hashes?",
+                false,
+            )? {
+                return Ok(code);
+            }
+        }
+        write_private_file(&destination, "observation manifest", |mut file| {
+            file.write_all(&captured.manifest)?;
+            file.sync_all()?;
+            Ok(())
+        })?;
+        if self.json {
+            let report = serde_json::json!({
+                "version": 1, "kind": "native_observation_capture",
+                "manifest_sha256": captured.manifest_sha256,
+                "execution": summary, "observations": captured.summary,
+            });
+            writeln!(ui.out, "{report}")?;
+        } else {
+            if !guided {
+                display(ui, &summary, Some(&captured.summary), false)?;
+            }
+            writeln!(
+                ui.out,
+                "Keep this SHA-256 separately in the private change record: {}",
+                captured.manifest_sha256
+            )?;
+        }
+        Ok(code)
+    }
+}
+
 impl CheckReceipt {
     fn compare(&self, batch: &ReviewedBatch) -> Result<Option<ObservationSummary>> {
         let Some(dir) = &self.observed else {
             return Ok(None);
         };
-        let paths = [
-            "before.csv",
-            "before-directory.csv",
-            "after.csv",
-            "after-directory.csv",
-        ];
-        check_directory(dir, &paths.map(str::to_owned).into())
-            .map_err(|_| "expected only the four original observation CSVs in a trusted directory without links")?;
+        let [before, before_directory, after, after_directory] = read_exports(dir)?;
         let manifest = dir.join("observations.json");
         if !manifest.symlink_metadata()?.is_file() {
             return Err("expected a regular observations.json file, not a link".into());
         }
-        let [before, before_directory, after, after_directory] = paths.map(|name| dir.join(name));
         let files = Observations {
             manifest: &read_artifact(&manifest, "observation manifest", 1)?,
             manifest_sha256: self
                 .observed_sha256
                 .as_deref()
                 .ok_or("missing --observed-sha256")?,
-            before: &read_artifact(&before, "original People export", 64)?,
-            before_directory: &read_artifact(&before_directory, "original directory", 64)?,
-            after: &read_artifact(&after, "observed People export", 64)?,
-            after_directory: &read_artifact(&after_directory, "observed directory", 64)?,
+            before: &before,
+            before_directory: &before_directory,
+            after: &after,
+            after_directory: &after_directory,
         };
         Ok(Some(batch.compare(files, jiff::Timestamp::now())?))
     }
 
     pub(in crate::cli) fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
-        let snapshot = read_snapshot(&self.snapshot)?;
-        let receipt = read_artifact(&self.receipt, "receipt", 2)?;
+        let inputs = &self.inputs;
         let (summary, observations) = match (&self.plan, &self.plan_sha256) {
             (None, None) if self.observed.is_none() => (
                 receipts::replay(
-                    &snapshot,
-                    &self.snapshot_sha256,
-                    &receipt,
-                    &self.receipt_sha256,
+                    &read_snapshot(&inputs.snapshot)?,
+                    &inputs.snapshot_sha256,
+                    &read_artifact(&inputs.receipt, "receipt", 2)?,
+                    &inputs.receipt_sha256,
                     today(),
                 )?,
                 None,
             ),
             (Some(path), Some(pin)) => {
-                let batch = ReviewedBatch::parse_pinned(
-                    &snapshot,
-                    &self.snapshot_sha256,
-                    &receipt,
-                    &self.receipt_sha256,
-                    &read_artifact(path, "review plan", receipts::PLAN_MIB)?,
-                    pin,
-                    today(),
-                )?;
+                let batch = inputs.reviewed(path, pin)?;
                 (batch.summary(), self.compare(&batch)?)
             }
             _ => return Err("provide both --plan and --plan-sha256".into()),
         };
-        if self.json {
-            let mut report = serde_json::to_value(&summary)?;
-            report["version"] = if let Some(ref results) = observations {
-                report["observations"] = serde_json::to_value(results)?;
-                3
-            } else if summary.reviewed_proposals.is_some() {
-                2
-            } else {
-                1
-            }
-            .into();
-            report["kind"] = "native_receipt_replay".into();
-            writeln!(ui.out, "{report}")?;
+        display(ui, &summary, observations.as_ref(), self.json)?;
+        Ok(outcome(&summary, observations.as_ref()))
+    }
+}
+
+fn outcome(summary: &ReplaySummary, observations: Option<&ObservationSummary>) -> ExitCode {
+    if summary.state == State::Completed
+        && !observations.is_some_and(ObservationSummary::needs_review)
+    {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    }
+}
+
+fn display(
+    ui: &mut Terminal<'_>,
+    summary: &ReplaySummary,
+    observations: Option<&ObservationSummary>,
+    json: bool,
+) -> Result<()> {
+    if json {
+        let mut report = serde_json::to_value(summary)?;
+        report["version"] = if let Some(results) = observations {
+            report["observations"] = serde_json::to_value(results)?;
+            3
+        } else if summary.reviewed_proposals.is_some() {
+            2
         } else {
-            let state = match summary.state {
-                State::Completed => "completed",
-                State::Stopped => "stopped",
-                State::Interrupted => "interrupted",
-            };
+            1
+        }
+        .into();
+        report["kind"] = "native_receipt_replay".into();
+        writeln!(ui.out, "{report}")?;
+    } else {
+        let state = match summary.state {
+            State::Completed => "completed",
+            State::Stopped => "stopped",
+            State::Interrupted => "interrupted",
+        };
+        writeln!(
+            ui.out,
+            "{} UTC | {} | {state}",
+            summary.date, summary.provider
+        )?;
+        if let Some(count) = summary.reviewed_proposals {
             writeln!(
                 ui.out,
-                "{} UTC | {} | {state}",
-                summary.date, summary.provider
-            )?;
-            if let Some(count) = summary.reviewed_proposals {
-                writeln!(
-                    ui.out,
-                    "  Selected {} of {count} proposals from the checked plan",
-                    summary.counts.values().sum::<usize>()
-                )?;
-            }
-            if let Some(step) = summary.stopped_step {
-                writeln!(ui.out, "  Stopped at: {}", step.replace('_', " "))?;
-            }
-            for (outcome, count) in summary.counts {
-                writeln!(ui.out, "  {count} {outcome}")?;
-            }
-            if let Some(ref results) = observations {
-                writeln!(
-                    ui.out,
-                    "Observed {} UTC | {} additional identities",
-                    results.observed_date, results.added
-                )?;
-                for (label, group) in [
-                    ("Selected vs targets", &results.selected),
-                    ("Others vs original seats", &results.unselected),
-                ] {
-                    writeln!(
-                        ui.out,
-                        "  {label}: {} matched, {} differ, {} missing",
-                        group.matched, group.differs, group.missing
-                    )?;
-                }
-            }
-            writeln!(
-                ui.out,
-                "Historical outcomes only. Verify current access separately; do not retry the batch."
+                "  Selected {} of {count} proposals from the checked plan",
+                summary.counts.values().sum::<usize>()
             )?;
         }
-        Ok(
-            if summary.state == State::Completed
-                && !observations
-                    .as_ref()
-                    .is_some_and(ObservationSummary::needs_review)
-            {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(3)
-            },
-        )
+        if let Some(step) = summary.stopped_step {
+            writeln!(ui.out, "  Stopped at: {}", step.replace('_', " "))?;
+        }
+        for (outcome, count) in &summary.counts {
+            writeln!(ui.out, "  {count} {outcome}")?;
+        }
+        if let Some(results) = observations {
+            writeln!(
+                ui.out,
+                "Observed {} UTC | {} additional identities",
+                results.observed_date, results.added
+            )?;
+            for (label, group) in [
+                ("Selected vs targets", &results.selected),
+                ("Others vs original seats", &results.unselected),
+            ] {
+                writeln!(
+                    ui.out,
+                    "  {label}: {} matched, {} differ, {} missing",
+                    group.matched, group.differs, group.missing
+                )?;
+            }
+        }
+        writeln!(
+            ui.out,
+            "Historical outcomes only. Verify current access separately; do not retry the batch."
+        )?;
     }
+    Ok(())
 }

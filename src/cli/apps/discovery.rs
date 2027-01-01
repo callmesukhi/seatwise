@@ -38,6 +38,10 @@ const REVIEW: &[(&str, &str)] = &[
     ("26", "Prepare one team's sheet or combine team responses"),
     ("25", "Record pending decisions or check a reply offline"),
     ("27", "Save or verify a pre-change assignment snapshot"),
+    (
+        "34",
+        "Check a Figma batch or record independent observations",
+    ),
     ("22", "Compare a middleware dry run"),
     ("15", "Prepare blank verification templates"),
     ("11", "Verify a manual worklist"),

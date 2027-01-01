@@ -65,7 +65,7 @@ fn native_batch_replay_needs_both_pins_and_a_terminal_event_even_after_all_resul
 
 #[test]
 fn completed_native_receipt_can_still_have_an_unselected_admin_seat_loss() {
-    use seatwise::receipts::{Observations, ReviewedBatch, State};
+    use seatwise::receipts::{Observations, Population, ReviewedBatch, State};
 
     // Independently encoded v2 approval and v1 observation manifest. The
     // observation reverses People row order, but not directory row order.
@@ -109,8 +109,7 @@ fn completed_native_receipt_can_still_have_an_unselected_admin_seat_loss() {
     )
     .unwrap();
     assert_eq!(batch.summary().state, State::Completed);
-    let files = || {
-        Observations {
+    let files = Observations {
         manifest: br#"{"version":1,"figma_tenant_id":"444","receipt_sha256":"86411b26946de3e964b25dfb3b413432d5d9d5b508a1e5f493721091f81d910c","observed_at":"2026-01-31T12:00:01Z","before_count":2,"after_count":2,"before_directory_sha256":"1f150572018c4202f4f3ffb4cbbac4b74c4bc9f502de7f981dffd06aa936b86f","after_sha256":"fefa96f70e91ea8f6d45b3f8c055cb0faf6842e2c55b202b01f240fc9f09194d","after_directory_sha256":"006a172b45375f18dbf6237551264529de1816b1256038e891bdc1cfdeb6e0c5"}"#,
         manifest_sha256: "ae019fdfb072ce513e4fdb4d3d41c4c27dc3a4fdbc8e2ec87936017df9c40bc3",
         before: b"name,email,role,date_added,seat_type,paid_seat_date_assigned,scim_provisioned\n\
@@ -123,17 +122,63 @@ fn completed_native_receipt_can_still_have_an_unselected_admin_seat_loss() {
             A,a@example.com,member,2024-01-01,Dev,2024-01-01,true\n",
         after_directory: b"as_of,email,figma_user_id,email_verified,department,groups\n\
             2026-01-31,a@example.com,777,true,,-\n2026-01-31,b@example.com,778,true,,-\n",
-    }
     };
-    let result = batch
-        .compare(files(), "2026-01-31T12:00:01Z".parse().unwrap())
-        .unwrap();
+    let instant = "2026-01-31T12:00:01Z";
+    let now = instant.parse().unwrap();
+    let result = batch.compare(files, now).unwrap();
     assert_eq!(result.selected.matched, 1);
     assert_eq!(result.unselected.differs, 1);
     assert!(result.needs_review());
     assert!(
         batch
-            .compare(files(), "2026-01-31T12:00:00Z".parse().unwrap())
+            .compare(files, "2026-01-31T12:00:00Z".parse().unwrap())
+            .is_err()
+    );
+    let before = Population {
+        people: files.before,
+        directory: files.before_directory,
+        count: 2,
+    };
+    let after = Population {
+        people: files.after,
+        directory: files.after_directory,
+        count: 2,
+    };
+    assert!(
+        batch
+            .capture_observations(before, after, "445", instant, now)
+            .is_err()
+    );
+    assert!(
+        batch
+            .capture_observations(
+                before,
+                Population { count: 1, ..after },
+                "444",
+                instant,
+                now
+            )
+            .is_err()
+    );
+    let capture = batch
+        .capture_observations(before, after, "444", instant, now)
+        .unwrap();
+    assert!(capture.summary.needs_review());
+    let saved = Observations {
+        manifest: &capture.manifest,
+        manifest_sha256: &capture.manifest_sha256,
+        ..files
+    };
+    assert_eq!(batch.compare(saved, now).unwrap().unselected.differs, 1);
+    assert!(
+        batch
+            .compare(
+                Observations {
+                    manifest: files.manifest,
+                    ..saved
+                },
+                now
+            )
             .is_err()
     );
 }

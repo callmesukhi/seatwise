@@ -1654,8 +1654,18 @@ def check_native_receipt(directory, run):
                     before_directory_sha256=save("before-directory.csv", ids),
                     after_directory_sha256=save("after-directory.csv", ids.replace("01-30", "01-31")),
                     after_sha256=save("after.csv", after))
-    observed_pin = save("observations.json", json.dumps(manifest))
+    captured = json.loads(run("capture-observations", *reviewed[1:], "--observed", observed.name,
+                              "--figma-tenant-id", "731", "--observed-at", manifest["observed_at"],
+                              "--before-count", "3", "--after-count", "3", expected=3))
+    saved = (observed / "observations.json").read_bytes()
+    observed_pin = hashlib.sha256(saved).hexdigest()
+    if json.loads(saved) != manifest:
+        raise SystemExit("Unexpected captured Figma observation manifest")
     compared = json.loads(run(*reviewed, "--observed", observed.name, "--observed-sha256", observed_pin, expected=3))
+    execution = {key: value for key, value in result.items() if key not in ("kind", "version")}
+    if captured != dict(version=1, kind="native_observation_capture", execution=execution,
+                        manifest_sha256=observed_pin, observations=compared["observations"]):
+        raise SystemExit("Captured observations do not match the later independent comparison")
     result.update(version=3, observations=dict(observed_date="2026-01-31", added=0,
                                                selected=dict(matched=1, differs=0, missing=0),
                                                unselected=dict(matched=1, differs=1, missing=0)))

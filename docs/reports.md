@@ -76,6 +76,8 @@ Use `--snapshot` repeatedly to include change batches, with or without reports. 
 
 To check the original files against independently retained digests, use [`check-receipt`](approvals.md#check-an-archived-execution-receipt). Unlike `history`, this checks the full saved preview for a plan-linked approval and distinguishes completed batches from stopped or interrupted ones by exit code.
 
+For plan-linked approvals, [capture independent Figma exports](approvals.md#compare-independent-figma-exports) with `capture-observations` or guided task **34**. Keep the manifest digest private and separate. Later, `check-receipt --observed` reports selected and unselected outcomes without printing that digest. An unexpected change outside the selection requires investigation even if every recorded operation succeeded.
+
 `--dashboard` creates a new, standalone, read-only HTML file without scripts, external requests, department names or individual records. Expand a month for assignments, guest consumption and projections. Add `--financials` to include monthly cost and savings comparisons in both the terminal and dashboard (one currency, no conversion, negative savings are increases). Costs are omitted by default.
 
 Open the dashboard locally or put **only that file** behind authenticated HTTPS on a private static host. Do not serve the reports directory. No access control is built into the file.

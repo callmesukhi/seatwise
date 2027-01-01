@@ -38,7 +38,7 @@ pub use apps::handoff::{Handoff, Snapshot, Verify};
 pub use apps::{AppCommand, AppMenu, ContractCommand};
 pub use entra::EntraCommand;
 pub use figma::FigmaCommand;
-pub use history::batches::CheckReceipt;
+pub use history::batches::{CaptureObservations, CheckReceipt};
 pub use managed::monthly::Monthly;
 pub use notify::NotifyCommand;
 pub use okta::OktaCommand;
@@ -89,6 +89,27 @@ pub struct PortfolioReport {
     /// Save a new .html, .csv or .json summary. With --by-application, use .json only.
     #[arg(long)]
     pub export: Option<PathBuf>,
+}
+
+/// Local history options.
+// Keep the argument builder out of the top-level frame on small debug stacks.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct HistoryOptions {
+    /// Summary JSON (repeat for each month).
+    #[arg(long, value_name = "JSON", required_unless_present = "snapshot")]
+    report: Vec<PathBuf>,
+    /// Pre-change JSON and its sibling receipt (repeat for each batch).
+    #[arg(long, value_name = "JSON", required_unless_present = "report")]
+    snapshot: Vec<PathBuf>,
+    /// Save an aggregate-only, self-contained HTML dashboard.
+    #[arg(long, value_name = "HTML")]
+    dashboard: Option<PathBuf>,
+    /// Also show individual record numbers and transitions in the terminal only.
+    #[arg(long, requires = "snapshot")]
+    show_records: bool,
+    /// Include monthly contract projections in the terminal and dashboard.
+    #[arg(long, requires = "report")]
+    financials: bool,
 }
 
 /// Subcommands.
@@ -231,24 +252,10 @@ pub enum Command {
     Notify(NotifyCommand),
     /// Check a pinned Figma Direct, Okta or Entra execution receipt offline. Never retries writes.
     CheckReceipt(CheckReceipt),
+    /// Create private observations.json from four trusted Figma CSVs. Exit 3 saves findings needing review.
+    CaptureObservations(CaptureObservations),
     /// Compare selected local audit summaries and change receipts. Never connects to providers.
-    History {
-        /// Summary JSON (repeat for each month).
-        #[arg(long, value_name = "JSON", required_unless_present = "snapshot")]
-        report: Vec<PathBuf>,
-        /// Pre-change JSON and its sibling receipt (repeat for each batch).
-        #[arg(long, value_name = "JSON", required_unless_present = "report")]
-        snapshot: Vec<PathBuf>,
-        /// Save an aggregate-only, self-contained HTML dashboard.
-        #[arg(long, value_name = "HTML")]
-        dashboard: Option<PathBuf>,
-        /// Also show individual record numbers and transitions in the terminal only.
-        #[arg(long, requires = "snapshot")]
-        show_records: bool,
-        /// Include monthly contract projections in the terminal and dashboard.
-        #[arg(long, requires = "report")]
-        financials: bool,
-    },
+    History(HistoryOptions),
     /// Set up seat owners, policies and optional billing. Never overwrites a file.
     Init {
         /// Write offline, audit-only defaults without prompting.
@@ -395,7 +402,8 @@ impl Command {
             Command::Activity(_) => "activity",
             Command::Notify(_) => "notify",
             Command::CheckReceipt(_) => "check-receipt",
-            Command::History { .. } => "history",
+            Command::CaptureObservations(_) => "capture-observations",
+            Command::History(_) => "history",
             Command::Init { .. } => "init",
             Command::Doctor { .. } => "doctor",
             Command::Figma(_) => "figma",
@@ -673,13 +681,19 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             }
             return options.run(ui);
         }
-        Command::History {
+        Command::CaptureObservations(options) => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("capture-observations does not use --config".into());
+            }
+            return options.run(ui, false);
+        }
+        Command::History(HistoryOptions {
             report,
             snapshot,
             dashboard,
             show_records,
             financials,
-        } => history::run(
+        }) => history::run(
             ui,
             report,
             snapshot,

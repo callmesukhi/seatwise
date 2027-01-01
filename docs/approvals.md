@@ -98,7 +98,7 @@ Plans, snapshots and receipts omit names, emails and tokens. IDs, record numbers
 
 ## Check an archived execution receipt
 
-Record the SHA-256 of the plan at review, then the snapshot and final receipt separately in a trusted, private change record. Hash the receipt only after the writer has stopped. Use those saved values later, not hashes calculated from the copies under review:
+Record the SHA-256 of the plan at review, then the snapshot and final receipt separately in a trusted, private change record. Hash the receipt only after the writer has stopped. Use those saved values later, not hashes calculated from the copies under review. Choose **34**, then **1** (without a plan) or **2** (with a plan), or run:
 
 ```sh
 seatwise check-receipt --snapshot snapshots/before.json --snapshot-sha256 SNAPSHOT_PIN \
@@ -131,7 +131,23 @@ A completed batch can still coincide with an unexpected change to someone outsid
 | `after.csv` | Complete People export from the same tenant, collected after the writer stopped. |
 | `after-directory.csv` | Complete verified directory for that second export on its UTC day. |
 
-At collection, confirm the Figma tenant and each population count separately in the admin view. Record the actual observation time in canonical UTC, strictly after the last receipt event. Don't use the file modification time or the time of the replay. A trusted collector can supply `observations.json` (v1, at most 1 MiB) alongside the CSVs. Replace the placeholders with the lowercase SHA-256 of the exact files, including line endings:
+At collection, confirm the Figma tenant and each population count separately in the admin view. Record the actual observation time in canonical UTC, strictly after the last receipt event. Don't use the file modification time or the time of the replay.
+
+Choose **34**, then **3**. Supply the original snapshot, receipt and plan with their saved digests, then the private folder, tenant ID, time and independent counts. Review the comparison before confirming. Enter cancels. Seatwise creates a new `observations.json` in that folder without overwriting an existing manifest. Saving evidence of a discrepancy doesn't resolve it. **Keep the printed digest separately.** Creating a new manifest from untrusted copies cannot recover a missing pin.
+
+For a script, use the same inputs at collection. Replace all example values with the independently confirmed ones:
+
+```sh
+seatwise capture-observations --snapshot snapshots/before.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt snapshots/before.receipt.jsonl --receipt-sha256 RECEIPT_PIN \
+  --plan plans/review.plan.json --plan-sha256 PLAN_PIN --observed evidence \
+  --figma-tenant-id 731 --observed-at 2026-01-31T12:00:01Z \
+  --before-count 3 --after-count 3 --json
+```
+
+**Both exit 0 and exit 3 create the file.** Exit 3 means investigate the execution or observation findings, not repeat the capture. Store the private `native_observation_capture` v1 output securely. It contains `manifest_sha256`, `execution` and `observations`, not individual results. Invalid input or an existing manifest stops capture without a new file or digest. This command never contacts a provider.
+
+Alternatively, a trusted collector can supply `observations.json` (v1, at most 1 MiB) alongside the CSVs. Replace the placeholders with the lowercase SHA-256 of the exact files, including line endings:
 
 ```json
 {
@@ -147,7 +163,7 @@ At collection, confirm the Figma tenant and each population count separately in 
 }
 ```
 
-Keep the manifest digest separately in the private change record. To check this evidence later without credentials, a workspace or network access:
+Keep the manifest digest separately in the private change record. To check this evidence later without credentials or network access, choose **34**, then **4**, or run from any directory:
 
 ```sh
 seatwise check-receipt --snapshot snapshots/before.json --snapshot-sha256 SNAPSHOT_PIN \

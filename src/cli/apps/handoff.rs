@@ -989,6 +989,8 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
 }
 
 pub(in crate::cli) fn check_directory(dir: &Path, expected: &BTreeSet<String>) -> Result<()> {
+    // A final slash or `/.` would otherwise follow a directory symlink.
+    let dir: PathBuf = dir.components().collect();
     if !dir.symlink_metadata()?.is_dir() {
         return Err("use a trusted evidence directory, not a symlink".into());
     }
