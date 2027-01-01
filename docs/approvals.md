@@ -120,6 +120,48 @@ Both modes check the pinned Figma Direct, Okta or Entra snapshot (up to 1 MiB) a
 
 Pins detect changes relative to a trusted copy. They don't authenticate a writer, prove who approved a move, establish current access or authorize a retry. For unresolved outcomes, recheck the actual assignments.
 
+### Compare independent Figma exports
+
+A completed batch can still coincide with an unexpected change to someone outside the selection. For a **plan-backed** Figma Direct, Okta or Entra batch, preserve a private folder with exactly these four CSVs (regular files, up to 64 MiB each):
+
+| File | Evidence |
+|---|---|
+| `before.csv` | Exact original People export. Its bytes must match the reviewed plan. |
+| `before-directory.csv` | Independent [verified directory](first-audit.md#trusted-directory-evidence) for everyone in that export, dated on its UTC day. |
+| `after.csv` | Complete People export from the same tenant, collected after the writer stopped. |
+| `after-directory.csv` | Complete verified directory for that second export on its UTC day. |
+
+At collection, confirm the Figma tenant and each population count separately in the admin view. Record the actual observation time in canonical UTC, strictly after the last receipt event. Don't use the file modification time or the time of the replay. A trusted collector can supply `observations.json` (v1, at most 1 MiB) alongside the CSVs. Replace the placeholders with the lowercase SHA-256 of the exact files, including line endings:
+
+```json
+{
+  "version": 1,
+  "figma_tenant_id": "731",
+  "receipt_sha256": "RECEIPT_PIN",
+  "observed_at": "2026-01-31T12:00:01Z",
+  "before_count": 3,
+  "after_count": 3,
+  "before_directory_sha256": "BEFORE_DIRECTORY_PIN",
+  "after_sha256": "AFTER_PEOPLE_PIN",
+  "after_directory_sha256": "AFTER_DIRECTORY_PIN"
+}
+```
+
+Keep the manifest digest separately in the private change record. To check this evidence later without credentials, a workspace or network access:
+
+```sh
+seatwise check-receipt --snapshot snapshots/before.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt snapshots/before.receipt.jsonl --receipt-sha256 RECEIPT_PIN \
+  --plan plans/review.plan.json --plan-sha256 PLAN_PIN \
+  --observed evidence --observed-sha256 MANIFEST_PIN --json
+```
+
+Seatwise checks the original seat, record, verified Figma ID and provisioned membership for **every** proposal, including exclusions. Each directory must cover exactly its corresponding People export. Unverified identities, quarantines, unknown roles or provisioning states, and missing or future join days stop the comparison without a report. No activity or billing data is required.
+
+`native_receipt_replay` v3 adds `observations`. It joins by immutable Figma ID, not email or row order. `selected` checks approved targets, even for interrupted attempts. `unselected` checks original seats, including admins and guests. Each reports `matched`, `differs` and `missing`; a match also requires unchanged normalized email, join day, organization role and provisioning status. `added` counts new IDs. A replacement ID counts as both missing and added, even with the same email. Any discrepancy **or** a stopped or interrupted execution exits 3. A good observation never converts an interrupted attempt into a completed one.
+
+Counts, tenant and times are operator attestations. The two exports can't establish uninterrupted membership, sign-in, upstream group state, who caused a change or actual savings. Check those separately. Never retry based on this comparison.
+
 ## Recheck a snapshot
 
 Keep dry run on. Choose **only the matching command** with the original pre-change JSON snapshot, not the plan or receipt:

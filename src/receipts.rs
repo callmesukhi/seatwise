@@ -2,6 +2,9 @@
 //! A completed receipt records past observations, not current access or
 //! permission to retry a write. For mapped worklists use [`crate::apps::verification::Replay`].
 
+mod observations;
+pub use observations::{Continuity, ObservationSummary, Observations};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -60,14 +63,11 @@ pub fn replay(
     receipt_sha256: &str,
     today: Date,
 ) -> Result<ReplaySummary, &'static str> {
-    check(
-        snapshot,
-        snapshot_sha256,
-        receipt,
-        receipt_sha256,
-        None,
-        today,
-    )
+    let batch = pinned_batch(snapshot, snapshot_sha256, receipt, receipt_sha256, today)?;
+    if batch.plan_sha256.is_some() {
+        return Err("this approval requires the original review plan and its SHA-256");
+    }
+    Ok(batch.replay_summary(None))
 }
 
 /// Check a v2 approval against the full saved provider preview and all three
@@ -83,24 +83,78 @@ pub fn replay_with_plan(
     plan_sha256: &str,
     today: Date,
 ) -> Result<ReplaySummary, &'static str> {
-    check(
+    Ok(ReviewedBatch::parse_pinned(
         snapshot,
         snapshot_sha256,
         receipt,
         receipt_sha256,
-        Some((plan, plan_sha256)),
+        plan,
+        plan_sha256,
         today,
-    )
+    )?
+    .summary())
 }
 
-fn check(
+/// A v2 receipt linked to its original full preview. Keep private: the
+/// retained assignments include native identities even though reports do not.
+pub struct ReviewedBatch {
+    batch: Batch,
+    review: Review,
+    receipt_sha256: String,
+}
+
+struct Review {
+    tenant: String,
+    export_date: Date,
+    csv_sha256: String,
+    proposals: Vec<(String, Change)>,
+}
+
+impl ReviewedBatch {
+    /// As for [`replay_with_plan`], check all three pins and the complete
+    /// selection. Retain the original evidence for [`Self::compare`].
+    pub fn parse_pinned(
+        snapshot: &[u8],
+        snapshot_sha256: &str,
+        receipt: &[u8],
+        receipt_sha256: &str,
+        plan: &[u8],
+        plan_sha256: &str,
+        today: Date,
+    ) -> Result<Self, &'static str> {
+        let batch = pinned_batch(snapshot, snapshot_sha256, receipt, receipt_sha256, today)?;
+        let bound = batch
+            .plan_sha256
+            .as_deref()
+            .ok_or("this approval has no saved plan binding")?;
+        if plan.len() as u64 > PLAN_MIB * 1024 * 1024
+            || !bound.eq_ignore_ascii_case(plan_sha256)
+            || hex_digest(Sha256::digest(plan)) != bound
+        {
+            return Err("expected the original review plan and matching SHA-256");
+        }
+        let review = match_plan(plan, snapshot, &batch)
+            .ok_or("review plan does not match the selected assignments")?;
+        Ok(Self {
+            batch,
+            review,
+            receipt_sha256: receipt_sha256.to_ascii_lowercase(),
+        })
+    }
+
+    /// Minimized historical outcomes, without independent observation results.
+    pub fn summary(&self) -> ReplaySummary {
+        self.batch.replay_summary(Some(self.review.proposals.len()))
+    }
+}
+
+fn pinned_batch(
     snapshot: &[u8],
     snapshot_sha256: &str,
     receipt: &[u8],
     receipt_sha256: &str,
-    plan: Option<(&[u8], &str)>,
     today: Date,
-) -> Result<ReplaySummary, &'static str> {
+) -> Result<Batch, &'static str> {
     if snapshot.len() > 1024 * 1024 || receipt.len() > 2 * 1024 * 1024 {
         return Err("expected a snapshot up to 1 MiB and receipt up to 2 MiB");
     }
@@ -114,33 +168,7 @@ fn check(
     if TimeZone::UTC.to_datetime(batch.last).date() > today {
         return Err("future receipt event; check the UTC date");
     }
-    let reviewed_proposals = match (batch.plan_sha256.as_deref(), plan) {
-        (None, None) => None,
-        (None, Some(_)) => return Err("this approval has no saved plan binding"),
-        (Some(_), None) => {
-            return Err("this approval requires the original review plan and its SHA-256");
-        }
-        (Some(bound), Some((bytes, pin))) => {
-            if bytes.len() as u64 > PLAN_MIB * 1024 * 1024
-                || !bound.eq_ignore_ascii_case(pin)
-                || hex_digest(Sha256::digest(bytes)) != bound
-            {
-                return Err("expected the original review plan and matching SHA-256");
-            }
-            Some(
-                match_plan(bytes, snapshot, &batch)
-                    .ok_or("review plan does not match the selected assignments")?,
-            )
-        }
-    };
-    Ok(ReplaySummary {
-        date: TimeZone::UTC.to_datetime(batch.at).date().to_string(),
-        counts: batch.counts(),
-        state: batch.state,
-        stopped_step: batch.stopped_step,
-        reviewed_proposals,
-        provider: batch.provider,
-    })
+    Ok(batch)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, thiserror::Error)]
@@ -224,6 +252,17 @@ pub(crate) struct Change {
 }
 
 impl Batch {
+    fn replay_summary(&self, reviewed_proposals: Option<usize>) -> ReplaySummary {
+        ReplaySummary {
+            date: TimeZone::UTC.to_datetime(self.at).date().to_string(),
+            counts: self.counts(),
+            state: self.state,
+            stopped_step: self.stopped_step,
+            reviewed_proposals,
+            provider: self.provider.clone(),
+        }
+    }
+
     fn counts(&self) -> BTreeMap<&'static str, usize> {
         let mut counts = BTreeMap::new();
         for c in &self.changes {
@@ -367,7 +406,7 @@ fn selection(bytes: &[u8], provider: &str) -> Option<Vec<(String, Change)>> {
     Some(changes)
 }
 
-fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<usize> {
+fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<Review> {
     // The live writer compares canonical pretty JSON byte-for-byte, including
     // the proposals later excluded by the operator. Reject duplicate keys too.
     let mut plan: Value = serde_json::from_slice(bytes).ok()?;
@@ -385,6 +424,7 @@ fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<usize> {
     {
         return None;
     }
+    let csv_sha256 = inputs.get("csv_sha256")?.as_str()?.to_owned();
     let preview = plan.get_mut("preview")?;
     let fields = preview.as_object_mut()?;
     for key in ["version", "created_at", "export_date"] {
@@ -417,7 +457,20 @@ fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<usize> {
             .as_u64()
             .is_some_and(|n| selected.contains(&n))
     });
-    (*preview == saved).then_some(rows.len())
+    if *preview != saved {
+        return None;
+    }
+    let tenant_field = if batch.provider == "figma_direct" {
+        "tenant_id"
+    } else {
+        "figma_tenant_id"
+    };
+    Some(Review {
+        tenant: saved[tenant_field].as_str()?.to_owned(),
+        export_date: saved["export_date"].as_str()?.parse().ok()?,
+        csv_sha256,
+        proposals: rows,
+    })
 }
 
 pub(crate) fn parse(bytes: &[u8], log: &[u8]) -> Option<Batch> {

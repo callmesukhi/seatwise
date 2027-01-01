@@ -63,6 +63,81 @@ fn native_batch_replay_needs_both_pins_and_a_terminal_event_even_after_all_resul
     assert_eq!(interrupted.counts, summary.counts);
 }
 
+#[test]
+fn completed_native_receipt_can_still_have_an_unselected_admin_seat_loss() {
+    use seatwise::receipts::{Observations, ReviewedBatch, State};
+
+    // Independently encoded v2 approval and v1 observation manifest. The
+    // observation reverses People row order, but not directory row order.
+    let snapshot = br#"{"provider":"figma_direct","tenant_id":"444","changes":[{"record":2,"user_id":"777","previous_seat":"Full","target_seat":"Dev"}],"created_at":"2026-01-31T12:00:00Z","export_date":"2026-01-30","version":1}"#;
+    let plan = br#"{
+  "inputs": {
+    "csv_sha256": "6d39dea5501d8d1094d064bd6071edc1fdf21aee1ac80a98d6cc5cd50edffcb4",
+    "export_date": "2026-01-30",
+    "mapping_version": "2026-01-01.1",
+    "policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "preview": {
+    "changes": [
+      {
+        "confidence": "High",
+        "previous_seat": "Full",
+        "reason": "Example",
+        "record": 2,
+        "target_seat": "Dev",
+        "user_id": "777"
+      }
+    ],
+    "provider": "figma_direct",
+    "tenant_id": "444"
+  },
+  "version": 1
+}"#;
+    let log = br#"{"event":"approved","version":2,"provider":"figma_direct","snapshot_sha256":"17064c0c303d4091734947525f17e8c553fa6184dfaebf1de2c8922c586bdda9","plan_sha256":"52d08bfbf01acd8580bd2c959ae69fed836039e89c834a121a6ef3ab29ef3cd5","records":[2],"at":"2026-01-31T12:00:00Z"}
+{"event":"started","record":2,"at":"2026-01-31T12:00:00Z"}
+{"event":"result","record":2,"status":"verified","at":"2026-01-31T12:00:00Z"}
+{"event":"completed","verified":1,"already_at_target":0,"at":"2026-01-31T12:00:00Z"}
+"#;
+    let batch = ReviewedBatch::parse_pinned(
+        snapshot,
+        "17064c0c303d4091734947525f17e8c553fa6184dfaebf1de2c8922c586bdda9",
+        log,
+        "86411b26946de3e964b25dfb3b413432d5d9d5b508a1e5f493721091f81d910c",
+        plan,
+        "52d08bfbf01acd8580bd2c959ae69fed836039e89c834a121a6ef3ab29ef3cd5",
+        "2026-02-01".parse().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(batch.summary().state, State::Completed);
+    let files = || {
+        Observations {
+        manifest: br#"{"version":1,"figma_tenant_id":"444","receipt_sha256":"86411b26946de3e964b25dfb3b413432d5d9d5b508a1e5f493721091f81d910c","observed_at":"2026-01-31T12:00:01Z","before_count":2,"after_count":2,"before_directory_sha256":"1f150572018c4202f4f3ffb4cbbac4b74c4bc9f502de7f981dffd06aa936b86f","after_sha256":"fefa96f70e91ea8f6d45b3f8c055cb0faf6842e2c55b202b01f240fc9f09194d","after_directory_sha256":"006a172b45375f18dbf6237551264529de1816b1256038e891bdc1cfdeb6e0c5"}"#,
+        manifest_sha256: "ae019fdfb072ce513e4fdb4d3d41c4c27dc3a4fdbc8e2ec87936017df9c40bc3",
+        before: b"name,email,role,date_added,seat_type,paid_seat_date_assigned,scim_provisioned\n\
+            A,a@example.com,member,2024-01-01,Full,2024-01-01,true\n\
+            B,b@example.com,admin,2024-01-01,Dev,2024-01-01,false\n",
+        before_directory: b"as_of,email,figma_user_id,email_verified,department,groups\n\
+            2026-01-30,a@example.com,777,true,,-\n2026-01-30,b@example.com,778,true,,-\n",
+        after: b"name,email,role,date_added,seat_type,paid_seat_date_assigned,scim_provisioned\n\
+            B,b@example.com,admin,2024-01-01,View,2024-01-01,false\n\
+            A,a@example.com,member,2024-01-01,Dev,2024-01-01,true\n",
+        after_directory: b"as_of,email,figma_user_id,email_verified,department,groups\n\
+            2026-01-31,a@example.com,777,true,,-\n2026-01-31,b@example.com,778,true,,-\n",
+    }
+    };
+    let result = batch
+        .compare(files(), "2026-01-31T12:00:01Z".parse().unwrap())
+        .unwrap();
+    assert_eq!(result.selected.matched, 1);
+    assert_eq!(result.unselected.differs, 1);
+    assert!(result.needs_review());
+    assert!(
+        batch
+            .compare(files(), "2026-01-31T12:00:00Z".parse().unwrap())
+            .is_err()
+    );
+}
+
 // Original signals-v1 import from 1763e40. Keep the stored join independent
 // of the current importer, including the unknown premium activity on record 3.
 const JOINED: &[u8] = b"email,license,assigned_on,protected,account,user_id,seatwise_collector,seatwise_app,seatwise_workspace,seatwise_as_of,seatwise_period,last_use,last_login,last_export\n\

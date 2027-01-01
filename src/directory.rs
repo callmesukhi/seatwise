@@ -144,7 +144,6 @@ impl Config {
 }
 
 impl Directory {
-    #[cfg(feature = "cli")]
     pub(crate) fn len(&self) -> usize {
         self.0.entries.len()
     }

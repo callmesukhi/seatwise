@@ -988,7 +988,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     Ok(())
 }
 
-fn check_directory(dir: &Path, expected: &BTreeSet<String>) -> Result<()> {
+pub(in crate::cli) fn check_directory(dir: &Path, expected: &BTreeSet<String>) -> Result<()> {
     if !dir.symlink_metadata()?.is_dir() {
         return Err("use a trusted evidence directory, not a symlink".into());
     }

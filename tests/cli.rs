@@ -1088,6 +1088,175 @@ fn check_receipt_requires_the_whole_pinned_plan_and_an_exact_ordered_subset() {
 }
 
 #[test]
+fn check_receipt_compares_all_figma_members_independently_of_okta_outcomes() {
+    use serde_json::{Value, json};
+
+    let dir = Workspace::new("native-observations");
+    let files = dir.0.join("evidence");
+    fs::create_dir(&files).unwrap();
+    let save = |name: &str, data: &str| {
+        fs::write(dir.0.join(name), data).unwrap();
+        sha256(data.as_bytes())
+    };
+    let before = "name,email,role,date_added,seat_type,paid_seat_date_assigned,scim_provisioned\n\
+        A,a@example.com,member,2024-02-01,Full,2024-02-01,true\n\
+        B,b@example.com,member,2024-02-02,Full,2024-02-02,true\n";
+    let directory = "as_of,email,figma_user_id,email_verified,department,groups\n\
+        2026-01-30,a@example.com,611,true,,-\n2026-01-30,b@example.com,612,true,,-\n";
+    let after = before.replacen("Full", "View", 1);
+    let observed = directory.replace("01-30", "01-31");
+    let at = "2026-01-31T11:00:00Z";
+    let mut preview = json!({"provider":"okta", "figma_tenant_id":"9812",
+    "domain":"sample.okta.com", "app_id":"0oaPrivate", "changes":[{
+        "record":2,"figma_user_id":"611","okta_user_id":"00uOne","previous_seat":"Full",
+        "target_seat":"View","previous_group_id":"00gFull","target_group_id":"00gView"
+    }]});
+    let mut snapshot = preview.clone();
+    snapshot["version"] = json!(1);
+    snapshot["created_at"] = json!(at);
+    snapshot["export_date"] = json!("2026-01-30");
+    let pin = save("batch.json", &snapshot.to_string());
+    preview["changes"][0]["reason"] = json!("Private");
+    preview["changes"][0]["confidence"] = json!("High");
+    let mut other = preview["changes"][0].clone();
+    other["record"] = json!(3);
+    other["figma_user_id"] = json!("612");
+    other["okta_user_id"] = json!("00uTwo");
+    preview["changes"].as_array_mut().unwrap().push(other);
+    let plan = json!({"preview":preview, "version":1, "inputs":{
+        "export_date":"2026-01-30", "mapping_version":"2026-01-30.1",
+        "csv_sha256":save("evidence/before.csv",before), "policy_sha256":"b".repeat(64)}});
+    let plan_pin = save("plan.json", &serde_json::to_string_pretty(&plan).unwrap());
+    let approval = json!({"event":"approved","version":2,"provider":"okta","at":at,"records":[2],
+        "snapshot_sha256":pin,"plan_sha256":plan_pin});
+    let log = format!(
+        "{approval}\n\
+        {{\"event\":\"started\",\"record\":2,\"at\":\"{at}\"}}\n\
+        {{\"event\":\"result\",\"record\":2,\"status\":\"already_at_target\",\"at\":\"{at}\"}}\n"
+    );
+    let completed = format!(
+        "{log}{{\"event\":\"completed\",\"verified\":0,\"already_at_target\":1,\"at\":\"2026-01-31T12:00:00Z\"}}\n"
+    );
+    let log_pin = save("run.jsonl", &completed);
+    let manifest = json!({"version":1,"figma_tenant_id":"9812","receipt_sha256":log_pin,
+        "observed_at":"2026-01-31T12:00:01Z","before_count":2,"after_count":2,
+        "before_directory_sha256":save("evidence/before-directory.csv",directory),
+        "after_sha256":save("evidence/after.csv",&after),
+        "after_directory_sha256":save("evidence/after-directory.csv",&observed)});
+    let run = |data: &Value, status: i32| {
+        let manifest_pin = save("evidence/observations.json", &data.to_string());
+        let output = run_in(
+            &dir.0,
+            &[
+                "check-receipt",
+                "--json",
+                "--snapshot",
+                "batch.json",
+                "--snapshot-sha256",
+                &pin,
+                "--plan",
+                "plan.json",
+                "--plan-sha256",
+                &plan_pin,
+                "--receipt",
+                "run.jsonl",
+                "--receipt-sha256",
+                &sha256(&fs::read(dir.0.join("run.jsonl")).unwrap()),
+                "--observed",
+                "evidence",
+                "--observed-sha256",
+                &manifest_pin,
+            ],
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(status),
+            "{}",
+            text(&output.stderr)
+        );
+        for field in ["@", "Private", "00g", "9812", "611", &manifest_pin] {
+            assert!(!text(&output.stderr).contains(field) && !text(&output.stdout).contains(field));
+        }
+        if status == 1 {
+            assert!(output.stdout.is_empty());
+            Value::Null
+        } else {
+            serde_json::from_slice(&output.stdout).unwrap()
+        }
+    };
+    let clean = run(&manifest, 0);
+    assert_eq!(
+        clean,
+        json!({"version":3,"kind":"native_receipt_replay","provider":"okta",
+        "date":"2026-01-31","state":"completed","stopped_step":null,"reviewed_proposals":2,
+        "counts":{"already at target":1},"observations":{"observed_date":"2026-01-31","added":0,
+            "selected":{"matched":1,"differs":0,"missing":0},
+            "unselected":{"matched":1,"differs":0,"missing":0}}})
+    );
+    for (key, value) in [
+        ("figma_tenant_id", json!("9813")),
+        ("receipt_sha256", json!(pin)),
+        ("observed_at", json!("2026-01-31T12:00:00Z")),
+        ("observed_at", json!("2026-01-31T13Z")),
+        ("after_count", json!(1)),
+        ("before_count", json!(3)),
+        ("unknown", Value::Null),
+    ] {
+        let mut edited = manifest.clone();
+        edited[key] = value;
+        run(&edited, 1);
+    }
+    save("evidence/before.csv", &before.replace("A,", "X,"));
+    run(&manifest, 1);
+    save("evidence/before.csv", before);
+    let mut changed = manifest.clone();
+    changed["before_directory_sha256"] = json!(save(
+        "evidence/before-directory.csv",
+        &directory.replace("612", "613")
+    ));
+    run(&changed, 1); // The excluded proposal must also reconcile.
+    save("evidence/before-directory.csv", directory);
+    for (csv, group) in [
+        (after.replace("View", "Dev"), "selected"),
+        (after.replace("Full", "View"), "unselected"),
+        (after.replacen("member", "admin", 1), "selected"),
+        (after.replace("2024-02-02", "2025-02-02"), "unselected"),
+        (after.replacen("true", "false", 1), "selected"),
+    ] {
+        let mut changed = manifest.clone();
+        changed["after_sha256"] = json!(save("evidence/after.csv", &csv));
+        assert_eq!(run(&changed, 3)["observations"][group]["differs"], 1);
+    }
+    run(&manifest, 1);
+    save("evidence/after.csv", &after);
+    for csv in [
+        directory.to_owned(),
+        observed.replace("true", "false"),
+        observed.replace("612", "611"),
+    ] {
+        let mut bad = manifest.clone();
+        bad["after_directory_sha256"] = json!(save("evidence/after-directory.csv", &csv));
+        run(&bad, 1);
+    }
+    let mut replaced = manifest.clone();
+    replaced["after_directory_sha256"] = json!(save(
+        "evidence/after-directory.csv",
+        &observed.replace("611", "613")
+    ));
+    let differences = &run(&replaced, 3)["observations"];
+    assert_eq!(differences["selected"]["missing"], 1);
+    assert_eq!(differences["added"], 1);
+    save("evidence/after-directory.csv", &observed);
+    let mut interrupted = manifest.clone();
+    interrupted["receipt_sha256"] = json!(save("run.jsonl", &log));
+    let partial = run(&interrupted, 3);
+    assert_eq!(partial["state"], "interrupted");
+    assert_eq!(partial["observations"], clean["observations"]);
+    save("evidence/extra.csv", before);
+    run(&interrupted, 1);
+}
+
+#[test]
 fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
     let dir = Workspace::new("installer with spaces");
     let (script, binary, bin) = if cfg!(windows) {

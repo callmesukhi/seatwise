@@ -1613,8 +1613,24 @@ def check_native_receipt(directory, run):
     if run(*command, "0" * 64, expected=1):
         raise SystemExit("Reported native outcomes despite a mismatched receipt digest")
 
+    observed = directory / "native-evidence"
+    observed.mkdir()
+
+    def save(name, text):
+        data = text.encode()
+        (observed / name).write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+
+    people = ("name,email,role,date_added,seat_type,paid_seat_date_assigned,scim_provisioned\n"
+              "A,a@example.com,member,2024-01-01,Full,2024-01-01,true\n"
+              "B,b@example.com,admin,2024-01-01,Full,2024-01-01,false\n"
+              "C,c@example.com,member,2024-01-01,Full,2024-01-01,true\n")
+    ids = ("as_of,email,figma_user_id,email_verified,department,groups\n"
+           "2026-01-30,a@example.com,3750,true,,-\n"
+           "2026-01-30,b@example.com,3752,true,,-\n"
+           "2026-01-30,c@example.com,3751,true,,-\n")
     preview = json.loads(snapshot)
-    inputs = dict(csv_sha256="a" * 64, policy_sha256="b" * 64, mapping_version="2026-01-30.1",
+    inputs = dict(csv_sha256=save("before.csv", people), policy_sha256="b" * 64, mapping_version="2026-01-30.1",
                   export_date=preview.pop("export_date"))
     del preview["created_at"], preview["version"]
     preview["changes"][0].update(reason="Example", confidence="High")
@@ -1626,10 +1642,25 @@ def check_native_receipt(directory, run):
     bound = (*command, save_log(events))
     if run(*bound, expected=1):
         raise SystemExit("Accepted a plan-bound receipt without the original plan")
-    result = json.loads(run(*bound, "--plan", "native.plan.json", "--plan-sha256", plan_pin))
+    reviewed = (*bound, "--plan", "native.plan.json", "--plan-sha256", plan_pin)
+    result = json.loads(run(*reviewed))
     if result != dict(kind="native_receipt_replay", version=2, state="completed", stopped_step=None,
                       date="2026-01-31", provider="figma_direct", reviewed_proposals=2, counts={"verified": 1}):
         raise SystemExit("Unexpected plan-bound receipt summary")
+    after = people.replace("admin", "member").replace("c@example.com,member,2024-01-01,Full",
+                                                      "c@example.com,member,2024-01-01,Dev")
+    manifest = dict(version=1, figma_tenant_id="731", receipt_sha256=bound[-1],
+                    observed_at="2026-01-31T12:00:01Z", before_count=3, after_count=3,
+                    before_directory_sha256=save("before-directory.csv", ids),
+                    after_directory_sha256=save("after-directory.csv", ids.replace("01-30", "01-31")),
+                    after_sha256=save("after.csv", after))
+    observed_pin = save("observations.json", json.dumps(manifest))
+    compared = json.loads(run(*reviewed, "--observed", observed.name, "--observed-sha256", observed_pin, expected=3))
+    result.update(version=3, observations=dict(observed_date="2026-01-31", added=0,
+                                               selected=dict(matched=1, differs=0, missing=0),
+                                               unselected=dict(matched=1, differs=1, missing=0)))
+    if compared != result:
+        raise SystemExit("A verified seat move must not hide a changed administrator role")
 
 
 def smoke_test(directory, binary, version):
