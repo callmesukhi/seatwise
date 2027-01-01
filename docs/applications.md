@@ -780,7 +780,7 @@ seatwise app roster training --out inventory.csv
 seatwise app roster training --source signals-v1 --out assignments.csv
 ```
 
-Choose one path. The default `mapped` file includes the activity columns for a direct audit. For `signals-v1`, fill the trusted assignments first, then use `app template` to prepare the separate collector file. For a native report use its format key (for example `--source outreach`); for an eligible reader use `--source api`. These rosters omit dates supplied by that source but include any independent activity columns. No roster data, dates, protection flags or credentials are filled in. Use a new private `.csv` path, populate every assignment from trusted records and include stable `user_id` values for later verification. Rename formula-like headers before export.
+Choose one path. The default `mapped` file includes the activity columns for a direct audit. For `signals-v1` or [`signals-v2`](#bind-activity-to-the-tier-mapping), fill the trusted assignments first, then use `app template` to prepare the separate collector file. For a native report use its format key (for example `--source outreach`); for an eligible reader use `--source api`. These rosters omit dates supplied by that source but include any independent activity columns. No roster data, dates, protection flags or credentials are filled in. Use a new private `.csv` path, populate every assignment from trusted records and include stable `user_id` values for later verification. Rename formula-like headers before export.
 
 For imports, `periods.one_of` lists accepted `--period` values; `periods.range` gives inclusive limits. **An accepted report may still be too short to show inactivity.** Check each source's `history.kind`:
 
@@ -875,6 +875,34 @@ The `signals-v1` header has nine fixed columns in the order shown, followed by `
 
 Keep the joined CSV intact. During an audit Seatwise rechecks the scope markers and appended signal order against the selected format. It also rechecks required IDs, license types and independent signal headers for applicable native reports. ChatGPT message and Notion page dates must fall inside the imported range; a last-seen snapshot such as Jira can predate the coverage window. These checks catch accidental edits, not forged evidence. Re-import from trusted sources after a schema change.
 
+### Bind activity to the tier mapping
+
+Use `signals-v2` for new collectors. A date like `last_export` might measure premium work for Pro and bundled activity for another tier. If that meaning changes, the same dates can lead to a different recommendation. Version 2 checks the mapping both when joining the report and when auditing the saved CSV. Version 1 remains the default for `app template` and doesn't check those meanings.
+
+In task **13**, choose **6** to export the private specification, **7** for a blank v2 template or **8** to import the completed file. Or, using the `training` roster above:
+
+```sh
+seatwise app check training --collector-spec spec.json
+seatwise app template training --format signals-v2 --roster roster.csv \
+  --period 120 --as-of 2026-12-20 --out blank-v2.csv
+# Fill only the activity dates in a copy named activity-v2.csv.
+seatwise app import training --format signals-v2 --roster roster.csv \
+  --report activity-v2.csv --period 120 --as-of 2026-12-20 --out joined-v2.csv
+seatwise audit --app training joined-v2.csv --as-of 2026-12-20
+```
+
+`--collector-spec` writes a new private JSON file without opening the roster. It contains the application, workspace, account (null if unset), plan and field mappings. Share it only with the intended collector. It contains no people, prices, file paths, grant records or proposed actions. For the complete roster and ownership requirements use `app check training --json` separately.
+
+For an external program, read `kind: "collector_spec"`, `version: 1`, `format: "signals-v2"`:
+
+- Use `columns` verbatim. The nine fixed v1 fields are followed by `spec_sha256`, then the activity columns. Set `format` to `signals-v2` and `spec_sha256` to the lowercase SHA-256 of the **original exported bytes** on every row, including protected users. Check it against the value printed at export. Don't reformat the JSON or infer the digest from CSV headers.
+- `mapping` names the roster's identity, license, assignment date and protection fields. Supply `ordinary_activity` for every license. For the row's license key, read `licenses[key].premium_activity` (one field or null) and `bundled_activity` (a list). Shared columns appear once in the header. Leave dates outside that tier's rules blank; a value there rejects the report. Leave unknown dates blank too.
+- Use `window_days` for effective per-column intervals, `minimum_period_days` for the required report span and `history` for [date interpretation](#choose-a-source-for-a-saved-profile). `coverage_days` is the profile's declared coverage or null, not proof of the report's actual period. Verify continuous coverage and UTC export day separately.
+
+The joined `seatwise_collector` marker is `signals-v2:` followed by the digest. Keep it intact. Mixed versions, different mappings and out-of-tier dates fail even on protected assignments. If a mapping changes, review a fresh specification and collect again. Never relabel a v1 report or replace a mismatched digest. A legacy signal named `spec_sha256` still works with v1 but must be renamed for v2.
+
+The digest checks agreement about collection, not the origin, completeness or truth of evidence. It does not lock prices, proposed actions or authorization. Use trusted sources and review the current policy independently.
+
 ### Check a custom connector
 
 Use the fictional `workshop` subscription to exercise both sides of a connector without a tenant or credentials. In a **fresh copy** of the examples directory's parent, with no existing profiles or `joined.csv`:
@@ -921,7 +949,7 @@ seatwise app compare-connector workshop --format bound-flat \
 
 For a rehearsal, copy each reference to the corresponding candidate path and reorder only the data rows. Both should match. In the activity copy, change `2025-10-09` to `2025-10-08`. In the grant copy, change `assignment-3` to `replacement-3`. Expect one changed assignment and one changed authority respectively, even though the candidate grants still reconcile.
 
-- **Reports:** use `signals-v1` or a native file format listed by `app check PROFILE`, its original roster and `--period` as for `app import`. Each output goes through the same checked import. `changed_assignments` counts roster rows with any difference in the resulting fields, including blanks and protected users. Native fields and extra users ignored by that importer are **not** compared.
+- **Reports:** use `signals-v1`, `signals-v2` or a native file format listed by `app check PROFILE`, its original roster and `--period` as for `app import`. Each output goes through the same checked import. Both v2 reports must match the current specification. `changed_assignments` counts roster rows with any difference in the resulting fields, including blanks and protected users. Native fields and extra users ignored by that importer are **not** compared.
 - **Microsoft 365 E3/E5:** use `microsoft-licenses` for two licensing JSONs. To compare two [Graph activity CSVs](#join-microsoft-365-service-activity) instead, use `microsoft-usage` and `--licenses` with one common licensing JSON.
 - **Bound grants:** omit `--period`. Supply two complete `grants-v1` `bound-flat` exports, a profile with an account and a roster with stable application IDs.
 - **Directory grants:** omit `--period`. For a profile configured with [directory exports](#nested-directory-groups), supply two separate folders and a trusted inventory with `authority_id` and `directory_user_id`. Each folder must contain exactly `assignments.csv` and `memberships.csv`, plus `group-links.csv` if configured and `flat.csv` or `bound-flat.csv` if a [second source](#mixed-assignment-sources) is configured. These are the layout keys from `app check PROFILE`, not the paths saved in the profile. Don't include access checks, observations, subfolders, links or other files. Limit each folder to 64 MiB total.

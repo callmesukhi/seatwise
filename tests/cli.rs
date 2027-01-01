@@ -7945,7 +7945,13 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
     let discovery = run(&["app", "check", "training", "--json"]);
     let settings: serde_json::Value = serde_json::from_slice(&discovery.stdout).unwrap();
     for source in settings["sources"].as_array().unwrap() {
-        if source["kind"] == "signals-v1" {
+        if source["kind"] == "signals-v2" {
+            let bound = header.replace(",license,", ",license,spec_sha256,");
+            assert_eq!(
+                source["collector_columns"],
+                serde_json::json!(bound.split(',').collect::<Vec<_>>())
+            );
+        } else if source["kind"] == "signals-v1" {
             assert_eq!(
                 source["collector_columns"],
                 serde_json::json!(header.split(',').collect::<Vec<_>>())
@@ -8016,6 +8022,131 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
     assert!(audit.status.success(), "{}", text(&audit.stderr));
     assert!(text(&audit.stdout).contains("proposals: 1 | reviews: 1 | keeps: 1"));
     assert!(!text(&audit.stdout).contains('@'));
+}
+
+#[test]
+fn collector_spec_blocks_reinterpreting_the_same_columns_after_import() {
+    let dir = mapped_workspace("collector-spec");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let config = dir.0.join("seatwise.d/training.toml");
+    let original = fs::read_to_string(&config).unwrap();
+    let spec = dir.0.join("spec.json");
+    let save = || run(&["app", "check", "training", "--collector-spec", "spec.json"]);
+    for args in [
+        &["app", "check", "--all", "--collector-spec", "spec.json"][..],
+        &[
+            "app",
+            "check",
+            "training",
+            "--json",
+            "--collector-spec",
+            "spec.json",
+        ],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2));
+        assert!(!spec.exists());
+    }
+    let result = save();
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let bytes = fs::read(&spec).unwrap();
+    let pin = sha256(&bytes);
+    assert!(text(&result.stdout).contains(&pin));
+    assert!(!text(&result.stdout).contains("last_premium"));
+    assert!(!text(&bytes).contains("monthly_cents") && !text(&bytes).contains("downgrade"));
+    assert!(!save().status.success());
+    assert_eq!(fs::read(&spec).unwrap(), bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(spec.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    fs::write(
+        dir.0.join("roster.csv"),
+        "user_id,email,license,assigned_on,protected\n\
+         u1,lee@example.com,pro,2025-01-01,false\n\
+         u2,jo@example.com,basic,2025-02-01,true\n",
+    )
+    .unwrap();
+    let collect = |command, extra: &[&str]| {
+        let mut args = vec![
+            "app",
+            command,
+            "training",
+            "--format",
+            "signals-v2",
+            "--as-of",
+            "2026-12-20",
+            "--period",
+            "120",
+            "--roster",
+            "roster.csv",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    };
+    let template = collect("template", &["--out", "blank.csv"]);
+    assert!(template.status.success(), "{}", text(&template.stderr));
+    assert!(text(&template.stdout).contains("--format signals-v2"));
+    let blank = fs::read_to_string(dir.0.join("blank.csv")).unwrap();
+    assert_eq!(blank.matches(&pin).count(), 2);
+    let complete = blank.replacen(",,,\n", ",2026-12-19,2026-12-16,2026-09-01\n", 1);
+    let import = |data: &str, out: &str| {
+        fs::write(dir.0.join("dates.csv"), data).unwrap();
+        collect("import", &["--report", "dates.csv", "--out", out])
+    };
+    for bad in [
+        complete.replace(",,,\n", ",,,2026-12-01\n"),
+        complete.replace(
+            &format!("basic,{pin}"),
+            &format!("basic,{}", "0".repeat(64)),
+        ),
+        complete.replace("signals-v2", "signals-v1"),
+    ] {
+        let failed = import(&bad, "wrong.csv");
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty() && !dir.0.join("wrong.csv").exists());
+    }
+    assert!(import(&complete, "joined.csv").status.success());
+    let audit = || {
+        run(&[
+            "audit",
+            "--app",
+            "training",
+            "joined.csv",
+            "--as-of",
+            "2026-12-20",
+        ])
+    };
+    assert!(text(&audit().stdout).contains("proposals: 1 | reviews: 0 | keeps: 1"));
+    let joined = fs::read_to_string(dir.0.join("joined.csv")).unwrap();
+    fs::write(
+        dir.0.join("joined.csv"),
+        joined.replacen(&format!("signals-v2:{pin}"), "signals-v1", 1),
+    )
+    .unwrap();
+    assert_eq!(audit().status.code(), Some(1));
+    fs::write(dir.0.join("joined.csv"), joined).unwrap();
+    for changed in [
+        original.replace(
+            "premium_activity = \"last_premium\"",
+            "bundled_activity = ['last_premium']",
+        ),
+        original.replace("days = 90", "days = 89"),
+    ] {
+        fs::write(&config, changed).unwrap();
+        for result in [import(&complete, "wrong.csv"), audit()] {
+            assert_eq!(result.status.code(), Some(1));
+            assert!(result.stdout.is_empty());
+            let message = text(&result.stderr);
+            assert!(
+                message.contains("specification")
+                    && !message.contains('@')
+                    && !message.contains(&pin),
+                "{message}"
+            );
+        }
+        assert!(!dir.0.join("wrong.csv").exists());
+    }
 }
 
 #[test]

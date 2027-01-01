@@ -165,6 +165,12 @@ fn comparison(
             "Directory grants and effective memberships",
         ));
     }
+    if let Some(s) = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::BoundCollector)
+    {
+        options.push((roster_key(s.kind), super::source_label(s.kind)));
+    }
     if options.is_empty() {
         writeln!(
             ui.out,

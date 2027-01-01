@@ -11,7 +11,7 @@ use grants::{Grants, schema};
 /// File format and coverage shared by both connector outputs.
 #[derive(Clone, Copy, Debug)]
 pub enum ConnectorInput {
-    /// A file import, either [`SourceKind::Collector`] or [`SourceKind::Native`].
+    /// A collector (v1 or v2) or native file import.
     Report {
         /// Same source and policy for both joins.
         kind: SourceKind,
@@ -235,8 +235,9 @@ impl Profile {
             ConnectorInput::Report { kind, period } => {
                 let format = match kind {
                     SourceKind::Collector => collector::FORMAT,
+                    SourceKind::BoundCollector => collector::BOUND_FORMAT,
                     SourceKind::Native(format) => format.key(),
-                    _ => return Err("choose a native file import or signals-v1"),
+                    _ => return Err("choose a native file import or external collector"),
                 };
                 self.compare_imports(format, [reference, candidate], date, |report| {
                     self.import_report(kind, roster, report, date, period)

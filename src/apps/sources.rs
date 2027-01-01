@@ -21,6 +21,9 @@ pub enum SourceKind {
     /// External collector template and import.
     #[serde(rename = "signals-v1")]
     Collector,
+    /// External collector tied to the subscription's activity specification.
+    #[serde(rename = "signals-v2")]
+    BoundCollector,
     /// Offline vendor-format import.
     Native(NativeReport),
     /// A compatible CLI reader, not a live client in the offline library.
@@ -144,6 +147,14 @@ impl Adapter<'_> {
 }
 
 impl Profile {
+    pub(crate) fn collector_spec(&self) -> Result<(Vec<u8>, String), &'static str> {
+        let policy = self
+            .policy
+            .as_ref()
+            .ok_or("use the Figma People workflow")?;
+        self.scope().collector_spec(policy)
+    }
+
     pub(crate) fn import_microsoft_suite(
         &self,
         roster: &[u8],
@@ -201,8 +212,9 @@ impl Profile {
                 format.import(scope, policy, roster, report, date, period)
             }
             SourceKind::Collector => scope.import(policy, roster, report, date, period),
+            SourceKind::BoundCollector => scope.import_bound(policy, roster, report, date, period),
             SourceKind::Mapped | SourceKind::Api => {
-                Err("choose a file report or signals-v1 collector")
+                Err("choose a file report or external collector")
             }
         }
     }
@@ -368,8 +380,11 @@ impl Scope<'_> {
                 },
                 roster,
                 roster_activity,
-                collector_columns: (kind == SourceKind::Collector)
-                    .then(|| collector::columns(&supplied)),
+                collector_columns: match kind {
+                    SourceKind::Collector => Some(collector::columns(&supplied, false)),
+                    SourceKind::BoundCollector => Some(collector::columns(&supplied, true)),
+                    _ => None,
+                },
                 supplied,
                 license: if membership.is_some() {
                     Some("seat")
@@ -402,16 +417,20 @@ impl Scope<'_> {
             EvidenceDate::Export,
             interval.unwrap_or(ActivityHistory::OperatorDefined),
         );
-        if let Ok(signals) = collector::signals(policy) {
+        let collector_period = || {
+            Some(Periods::Range {
+                minimum: policy.required_days(),
+                maximum: None,
+            })
+        };
+        let signals = collector::signals(policy).ok();
+        if let Some(columns) = &signals {
             add(
                 SourceKind::Collector,
-                signals,
+                columns.clone(),
                 true,
                 None,
-                Some(Periods::Range {
-                    minimum: policy.required_days(),
-                    maximum: None,
-                }),
+                collector_period(),
                 EvidenceDate::Export,
                 interval.unwrap_or(ActivityHistory::OperatorDefined),
             );
@@ -483,6 +502,17 @@ impl Scope<'_> {
                     ),
                     (_, None) => ActivityHistory::LastSeen,
                 },
+            );
+        }
+        if let Some(columns) = signals.filter(|c| !c.contains(&collector::SPEC_COLUMN)) {
+            add(
+                SourceKind::BoundCollector,
+                columns,
+                true,
+                None,
+                collector_period(),
+                EvidenceDate::Export,
+                interval.unwrap_or(ActivityHistory::OperatorDefined),
             );
         }
         Ok(sources)

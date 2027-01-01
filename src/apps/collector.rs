@@ -6,14 +6,19 @@ use std::io::Read;
 
 use csv::StringRecord;
 use jiff::civil::Date;
+use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use super::evidence::{self, Finding, Policy};
 use super::grants::{Grants, valid_user_id};
-use super::{find, valid_key};
-use crate::UserEmail;
+use super::{SourceKind, find, valid_key};
+use crate::{UserEmail, hex_digest};
 
 /// Version of the offline collector CSV, independent of the application catalog.
 pub const FORMAT: &str = "signals-v1";
+/// Activity report carrying the SHA-256 of the exact collection specification.
+pub const BOUND_FORMAT: &str = "signals-v2";
+pub(super) const SPEC_COLUMN: &str = "spec_sha256";
 
 const FIELDS: [&str; 9] = [
     "format",
@@ -36,8 +41,12 @@ pub(super) const MARKERS: [&str; 5] = [
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-pub(super) fn columns<'a>(signals: &[&'a str]) -> Vec<&'a str> {
-    FIELDS.into_iter().chain(signals.iter().copied()).collect()
+pub(super) fn columns<'a>(signals: &[&'a str], bound: bool) -> Vec<&'a str> {
+    FIELDS
+        .into_iter()
+        .chain(bound.then_some(SPEC_COLUMN))
+        .chain(signals.iter().copied())
+        .collect()
 }
 
 pub(crate) fn activity_columns(policy: &Policy) -> Vec<&str> {
@@ -61,17 +70,44 @@ pub(super) fn signals(policy: &Policy) -> Result<Vec<&str>> {
     Ok(names)
 }
 
-pub(super) fn check_columns(headers: &StringRecord, policy: &Policy) -> Result<()> {
+pub(super) fn check_columns<'p>(
+    headers: &StringRecord,
+    policy: &'p Policy,
+) -> Result<Vec<&'p str>> {
     let columns = signals(policy)?;
     let offset = headers.len().saturating_sub(MARKERS.len() + columns.len());
     if !headers
         .iter()
         .skip(offset)
-        .eq(MARKERS.into_iter().chain(columns))
+        .eq(MARKERS.into_iter().chain(columns.iter().copied()))
     {
         return Err("collector columns do not match the current policy; import again");
     }
-    Ok(())
+    Ok(columns)
+}
+
+// Resolve the expected marker only once per file. Never accept a mixture of
+// bound and legacy rows, even when their activity column names are identical.
+pub(super) fn check_marker(
+    expected: &mut Option<String>,
+    scope: Scope<'_>,
+    policy: &Policy,
+    marker: &str,
+) -> Result<bool> {
+    if expected.is_none() {
+        *expected = Some(if marker == FORMAT {
+            FORMAT.to_owned()
+        } else {
+            let (_, pin) = scope.collector_spec(policy)?;
+            format!("{BOUND_FORMAT}:{pin}")
+        });
+    }
+    if expected.as_deref() != Some(marker) {
+        return Err(
+            "collector format or specification changed; review the mapping and collect again",
+        );
+    }
+    Ok(marker != FORMAT)
 }
 
 /// Scope of a mapped subscription. No file paths, live clients or terminal state.
@@ -86,6 +122,46 @@ pub struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    /// Export private `collector_spec` v1 JSON and the SHA-256 to include on
+    /// every `signals-v2` row. Includes subscription identifiers, not people,
+    /// grants, prices or proposed actions. The digest is not authentication.
+    pub fn collector_spec(&self, policy: &Policy) -> Result<(Vec<u8>, String)> {
+        let source = self
+            .sources(policy)?
+            .into_iter()
+            .find(|s| s.kind == SourceKind::BoundCollector)
+            .ok_or("signals-v2 requires activity names distinct from all fixed report columns")?;
+        let licenses: BTreeMap<_, _> = policy
+            .licenses
+            .iter()
+            .map(|(key, rule)| {
+                let mut bundled = rule.bundled_activity.iter().collect::<Vec<_>>();
+                bundled.sort_unstable();
+                (
+                    key,
+                    json!({"premium_activity":rule.premium_activity,"bundled_activity":bundled}),
+                )
+            })
+            .collect();
+        let mut document = json!({
+            "kind": "collector_spec", "version": 1, "format": BOUND_FORMAT,
+            "application": self.application, "workspace": self.workspace, "account": self.account,
+            "plan": policy.plan, "columns": source.collector_columns, "history": source.history,
+            "mapping": {
+                "email": policy.email, "license": policy.license,
+                "assigned_on": policy.assigned, "protected": policy.protected,
+            },
+            "ordinary_activity": policy.signals, "licenses": licenses,
+            "window_days": policy.windows(), "coverage_days": policy.coverage_days,
+            "minimum_period_days": policy.required_days(),
+        });
+        document.sort_all_objects();
+        let bytes = serde_json::to_vec_pretty(&document)
+            .map_err(|_| "cannot encode collector specification")?;
+        let digest = hex_digest(Sha256::digest(&bytes));
+        Ok((bytes, digest))
+    }
+
     pub(super) fn dropbox_team(&self, policy: &Policy) -> bool {
         self.application == "dropbox" && super::DROPBOX_TEAMS.contains(&policy.plan.as_str())
     }
@@ -442,7 +518,18 @@ impl Scope<'_> {
         date: Date,
         period: u32,
     ) -> Result<Vec<u8>> {
-        self.combine(policy, roster, None, date, period)
+        self.combine(policy, roster, None, date, period, false)
+    }
+
+    /// As [`Self::template`], with a `signals-v2` specification digest on each row.
+    pub fn bound_template(
+        &self,
+        policy: &Policy,
+        roster: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<Vec<u8>> {
+        self.combine(policy, roster, None, date, period, true)
     }
 
     /// Join a complete, versioned activity file to the original roster. A blank date
@@ -455,7 +542,20 @@ impl Scope<'_> {
         date: Date,
         period: u32,
     ) -> Result<Vec<u8>> {
-        self.combine(policy, roster, Some(report), date, period)
+        self.combine(policy, roster, Some(report), date, period, false)
+    }
+
+    /// Join only `signals-v2` reports matching [`Self::collector_spec`].
+    /// Subsequent scoped audits recheck the binding in the joined CSV.
+    pub fn import_bound(
+        &self,
+        policy: &Policy,
+        roster: &[u8],
+        report: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<Vec<u8>> {
+        self.combine(policy, roster, Some(report), date, period, true)
     }
 
     fn combine(
@@ -465,8 +565,14 @@ impl Scope<'_> {
         report: Option<&[u8]>,
         date: Date,
         period: u32,
+        bound: bool,
     ) -> Result<Vec<u8>> {
-        self.validate_policy(policy)?;
+        let pin = if bound {
+            Some(self.collector_spec(policy)?.1)
+        } else {
+            self.validate_policy(policy)?;
+            None
+        };
         if period < policy.required_days() {
             return Err("collector coverage must span the activity policy window");
         }
@@ -482,7 +588,7 @@ impl Scope<'_> {
             && headers.iter().any(|h| h == "jetbrains_license_id")
         {
             return Err(
-                "omit jetbrains_license_id from the signals-v1 roster; use it only for jetbrains-licenses",
+                "omit jetbrains_license_id from the collector roster; use it only for jetbrains-licenses",
             );
         }
         if self.application == "github"
@@ -490,7 +596,7 @@ impl Scope<'_> {
             && headers.iter().any(|h| h == "github_login")
         {
             return Err(
-                "omit github_login from the signals-v1 roster; use it only for github-licenses",
+                "omit github_login from the collector roster; use it only for github-licenses",
             );
         }
         let rows = self.evaluate(roster, policy, date, None)?;
@@ -501,27 +607,35 @@ impl Scope<'_> {
         }
         let date_text = date.to_string();
         let days = period.to_string();
+        let marker = pin
+            .as_ref()
+            .map(|digest| format!("{BOUND_FORMAT}:{digest}"));
         let scope = [
-            FORMAT,
+            if bound { BOUND_FORMAT } else { FORMAT },
             self.application,
             self.workspace,
             self.account.unwrap_or_default(),
             &date_text,
             &days,
         ];
-        let fields = StringRecord::from(columns(&signals));
+        let fields = StringRecord::from(columns(&signals, bound));
         let mut output = csv::Writer::from_writer(Vec::new());
         let failed = "cannot write collector CSV";
         let mut activity = BTreeMap::new();
         if let Some(report) = report {
             let mut file = csv::Reader::from_reader(report);
             if file.headers().map_err(|_| "invalid collector file")? != &fields {
-                return Err("expected the exact signals-v1 template headers");
+                return Err("expected the exact headers for the selected collector format");
             }
             for record in file.records() {
                 let record = record.map_err(|_| "malformed collector row")?;
                 if !record.iter().take(scope.len()).eq(scope) || activity.len() >= rows.len() {
                     return Err("collector scope, date, coverage or assignment count mismatch");
+                }
+                if bound && record.get(FIELDS.len()) != pin.as_deref() {
+                    return Err(
+                        "collector specification changed; review the mapping and collect again",
+                    );
                 }
                 let key = (record[6].to_owned(), record[8].to_owned());
                 if activity.insert(key, record).is_some() {
@@ -539,7 +653,7 @@ impl Scope<'_> {
                 })
             {
                 return Err(
-                    "cannot export formula-like collector fields; supply signals-v1 directly without a template",
+                    "cannot export formula-like collector fields; supply the report directly without a template",
                 );
             }
             output.write_record(&fields).map_err(|_| failed)?;
@@ -560,7 +674,10 @@ impl Scope<'_> {
                 if UserEmail::parse(&facts[7]).as_ref().ok() != Some(&row.email) {
                     return Err("collector principal does not match the roster");
                 }
-                let dates = facts.iter().skip(FIELDS.len());
+                let dates = facts.iter().skip(FIELDS.len() + usize::from(bound));
+                if bound {
+                    check_tier(policy, &row.license, &signals, dates.clone())?;
+                }
                 if self.onepassword_business(policy)
                     && (row.license == "guest" || row.billing_limitation.is_some())
                     && dates.clone().any(|date| !date.is_empty())
@@ -577,7 +694,13 @@ impl Scope<'_> {
                     .write_record(
                         record
                             .iter()
-                            .chain([FORMAT, self.application, self.workspace, &date_text, &days])
+                            .chain([
+                                marker.as_deref().unwrap_or(FORMAT),
+                                self.application,
+                                self.workspace,
+                                &date_text,
+                                &days,
+                            ])
                             .chain(dates),
                     )
                     .map_err(|_| failed)?;
@@ -587,6 +710,7 @@ impl Scope<'_> {
                         scope
                             .into_iter()
                             .chain([id, row.email.as_str(), &row.license])
+                            .chain(pin.as_deref())
                             .chain(std::iter::repeat_n("", signals.len())),
                     )
                     .map_err(|_| failed)?;
@@ -594,6 +718,21 @@ impl Scope<'_> {
         }
         output.into_inner().map_err(|_| failed)
     }
+}
+
+pub(super) fn check_tier<'a>(
+    policy: &Policy,
+    license: &str,
+    signals: &[&str],
+    dates: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let rule = policy.licenses.get(license);
+    for (column, value) in signals.iter().zip(dates).skip(policy.signals.len()) {
+        if !value.is_empty() && !rule.is_some_and(|r| r.extra_signals().any(|s| s == column)) {
+            return Err("leave unrelated tier activity blank in signals-v2");
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn valid_account(id: &str) -> bool {
@@ -817,6 +956,45 @@ mod tests {
         let rows = scope.evaluate(&joined[..], &policy, day, None).unwrap();
         assert_eq!(rows[0].outcome, evidence::Outcome::Review);
         assert!(rows[0].reason.contains("predates"));
+    }
+
+    #[test]
+    fn bound_spec_preserves_shared_signals_and_does_not_reserve_new_v1_headers() {
+        let scope = Scope {
+            application: "custom",
+            workspace: "workshop",
+            account: None,
+        };
+        let mut policy: Policy = toml::from_str(
+            "licenses.pro = { inactive='review', premium_activity='export', bundled_activity=['mail','calendar'] }\n\
+             licenses.plus = { inactive='review', bundled_activity=['export'] }\n\
+             signal_days.export = 150",
+        ).unwrap();
+        let (spec, pin) = scope.collector_spec(&policy).unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&spec).unwrap();
+        assert_eq!(data["licenses"]["pro"]["premium_activity"], "export");
+        assert_eq!(
+            data["licenses"]["plus"]["bundled_activity"],
+            json!(["export"])
+        );
+        assert_eq!(data["minimum_period_days"], 150);
+        assert_eq!(data["window_days"]["export"], 150);
+        policy
+            .licenses
+            .get_mut("pro")
+            .unwrap()
+            .bundled_activity
+            .reverse();
+        policy.max_changes = 1;
+        assert_eq!(scope.collector_spec(&policy).unwrap().1, pin);
+        policy.signals = vec![SPEC_COLUMN.into()];
+        let day = date(2026, 1, 31);
+        let roster = b"user_id,email,license,assigned_on,protected\n\
+                       u1,lee@example.com,pro,2025-01-01,false\n";
+        let legacy = scope.template(&policy, roster, day, 150).unwrap();
+        assert!(scope.import(&policy, roster, &legacy, day, 150).is_ok());
+        assert!(scope.collector_spec(&policy).is_err());
+        assert!(scope.bound_template(&policy, roster, day, 150).is_err());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    collector::Scope,
+    collector::{self, Scope},
     grants::{GrantKind, Grants},
     valid_key,
 };
@@ -201,6 +201,12 @@ impl Policy {
         self.signals
             .iter()
             .chain(self.licenses.values().flat_map(Rule::extra_signals))
+    }
+
+    pub(crate) fn windows(&self) -> BTreeMap<&str, u32> {
+        self.columns()
+            .map(|s| (s.as_str(), self.window_for(s)))
+            .collect()
     }
 
     /// Minimum continuous coverage for a collector supplying every configured date.
@@ -608,9 +614,14 @@ pub(super) fn inspect(
         );
     }
     let collector = headers.contains_key("seatwise_collector");
-    if collector {
-        super::collector::check_columns(csv.headers().map_err(|_| "invalid inventory")?, policy)?;
-    }
+    let collector_signals = if collector {
+        Some(collector::check_columns(
+            csv.headers().map_err(|_| "invalid inventory")?,
+            policy,
+        )?)
+    } else {
+        None
+    };
     let imported = collector
         || headers.contains_key("seatwise_period")
         || headers.contains_key("seatwise_workspace");
@@ -639,6 +650,7 @@ pub(super) fn inspect(
     let mut destinations = BTreeMap::new();
     let mut result = Vec::new();
     let mut report_period = None;
+    let mut collector_marker = None;
     let required_days = policy.required_days();
     let account = reader_adapter
         .as_ref()
@@ -799,12 +811,25 @@ pub(super) fn inspect(
                 {
                     return Err("inconsistent activity report periods");
                 }
-                if collector
-                    && (get("seatwise_collector") != super::collector::FORMAT
-                        || period < required_days
-                        || get("account") != profile.account.unwrap_or_default())
-                {
-                    return Err("invalid collector format, identity, account or coverage");
+                if let Some(signals) = &collector_signals {
+                    if period < required_days
+                        || get("account") != profile.account.unwrap_or_default()
+                    {
+                        return Err("invalid collector format, identity, account or coverage");
+                    }
+                    if collector::check_marker(
+                        &mut collector_marker,
+                        *profile,
+                        policy,
+                        get("seatwise_collector"),
+                    )? {
+                        collector::check_tier(
+                            policy,
+                            get(&policy.license),
+                            signals,
+                            signals.iter().map(|s| get(s)),
+                        )?;
+                    }
                 }
                 if get("seatwise_workspace") != profile.workspace {
                     return Err("activity report belongs to another workspace");

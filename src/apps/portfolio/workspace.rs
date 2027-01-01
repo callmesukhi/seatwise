@@ -228,6 +228,13 @@ impl<'a> Workspace<'a> {
         p.sources()
     }
 
+    /// Private `signals-v2` collection specification bytes and SHA-256, without
+    /// opening a roster. See [`Scope::collector_spec`] and [`Self::sources`].
+    pub fn collector_spec(&self, key: &str) -> Result<(Vec<u8>, String), &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        profile.collector_spec()
+    }
+
     /// Configured [`grants-v1`](schema::FORMAT) layouts for a mapped profile,
     /// including separate access checks but never post-change observations.
     /// An empty list means no independent grants are configured, not that

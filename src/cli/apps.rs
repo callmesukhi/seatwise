@@ -137,6 +137,9 @@ pub enum AppCommand {
         /// Match the reviewed mapped assignments and grants. Implies --require-ownership.
         #[arg(long, value_name = "SHA256")]
         expect_ownership_pin: Option<String>,
+        /// Save a private signals-v2 specification with subscription IDs and tier-specific signals.
+        #[arg(long, requires = "profile", conflicts_with_all = ["all", "json"], value_name = "JSON")]
+        collector_spec: Option<PathBuf>,
         /// Print source requirements for one profile, or input status by key with --all.
         #[arg(long)]
         json: bool,
@@ -206,18 +209,21 @@ pub enum AppCommand {
     Roster {
         /// Local mapped profile key.
         profile: String,
-        /// mapped, signals-v1, api or a native report format listed by app check.
+        /// mapped, signals-v1, signals-v2, api or a native report format listed by app check.
         #[arg(long, default_value = "mapped")]
         source: String,
         /// New private .csv file.
         #[arg(long)]
         out: PathBuf,
     },
-    /// Create a private, blank signals-v1 CSV from a trusted assignment roster.
+    /// Create a private, blank collector CSV from a trusted assignment roster.
     Template {
         /// Profile, roster, date and reporting period.
         #[command(flatten)]
         source: ImportSource,
+        /// Use signals-v2 to bind the report to the current activity mapping.
+        #[arg(long, default_value = "signals-v1", value_parser = collector_format)]
+        format: SourceKind,
         /// New private output CSV.
         #[arg(long)]
         out: PathBuf,
@@ -331,41 +337,52 @@ pub enum ImportFormat {
     Smartsheet,
     /// External activity dates with exact account, user and entitlement matching.
     SignalsV1,
+    /// External dates bound to the profile's activity mapping and per-tier requirements.
+    SignalsV2,
+}
+
+fn collector_format(value: &str) -> std::result::Result<SourceKind, &'static str> {
+    match value {
+        apps::collector::FORMAT => Ok(SourceKind::Collector),
+        apps::collector::BOUND_FORMAT => Ok(SourceKind::BoundCollector),
+        _ => Err("use signals-v1 or signals-v2"),
+    }
 }
 
 impl ImportFormat {
-    fn native(self) -> Option<NativeReport> {
-        match self {
-            Self::Graph => Some(NativeReport::Graph),
-            Self::Chatgpt => Some(NativeReport::Chatgpt),
-            Self::Notion => Some(NativeReport::Notion),
-            Self::Atlassian => Some(NativeReport::Atlassian),
-            Self::Box => Some(NativeReport::Box),
-            Self::GithubCopilot => Some(NativeReport::GithubCopilot),
-            Self::GithubLicenses => Some(NativeReport::GithubLicenses),
-            Self::LucidLicenses => Some(NativeReport::LucidLicenses),
-            Self::MicrosoftLicenses => Some(NativeReport::MicrosoftLicenses),
-            Self::NavigatorLicenses => Some(NativeReport::NavigatorLicenses),
-            Self::SlackBilling => Some(NativeReport::SlackBilling),
-            Self::JetbrainsLicenses => Some(NativeReport::JetbrainsLicenses),
-            Self::Intercom => Some(NativeReport::Intercom),
-            Self::Canva => Some(NativeReport::Canva),
-            Self::Docusign => Some(NativeReport::Docusign),
-            Self::Salesforce => Some(NativeReport::Salesforce),
-            Self::Outreach => Some(NativeReport::Outreach),
-            Self::Clickup => Some(NativeReport::Clickup),
-            Self::Cursor => Some(NativeReport::Cursor),
-            Self::Airtable => Some(NativeReport::Airtable),
-            Self::Asana => Some(NativeReport::Asana),
-            Self::Postman => Some(NativeReport::Postman),
-            Self::Zendesk => Some(NativeReport::Zendesk),
-            Self::Docker => Some(NativeReport::Docker),
-            Self::Gemini => Some(NativeReport::Gemini),
-            Self::GoogleWorkspace => Some(NativeReport::GoogleWorkspace),
-            Self::Webex => Some(NativeReport::Webex),
-            Self::Smartsheet => Some(NativeReport::Smartsheet),
-            Self::SignalsV1 => None,
-        }
+    fn kind(self) -> SourceKind {
+        SourceKind::Native(match self {
+            Self::SignalsV1 => return SourceKind::Collector,
+            Self::SignalsV2 => return SourceKind::BoundCollector,
+            Self::Graph => NativeReport::Graph,
+            Self::Chatgpt => NativeReport::Chatgpt,
+            Self::Notion => NativeReport::Notion,
+            Self::Atlassian => NativeReport::Atlassian,
+            Self::Box => NativeReport::Box,
+            Self::GithubCopilot => NativeReport::GithubCopilot,
+            Self::GithubLicenses => NativeReport::GithubLicenses,
+            Self::LucidLicenses => NativeReport::LucidLicenses,
+            Self::MicrosoftLicenses => NativeReport::MicrosoftLicenses,
+            Self::NavigatorLicenses => NativeReport::NavigatorLicenses,
+            Self::SlackBilling => NativeReport::SlackBilling,
+            Self::JetbrainsLicenses => NativeReport::JetbrainsLicenses,
+            Self::Intercom => NativeReport::Intercom,
+            Self::Canva => NativeReport::Canva,
+            Self::Docusign => NativeReport::Docusign,
+            Self::Salesforce => NativeReport::Salesforce,
+            Self::Outreach => NativeReport::Outreach,
+            Self::Clickup => NativeReport::Clickup,
+            Self::Cursor => NativeReport::Cursor,
+            Self::Airtable => NativeReport::Airtable,
+            Self::Asana => NativeReport::Asana,
+            Self::Postman => NativeReport::Postman,
+            Self::Zendesk => NativeReport::Zendesk,
+            Self::Docker => NativeReport::Docker,
+            Self::Gemini => NativeReport::Gemini,
+            Self::GoogleWorkspace => NativeReport::GoogleWorkspace,
+            Self::Webex => NativeReport::Webex,
+            Self::Smartsheet => NativeReport::Smartsheet,
+        })
     }
 }
 
@@ -389,7 +406,7 @@ pub struct ImportSource {
 pub struct CompareConnector {
     /// Mapped profile key. Only its settings are read.
     profile: String,
-    /// signals-v1, a native file format from app check, microsoft-usage, bound-flat or directory.
+    /// signals-v1, signals-v2, a native format from app check, microsoft-usage, bound-flat or directory.
     #[arg(long)]
     format: String,
     /// Original trusted assignment roster, common to both outputs.
@@ -497,7 +514,7 @@ impl CompareConnector {
                     .into_iter()
                     .map(|s| s.kind)
                     .find(|&kind| {
-                        matches!(kind, SourceKind::Collector | SourceKind::Native(_))
+                        matches!(kind, SourceKind::Collector | SourceKind::BoundCollector | SourceKind::Native(_))
                             && roster_key(kind) == self.format
                     })
                     .ok_or("use directory, bound-flat or a file import from `seatwise app check PROFILE`")?;
@@ -968,7 +985,7 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
     if app.collection != apps::Collection::People {
         writeln!(
             ui.out,
-            "Mapped CSV and signals-v1 are available. No automated changes."
+            "Mapped CSV and signals-v1 are available. Check the profile for signals-v2. No automated changes."
         )?;
     }
     if custom {
@@ -1008,7 +1025,7 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
     if let Some(format) = c.collector_format {
         writeln!(
             ui.out,
-            "  External activity: {format} via `app template` and `app import`"
+            "  External activity: {format} via `app template` and `app import`; see `app check PROFILE` for signals-v2"
         )?;
     }
     if let Some(format) = c.native_format {
@@ -1100,7 +1117,8 @@ fn warn_event_limit(ui: &mut Terminal<'_>, period: u32, window: u32) -> Result<(
 fn roster_key(kind: SourceKind) -> &'static str {
     match kind {
         SourceKind::Mapped => "mapped",
-        SourceKind::Collector => "signals-v1",
+        SourceKind::Collector => apps::collector::FORMAT,
+        SourceKind::BoundCollector => apps::collector::BOUND_FORMAT,
         SourceKind::Native(format) => format.key(),
         SourceKind::Api => "api",
     }
@@ -1147,6 +1165,9 @@ fn source_label(kind: SourceKind) -> &'static str {
     match kind {
         SourceKind::Mapped => "Mapped CSV",
         SourceKind::Collector => "External collector (--format signals-v1)",
+        SourceKind::BoundCollector => {
+            "External collector with a checked activity mapping (--format signals-v2)"
+        }
         SourceKind::Native(NativeReport::Graph) => "Offline Graph CSV import (--format graph)",
         SourceKind::Native(NativeReport::MicrosoftLicenses) => {
             "Microsoft 365 SKU and assignment JSON (--format microsoft-licenses, not usage)"
@@ -1322,6 +1343,23 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
     Ok(())
 }
 
+fn save_collector_spec(ui: &mut Terminal<'_>, profile: &Profile, out: &Path) -> Result<()> {
+    if !out.extension().is_some_and(|e| e == "json") {
+        return Err("use a new private .json file for the collector specification".into());
+    }
+    let (bytes, pin) = profile.collector_spec()?;
+    write_private_file(out, "collector specification", |mut file| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })?;
+    writeln!(
+        ui.out,
+        "Private signals-v2 specification saved. SHA-256: {pin}"
+    )?;
+    Ok(())
+}
+
 fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     let profile = load(key)?;
     let app = profile.validate()?;
@@ -1366,11 +1404,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         .transpose()?;
     if json {
         let policy = profile.policy.as_ref();
-        let windows = policy.map(|p| {
-            p.columns()
-                .map(|s| (s, p.window_for(s)))
-                .collect::<std::collections::BTreeMap<_, _>>()
-        });
+        let windows = policy.map(Policy::windows);
         let mut report = json!({
             "kind":"application_check", "version":1, "catalog_version":apps::CATALOG_VERSION,
             "inventory":profile.inbox.as_ref().map(|_| "inbox").or(profile.csv.as_ref().map(|_| "csv")),
@@ -1492,6 +1526,11 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             writeln!(
                 ui.out,
                 "External collector unavailable: a date column conflicts with a signals-v1 header."
+            )?;
+        } else if sources.iter().any(|s| s.kind == SourceKind::BoundCollector) {
+            writeln!(
+                ui.out,
+                "  Private tier mapping: seatwise app check {key} --collector-spec spec.json"
             )?;
         }
         if sources.iter().any(|s| s.kind == SourceKind::Api) {
@@ -1672,13 +1711,16 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             expect_mapped_pin,
             show_ownership_pin,
             expect_ownership_pin,
+            collector_spec,
             ..
-        }) => match profile {
-            Some(key) => check(ui, key, *json),
-            None if config != Path::new(crate::config::DEFAULT_FILE_NAME) => {
+        }) => match (profile, collector_spec) {
+            (Some(key), Some(path)) => save_collector_spec(ui, &load(key)?, path),
+            (Some(key), None) => check(ui, key, *json),
+            (None, Some(_)) => return Err("choose one profile for --collector-spec".into()),
+            (None, None) if config != Path::new(crate::config::DEFAULT_FILE_NAME) => {
                 return Err("portfolio checks use each profile's own configuration".into());
             }
-            None => {
+            (None, None) => {
                 return portfolio::check_all(
                     ui,
                     *json,
@@ -1747,9 +1789,11 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 .ok_or("source not available for this profile; see `seatwise app check PROFILE`")?;
             write_roster(ui, path, out)
         }
-        Some(AppCommand::Template { source, out }) => {
-            import(ui, source, None, None, ImportTarget::File(out))
-        }
+        Some(AppCommand::Template {
+            source,
+            format,
+            out,
+        }) => import(ui, source, *format, None, None, ImportTarget::File(out)),
         Some(AppCommand::Import {
             source,
             format,
@@ -1773,7 +1817,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             import(
                 ui,
                 source,
-                Some((*format, report)),
+                format.kind(),
+                Some(report),
                 graph_usage.as_deref(),
                 target,
             )
@@ -2067,7 +2112,8 @@ enum ImportTarget<'a> {
 fn import(
     ui: &mut Terminal<'_>,
     source: &ImportSource,
-    input: Option<(ImportFormat, &Path)>,
+    kind: SourceKind,
+    input: Option<&Path>,
     graph_usage: Option<&Path>,
     target: ImportTarget<'_>,
 ) -> Result<()> {
@@ -2080,7 +2126,7 @@ fn import(
     if *as_of > crate::people::today() {
         return Err("use a non-future refresh date".into());
     }
-    if graph_usage.is_some() && !matches!(input, Some((ImportFormat::MicrosoftLicenses, _))) {
+    if graph_usage.is_some() && kind != SourceKind::Native(NativeReport::MicrosoftLicenses) {
         return Err("--graph-usage requires --format microsoft-licenses".into());
     }
     if let ImportTarget::File(path) = target {
@@ -2097,26 +2143,26 @@ fn import(
             .as_ref()
             .ok_or("use the native Figma People workflow")?;
         let roster = fs::read(roster).map_err(|_| "cannot read trusted roster")?;
-        if let Some((format, file)) = input {
+        if let Some(file) = input {
             let report = fs::read(file).map_err(|_| "cannot read input report")?;
             if let Some(path) = graph_usage {
                 let usage = fs::read(path).map_err(|_| "cannot read Graph usage CSV")?;
                 return Ok(p.import_microsoft_suite(&roster, &report, &usage, *as_of, *period)?);
             }
-            let native = format.native();
-            let kind = native.map_or(SourceKind::Collector, SourceKind::Native);
             let csv = p.import_report(kind, &roster, &report, *as_of, *period)?;
-            if native.is_some_and(NativeReport::bounded_events) {
+            if matches!(kind, SourceKind::Native(format) if format.bounded_events()) {
                 window = Some(policy.window_for(&policy.signals[0]));
             }
             Ok(csv)
+        } else if kind == SourceKind::BoundCollector {
+            Ok(p.scope().bound_template(policy, &roster, *as_of, *period)?)
         } else {
             Ok(p.scope().template(policy, &roster, *as_of, *period)?)
         }
     };
     let message = match target {
         ImportTarget::Inbox(original) => {
-            let (_, file) = input.ok_or("only completed reports can be delivered")?;
+            let file = input.ok_or("only completed reports can be delivered")?;
             let mut sources = vec![roster.as_path(), file];
             sources.extend(graph_usage);
             portfolio::delivery::publish(profile, *as_of, &sources, |current| {
@@ -2136,8 +2182,9 @@ fn import(
                 Ok(())
             })?;
             if input.is_none() {
+                let name = roster_key(kind);
                 format!(
-                    "Private template saved. Fill only the activity dates, then use `seatwise app import {profile} --format signals-v1`."
+                    "Private template saved. Fill only the activity dates, then use `seatwise app import {profile} --format {name}`."
                 )
             } else {
                 format!(
@@ -2454,12 +2501,21 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         )?;
     }
     writeln!(ui.out, "5  Create a blank assignment roster")?;
+    let bound = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::BoundCollector);
+    if bound.is_some() {
+        writeln!(
+            ui.out,
+            "6  Save a private signals-v2 specification with subscription IDs and tier mappings\n7  Create a blank signals-v2 template\n8  Import a completed signals-v2 file"
+        )?;
+    }
     let choice = ui.prompt("Choose a number (Enter to cancel):")?;
-    let (format, source) = match (choice.as_str(), collector, native) {
+    let (format, source) = match (choice.as_str(), collector, native, bound) {
         ("", ..) => return Ok(()),
-        ("1", Some(s), _) => (None, s),
-        ("2", Some(s), _) => (Some(ImportFormat::SignalsV1), s),
-        ("3", _, Some((format, s))) => (Some(native_import(format)), s),
+        ("1", Some(s), ..) => (None, s),
+        ("2", Some(s), ..) => (Some(ImportFormat::SignalsV1), s),
+        ("3", _, Some((format, s)), _) => (Some(native_import(format)), s),
         ("4", ..) if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
         ("5", ..) => {
             for (i, source) in sources.iter().enumerate() {
@@ -2482,6 +2538,15 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             return write_roster(ui, source, Path::new(&out));
         }
+        ("6", .., Some(_)) => {
+            let out = ui.prompt("New private specification .json path (Enter to cancel):")?;
+            if out.is_empty() {
+                return Ok(());
+            }
+            return save_collector_spec(ui, &p, Path::new(&out));
+        }
+        ("7", .., Some(s)) => (None, s),
+        ("8", .., Some(s)) => (Some(ImportFormat::SignalsV2), s),
         _ => return Err("choose an available activity source".into()),
     };
     show_source(ui, source)?;
@@ -2498,8 +2563,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     } else {
         None
     };
-    let roster = ui
-        .prompt(if format == Some(ImportFormat::SlackBilling) {
+    let roster = ui.prompt(if format == Some(ImportFormat::SlackBilling) {
             "Trusted paid-role roster CSV with billing flags, access dates and independent human activity:"
         } else if graph_usage.is_some() {
             "Trusted roster CSV with Entra IDs, assignment paths, blank or matching service dates and independent last_other_use:"
@@ -2513,8 +2577,10 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "Trusted roster CSV with verified logins, IDs and independent activity:"
         } else {
             "Trusted roster CSV without the supplied activity columns:"
-        })?
-        .into();
+        })?;
+    if roster.is_empty() {
+        return Ok(());
+    }
     let report = if let Some(format) = format {
         let prompt = match format {
             ImportFormat::MicrosoftLicenses => {
@@ -2566,11 +2632,15 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             ImportFormat::Smartsheet => "Smartsheet Seat type report CSV for this plan:",
             _ => "Activity report CSV:",
         };
-        Some((format, PathBuf::from(ui.prompt(prompt)?)))
+        let path = ui.prompt(prompt)?;
+        if path.is_empty() {
+            return Ok(());
+        }
+        Some(PathBuf::from(path))
     } else {
         None
     };
-    let as_of = parse_date(&ui.prompt(
+    let date = ui.prompt(
         if matches!(
             source.date,
             EvidenceDate::PeriodEnd | EvidenceDate::CompletedDay
@@ -2583,12 +2653,16 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         } else {
             "UTC export date (YYYY-MM-DD):"
         },
-    )?)?;
-    let period = report_period(
-        &ui.prompt("Continuous coverage in days:")?,
-        source,
-        graph_usage.is_some(),
     )?;
+    if date.is_empty() {
+        return Ok(());
+    }
+    let as_of = parse_date(&date)?;
+    let days = ui.prompt("Continuous coverage in days:")?;
+    if days.is_empty() {
+        return Ok(());
+    }
+    let period = report_period(&days, source, graph_usage.is_some())?;
     let out = ui.prompt(if report.is_some() && p.inbox.is_some() {
         "New private CSV path, :check to validate or :deliver to send to the saved inbox (Enter to cancel):"
     } else if report.is_some() {
@@ -2616,13 +2690,12 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         ui,
         &ImportSource {
             profile,
-            roster,
+            roster: roster.into(),
             as_of,
             period,
         },
-        report
-            .as_ref()
-            .map(|(format, path)| (*format, path.as_path())),
+        source.kind,
+        report.as_deref(),
         graph_usage.as_deref(),
         target,
     )

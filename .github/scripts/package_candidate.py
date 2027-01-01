@@ -1556,6 +1556,41 @@ def check_connector(directory, run):
     if hashlib.sha256((directory / "joined.csv").read_bytes()).hexdigest() != (
             "1f801363499291314b76e58779c7a8050991bd66ba4523588ca21bcb20ec893a"):
         raise SystemExit("Workshop import no longer matches the original signals-v1 join")
+    saved = run("app", "check", "workshop", "--collector-spec", "collector.json")
+    spec = (directory / "collector.json").read_bytes()
+    pin = hashlib.sha256(spec).hexdigest()
+    bound, = [s for s in settings["sources"] if s["kind"] == "signals-v2"]
+    if (pin != "76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7"
+            or pin not in saved or "demo-team" in saved
+            or bound["collector_columns"] != json.loads(spec)["columns"]):
+        raise SystemExit("Unexpected private workshop activity specification")
+    args = ("workshop", "--format", "signals-v2", "--roster", roster,
+            "--period", "120", "--as-of", "2026-01-31")
+    run("app", "template", *args, "--out", "blank-v2.csv")
+    with (directory / "blank-v2.csv").open(newline="", encoding="utf-8") as source:
+        columns, *rows = csv.reader(source)
+    if columns != bound["collector_columns"] or len(rows) != 4 or any(row[9] != pin for row in rows):
+        raise SystemExit("Incorrect template mapping on one or more assignments")
+    with (directory / signals).open(newline="", encoding="utf-8") as source:
+        _, *actual = csv.reader(source)
+    with (directory / "dates-v2.csv").open("x", newline="", encoding="utf-8") as report:
+        writer = csv.writer(report)
+        writer.writerow(columns)
+        for row in actual:
+            writer.writerow(["signals-v2", *row[1:9], pin, *row[9:]])
+    run("app", "import", *args, "--report", "dates-v2.csv", "--out", "joined-v2.csv")
+    if "proposals: 1 | reviews: 1 | keeps: 2" not in run(
+            "audit", "--app", "workshop", "joined-v2.csv", "--as-of", "2026-01-31"):
+        raise SystemExit("Unexpected decisions from the bound collector")
+    original_profile = profile.read_bytes()
+    profile.write_bytes(original_profile.replace(
+        b'premium_activity = "last_export"', b'bundled_activity = ["last_export"]'))
+    run("app", "import", *args, "--report", "dates-v2.csv", "--check-only", expected=1)
+    run("audit", "--app", "workshop", "joined-v2.csv", "--as-of", "2026-01-31",
+        "--export", "remapped.json", expected=1)
+    if (directory / "remapped.json").exists():
+        raise SystemExit("Saved a forecast after reinterpreting a premium signal")
+    profile.write_bytes(original_profile)
     owners = ("app", "ownership", "--all", "--json")
     checked = json.loads(run(*owners))
     counts = checked["checked"]["workshop"]["counts"]

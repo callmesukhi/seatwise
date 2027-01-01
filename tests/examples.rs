@@ -4925,7 +4925,11 @@ fn salesloft_reconciles_paid_package_assignments_separately_from_registration_an
     let sources = scope.sources(&policy).unwrap();
     assert_eq!(
         sources.iter().map(|s| s.kind).collect::<Vec<_>>(),
-        [SourceKind::Mapped, SourceKind::Collector]
+        [
+            SourceKind::Mapped,
+            SourceKind::Collector,
+            SourceKind::BoundCollector
+        ]
     );
     let template = String::from_utf8(
         scope
@@ -6084,7 +6088,11 @@ fn paid_workspaces_bind_collectors_to_the_complete_membership_not_just_active_pe
         let sources = scope.sources(&policy).unwrap();
         assert_eq!(
             sources.iter().map(|s| s.kind).collect::<Vec<_>>(),
-            [SourceKind::Mapped, SourceKind::Collector]
+            [
+                SourceKind::Mapped,
+                SourceKind::Collector,
+                SourceKind::BoundCollector
+            ]
         );
         assert!(sources.iter().all(|s| s.license == Some("seat")
             && s.roster.contains(&counter)
@@ -6163,7 +6171,11 @@ fn freshdesk_collector_checks_the_paid_roster_and_keeps_role_evidence_local() {
     let sources = scope.sources(&policy).unwrap();
     assert_eq!(
         sources.iter().map(|s| s.kind).collect::<Vec<_>>(),
-        [SourceKind::Mapped, SourceKind::Collector]
+        [
+            SourceKind::Mapped,
+            SourceKind::Collector,
+            SourceKind::BoundCollector
+        ]
     );
     let date = jiff::civil::date(2026, 12, 20);
     let roster = b"user_id,email,license,assigned_on,protected,account,agent_status,agent_role,full_time_used\n\
