@@ -19,7 +19,7 @@ use crate::apps::contracts::invoices::Subscription;
 use crate::apps::{
     ConnectorComparison, ConnectorInput, Profile, Source, SourceKind,
     evidence::Policy,
-    grants::{Authorities, EntraRoles, Grants, OktaUsers, schema},
+    grants::{Authorities, DirectComparison, EntraRoles, Grants, OktaUsers, schema},
     valid_key,
 };
 use crate::people::{InventoryWindow, delivery_date, fresh_export, parse_export_date};
@@ -149,7 +149,7 @@ pub struct Workspace<'a> {
 }
 
 struct DirectInputs<'a> {
-    scope: Scope<'a>,
+    profile: &'a Profile,
     inventory: &'a [u8],
     policy: &'a Policy,
     grants: Grants,
@@ -281,9 +281,10 @@ impl<'a> Workspace<'a> {
         mapping_toml: &[u8],
         report_json: &[u8],
     ) -> Result<EntraRoles, &'static str> {
-        let inputs = self.direct_inputs(key, today, mapping_toml)?;
+        let inputs = self.direct_inputs(key, today)?;
+        inputs.profile.check_direct_map(mapping_toml)?;
         inputs.grants.compare_entra_roles(
-            inputs.scope,
+            inputs.profile.scope(),
             inputs.inventory,
             inputs.policy,
             inputs.grants.date,
@@ -301,9 +302,10 @@ impl<'a> Workspace<'a> {
         mapping_toml: &[u8],
         report_json: &[u8],
     ) -> Result<OktaUsers, &'static str> {
-        let inputs = self.direct_inputs(key, today, mapping_toml)?;
+        let inputs = self.direct_inputs(key, today)?;
+        inputs.profile.check_direct_map(mapping_toml)?;
         inputs.grants.compare_okta_users(
-            inputs.scope,
+            inputs.profile.scope(),
             inputs.inventory,
             inputs.policy,
             inputs.grants.date,
@@ -312,14 +314,22 @@ impl<'a> Workspace<'a> {
         )
     }
 
-    fn direct_inputs(
+    /// Diagnose the exact map and report required by a saved `direct_check`.
+    /// Like [`Self::compare_entra_roles`], check all grant sources. Disagreement
+    /// returns counts; absent settings, invalid evidence or a bad pin return an error.
+    pub fn compare_saved_direct(
         &self,
         key: &str,
         today: Date,
-        mapping_toml: &[u8],
-    ) -> Result<DirectInputs<'_>, &'static str> {
+    ) -> Result<DirectComparison, &'static str> {
+        let inputs = self.direct_inputs(key, today)?;
+        inputs
+            .profile
+            .compare_saved_direct(&inputs.grants, inputs.inventory, |path, _| self.file(path))
+    }
+
+    fn direct_inputs(&self, key: &str, today: Date) -> Result<DirectInputs<'_>, &'static str> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
-        profile.check_direct_map(mapping_toml)?;
         let policy = profile
             .policy
             .as_ref()
@@ -342,7 +352,7 @@ impl<'a> Workspace<'a> {
         }
         index.check(scope, Some(&grants))?;
         Ok(DirectInputs {
-            scope,
+            profile,
             inventory,
             policy,
             grants,

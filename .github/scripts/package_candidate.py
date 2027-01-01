@@ -236,12 +236,15 @@ def check_entra_roles(directory, run, guide):
     if result["kind"] != "entra_role_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independently matched direct Entra grants")
     require_direct_evidence(directory, run, "art", "art-graph.json")
+    saved = ("app", "ownership", "art", "--saved-direct", "--json")
+    if run(*saved) != output:
+        raise SystemExit("Saved and explicit Entra comparisons disagree")
     path = directory / "art-graph.json"
     graph = json.loads(path.read_bytes())
     graph["pages"][0]["value"][0]["appRoleId"] = graph["service_principal"]["appRoles"][0]["id"]
     path.write_bytes(json.dumps(graph).encode("ascii"))
     drift = run(*args, expected=3)
-    if json.loads(drift)["counts"] != dict(expected, matched=1, different_role=1):
+    if run(*saved, expected=3) != drift or json.loads(drift)["counts"] != dict(expected, matched=1, different_role=1):
         raise SystemExit("Missed a changed Entra role for a protected principal")
     run("audit", "--app", "art", expected=1)
     if any(private in output + drift for private in ("@", "grant-B", "art42", "cccccccc-", "Studio.Pro")):
@@ -261,6 +264,9 @@ def check_okta_users(directory, run, guide):
     if result["kind"] != "okta_user_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independent Okta account and tier matches")
     require_direct_evidence(directory, run, "desk", "desk-users.json")
+    saved = ("app", "ownership", "desk", "--saved-direct", "--json")
+    if run(*saved) != output:
+        raise SystemExit("Saved and explicit Okta comparisons disagree")
     path = directory / "desk-users.json"
     report = json.loads(path.read_bytes())
     first, second = (page["value"][0] for page in report["pages"])
@@ -268,7 +274,7 @@ def check_okta_users(directory, run, guide):
     path.write_bytes(json.dumps(report).encode("ascii"))
     drift = run(*args, expected=3)
     result = json.loads(drift)
-    if result["reconciled"] or result["counts"] != dict(expected, matched=0, different_account=2):
+    if run(*saved, expected=3) != drift or result["reconciled"] or result["counts"] != dict(expected, matched=0, different_account=2):
         raise SystemExit("Missed swapped Okta application account links")
     run("app", "ownership", "desk", "--json", expected=1)
     run("audit", "--app", "desk", "--export", "blocked-links.json", expected=1)

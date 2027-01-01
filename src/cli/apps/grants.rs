@@ -13,9 +13,9 @@ use sha2::{Digest, Sha256};
 
 use super::{Profile, ROOT, Result, Terminal, path, profile_keys};
 use crate::apps::evidence::Owner;
+pub(super) use crate::apps::grants::DirectComparison as Comparison;
 use crate::apps::grants::{
-    Authorities, EntraRoles, GrantRecord, Grants, OktaUsers, Ownership, OwnershipRecords, Source,
-    schema,
+    Authorities, GrantRecord, Grants, Ownership, OwnershipRecords, Source, schema,
 };
 use crate::apps::portfolio::document::ReviewId;
 
@@ -87,15 +87,9 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
 
 pub(super) enum Check<'a> {
     Owners(bool),
+    SavedDirect,
     Entra(&'a Path, &'a Path),
     Okta(&'a Path, &'a Path),
-}
-
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-pub(super) enum Comparison {
-    Entra(EntraRoles),
-    Okta(OktaUsers),
 }
 
 impl Comparison {
@@ -106,17 +100,10 @@ impl Comparison {
         date: Date,
         json: bool,
     ) -> Result<ExitCode> {
-        let (kind, label, reconciled) = match self {
-            Self::Entra(c) => (
-                "entra_role_comparison",
-                "Direct Entra app roles",
-                c.reconciled(),
-            ),
-            Self::Okta(c) => (
-                "okta_user_comparison",
-                "Direct Okta app users",
-                c.reconciled(),
-            ),
+        let reconciled = self.reconciled();
+        let (kind, label) = match self {
+            Self::Entra(_) => ("entra_role_comparison", "Direct Entra app roles"),
+            Self::Okta(_) => ("okta_user_comparison", "Direct Okta app users"),
         };
         if json {
             let report = json!({

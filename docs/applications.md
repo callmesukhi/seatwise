@@ -832,9 +832,15 @@ For `art`, use `art-map.toml`, its own digest and `art-graph.json`. Replace the 
 
 Ordinary ownership checks, audits, reviews and worklist reconstruction now require agreement. A base license audit checks required evidence for each linked add-on even when you select only the base profile. Missing, stale, malformed or disagreeing evidence stops the operation (exit 1). `app check --all` instead reports invalid evidence and exits 3 without issuing new pins. A failed scheduled audit produces no forecast.
 
-To diagnose differences, run `app ownership PROFILE --okta-users MAP REPORT` or `--entra-roles MAP REPORT` with the pinned map. These commands compare the specified report, not necessarily the saved one. They return exit 3 for discrepancies and never change settings.
+For discrepancy counts from the **configured** map and report, choose task **20**, enter `:saved` and select the profile, or run:
 
-Even formatting changes to the map require a new pin. The exact map and report bytes bind each review, so retain both with the original CSVs. A new report requires a new review but does not itself change the [scheduled settings pin](#check-scheduled-settings). Use that pin to detect removal or replacement of the requirement. Importing or delivering a CSV alone does not check the provider. No data is fetched and a match never authorizes a change.
+```sh
+seatwise app ownership desk --saved-direct --json
+```
+
+If an inbox delivery failed, add `--csv complete.csv --as-of YYYY-MM-DD` to compare the completed inventory outside the inbox, not the previous delivery. This does not publish the CSV. Use `--okta-users MAP REPORT` or `--entra-roles MAP REPORT` **instead** to diagnose a replacement report with the same pinned map. The comparisons exit 0 for agreement, 3 for discrepancies, or 1 for missing or invalid evidence. They never change settings.
+
+Even formatting changes to the map require a new pin. The exact map and report bytes bind each review, so retain both with the original CSVs. A new report requires a new review but does not itself change the [scheduled settings pin](#check-scheduled-settings). Use that pin to detect removal or replacement of the requirement. Importing a CSV alone does not check the provider. [Inbox delivery](#deliver-an-inventory) checks the required evidence **before** publishing. These checks are offline and a match never authorizes a change.
 
 ### Nested directory groups
 

@@ -151,7 +151,13 @@ pub(in crate::cli::apps) fn publish(
         None,
         ReportDetails::Summary,
     )
-    .map_err(|_| "inventory check failed; audit the CSV privately with this profile and date")?;
+    .map_err(|_| {
+        if profile.direct_check.is_some() {
+            "inventory check failed; check the completed CSV with `seatwise app ownership PROFILE --saved-direct --csv INVENTORY --as-of YYYY-MM-DD` and audit it privately"
+        } else {
+            "inventory check failed; audit the CSV privately with this profile and date"
+        }
+    })?;
     if entry.summary.quarantined != 0 {
         return Err("resolve quarantined People records before delivery".into());
     }

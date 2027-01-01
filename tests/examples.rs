@@ -9771,6 +9771,7 @@ fn workspace_direct_comparisons_read_other_grants_but_not_unrelated_inventories(
 
 #[test]
 fn saved_okta_check_blocks_swapped_links_and_binds_reviews_but_not_future_deliveries() {
+    use seatwise::apps::grants::DirectComparison;
     use seatwise::apps::portfolio::{Schedule, SchedulePins};
 
     let day = jiff::civil::date(2026, 12, 20);
@@ -9796,6 +9797,12 @@ fn saved_okta_check_blocks_swapped_links_and_binds_reviews_but_not_future_delive
     };
     let saved = workspace(&files).unwrap();
     assert!(saved.ownership(day).unwrap().mapped_reconciled());
+    assert!(
+        saved
+            .compare_saved_direct("desk", day)
+            .unwrap()
+            .reconciled()
+    );
     let pin = saved
         .check_schedule_with_pins(day, Schedule::default(), capture)
         .unwrap()
@@ -9843,6 +9850,11 @@ fn saved_okta_check_blocks_swapped_links_and_binds_reviews_but_not_future_delive
     assert!(blocked.review(day).is_err());
     assert!(blocked.ownership(day).is_err());
     assert!(blocked.audit(day).is_err());
+    let DirectComparison::Okta(counts) = blocked.compare_saved_direct("desk", day).unwrap() else {
+        panic!("expected an Okta comparison");
+    };
+    assert_eq!(counts.different_account, 2);
+    assert!(!counts.reconciled());
     assert_eq!(
         blocked
             .compare_okta_users("desk", day, map.as_bytes(), swapped.as_bytes())
@@ -9853,6 +9865,7 @@ fn saved_okta_check_blocks_swapped_links_and_binds_reviews_but_not_future_delive
     files[0].1 = original;
     let unguarded = workspace(&files).unwrap();
     assert!(unguarded.scheduled(day).is_ok());
+    assert!(unguarded.compare_saved_direct("desk", day).is_err());
     assert!(
         unguarded
             .run_schedule_with_pins(day, Schedule::default(), expected)
@@ -9862,6 +9875,8 @@ fn saved_okta_check_blocks_swapped_links_and_binds_reviews_but_not_future_delive
 
 #[test]
 fn saved_entra_check_requires_the_reviewed_map_and_same_day_protected_grants() {
+    use seatwise::apps::grants::DirectComparison;
+
     let day = jiff::civil::date(2026, 12, 20);
     let [people, roles, members] = directory_csvs(ENTRA_EXAMPLE);
     let map = documented_block("Save `art-map.toml`", "```toml");
@@ -9881,7 +9896,9 @@ fn saved_entra_check_requires_the_reviewed_map_and_same_day_protected_grants() {
     ];
     let saved = workspace(&files).unwrap();
     assert!(saved.scheduled(day).is_ok());
-    assert!(workspace(&files[..5]).unwrap().audit(day).is_err());
+    let missing = workspace(&files[..5]).unwrap();
+    assert!(missing.audit(day).is_err());
+    assert!(missing.compare_saved_direct("art", day).is_err());
     for invalid in [
         profile.replace(&pin, "not-a-pin"),
         profile.replace("map.toml", "roles.json"),
@@ -9892,15 +9909,28 @@ fn saved_entra_check_requires_the_reviewed_map_and_same_day_protected_grants() {
     }
     let replacement = report.replace("grant-B", "grant-new");
     let stale = report.replace("2026-12-20", "2026-12-19");
-    for invalid in [&replacement, &stale] {
-        files[5].1 = invalid;
-        assert!(workspace(&files).unwrap().audit(day).is_err());
-    }
+    files[5].1 = &replacement;
+    let replaced = workspace(&files).unwrap();
+    assert!(replaced.audit(day).is_err());
+    let DirectComparison::Entra(counts) = replaced.compare_saved_direct("art", day).unwrap() else {
+        panic!("expected an Entra comparison");
+    };
+    assert_eq!((counts.matched, counts.replaced), (1, 1));
+    files[5].1 = &stale;
+    let expired = workspace(&files).unwrap();
+    assert!(expired.audit(day).is_err());
+    assert!(expired.compare_saved_direct("art", day).is_err());
     let changed = format!("{map}\n");
     files[4].1 = &changed;
     files[5].1 = report;
     let drift = workspace(&files).unwrap();
     assert!(drift.scheduled(day).is_err());
+    assert!(
+        drift
+            .compare_saved_direct("art", day)
+            .unwrap_err()
+            .contains("reviewed SHA-256")
+    );
     assert!(
         drift
             .compare_entra_roles("art", day, changed.as_bytes(), report.as_bytes())

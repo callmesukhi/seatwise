@@ -9342,6 +9342,23 @@ fn a_dependent_addon_keeps_its_base_out_of_worklists_and_savings() {
 }
 
 #[test]
+fn saved_direct_diagnostics_require_one_profile_and_no_other_comparison() {
+    for args in [
+        &[][..],
+        &["--all"],
+        &["desk", "--show-records"],
+        &["desk", "--okta-users", "map.toml", "report.json"],
+        &["desk", "--entra-roles", "map.toml", "report.json"],
+        &["desk", "--csv", "pending.csv"],
+    ] {
+        let mut command = vec!["app", "ownership", "--saved-direct"];
+        command.extend_from_slice(args);
+        let output = seatwise(&command);
+        assert_eq!(output.status.code(), Some(2), "{command:?}");
+    }
+}
+
+#[test]
 fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
     use serde_json::{Value, json};
     let dir = Workspace::new("linked-direct");
@@ -9467,6 +9484,39 @@ fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
     let result: Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(result["blocked_at"], "inputs");
     assert_eq!(result.get("settings_pin"), Some(&Value::Null));
+
+    let inbox = dir.0.join("incoming");
+    fs::create_dir(&inbox).unwrap();
+    fs::write(
+        dir.0.join("seatwise.d/desk.toml"),
+        addon.replace(
+            &format!("csv='desk.csv'\nas_of='{day}'"),
+            "inbox='incoming'",
+        ),
+    )
+    .unwrap();
+    let day = day.to_string();
+    let refused = run(&[
+        "app", "deliver", "desk", "--csv", "desk.csv", "--as-of", &day,
+    ]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(text(&refused.stderr).contains("--saved-direct --csv"));
+    let diagnostic = run(&[
+        "app",
+        "ownership",
+        "desk",
+        "--saved-direct",
+        "--csv",
+        "desk.csv",
+        "--as-of",
+        &day,
+        "--json",
+    ]);
+    assert_eq!(diagnostic.status.code(), Some(3));
+    let result: Value = serde_json::from_slice(&diagnostic.stdout).unwrap();
+    assert_eq!(result["counts"]["unexpected"], 1);
+    assert_eq!(result["reconciled"], false);
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
 }
 
 #[test]

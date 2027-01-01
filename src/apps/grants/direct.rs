@@ -8,7 +8,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Finding, GrantKind, Grants, Owner, Policy, Scope, Source, Subject, distinct_ids, valid_user_id,
+    EntraRoles, Finding, GrantKind, Grants, OktaUsers, Owner, Policy, Scope, Source, Subject,
+    distinct_ids, valid_user_id,
 };
 use crate::apps::{Profile, collector::identities};
 
@@ -18,6 +19,28 @@ pub(crate) struct DirectCheck {
     pub map: PathBuf,
     pub map_sha256: String,
     pub report: PathBuf,
+}
+
+/// Aggregate results for a profile's required direct assignment evidence.
+/// A match does not prove effective access or authorize a change.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum DirectComparison {
+    /// Microsoft Entra assignment IDs and roles.
+    Entra(EntraRoles),
+    /// Okta linked accounts and mapped tiers.
+    Okta(OktaUsers),
+}
+
+impl DirectComparison {
+    /// Every expected user matched and no extra user was reported.
+    pub fn reconciled(&self) -> bool {
+        match self {
+            Self::Entra(c) => c.reconciled(),
+            Self::Okta(c) => c.reconciled(),
+        }
+    }
 }
 
 pub(super) fn supports(application: &str) -> bool {
@@ -85,31 +108,43 @@ impl Profile {
         &self,
         grants: &Grants,
         inventory: &[u8],
-        mut read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+        read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
     ) -> Result<(), &'static str> {
-        let Some(check) = &self.direct_check else {
-            return Ok(());
-        };
+        if self.direct_check.is_some()
+            && !self
+                .compare_saved_direct(grants, inventory, read)?
+                .reconciled()
+        {
+            return Err(
+                "direct assignments disagree; run `seatwise app ownership PROFILE --saved-direct` to compare the saved evidence",
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn compare_saved_direct<B: AsRef<[u8]>>(
+        &self,
+        grants: &Grants,
+        inventory: impl Read,
+        mut read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+    ) -> Result<DirectComparison, &'static str> {
+        let check = self.direct_check.as_ref().ok_or(
+            "no saved direct IdP check; configure it with `seatwise app edit PROFILE` setting 18",
+        )?;
         let policy = self.policy.as_ref().ok_or("expected a mapped policy")?;
         let map = read(&check.map, 1)?;
         self.check_direct_map(map.as_ref())?;
         let report = read(&check.report, 16)?;
         let (map, report) = (map.as_ref(), report.as_ref());
-        let matched = match policy.owner {
+        match policy.owner {
             Owner::Entra => grants
-                .compare_entra_roles(self.scope(), inventory, policy, grants.date, map, report)?
-                .reconciled(),
+                .compare_entra_roles(self.scope(), inventory, policy, grants.date, map, report)
+                .map(DirectComparison::Entra),
             Owner::Okta => grants
-                .compare_okta_users(self.scope(), inventory, policy, grants.date, map, report)?
-                .reconciled(),
-            _ => return Err("unsupported direct assignment owner"),
-        };
-        if !matched {
-            return Err(
-                "direct assignments disagree; compare the saved map and report with `app ownership PROFILE --entra-roles` or `--okta-users`",
-            );
+                .compare_okta_users(self.scope(), inventory, policy, grants.date, map, report)
+                .map(DirectComparison::Okta),
+            _ => Err("unsupported direct assignment owner"),
         }
-        Ok(())
     }
 }
 

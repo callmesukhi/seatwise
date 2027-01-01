@@ -5,6 +5,7 @@
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
 - [Require a pinned map and fresh direct IdP evidence](docs/applications.md#require-direct-idp-evidence-for-audits) with `app edit PROFILE` setting **18** or `[direct_check]`. Disagreement stops audits and reviews in both the CLI and offline workspace.
+- Diagnose those saved files with `app ownership PROFILE --saved-direct`, task **20** then `:saved`, or `Workspace::compare_saved_direct`. Add `--csv` and `--as-of` to check a rejected delivery outside the inbox.
 - [Compare direct Okta app users](docs/applications.md#compare-direct-okta-app-users) offline with `app ownership PROFILE --okta-users MAP_TOML REPORT_JSON`, task **20** then `:okta`, or `Grants::compare_okta_users`. Check the linked application ID and tier, including protected people.
 - [Compare direct Entra app roles](docs/applications.md#compare-direct-entra-app-roles) offline with `app ownership PROFILE --entra-roles MAP_TOML REPORT_JSON`, task **20** then `:entra`, or `Grants::compare_entra_roles`. This is not a Microsoft 365 SKU or access check.
 - `Workspace::compare_okta_users` and `Workspace::compare_entra_roles` check saved inventories against all supplied grant sources, including claims from unselected profiles.
