@@ -101,7 +101,8 @@ pub struct Capabilities {
     /// Vendor SKU required on every assignment in the native import, if applicable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_sku: Option<&'static str>,
-    /// Versioned, operator-supplied evidence format, not a native vendor export.
+    /// Legacy template default, not a list of eligible sources. See
+    /// [`super::collector::formats`] and [`super::collector::Scope::sources`].
     pub collector_format: Option<&'static str>,
     /// Optional network activity collection.
     pub activity_api: Support,

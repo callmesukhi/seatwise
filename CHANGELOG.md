@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare external collector formats](docs/applications.md#compare-collector-formats) before setup with `app collector-formats --json`, `:formats` in task **13** or `collector::formats()` in Rust. `app check PROFILE` now explains when a legacy date column blocks v2.
 - Catalog v68 replaces the generic [LinkedIn Recruiter template](docs/applications.md#linkedin-recruiter-searchers) with a review of activated Recruiter Searcher permissions. Rebuild old profiles without pricing or access changes. Regenerate open reviews and decisions, and independently recheck settings before recapturing scheduled pins.
 - [Check a collector request](docs/applications.md#check-a-collector-request) before gathering dates with `app check-collector --request-only` or `:request` in the guided collector check. Rust collectors can use `Exchange::request` and `Request::respond` to fill only the applicable fields without parsing the owner's files themselves.
 - Catalog v67 replaces the generic [LastPass template](docs/applications.md#lastpass-company-licenses) with company license reconciliation and review only. Rebuild old LastPass profiles without pricing or access changes. Regenerate open reviews and decisions, and independently recheck settings before recapturing scheduled pins.

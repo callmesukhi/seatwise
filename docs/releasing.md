@@ -32,7 +32,7 @@ The extracted CLI generates header-only assignment rosters for mapped, external 
 
 The scheduled audit rehearsal must reject yesterday's Figma file when today is required, then accept today's Figma delivery alongside a mapped subscription requiring yesterday. Check the actual dates in the saved summary.
 
-The workshop collector must request eight ordinary and four premium dates. Its completed response contains eleven dates and one unknown. Neither check should identify users or the account.
+Compare `app collector-formats --json` with both workshop CSV headers and the private specification version. The workshop collector must request eight ordinary and four premium dates. Its completed response contains eleven dates and one unknown. Neither check should identify users or the account.
 The LastPass example must separate seven enrolled users and two reservations from three available licenses. Reject an inconsistent reservation count and never suggest access changes or invoice savings.
 The LinkedIn Recruiter example must reject a Hiring Collaborator and distinguish one inactive Searcher from three other reviews without exposing activity dates, estimating savings or proposing changes.
 The Zendesk example must flag stale work despite recent API activity, count suspended agents and propose no changes.

@@ -2058,6 +2058,13 @@ def check_connector(directory, run):
     signals = "examples/connector.signals.csv"
     grants = directory / "examples/connector.grants.csv"
     settings = json.loads(run("app", "check", "workshop", "--json"))
+    formats = json.loads(run("app", "collector-formats", "--json"))
+    layouts = {item["format"]: item for item in formats["formats"]}
+    if formats["kind"] != "collector_formats" or formats["version"] != 1 or set(layouts) != {"signals-v1", "signals-v2"}:
+        raise SystemExit("Unexpected external activity formats")
+    for key, path in (("signals-v1", signals), ("signals-v2", "examples/connector.signals-v2.csv")):
+        if layouts[key]["fixed_columns"] + ["last_use", "last_login", "last_export"] != header(path):
+            raise SystemExit("Collector format disagrees with the workshop export")
     collector, = [s for s in settings["sources"] if s["kind"] == "signals-v1"]
     if (settings["grant_inputs"] != {"format": "grants-v1", "files": ["bound-flat"]}
             or collector["collector_columns"] != header(signals)
@@ -2116,9 +2123,12 @@ def check_connector(directory, run):
     spec = (directory / "collector.json").read_bytes()
     pin = hashlib.sha256(spec).hexdigest()
     bound, = [s for s in settings["sources"] if s["kind"] == "signals-v2"]
+    mapping = layouts["signals-v2"]["specification"]
+    document = json.loads(spec)
     if (pin != "76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7"
             or pin not in saved or "demo-team" in saved
-            or bound["collector_columns"] != json.loads(spec)["columns"]):
+            or any(document[k] != mapping[k] for k in ("kind", "version"))
+            or bound["collector_columns"] != document["columns"]):
         raise SystemExit("Unexpected private workshop activity specification")
     args = ("workshop", "--format", "signals-v2", "--roster", roster,
             "--period", "120", "--as-of", "2026-01-31")

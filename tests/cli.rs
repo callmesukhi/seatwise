@@ -8599,6 +8599,52 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
 }
 
 #[test]
+fn collector_formats_are_public_but_profile_columns_determine_eligibility() {
+    let dir = Workspace::new("collector-formats");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    let profile = dir.0.join("seatwise.d/private-team.toml");
+    fs::write(&profile, "unfinished").unwrap();
+    let output = run(&["app", "collector-formats", "--json"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.stderr.is_empty());
+    let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data["kind"], "collector_formats");
+    assert_eq!(data["version"], 1);
+    let layouts = data["formats"].as_array().unwrap();
+    assert_eq!(layouts.len(), 2);
+    let layout = |key| layouts.iter().find(|l| l["format"] == key).unwrap();
+    assert!(layout("signals-v1")["specification"].is_null());
+    assert_eq!(
+        layout("signals-v2")["specification"],
+        serde_json::json!({"kind":"collector_spec", "version":1, "sha256_column":"spec_sha256"})
+    );
+    fs::write(
+        &profile,
+        "version=1\napplication='custom'\nworkspace='private-team'\n\
+        policy.signals=['spec_sha256']\npolicy.licenses.pro.inactive='review'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        run(&["app", "collector-formats", "--json"]).stdout,
+        output.stdout
+    );
+    let check = run(&["app", "check", "private-team", "--json"]);
+    assert!(check.status.success(), "{}", text(&check.stderr));
+    let settings: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let sources = settings["sources"].as_array().unwrap();
+    assert!(!sources.iter().any(|s| s["kind"] == "signals-v2"));
+    let legacy = sources.iter().find(|s| s["kind"] == "signals-v1").unwrap();
+    // An activity column can make a v1 header look like a bound prefix.
+    assert_eq!(
+        legacy["collector_columns"],
+        layout("signals-v2")["fixed_columns"]
+    );
+    let guide = run(&["app", "check", "private-team"]);
+    assert!(text(&guide.stdout).contains("Rename the spec_sha256 activity column"));
+}
+
+#[test]
 fn isolated_collector_needs_both_owner_pins_but_no_workspace() {
     let owner = mapped_workspace("owner-exports");
     let dir = Workspace::new("isolated-collector");

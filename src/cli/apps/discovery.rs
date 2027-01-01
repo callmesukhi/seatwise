@@ -110,6 +110,48 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
     }
 }
 
+pub(super) fn collector_formats(ui: &mut Terminal<'_>, json: bool) -> Result<()> {
+    let formats = collector::formats();
+    if json {
+        let report = serde_json::json!({
+            "kind": "collector_formats", "version": 1, "formats": formats,
+            "assignment_key": ["user_id", "license"],
+            "period": "continuous_days_through_as_of",
+            "activity_order": ["ordinary_in_policy_order", "distinct_premium_and_bundled_sorted"],
+            "utc_date": "YYYY-MM-DD", "unknown_date": "",
+        });
+        writeln!(ui.out, "{report}")?;
+        return Ok(());
+    }
+    writeln!(ui.out, "External activity CSVs | Fixed columns in order")?;
+    for layout in formats {
+        writeln!(
+            ui.out,
+            "  {}: {}",
+            layout.format,
+            layout.fixed_columns.join(",")
+        )?;
+        if let Some(spec) = layout.specification {
+            writeln!(
+                ui.out,
+                "    {}: lowercase SHA-256 of the original {} v{} JSON bytes. Dates for unrelated tiers are rejected.",
+                spec.sha256_column, spec.kind, spec.version
+            )?;
+        } else {
+            writeln!(ui.out, "    No tier mapping check.")?;
+        }
+    }
+    writeln!(
+        ui.out,
+        "Append ordinary dates in policy order, then distinct premium and bundled columns sorted together.\n\
+         Keep one row per user_id and license. Use UTC YYYY-MM-DD; leave unknown or unrelated dates blank.\n\
+         Repeat the same scope, as_of date and period (continuous days through as_of) on every row.\n\
+         Use `seatwise app check PROFILE --json` for eligible sources and exact collector_columns.\n\
+         Use `seatwise app check-collector --help` to check a signals-v2 request or response."
+    )?;
+    Ok(())
+}
+
 pub(super) fn check_collector(ui: &mut Terminal<'_>) -> Result<()> {
     ui.step("Use both original exports and independently confirmed digests. Enter cancels.")?;
     let prompts = [

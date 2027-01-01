@@ -834,11 +834,25 @@ fn independently_encoded_tier_mapping_binds_every_workshop_assignment() {
 
 #[test]
 fn collector_upgrade_compares_all_dates_but_never_relaxes_a_reviewed_mapping() {
-    use seatwise::apps::{ConnectorComparison, portfolio::Workspace};
+    use seatwise::apps::{ConnectorComparison, collector, portfolio::Workspace};
 
     let profile = include_str!("../examples/connector.toml");
     let reference = include_str!("../examples/connector.signals.csv");
     let candidate = include_str!("../examples/connector.signals-v2.csv");
+    let formats = collector::formats();
+    for csv in [reference, candidate] {
+        let mut lines = csv.lines();
+        let header = lines.next().unwrap();
+        let key = lines.next().unwrap().split_once(',').unwrap().0;
+        let layout = formats.iter().find(|f| f.format == key).unwrap();
+        assert_eq!(
+            header,
+            format!(
+                "{},last_use,last_login,last_export",
+                layout.fixed_columns.join(",")
+            )
+        );
+    }
     let compare = |settings: &str, legacy: &str, bound: &str| {
         Workspace::from_files([("seatwise.d/workshop.toml", settings.as_bytes())])
             .unwrap()

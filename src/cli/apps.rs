@@ -186,6 +186,12 @@ pub enum AppCommand {
         #[arg(long, value_parser = parse_date)]
         as_of: Date,
     },
+    /// Inspect external activity CSV formats without opening a workspace.
+    CollectorFormats {
+        /// Print the versioned layouts and activity field rules as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect the offline assignment connector format or save a blank CSV header.
     GrantFormats {
         /// Show input columns and manual routing rules as JSON.
@@ -1382,7 +1388,7 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
     if app.collection != apps::Collection::People {
         writeln!(
             ui.out,
-            "Mapped CSV and signals-v1 are available. Check the profile for signals-v2. No automated changes."
+            "Run `app check PROFILE` for eligible mapped CSV and collector sources. No automated changes."
         )?;
     }
     if custom {
@@ -1427,10 +1433,10 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
     if let Some(columns) = c.fixed_signals {
         writeln!(ui.out, "  Fixed activity columns: {}", columns.join(", "))?;
     }
-    if let Some(format) = c.collector_format {
+    if c.collector_format.is_some() {
         writeln!(
             ui.out,
-            "  External activity: {format} via `app template` and `app import`; see `app check PROFILE` for signals-v2"
+            "  External activity: compare signals-v1 and signals-v2 with `app collector-formats`; check eligibility with `app check PROFILE`"
         )?;
     }
     if let Some(format) = c.native_format {
@@ -2018,6 +2024,11 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 ui.out,
                 "External collector unavailable: a date column conflicts with a signals-v1 header."
             )?;
+        } else if !sources.iter().any(|s| s.kind == SourceKind::BoundCollector) {
+            writeln!(
+                ui.out,
+                "Only signals-v1 is available for external collection. Rename the spec_sha256 activity column to use signals-v2."
+            )?;
         }
         if sources.iter().any(|s| s.kind == SourceKind::BoundCollector) {
             writeln!(
@@ -2277,6 +2288,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             }
             portfolio::delivery::deliver(ui, profile, csv, *as_of)
         }
+        Some(AppCommand::CollectorFormats { json }) => discovery::collector_formats(ui, *json),
         Some(AppCommand::GrantFormats {
             json,
             template,
@@ -3043,9 +3055,12 @@ fn choose_roster<'a>(
 }
 
 fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
-    let profile = ui.prompt("Profile key or :collector to check a signals-v2 request or response without a profile (Enter to cancel):")?;
+    let profile = ui.prompt("Profile key, :formats to compare collector CSVs or :collector to check a signals-v2 request or response (Enter to cancel):")?;
     if profile.is_empty() {
         return Ok(());
+    }
+    if profile == ":formats" {
+        return discovery::collector_formats(ui, false);
     }
     if profile == ":collector" {
         return discovery::check_collector(ui);

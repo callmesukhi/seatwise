@@ -1171,6 +1171,17 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 
 For [Claude Team](https://support.claude.com/en/articles/12004354-purchase-and-manage-seats-on-team-plans), `premium` to `standard` is a possible manual downgrade. Check capacity, usage limits and reassignment restrictions; an additional Standard seat can cost money and freeing Premium doesn't guarantee a refund. Don't assume [Enterprise](https://support.claude.com/en/articles/13393991-purchase-and-manage-seats-on-enterprise-plans) has these tiers. Confirm legacy agreements separately. Apart from the Team downgrade, Seatwise allows `keep` and separately guarded `remove_access` on Team and Enterprise. Unrecognized plans allow only `keep`. [SCIM](https://support.claude.com/en/articles/13133195-set-up-jit-or-scim-provisioning) requires Enterprise, not just JIT. Removing a role group can remove membership, while removing a seat group alone may leave the current tier unchanged.
 
+### Compare collector formats
+
+Run `seatwise app collector-formats` before setup, or enter `:formats` at the profile prompt in task **13**. `seatwise app collector-formats --json` describes this build's external activity protocols without reading a profile, inventory or credentials. These are not native vendor files. Figma uses the separate People workflow.
+
+Read `kind: "collector_formats"`, `version: 1` independently of the application catalog. Select `formats[]` by `format`. Each `fixed_columns` array gives the exact ordered prefix, **not** the full header. `assignment_key` identifies one row per `user_id` and `license`. Repeat the scope, UTC inventory day and `period` (continuous days through `as_of`) unchanged on every row. For `activity_order`, append ordinary columns in policy order, then the distinct premium and bundled columns sorted together. Use the indicated UTC date format and `unknown_date` (an empty field) when evidence is missing.
+
+- `signals-v1` has no specification. Leave unrelated tier dates blank even though the legacy importer doesn't enforce this.
+- `signals-v2` enforces those blanks (`enforces_tier_blanks`). Its `specification` gives the required [private JSON](#bind-activity-to-the-tier-mapping) kind and version. Fill `sha256_column` with the lowercase SHA-256 of the original document bytes.
+
+For a subscription use `seatwise app check PROFILE --json` instead. Match `sources[].kind` and use its exact `collector_columns`. The catalog's singular `collector_format` is the legacy template default, not an eligibility check. A [pinned profile](#require-a-reviewed-mapping) accepts only v2. A legacy activity column named `spec_sha256` allows only v1: its header can look like a v2 prefix, so never infer the version from the header alone.
+
 ### External activity collectors
 
 Use this when a separate script or administrator supplies dated evidence for any mapped application. Seatwise doesn't run the script, transfer credentials or contact a service. Choose **Prepare, import or fetch activity evidence** in the terminal or start with the `training` profile above. Save this independent roster as `roster.csv`, without the activity columns:
@@ -1299,6 +1310,7 @@ Use the fictional `workshop` subscription to exercise both sides of a connector 
 mkdir seatwise.d
 cp examples/connector.toml seatwise.d/workshop.toml
 seatwise app check workshop --json
+seatwise app collector-formats --json
 seatwise app grant-formats --json
 seatwise app import workshop --format signals-v1 --period 120 --as-of 2026-01-31 \
   --roster examples/connector.roster.csv --report examples/connector.signals.csv --out joined.csv

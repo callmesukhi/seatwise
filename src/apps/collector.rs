@@ -6,6 +6,7 @@ use std::io::Read;
 
 use csv::StringRecord;
 use jiff::civil::Date;
+use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -47,6 +48,48 @@ pub(super) const MARKERS: [&str; 5] = [
 ];
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+/// External activity CSV layout. This describes the protocol, not whether a
+/// particular subscription accepts it. Use [`Scope::sources`] for that.
+#[derive(Debug, Serialize)]
+pub struct Format {
+    /// Value of the `format` column on every row.
+    pub format: &'static str,
+    /// Exact ordered prefix before the profile-specific activity columns.
+    pub fixed_columns: Vec<&'static str>,
+    /// Private mapping required for bound reports, absent for legacy files.
+    pub specification: Option<Specification>,
+    /// Whether the importer rejects dates for other tiers' activity columns.
+    pub enforces_tier_blanks: bool,
+}
+
+/// Mapping document referenced by each assignment in a bound collector CSV.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Specification {
+    /// JSON document discriminator.
+    pub kind: &'static str,
+    /// Document schema version, independent of the CSV and application catalog.
+    pub version: u8,
+    /// Column containing lowercase SHA-256 of the original exported JSON bytes.
+    pub sha256_column: &'static str,
+}
+
+const SPEC: Specification = Specification {
+    kind: "collector_spec",
+    version: 1,
+    sha256_column: SPEC_COLUMN,
+};
+
+/// Supported external file formats without reading a profile or roster.
+/// [`UPGRADE`] compares two files and is not a report format.
+pub fn formats() -> [Format; 2] {
+    [(FORMAT, None), (BOUND_FORMAT, Some(SPEC))].map(|(format, specification)| Format {
+        format,
+        fixed_columns: columns(&[], specification.is_some()),
+        specification,
+        enforces_tier_blanks: specification.is_some(),
+    })
+}
 
 pub(super) fn columns<'a>(signals: &[&'a str], bound: bool) -> Vec<&'a str> {
     FIELDS
@@ -172,7 +215,7 @@ impl Scope<'_> {
             })
             .collect();
         let mut document = json!({
-            "kind": "collector_spec", "version": 1, "format": BOUND_FORMAT,
+            "kind": SPEC.kind, "version": SPEC.version, "format": BOUND_FORMAT,
             "application": self.application, "workspace": self.workspace, "account": self.account,
             "plan": policy.plan, "columns": columns(&signals, true), "history": history,
             "mapping": {
