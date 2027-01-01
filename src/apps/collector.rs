@@ -15,7 +15,7 @@ use super::{ActivityHistory, find, valid_key};
 use crate::{UserEmail, hex_digest};
 
 mod exchange;
-pub use exchange::{Exchange, ExchangeSummary};
+pub use exchange::{Exchange, ExchangeSummary, Field, Request, RequestSummary};
 
 /// Version of the offline collector CSV, independent of the application catalog.
 pub const FORMAT: &str = "signals-v1";
@@ -132,6 +132,17 @@ pub struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    fn prefix<'a>(&'a self, bound: bool, day: &'a str, days: &'a str) -> [&'a str; 6] {
+        [
+            if bound { BOUND_FORMAT } else { FORMAT },
+            self.application,
+            self.workspace,
+            self.account.unwrap_or_default(),
+            day,
+            days,
+        ]
+    }
+
     /// Export private `collector_spec` v1 JSON and the SHA-256 to include on
     /// every `signals-v2` row. Includes subscription identifiers, not people,
     /// grants, prices or proposed actions. The digest is not authentication.
@@ -666,14 +677,7 @@ impl Scope<'_> {
         let marker = pin
             .as_ref()
             .map(|digest| format!("{BOUND_FORMAT}:{digest}"));
-        let scope = [
-            if bound { BOUND_FORMAT } else { FORMAT },
-            self.application,
-            self.workspace,
-            self.account.unwrap_or_default(),
-            &date_text,
-            &days,
-        ];
+        let scope = self.prefix(bound, &date_text, &days);
         let fields = StringRecord::from(columns(&signals, bound));
         let mut output = csv::Writer::from_writer(Vec::new());
         let failed = "cannot write collector CSV";
@@ -821,7 +825,7 @@ pub(super) fn check_tier<'a>(
 ) -> Result<()> {
     let rule = policy.licenses.get(license);
     for (column, value) in signals.iter().zip(dates).skip(policy.signals.len()) {
-        if !value.is_empty() && !rule.is_some_and(|r| r.extra_signals().any(|s| s == column)) {
+        if !value.is_empty() && rule.and_then(|r| r.extra_kind(column)).is_none() {
             return Err("leave unrelated tier activity blank in signals-v2");
         }
     }

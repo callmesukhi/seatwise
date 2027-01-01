@@ -8643,6 +8643,38 @@ fn isolated_collector_needs_both_owner_pins_but_no_workspace() {
     let spec_pin = sha256(spec.as_bytes());
     let template_pin = sha256(blank.as_bytes());
     let report = blank.replacen(",,,\n", ",2026-12-10,2026-12-11,2025-01-01\n", 1);
+    let request = |pin: &str, options: &[&str]| {
+        let mut args = vec![
+            "app",
+            "check-collector",
+            "--spec",
+            "spec.json",
+            "--spec-sha256",
+            &spec_pin,
+            "--template",
+            "blank.csv",
+            "--template-sha256",
+            pin,
+            "--period",
+            "120",
+            "--as-of",
+            "2026-12-20",
+            "--json",
+        ];
+        args.extend_from_slice(options);
+        run_in(&dir.0, &args)
+    };
+    let before = request(&template_pin, &["--request-only"]);
+    assert!(before.status.success(), "{}", text(&before.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&before.stdout).unwrap(),
+        serde_json::json!({"kind":"collector_request","version":1,"format":"signals-v2",
+            "assignments":2,"ordinary_fields":4,"premium_fields":1,"bundled_fields":0})
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    for options in [&[][..], &["--request-only", "--report", "missing.csv"]] {
+        assert_eq!(request(&template_pin, options).status.code(), Some(2));
+    }
     let check = |spec_pin: &str, template_pin: &str, report: &str| {
         fs::write(dir.0.join("report.csv"), report).unwrap();
         run_in(
@@ -8689,6 +8721,7 @@ fn isolated_collector_needs_both_owner_pins_but_no_workspace() {
         );
     };
     reject(check(&spec_pin, &spec_pin, &report));
+    reject(request(&spec_pin, &["--request-only"]));
     reject(check(&template_pin, &template_pin, &report));
     for altered in [
         report.replace(",,,\n", ",,,2026-12-12\n"),
@@ -8704,6 +8737,7 @@ fn isolated_collector_needs_both_owner_pins_but_no_workspace() {
     fs::write(dir.0.join("blank.csv"), truncate(&blank)).unwrap();
     reject(check(&spec_pin, &template_pin, &truncate(&report)));
     fs::write(dir.0.join("blank.csv"), &report).unwrap();
+    reject(request(&sha256(report.as_bytes()), &["--request-only"]));
     reject(check(&spec_pin, &sha256(report.as_bytes()), &report));
     for bad in [
         spec.replace("\"version\": 1", "\"version\": 2"),

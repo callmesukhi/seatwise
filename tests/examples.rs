@@ -3194,12 +3194,26 @@ fn zoom_workplace_reconciles_paid_assignments_before_recommending_basic() {
             template_sha256: &template_pin,
         };
         let report = String::from_utf8(template.clone()).unwrap();
+        let request = exchange.request(day, 120).unwrap();
+        assert!(matches!(
+            request.history(),
+            seatwise::apps::ActivityHistory::PositiveIntervals {
+                signal: "last_host_period_end",
+                interval_days: 24,
+                period_days: 120,
+                ..
+            }
+        ));
         for (end, valid) in [
             ("2026-04-06", true),
             ("2026-04-05", false),
             ("2025-12-31", false),
         ] {
             let response = report.replacen(",,,\n", &format!(",,{end},\n"), 1);
+            let built = request.respond(|field| {
+                Ok((field.column == "last_host_period_end").then(|| end.parse().unwrap()))
+            });
+            assert_eq!(built.is_ok(), valid);
             assert_eq!(exchange.check(response.as_bytes(), day, 120).is_ok(), valid);
             assert_eq!(
                 scope
@@ -5856,6 +5870,64 @@ fn isolated_collector_counts_shared_columns_per_assignment_and_checks_the_templa
     let (spec, pin) = scope.collector_spec(&policy).unwrap();
     let blank =
         String::from_utf8(scope.bound_template(&policy, roster, day, 120).unwrap()).unwrap();
+    let template_pin = digest(&blank);
+    let exchange = Exchange {
+        spec: &spec,
+        spec_sha256: &pin,
+        template: blank.as_bytes(),
+        template_sha256: &template_pin,
+    };
+    let request = exchange.request(day, 120).unwrap();
+    let summary = request.summary();
+    assert_eq!(
+        (
+            summary.ordinary_fields,
+            summary.premium_fields,
+            summary.bundled_fields
+        ),
+        (2, 1, 2)
+    );
+    let mut calls = 0;
+    let built = request
+        .respond(|field| {
+            use seatwise::apps::evidence::SignalKind::*;
+            calls += 1;
+            assert_eq!((field.user_id, field.email), ("u1", "lee@example.com"));
+            match (field.license, field.column, field.kind, field.window_days) {
+                ("pro" | "extra", "last_active", Ordinary, 90) => Ok(Some(day)),
+                ("extra", "editor", Bundled, 100) => Ok(None),
+                ("pro", "editor", Premium, 100) | ("pro", "drive", Bundled, 90) => Ok(Some(day)),
+                _ => panic!("unexpected date request"),
+            }
+        })
+        .unwrap();
+    assert_eq!(calls, 5);
+    assert_eq!(exchange.check(&built, day, 120).unwrap().unknown_fields, 1);
+    let joined = scope
+        .import_bound(&policy, roster, &built, day, 120)
+        .unwrap();
+    let rows = scope
+        .evaluate(joined.as_slice(), &policy, day, None)
+        .unwrap();
+    assert_eq!(
+        rows[0].unresolved_activity().next().unwrap().column,
+        "editor"
+    );
+    assert!(rows[1].unresolved_activity().next().is_none());
+    for invalid in [jiff::civil::date(1970, 1, 1), day.tomorrow().unwrap()] {
+        assert!(request.respond(|_| Ok(Some(invalid))).is_err());
+    }
+    assert_eq!(
+        request
+            .respond(|field| {
+                if field.license == "pro" {
+                    return Err("identity mismatch");
+                }
+                Ok(Some(day))
+            })
+            .unwrap_err(),
+        "identity mismatch"
+    );
     let check = |template: &str, report: &str, period| {
         Exchange {
             spec: &spec,
@@ -5986,6 +6058,16 @@ fn external_collectors_check_human_dates_against_the_original_service_identity()
                 };
                 // Only the owner's roster distinguishes the two identities.
                 assert_eq!(exchange.check(&service, day, 120).unwrap().dated_fields, 1);
+                let generated = exchange
+                    .request(day, 120)
+                    .unwrap()
+                    .respond(|field| Ok((field.user_id == &rows[1][6]).then_some(day)))
+                    .unwrap();
+                assert!(
+                    import(&scope, &policy, &roster, &generated, day, 120)
+                        .unwrap_err()
+                        .contains("human activity")
+                );
             }
             let error = import(&scope, &policy, &roster, &service, day, 120).unwrap_err();
             assert!(error.contains("human activity"), "{application}: {error}");

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Check a collector request](docs/applications.md#check-a-collector-request) before gathering dates with `app check-collector --request-only` or `:request` in the guided collector check. Rust collectors can use `Exchange::request` and `Request::respond` to fill only the applicable fields without parsing the owner's files themselves.
 - Catalog v67 replaces the generic [LastPass template](docs/applications.md#lastpass-company-licenses) with company license reconciliation and review only. Rebuild old LastPass profiles without pricing or access changes. Regenerate open reviews and decisions, and independently recheck settings before recapturing scheduled pins.
 - [Require an inventory day per profile](docs/applications.md#require-a-different-day-per-profile) using `app add --scheduled-day today|yesterday` or `app edit` setting **17**. Scheduled checks and audits stop on a mismatch. Existing profiles still accept either UTC day.
 - Use `app fetch --deliver` or `:deliver` in the guided reader to [publish a validated inventory](docs/applications.md#deliver-an-inventory) to the saved inbox without a second CSV. Only the explicit fetch contacts the vendor. Scheduled audits stay offline.

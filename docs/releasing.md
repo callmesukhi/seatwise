@@ -32,6 +32,8 @@ The extracted CLI generates header-only assignment rosters for mapped, external 
 
 The scheduled audit rehearsal must reject yesterday's Figma file when today is required, then accept today's Figma delivery alongside a mapped subscription requiring yesterday. Check the actual dates in the saved summary.
 
+The workshop collector must request eight ordinary and four premium dates. Its completed response contains eleven dates and one unknown. Neither check should identify users or the account.
+The LastPass example must separate seven enrolled users and two reservations from three available licenses. Reject an inconsistent reservation count and never suggest access changes or invoice savings.
 The Zendesk example must flag stale work despite recent API activity, count suspended agents and propose no changes.
 The Intercom example must exclude the Lite teammate, retain four Full assignments and identify two reviews, only one inactive, without prices or changes.
 The Mailchimp Standard example must count five direct users, flag one inactive Author and send the Viewer with missing evidence to review without exposing individual dates or estimating savings.

@@ -137,6 +137,16 @@ impl Rule {
     pub(crate) fn extra_signals(&self) -> impl Iterator<Item = &String> {
         self.premium_activity.iter().chain(&self.bundled_activity)
     }
+
+    pub(super) fn extra_kind(&self, column: &str) -> Option<SignalKind> {
+        if self.premium_activity.as_deref() == Some(column) {
+            Some(SignalKind::Premium)
+        } else if self.bundled_activity.iter().any(|s| s == column) {
+            Some(SignalKind::Bundled)
+        } else {
+            None
+        }
+    }
 }
 
 /// Header mappings and audit rules. Values are column names, not column positions.

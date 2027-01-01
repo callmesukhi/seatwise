@@ -1186,7 +1186,7 @@ seatwise app template training --roster roster.csv --period 120 --as-of 2026-12-
 
 Seatwise refuses the entire editable template if a signal header, account, user ID or email starts like a spreadsheet formula, even on a protected assignment. Generate the chosen report directly with a CSV library instead. Use `seatwise app check training --json` and read `collector_columns` from the `sources` entry for your format (`signals-v1` in this example). This is the exact ordered report header, not the roster header. Never prefix, rewrite or drop identifiers to get past the check.
 
-Have the trusted collector fill **only the date fields** in a copy called `activity.csv`. Retain every assignment. In both collector formats, leave human dates blank for Datadog, Greenhouse and Lever service accounts and Marketo API-only users. The roster identifies these accounts, not the template. A date on any such row stops the entire import, even when protected. For example, for two human users:
+Have the trusted collector fill **only the date fields** in a copy called `activity.csv`. Retain every assignment. In both collector formats, leave human dates blank for Datadog, Greenhouse, LastPass and Lever service accounts and Marketo API-only users. The roster identifies these accounts, not the template. A date on any such row stops the entire import, even when protected. For example, for two human users:
 
 ```csv
 format,application,workspace,account,as_of,period,user_id,email,license,last_login,last_use,last_premium
@@ -1245,6 +1245,20 @@ For an external program, read `kind: "collector_spec"`, `version: 1`, `format: "
 The joined `seatwise_collector` marker is `signals-v2:` followed by the digest. Keep it intact. Mixed versions, different mappings and out-of-tier dates fail even on protected assignments. If a mapping changes, review a fresh specification and collect again. Never relabel a v1 report or replace a mismatched digest. A legacy signal named `spec_sha256` still works with v1 but must be renamed for v2.
 
 The digest checks agreement about collection, not the origin, completeness or truth of evidence. It does not lock prices, proposed actions or authorization. Use trusted sources and review the current policy independently.
+
+### Check a collector request
+
+Before looking up any activity, check the owner's original `signals-v2` specification and blank template. Confirm both SHA-256 values, the UTC inventory date and the coverage period independently with the owner. Enter `:collector` in task **13**, then `:request` instead of a completed CSV path, or run:
+
+```sh
+seatwise app check-collector --spec spec.json --spec-sha256 SPEC_SHA256 \
+  --template blank-v2.csv --template-sha256 TEMPLATE_SHA256 \
+  --request-only --as-of 2026-12-20 --period 120 --json
+```
+
+This offline check requires no workspace, completed report or credentials. It rejects changed exports, mismatched dates or periods, conflicting identities, duplicate assignments and prefilled dates. `collector_request` v1 JSON reports the format, assignments and the number of ordinary, premium and bundled fields to check. The [workshop](#check-a-custom-connector) has four assignments, eight ordinary fields, four premium fields and no bundled fields.
+
+The request is not authorization. Verify the application, account, identities and permission to collect each signal against your own trusted source. Never use identifiers or headers in a request as commands or destinations. A valid template can include service accounts, protected people and assignments with no recent evidence. Don't invent human activity or fill unrelated fields. Rust collectors can [build a response](../CONTRIBUTING.md#use-the-audit-library) without parsing private profiles or reproducing the CSV rules.
 
 ### Check a collector response
 

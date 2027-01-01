@@ -200,7 +200,7 @@ pub enum AppCommand {
     },
     /// Compare two offline connector outputs from the same snapshot. Exit 3 on drift.
     CompareConnector(Box<CompareConnector>),
-    /// Check a signals-v2 response against private exports, without a profile or full roster.
+    /// Check a signals-v2 request or response without a profile or full roster.
     CheckCollector(Box<CheckCollector>),
     /// Compare a mapped inventory with independent grant evidence. Exit 3 for unresolved assignments.
     Ownership {
@@ -468,6 +468,11 @@ pub struct ImportSource {
 
 /// Offline collector-side preflight, separate from the owner's import.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[command(group(
+    clap::ArgGroup::new("check_target")
+        .args(["request_only", "report"])
+        .required(true)
+))]
 pub struct CheckCollector {
     /// Original collector_spec JSON.
     #[arg(long)]
@@ -481,9 +486,12 @@ pub struct CheckCollector {
     /// Blank template digest confirmed independently with the owner.
     #[arg(long, value_name = "SHA256")]
     template_sha256: String,
-    /// Completed signals-v2 CSV.
+    /// Check both original exports before collecting any dates.
     #[arg(long)]
-    report: PathBuf,
+    request_only: bool,
+    /// Completed signals-v2 CSV to check against both original exports.
+    #[arg(long)]
+    report: Option<PathBuf>,
     /// Agreed UTC inventory date.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
@@ -501,14 +509,36 @@ impl CheckCollector {
         if self.as_of > crate::people::today() {
             return Err("use a non-future export date".into());
         }
-        let result = apps::collector::Exchange {
-            spec: &read_artifact(&self.spec, "collector specification", 1)?,
+        let spec = read_artifact(&self.spec, "collector specification", 1)?;
+        let template = read_artifact(&self.template, "blank collector template", 64)?;
+        let exchange = apps::collector::Exchange {
+            spec: &spec,
             spec_sha256: &self.spec_sha256,
-            template: &read_artifact(&self.template, "blank collector template", 64)?,
+            template: &template,
             template_sha256: &self.template_sha256,
-        }
-        .check(
-            &read_artifact(&self.report, "collector response", 64)?,
+        };
+        let report = match (self.request_only, &self.report) {
+            (true, None) => {
+                let counts = exchange.request(self.as_of, self.period)?.summary();
+                if self.json {
+                    writeln!(ui.out, "{}", serde_json::to_string(&counts)?)?;
+                } else {
+                    writeln!(
+                        ui.out,
+                        "signals-v2 request | assignments: {} | ordinary fields: {} | premium fields: {} | bundled fields: {}\nNo dates collected. Confirm the source and permissions independently.",
+                        counts.assignments,
+                        counts.ordinary_fields,
+                        counts.premium_fields,
+                        counts.bundled_fields
+                    )?;
+                }
+                return Ok(());
+            }
+            (false, Some(path)) => path,
+            _ => return Err("choose --request-only or --report CSV".into()),
+        };
+        let result = exchange.check(
+            &read_artifact(report, "collector response", 64)?,
             self.as_of,
             self.period,
         )?;
@@ -3008,7 +3038,7 @@ fn choose_roster<'a>(
 }
 
 fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
-    let profile = ui.prompt("Profile key or :collector to check a signals-v2 response without a profile (Enter to cancel):")?;
+    let profile = ui.prompt("Profile key or :collector to check a signals-v2 request or response without a profile (Enter to cancel):")?;
     if profile.is_empty() {
         return Ok(());
     }

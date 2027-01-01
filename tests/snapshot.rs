@@ -713,6 +713,41 @@ fn isolated_collector_checks_the_frozen_workshop_exchange_without_a_roster() {
     };
     let report = include_str!("../examples/connector.signals-v2.csv");
     let day = "2026-01-31".parse().unwrap();
+    let request = exchange.request(day, 120).unwrap();
+    let scope = request.scope();
+    assert_eq!(
+        (
+            scope.application,
+            scope.workspace,
+            scope.account,
+            request.plan()
+        ),
+        ("custom", "workshop", Some("demo-team"), "unknown")
+    );
+    let built = request
+        .respond(|field| {
+            let dates = match (field.user_id, field.email, field.license) {
+                ("app-2", "ren@example.com", "pro") => ["2025-10-18", "2025-10-16", ""],
+                ("app-7", "kit@example.com", "pro") => ["2026-01-25", "2026-01-22", "2025-10-15"],
+                ("app-9", "tay@example.com", "pro") => ["2025-10-12", "2025-10-10", "2025-10-09"],
+                ("app-3", "sol@example.com", "pro") => ["2026-01-20", "2026-01-20", "2026-01-19"],
+                _ => return Err("unknown assignment"),
+            };
+            let date = match field.column {
+                "last_use" => dates[0],
+                "last_login" => dates[1],
+                "last_export" => dates[2],
+                _ => return Err("unknown date"),
+            };
+            Ok((!date.is_empty()).then(|| date.parse().unwrap()))
+        })
+        .unwrap();
+    let sorted = |csv: &str| {
+        let mut lines: Vec<_> = csv.lines().map(str::to_owned).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(sorted(std::str::from_utf8(&built).unwrap()), sorted(report));
     let result = exchange.check(report.as_bytes(), day, 120).unwrap();
     assert_eq!(
         (

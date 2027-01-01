@@ -117,7 +117,7 @@ pub(super) fn check_collector(ui: &mut Terminal<'_>) -> Result<()> {
         "Specification SHA-256:",
         "Original blank signals-v2 CSV:",
         "Blank template SHA-256:",
-        "Completed signals-v2 CSV:",
+        "Completed signals-v2 CSV or :request to check the blank request only:",
         "Agreed UTC inventory date (YYYY-MM-DD):",
         "Agreed coverage in days:",
     ];
@@ -142,7 +142,8 @@ pub(super) fn check_collector(ui: &mut Terminal<'_>) -> Result<()> {
         spec_sha256,
         template: template.into(),
         template_sha256,
-        report: report.into(),
+        request_only: report == ":request",
+        report: (report != ":request").then(|| report.into()),
         as_of: parse_date(&date)?,
         period: period.parse().map_err(|_| "enter coverage in whole days")?,
         json: false,
