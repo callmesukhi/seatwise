@@ -37,10 +37,7 @@ impl Mapping {
             || map.application != scope.application
             || map.workspace != scope.workspace
             || Some(map.account.as_str()) != scope.account
-            || matches!(
-                scope.application,
-                "microsoft-365" | "microsoft-365-copilot" | "microsoft-teams"
-            )
+            || !direct::supports(scope.application)
             || !valid_okta_domain(&map.domain)
             || !valid_okta_id(&map.app_id, "0oa")
             || !(1..=128).contains(&map.attribute.len())

@@ -216,6 +216,17 @@ def write_direct_example(directory, guide, heading, key, assignments, report):
             (directory / path).write_text(block.split("```", 1)[0], encoding="ascii")
 
 
+def require_direct_evidence(directory, run, key, report):
+    mapping = f"{key}-map.toml"
+    pin = hashlib.sha256((directory / mapping).read_bytes()).hexdigest()
+    with (directory / f"seatwise.d/{key}.toml").open("a", encoding="ascii") as profile:
+        profile.write(f'\n[direct_check]\nmap="{mapping}"\nmap_sha256="{pin}"\nreport="{report}"\n')
+    output = run("app", "check", key, "--json")
+    if not json.loads(output).get("direct_check") or any(v in output for v in (pin, mapping, report)):
+        raise SystemExit("Missing or over-disclosed direct assignment settings")
+    run("audit", "--app", key)
+
+
 def check_entra_roles(directory, run, guide):
     write_direct_example(directory, guide, "Entra app roles", "art", "art-roles.csv", "art-graph.json")
     args = ("app", "ownership", "art", "--entra-roles", "art-map.toml", "art-graph.json", "--json")
@@ -224,6 +235,7 @@ def check_entra_roles(directory, run, guide):
     result = json.loads(output)
     if result["kind"] != "entra_role_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independently matched direct Entra grants")
+    require_direct_evidence(directory, run, "art", "art-graph.json")
     path = directory / "art-graph.json"
     graph = json.loads(path.read_bytes())
     graph["pages"][0]["value"][0]["appRoleId"] = graph["service_principal"]["appRoles"][0]["id"]
@@ -231,6 +243,7 @@ def check_entra_roles(directory, run, guide):
     drift = run(*args, expected=3)
     if json.loads(drift)["counts"] != dict(expected, matched=1, different_role=1):
         raise SystemExit("Missed a changed Entra role for a protected principal")
+    run("audit", "--app", "art", expected=1)
     if any(private in output + drift for private in ("@", "grant-B", "art42", "cccccccc-", "Studio.Pro")):
         raise SystemExit("Private Entra role evidence in aggregate output")
     graph["pages"][0]["has_more"] = False
@@ -247,6 +260,7 @@ def check_okta_users(directory, run, guide):
     result = json.loads(output)
     if result["kind"] != "okta_user_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independent Okta account and tier matches")
+    require_direct_evidence(directory, run, "desk", "desk-users.json")
     path = directory / "desk-users.json"
     report = json.loads(path.read_bytes())
     first, second = (page["value"][0] for page in report["pages"])
@@ -256,6 +270,10 @@ def check_okta_users(directory, run, guide):
     result = json.loads(drift)
     if result["reconciled"] or result["counts"] != dict(expected, matched=0, different_account=2):
         raise SystemExit("Missed swapped Okta application account links")
+    run("app", "ownership", "desk", "--json", expected=1)
+    run("audit", "--app", "desk", "--export", "blocked-links.json", expected=1)
+    if (directory / "blocked-links.json").exists():
+        raise SystemExit("Unexpected report for unreconciled direct assignments")
     if any(private in output + drift for private in ("@", "desk-1", "00uExample", "desk42", "Professional", "okta.com")):
         raise SystemExit("Private Okta app user data in aggregate output")
     first["syncState"] = "OUT_OF_SYNC"

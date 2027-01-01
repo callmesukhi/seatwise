@@ -72,7 +72,7 @@ impl PortfolioOwnership {
     pub(crate) fn compare<'p, B: AsRef<[u8]>>(
         profiles: impl Iterator<Item = (&'p str, &'p Profile)>,
         inventory: impl Fn(&Profile) -> Result<(Date, B), &'static str>,
-        mut file: impl FnMut(&Path) -> Result<B, &'static str>,
+        mut file: impl FnMut(&Path, Option<u64>) -> Result<B, &'static str>,
     ) -> Result<Self, String> {
         let mut result = Self::default();
         let mut subscriptions = SubscriptionIndex::default();
@@ -98,7 +98,9 @@ impl PortfolioOwnership {
                 .inventory(scope.application, Sha256::digest(bytes).into())
                 .map_err(at)?;
             let grants = source
-                .read_export(Some((scope, as_of)), &mut file)
+                .read_export(Some((scope, as_of)), |path| file(path, None))
+                .map_err(at)?;
+            p.require_direct(&grants, bytes, |path, limit| file(path, Some(limit)))
                 .map_err(at)?;
             let (evaluated, keys) =
                 evidence::inspect(bytes, policy, as_of, Some(scope), Some(&grants)).map_err(at)?;

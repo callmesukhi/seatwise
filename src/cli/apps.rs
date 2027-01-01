@@ -1938,6 +1938,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if policy.is_some_and(|p| p.collector_spec_sha256.is_some()) {
             report["collector_pinned"] = json!(true);
         }
+        if profile.direct_check.is_some() {
+            report["direct_check"] = json!(true);
+        }
         if let Some(terms) = &shared {
             report["agreement_members"] = json!(terms.members.len());
         }
@@ -1991,6 +1994,13 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             None => "declaration only (no independent grant export)",
         };
         writeln!(ui.out, "Ownership evidence: {source}")?;
+        if profile.direct_check.is_some() {
+            writeln!(
+                ui.out,
+                "  Direct assignment check required: reviewed map and same-day {:?} report. Run `app ownership {key}` to check the files.",
+                p.owner
+            )?;
+        }
         if profile.grants.as_ref().is_some_and(GrantSource::bound) {
             writeln!(
                 ui.out,
@@ -2613,6 +2623,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     as_of: as_of.map(|d| d.to_string()),
                     inbox: inbox.clone(),
                     scheduled_day: *scheduled_day,
+                    direct_check: None,
                     grants: match (assignments, memberships) {
                         (Some(assignments), Some(memberships)) => Some(GrantSource::Directory {
                             assignments: assignments.clone(),
@@ -3541,6 +3552,7 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
         inbox: None,
         scheduled_day: None,
         grants: None,
+        direct_check: None,
         access_checks: None,
         usage: None,
         required_by: Default::default(),
@@ -3895,36 +3907,49 @@ fn ownership(
     if date > crate::people::today() {
         return Err("future inventory date; check the UTC export date".into());
     }
-    let grants = grants::Exports::default()
+    let mut exports = grants::Exports::default();
+    let grants = exports
         .read(&profile, date, None)?
         .ok_or("missing grant evidence")?;
-    let inventory = fs::File::open(path).map_err(|_| "cannot open assignment CSV")?;
+    let mut inventory = fs::File::open(path).map_err(|_| "cannot open assignment CSV")?;
     let show_records = match check {
         grants::Check::Entra(mapping, report) => {
+            let mapping = super::managed::read_artifact(mapping, "Entra role map", 1)?;
+            profile.check_direct_map(&mapping)?;
             let counts = grants.compare_entra_roles(
                 profile.scope(),
                 inventory,
                 policy,
                 date,
-                &super::managed::read_artifact(mapping, "Entra role map", 1)?,
+                &mapping,
                 &super::managed::read_artifact(report, "Entra app roles", 16)?,
             )?;
             return grants::Comparison::Entra(counts).show(ui, &profile, date, json);
         }
         grants::Check::Okta(mapping, report) => {
+            let mapping = super::managed::read_artifact(mapping, "Okta profile map", 1)?;
+            profile.check_direct_map(&mapping)?;
             let counts = grants.compare_okta_users(
                 profile.scope(),
                 inventory,
                 policy,
                 date,
-                &super::managed::read_artifact(mapping, "Okta profile map", 1)?,
+                &mapping,
                 &super::managed::read_artifact(report, "Okta app users", 16)?,
             )?;
             return grants::Comparison::Okta(counts).show(ui, &profile, date, json);
         }
         grants::Check::Owners(show_records) => show_records,
     };
-    let (counts, records) = grants.compare_records(profile.scope(), inventory, policy, date)?;
+    let (counts, records) = if profile.direct_check.is_some() {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        inventory.read_to_end(&mut bytes)?;
+        exports.require_direct(&profile, &grants, &bytes, None)?;
+        grants.compare_records(profile.scope(), bytes.as_slice(), policy, date)?
+    } else {
+        grants.compare_records(profile.scope(), inventory, policy, date)?
+    };
     let matched = counts.reconciled();
     if json {
         let mut report = json!({
@@ -3973,18 +3998,7 @@ fn evaluate_bytes(
         .ok_or("use the Figma review workflow for People exports")?;
     let agreement = coverage.agreement(profile)?;
     let mut digest = apps::portfolio::document::ReviewId::new(profile, date, agreement.as_ref())?;
-    let grants = coverage.grants.read(profile, date, Some(&mut digest))?;
-    let grants = if let Some(path) = &profile.access_checks {
-        let checks = fs::read(path).map_err(|_| "cannot read access impact evidence")?;
-        digest.dependency(Sha256::digest(&checks).into());
-        Some(
-            grants
-                .ok_or("missing grant evidence")?
-                .with_access_checks(checks.as_slice())?,
-        )
-    } else {
-        grants
-    };
+    let grants = coverage.grants.audit(profile, date, bytes, &mut digest)?;
     let evidence::Evaluated {
         mut rows,
         creative_cloud,
@@ -4014,6 +4028,12 @@ fn evaluate_bytes(
         }
         let input = fs::read(path).map_err(|_| "cannot read linked add-on inventory")?;
         let snapshot = coverage.snapshot(key, &addon, stamp, &input)?;
+        if addon.direct_check.is_some() {
+            coverage
+                .grants
+                .audit(&addon, stamp, &input, &mut digest)
+                .map_err(|error| format!("linked profile {key}: {error}"))?;
+        }
         let assignments = addon
             .scope()
             .evaluate(input.as_slice(), policy, date, None)?;

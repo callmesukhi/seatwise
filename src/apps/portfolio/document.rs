@@ -101,7 +101,9 @@ pub(crate) fn notice_deadline(
 }
 
 // Keep the existing review ID byte order: settings, terms, grants in parser
-// order, access checks, linked profiles and rosters, usage, then raw inventory.
+// order, optional direct map and report, access checks, then each linked
+// profile and roster (preceded by its grant inputs if it requires a direct
+// check), usage and raw inventory.
 pub(crate) struct ReviewId(Sha256);
 
 impl ReviewId {

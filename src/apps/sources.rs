@@ -281,7 +281,8 @@ impl Profile {
             .ok_or("use the Figma People workflow")?;
         let mut sources = self.scope().sources(policy)?;
         for source in &mut sources {
-            if (!self.required_by.is_empty()
+            if (self.direct_check.is_some()
+                || !self.required_by.is_empty()
                 || self.grants.as_ref().is_some_and(grants::Source::bound))
                 && !source.roster.contains(&"user_id")
             {

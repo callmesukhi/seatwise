@@ -9769,6 +9769,146 @@ fn workspace_direct_comparisons_read_other_grants_but_not_unrelated_inventories(
     assert!(saved.compare_okta_users("art", day, map, report).is_err());
 }
 
+#[test]
+fn saved_okta_check_blocks_swapped_links_and_binds_reviews_but_not_future_deliveries() {
+    use seatwise::apps::portfolio::{Schedule, SchedulePins};
+
+    let day = jiff::civil::date(2026, 12, 20);
+    let [people, grants, members] = directory_csvs(OKTA_EXAMPLE);
+    let map = documented_block("Save `desk-map.toml`", "```toml");
+    let report = documented_block(OKTA_EXAMPLE, "```json");
+    let original = documented_block(OKTA_EXAMPLE, "```toml");
+    let profile = format!(
+        "{original}\n[direct_check]\nmap='map.toml'\nmap_sha256='{}'\nreport='users.json'",
+        digest(map)
+    );
+    let mut files = [
+        ("seatwise.d/desk.toml", profile.as_str()),
+        ("desk.csv", people),
+        ("desk-grants.csv", grants),
+        ("desk-members.csv", members),
+        ("map.toml", map),
+        ("users.json", report),
+    ];
+    let capture = SchedulePins {
+        settings: Some(None),
+        ..Default::default()
+    };
+    let saved = workspace(&files).unwrap();
+    assert!(saved.ownership(day).unwrap().mapped_reconciled());
+    let pin = saved
+        .check_schedule_with_pins(day, Schedule::default(), capture)
+        .unwrap()
+        .settings_pin
+        .unwrap();
+    let expected = SchedulePins {
+        settings: Some(pin.as_str()),
+        ..Default::default()
+    };
+    let review_id = |w: &Workspace<'_>| {
+        let bytes = w.records_audit(day, "desk").unwrap();
+        let audit: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        audit["review_id"].as_str().unwrap().to_owned()
+    };
+    let edited = format!("{report}\n");
+    files[5].1 = &edited;
+    let updated = workspace(&files).unwrap();
+    assert_ne!(review_id(&saved), review_id(&updated));
+    assert!(
+        updated
+            .run_schedule_with_pins(day, Schedule::default(), expected)
+            .is_ok()
+    );
+    let next_day: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (*name, text.replace("2026-12-20", "2026-12-21")))
+        .collect();
+    let next = Workspace::from_files(next_day.iter().map(|(name, text)| (*name, text.as_bytes())))
+        .unwrap();
+    assert!(
+        next.run_schedule_with_pins(day.tomorrow().unwrap(), Schedule::default(), expected)
+            .is_ok()
+    );
+    let swapped = report
+        .replace("desk-2", "temp")
+        .replace("desk-1", "desk-2")
+        .replace("temp", "desk-1");
+    files[5].1 = &swapped;
+    let blocked = workspace(&files).unwrap();
+    let check = blocked
+        .check_schedule_with_pins(day, Schedule::default(), capture)
+        .unwrap();
+    assert!(!check.ready() && check.settings_pin.is_none());
+    assert!(blocked.scheduled(day).is_err());
+    assert!(blocked.review(day).is_err());
+    assert!(blocked.ownership(day).is_err());
+    assert!(blocked.audit(day).is_err());
+    assert_eq!(
+        blocked
+            .compare_okta_users("desk", day, map.as_bytes(), swapped.as_bytes())
+            .unwrap()
+            .different_account,
+        2
+    );
+    files[0].1 = original;
+    let unguarded = workspace(&files).unwrap();
+    assert!(unguarded.scheduled(day).is_ok());
+    assert!(
+        unguarded
+            .run_schedule_with_pins(day, Schedule::default(), expected)
+            .is_err()
+    );
+}
+
+#[test]
+fn saved_entra_check_requires_the_reviewed_map_and_same_day_protected_grants() {
+    let day = jiff::civil::date(2026, 12, 20);
+    let [people, roles, members] = directory_csvs(ENTRA_EXAMPLE);
+    let map = documented_block("Save `art-map.toml`", "```toml");
+    let report = documented_block(ENTRA_EXAMPLE, "```json");
+    let original = documented_block(ENTRA_EXAMPLE, "```toml");
+    let pin = digest(map);
+    let profile = format!(
+        "{original}\n[direct_check]\nmap='map.toml'\nmap_sha256='{pin}'\nreport='roles.json'"
+    );
+    let mut files = [
+        ("seatwise.d/art.toml", profile.as_str()),
+        ("art.csv", people),
+        ("art-roles.csv", roles),
+        ("art-members.csv", members),
+        ("map.toml", map),
+        ("roles.json", report),
+    ];
+    let saved = workspace(&files).unwrap();
+    assert!(saved.scheduled(day).is_ok());
+    assert!(workspace(&files[..5]).unwrap().audit(day).is_err());
+    for invalid in [
+        profile.replace(&pin, "not-a-pin"),
+        profile.replace("map.toml", "roles.json"),
+        profile.replace("owner = \"entra\"", "owner = \"manual\""),
+        format!("direct_check=['map.toml','{pin}','roles.json']\n{original}"),
+    ] {
+        assert!(workspace(&[("seatwise.d/art.toml", &invalid)]).is_err());
+    }
+    let replacement = report.replace("grant-B", "grant-new");
+    let stale = report.replace("2026-12-20", "2026-12-19");
+    for invalid in [&replacement, &stale] {
+        files[5].1 = invalid;
+        assert!(workspace(&files).unwrap().audit(day).is_err());
+    }
+    let changed = format!("{map}\n");
+    files[4].1 = &changed;
+    files[5].1 = report;
+    let drift = workspace(&files).unwrap();
+    assert!(drift.scheduled(day).is_err());
+    assert!(
+        drift
+            .compare_entra_roles("art", day, changed.as_bytes(), report.as_bytes())
+            .unwrap_err()
+            .contains("reviewed SHA-256")
+    );
+}
+
 fn direct_archive(
     people: &str,
     roles: &str,

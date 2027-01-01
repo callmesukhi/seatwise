@@ -256,7 +256,8 @@ impl<'a> Workspace<'a> {
     }
 
     /// Compare all independently managed mapped assignments with their grant
-    /// exports. Supply all profiles, including those without independent evidence.
+    /// exports and any required direct IdP reports. Supply all profiles, including
+    /// those without independent evidence.
     /// Dated CSVs may be historical; inboxes must be fresh. No impact checks,
     /// Figma policies, commercial evidence or proposed changes are evaluated.
     pub fn ownership(&self, today: Date) -> Result<PortfolioOwnership, String> {
@@ -266,7 +267,7 @@ impl<'a> Workspace<'a> {
                 self.inventory(p, today, InventoryWindow::Historical)
                     .map_err(|(_, e)| e)
             },
-            |path| self.file(path),
+            |path, _| self.file(path),
         )
     }
 
@@ -280,7 +281,7 @@ impl<'a> Workspace<'a> {
         mapping_toml: &[u8],
         report_json: &[u8],
     ) -> Result<EntraRoles, &'static str> {
-        let inputs = self.direct_inputs(key, today)?;
+        let inputs = self.direct_inputs(key, today, mapping_toml)?;
         inputs.grants.compare_entra_roles(
             inputs.scope,
             inputs.inventory,
@@ -300,7 +301,7 @@ impl<'a> Workspace<'a> {
         mapping_toml: &[u8],
         report_json: &[u8],
     ) -> Result<OktaUsers, &'static str> {
-        let inputs = self.direct_inputs(key, today)?;
+        let inputs = self.direct_inputs(key, today, mapping_toml)?;
         inputs.grants.compare_okta_users(
             inputs.scope,
             inputs.inventory,
@@ -311,8 +312,14 @@ impl<'a> Workspace<'a> {
         )
     }
 
-    fn direct_inputs(&self, key: &str, today: Date) -> Result<DirectInputs<'_>, &'static str> {
+    fn direct_inputs(
+        &self,
+        key: &str,
+        today: Date,
+        mapping_toml: &[u8],
+    ) -> Result<DirectInputs<'_>, &'static str> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        profile.check_direct_map(mapping_toml)?;
         let policy = profile
             .policy
             .as_ref()
@@ -975,6 +982,7 @@ impl<'a> Workspace<'a> {
         &self,
         p: &Profile,
         date: Date,
+        inventory: &[u8],
         mut binding: Option<&mut ReviewId>,
     ) -> Result<Option<Grants>, &'static str> {
         let Some(source) = &p.grants else {
@@ -988,6 +996,7 @@ impl<'a> Workspace<'a> {
             Ok(bytes)
         };
         let grants = source.read_export(Some((p.scope(), date)), &mut dependency)?;
+        p.require_direct(&grants, inventory, |path, _| dependency(path))?;
         Ok(Some(match &p.access_checks {
             Some(path) => grants.with_access_checks(dependency(path)?)?,
             None => grants,
@@ -1080,7 +1089,9 @@ impl<'a> Workspace<'a> {
                 .as_ref()
                 .map(|_| ReviewId::new(p, as_of, terms.as_ref()))
                 .transpose()?;
-            let grants = self.grants(p, as_of, binding.as_mut()).map_err(at)?;
+            let grants = self
+                .grants(p, as_of, inventory, binding.as_mut())
+                .map_err(at)?;
             for (addon, link) in &p.required_by {
                 let (dependent, _) = self
                     .profiles
@@ -1088,7 +1099,10 @@ impl<'a> Workspace<'a> {
                     .ok_or_else(|| at("missing linked add-on profile"))?;
                 p.dependent_policy(link, dependent).map_err(at)?;
                 if let Some(id) = &mut binding {
-                    let (_, bytes) = inventories[addon.as_str()];
+                    let (stamp, bytes) = inventories[addon.as_str()];
+                    if dependent.direct_check.is_some() {
+                        self.grants(dependent, stamp, bytes, Some(id)).map_err(at)?;
+                    }
                     let settings = serde_json::to_vec(dependent)
                         .map_err(|_| "cannot encode linked settings")?;
                     id.linked(

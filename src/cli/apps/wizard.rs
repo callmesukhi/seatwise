@@ -10,6 +10,7 @@ use crate::apps::contracts::{
     Band, Basis, Commitment, Contract, Frequency, Meter, PeakRate, Proration, Renewal, Tier, TrueUp,
 };
 use crate::apps::evidence::{Action, Owner, Rule};
+use crate::apps::grants::DirectCheck;
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
@@ -467,6 +468,9 @@ fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
     ui.step("Choose one authority per entitlement. These settings route manual reviews only.")?;
     let owner = choose_owner(ui, p.owner)?;
+    if profile.direct_check.is_some() && owner != p.owner {
+        return Err("remove the direct IdP check in setting 18 before switching owners".into());
+    }
     let grants =
         ui.prompt("Complete assignment or dependency CSV (Enter to keep current source):")?;
     let changed = owner != p.owner || !grants.is_empty();
@@ -602,6 +606,14 @@ fn rebind(
 ) -> Result<()> {
     let app = profile.validate()?;
     ui.step("Set up a replacement subscription from scratch. No evidence, policies or commercial terms will transfer.")?;
+    if profile.direct_check.is_some()
+        && !ui.confirm(
+            "The replacement will not require the current direct IdP check. Continue?",
+            false,
+        )?
+    {
+        return Ok(());
+    }
     if app.has_reader() && profile.account.is_some() {
         writeln!(
             ui.out,
@@ -862,6 +874,16 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         ui.out,
         " 17  Set the required UTC inventory day for scheduled audits"
     )?;
+    if DirectCheck::eligible(&profile) {
+        if profile.direct_check.is_some() {
+            writeln!(
+                ui.out,
+                " 18  Replace or remove the required direct IdP check"
+            )?;
+        } else {
+            writeln!(ui.out, " 18  Require direct IdP evidence for every audit")?;
+        }
+    }
     let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
     match setting.as_str() {
         "" => return Ok(()),
@@ -1098,6 +1120,42 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 "either" => None,
                 day => Some(super::parse_scheduled_day(day)?),
             };
+        }
+        "18" if DirectCheck::eligible(&profile) => {
+            let owner = profile.policy.as_ref().ok_or("missing mapped policy")?.owner;
+            writeln!(ui.out, "Check every direct {owner:?} assignment, including protected people, against the saved inventory. Keep the reviewed map separate from deliveries.")?;
+            let clear = profile.direct_check.is_some();
+            let map = ui.prompt(if clear {
+                "Reviewed map TOML (Enter to cancel, - to remove the requirement):"
+            } else {
+                "Reviewed map TOML (Enter to cancel):"
+            })?;
+            if map.is_empty() {
+                return Ok(());
+            }
+            if clear && map == "-" {
+                if !ui.confirm("Allow audits without this IdP report, including scheduled audits?", false)? {
+                    return Ok(());
+                }
+                profile.direct_check = None;
+            } else {
+                let map_sha256 = ui.prompt("Independently reviewed map SHA-256 (Enter to cancel):")?;
+                if map_sha256.is_empty() {
+                    return Ok(());
+                }
+                let report = ui.prompt("Complete same-day IdP report JSON (Enter to cancel):")?;
+                if report.is_empty() {
+                    return Ok(());
+                }
+                profile.direct_check = Some(DirectCheck {
+                    map: map.into(),
+                    map_sha256,
+                    report: report.into(),
+                });
+                profile.validate()?;
+                super::portfolio::check_direct(&profile)?;
+                writeln!(ui.out, "All direct assignments matched. No changes authorized.")?;
+            }
         }
         _ => return Err("choose an available subscription setting".into()),
     }

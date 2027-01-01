@@ -811,6 +811,31 @@ Run `seatwise app ownership desk --okta-users desk-map.toml desk-users.json --js
 
 Incomplete pages, pages over 500 users, conflicting IDs, unknown tiers, extra fields, unreconciled grants or an inactive application stop the check (exit 1). Every app user must be `ACTIVE` or `PROVISIONED`, with `scope = USER`, `syncState = SYNCHRONIZED` and a linked `externalId`. Do not filter out exceptions. Neither status proves effective access. Agreement cannot prove the grant was never replaced, rule out omitted dependencies or authorize changes. This comparison does not change the audit or contact Okta.
 
+### Require direct IdP evidence for audits
+
+By default the two comparisons above are separate diagnostics. To stop an audit when a linked account, assignment or tier disagrees, use `seatwise app edit PROFILE`, setting **18**. This option requires a mapped account, license rules, separate directory assignments and memberships, and `owner = "okta"` or `"entra"`. Use it only when every person has a direct assignment under the same authority. It is not for Figma, Microsoft 365 licensing or groups.
+
+1. Run the [Okta](#compare-direct-okta-app-users) or [Entra](#compare-direct-entra-app-roles) example with your own private files. Check the account, organization, instance and mapping independently. Keep the map outside `seatwise.d/` and separate from daily deliveries.
+2. Calculate the SHA-256 of the exact reviewed TOML file, for example with `shasum -a 256 desk-map.toml` or `(Get-FileHash desk-map.toml -Algorithm SHA256).Hash.ToLowerInvariant()`. Keep the lowercase digest in a trusted location. Never derive the expected value from an unreviewed delivery.
+3. Enter the map path, reviewed digest and report path. The editor checks all assignments, including protected people, against the saved inventory and independent grants before offering to back up and replace the profile. Enter cancels at each prompt. To remove the requirement, use setting **18**, enter `-` at the map prompt and confirm both prompts.
+
+Alternatively, append this table to `seatwise.d/desk.toml` after replacing the placeholder with the reviewed 64-character digest:
+
+```toml
+[direct_check]
+map = "desk-map.toml"
+map_sha256 = "REPLACE_WITH_REVIEWED_DIGEST"
+report = "desk-users.json"
+```
+
+For `art`, use `art-map.toml`, its own digest and `art-graph.json`. Replace the report at the configured path for each new inventory day. The report and directory exports must match the inventory's UTC date. `app check PROFILE --json` reports `direct_check: true` without revealing paths or pins; it does not check file contents.
+
+Ordinary ownership checks, audits, reviews and worklist reconstruction now require agreement. A base license audit checks required evidence for each linked add-on even when you select only the base profile. Missing, stale, malformed or disagreeing evidence stops the operation (exit 1). `app check --all` instead reports invalid evidence and exits 3 without issuing new pins. A failed scheduled audit produces no forecast.
+
+To diagnose differences, run `app ownership PROFILE --okta-users MAP REPORT` or `--entra-roles MAP REPORT` with the pinned map. These commands compare the specified report, not necessarily the saved one. They return exit 3 for discrepancies and never change settings.
+
+Even formatting changes to the map require a new pin. The exact map and report bytes bind each review, so retain both with the original CSVs. A new report requires a new review but does not itself change the [scheduled settings pin](#check-scheduled-settings). Use that pin to detect removal or replacement of the requirement. Importing or delivering a CSV alone does not check the provider. No data is fetched and a match never authorizes a change.
+
 ### Nested directory groups
 
 A group can have one application assignment and still provide access elsewhere through a parent. For directories with effective nesting, add `--group-links links.csv` to the separate directory exports, or set `group_links = "links.csv"` alongside `assignments` and `memberships` inside `grants`. Guided setup asks for this file after the membership CSV. `app check` reports the setting, not the contents. Without it Seatwise cannot infer relationships between different group IDs.

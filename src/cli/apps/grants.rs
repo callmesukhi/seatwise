@@ -238,12 +238,56 @@ pub(super) struct Exports {
 }
 
 impl Exports {
+    pub(super) fn audit(
+        &mut self,
+        profile: &Profile,
+        date: Date,
+        inventory: &[u8],
+        digest: &mut ReviewId,
+    ) -> Result<Option<Grants>> {
+        let Some(grants) = self.read(profile, date, Some(digest))? else {
+            return Ok(None);
+        };
+        self.require_direct(profile, &grants, inventory, Some(digest))?;
+        Ok(Some(match &profile.access_checks {
+            Some(path) => {
+                let checks = fs::read(path).map_err(|_| "cannot read access impact evidence")?;
+                digest.dependency(Sha256::digest(&checks).into());
+                grants.with_access_checks(checks.as_slice())?
+            }
+            None => grants,
+        }))
+    }
+
+    pub(super) fn require_direct(
+        &mut self,
+        profile: &Profile,
+        grants: &Grants,
+        inventory: &[u8],
+        mut digest: Option<&mut ReviewId>,
+    ) -> Result<()> {
+        Ok(profile.require_direct(grants, inventory, |path, limit| {
+            self.dependency(path, Some(limit), digest.as_deref_mut())
+        })?)
+    }
+
     pub(super) fn dependency(
         &mut self,
         path: &Path,
+        limit_mib: Option<u64>,
         digest: Option<&mut ReviewId>,
     ) -> std::result::Result<Vec<u8>, &'static str> {
-        let input = fs::read(path).map_err(|_| "cannot read assignment dependency export")?;
+        let input = match limit_mib {
+            Some(limit) => crate::cli::managed::read_artifact(
+                path,
+                "direct assignment evidence",
+                limit,
+            )
+            .map_err(
+                |_| "check direct assignment evidence (map up to 1 MiB, report up to 16 MiB)",
+            )?,
+            None => fs::read(path).map_err(|_| "cannot read assignment dependency export")?,
+        };
         let hash: [u8; 32] = Sha256::digest(&input).into();
         if *self.files.entry(path.to_owned()).or_insert(hash) != hash {
             return Err("assignment dependency export changed during the operation");
@@ -289,7 +333,7 @@ impl Exports {
     ) -> Result<Grants> {
         Ok(
             source.read_export(selected.map(|(p, date)| (p.scope(), date)), |path| {
-                self.dependency(path, digest.as_deref_mut())
+                self.dependency(path, None, digest.as_deref_mut())
             })?,
         )
     }

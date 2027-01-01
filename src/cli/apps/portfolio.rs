@@ -695,6 +695,16 @@ impl Inventory {
     }
 }
 
+pub(super) fn check_direct(profile: &Profile) -> Result<()> {
+    let input = Inventory::read(profile, today(), InventoryWindow::Historical)
+        .map_err(|(_, error)| error)?;
+    let mut exports = super::grants::Exports::default();
+    let grants = exports
+        .read(profile, input.as_of, None)?
+        .ok_or("missing grant evidence")?;
+    exports.require_direct(profile, &grants, &input.bytes, None)
+}
+
 pub(super) fn ownership_all(
     ui: &mut Terminal<'_>,
     json: bool,
@@ -710,7 +720,7 @@ pub(super) fn ownership_all(
                 .map(|input| (input.as_of, input.bytes))
                 .map_err(|_| "check the saved dated inventory or fresh inbox delivery")
         },
-        |path| exports.dependency(path, None),
+        |path, limit| exports.dependency(path, limit, None),
     )?;
     let matched = report.mapped_reconciled();
     if json {

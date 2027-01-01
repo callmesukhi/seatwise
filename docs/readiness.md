@@ -92,6 +92,8 @@ For [direct Entra app roles](applications.md#compare-direct-entra-app-roles), ke
 
 For [direct Okta app users](applications.md#compare-direct-okta-app-users), swap the two linked account IDs without changing either tier. Expect exit 3 with two account mismatches. Restore the links and change just the protected person's tier. Expect one tier mismatch. Refuse group assignments and unsynchronized users rather than filtering them out.
 
+Repeat both mismatches with [required direct evidence](applications.md#require-direct-idp-evidence-for-audits). Keep the original grants and activity unchanged. Preflight must withhold pins, the scheduled run must not save a report and the original review must not be usable. Restore the assignments and change only the map's whitespace. The old map digest must fail.
+
 Rehearse [direct IdP verification](applications.md#verify-a-direct-idp-downgrade) with two personal grants. Refuse routing if the change requires replacement. Check an unchanged assignment ID after a downgrade, then a recreated grant, an extra effective tier and a protected person's lost access. Reproducing the original routing must not clear those differences.
 
 Rehearse [directory group verification](applications.md#verify-a-directory-group-downgrade) with a protected destination holder. A shared destination must block capture. Check that only the selected member appears in administrator routing. Restore the old group alongside a correct application downgrade, omit the empty source binding, then remove the protected member's access. None may pass. Replay must require both exact exports.

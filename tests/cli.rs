@@ -9342,6 +9342,134 @@ fn a_dependent_addon_keeps_its_base_out_of_worklists_and_savings() {
 }
 
 #[test]
+fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
+    use serde_json::{Value, json};
+    let dir = Workspace::new("linked-direct");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let map = "version=1\napplication='custom'\nworkspace='desk'\naccount='desk42'\n\
+        domain='desk-example.okta.com'\napp_id='0oaExampleDesk'\nattribute='tier'\ntiers.pro='Pro'";
+    let base = format!(
+        "version=1\napplication='gong'\nworkspace='main'\naccount='desk42'\ncsv='base.csv'\nas_of='{day}'\n\
+         [policy.licenses]\npaid={{inactive='downgrade',target='free'}}\nfree={{inactive='keep'}}\n\
+         [required_by.desk]\napplication='custom'\nworkspace='desk'\nlicense='pro'\nbase='paid'"
+    );
+    let addon = format!(
+        "version=1\napplication='custom'\nworkspace='desk'\naccount='desk42'\ncsv='desk.csv'\nas_of='{day}'\n\
+         grants={{assignments='roles.csv',memberships='members.csv'}}\n\
+         [policy]\nowner='okta'\nlicenses.pro.inactive='review'\n\
+         [direct_check]\nmap='map.toml'\nmap_sha256='{}'\nreport='users.json'",
+        sha256(map.as_bytes())
+    );
+    let seats = "account,user_id,email,license,assigned_on,protected,last_active\n\
+        desk42,u1,rio@example.com,paid,2020-01-01,false,2021-01-01\n\
+        desk42,u2,ani@example.com,paid,2020-01-01,false,2021-01-01\n";
+    let users = "account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active\n\
+        desk42,u1,rio@example.com,pro,2020-01-01,true,desk-example.okta.com,00uExampleA,\n";
+    let roles = format!(
+        "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        {day},desk-example.okta.com,grant-a,okta,direct,custom,desk,pro\n"
+    );
+    let members = format!(
+        "as_of,authority_id,grant_id,user_id,email,inherited\n\
+        {day},desk-example.okta.com,grant-a,00uExampleA,rio@example.com,false\n"
+    );
+    let mut report = json!({
+        "kind":"okta_app_users","version":1,"as_of":day.to_string(),"domain":"desk-example.okta.com",
+        "app":{"id":"0oaExampleDesk","status":"ACTIVE"},"complete":true,"total":1,
+        "pages":[{"has_more":false,"value":[{"id":"00uExampleA","externalId":"u1","scope":"USER",
+            "status":"ACTIVE","syncState":"SYNCHRONIZED","profile":{"tier":"Pro"}}]}]
+    });
+    let original = report.to_string();
+    let files = [
+        ("seatwise.d/base.toml", base.as_str()),
+        ("base.csv", seats),
+        ("seatwise.d/desk.toml", addon.as_str()),
+        ("desk.csv", users),
+        ("roles.csv", &roles),
+        ("members.csv", &members),
+        ("map.toml", map),
+        ("users.json", &original),
+    ];
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    for (path, bytes) in files {
+        fs::write(dir.0.join(path), bytes).unwrap();
+    }
+    let host = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, data)| (*name, data.as_bytes())),
+    )
+    .unwrap();
+    let audit = run(&[
+        "audit",
+        "--all",
+        "--report-details",
+        "records",
+        "--export",
+        "audit.json",
+    ]);
+    assert!(audit.status.success(), "{}", text(&audit.stderr));
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.0.join("audit.json")).unwrap()).unwrap();
+    for key in ["base", "desk"] {
+        let offline: Value =
+            serde_json::from_slice(&host.records_audit(day, key).unwrap()).unwrap();
+        assert_eq!(saved["reports"][key]["review_id"], offline["review_id"]);
+    }
+    let preview = || {
+        run(&[
+            "review",
+            "--app",
+            "base",
+            "--from",
+            "audit.json",
+            "--record",
+            "3",
+            "--preview",
+        ])
+    };
+    let valid = preview();
+    assert!(valid.status.success(), "{}", text(&valid.stderr));
+    let path = dir.0.join("users.json");
+    fs::write(&path, format!("{original}\n")).unwrap();
+    assert!(run(&["audit", "--app", "base"]).status.success());
+    assert!(!preview().status.success());
+
+    let mut extra = report["pages"][0]["value"][0].clone();
+    extra["id"] = json!("00uExampleB");
+    extra["externalId"] = json!("u2");
+    report["pages"][0]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(extra);
+    report["total"] = json!(2);
+    fs::write(path, report.to_string()).unwrap();
+    for args in [
+        &["audit", "--app", "base", "--export", "blocked.json"][..],
+        &[
+            "audit",
+            "--all",
+            "--only",
+            "base",
+            "--export",
+            "blocked.json",
+        ],
+        &["audit", "--all", "--scheduled", "--export", "blocked.json"],
+    ] {
+        let blocked = run(args);
+        assert_eq!(blocked.status.code(), Some(1));
+        assert!(text(&blocked.stderr).contains("direct assignments disagree"));
+        assert!(!dir.0.join("blocked.json").exists());
+    }
+    let check = run(&["app", "check", "--all", "--show-settings-pin", "--json"]);
+    assert_eq!(check.status.code(), Some(3));
+    let result: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(result["blocked_at"], "inputs");
+    assert_eq!(result.get("settings_pin"), Some(&Value::Null));
+}
+
+#[test]
 fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
     let dir = mapped_workspace("linked");
     let run = |args: &[&str]| run_in(&dir.0, args);

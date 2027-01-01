@@ -1,14 +1,117 @@
 //! Shared checks for independent, paged exports of personal app assignments.
 
 use std::io::Read;
+use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{
-    Finding, GrantKind, Grants, Owner, Policy, Scope, Subject, distinct_ids, valid_user_id,
+    Finding, GrantKind, Grants, Owner, Policy, Scope, Source, Subject, distinct_ids, valid_user_id,
 };
-use crate::apps::collector::identities;
+use crate::apps::{Profile, collector::identities};
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DirectCheck {
+    pub map: PathBuf,
+    pub map_sha256: String,
+    pub report: PathBuf,
+}
+
+pub(super) fn supports(application: &str) -> bool {
+    !matches!(
+        application,
+        "microsoft-365" | "microsoft-365-copilot" | "microsoft-teams"
+    )
+}
+
+impl DirectCheck {
+    // Require named settings, not a positional list of paths and a digest.
+    pub(crate) fn from_table<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Self>, D::Error> {
+        toml::Table::deserialize(d)?
+            .try_into()
+            .map(Some)
+            .map_err(serde::de::Error::custom)
+    }
+
+    pub(crate) fn eligible(profile: &Profile) -> bool {
+        profile.account.is_some()
+            && supports(&profile.application)
+            && matches!(profile.grants, Some(Source::Directory { .. }))
+            && profile.policy.as_ref().is_some_and(|p| {
+                matches!(p.owner, Owner::Okta | Owner::Entra) && !p.licenses.is_empty()
+            })
+    }
+
+    pub(crate) fn validate(&self, profile: &Profile) -> Result<(), &'static str> {
+        if !Self::eligible(profile) {
+            return Err(
+                "direct_check requires an eligible account, license rules, directory exports and an Okta or Entra owner",
+            );
+        }
+        if !crate::valid_pin(&self.map_sha256)
+            || self.map.as_os_str().is_empty()
+            || self.report.as_os_str().is_empty()
+            || self.map == self.report
+        {
+            return Err(
+                "use separate direct_check map and report paths and a lowercase map_sha256",
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Profile {
+    pub(crate) fn check_direct_map(&self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() > 1024 * 1024 {
+            return Err("direct assignment map exceeds 1 MiB");
+        }
+        if self
+            .direct_check
+            .as_ref()
+            .is_some_and(|check| crate::hex_digest(Sha256::digest(bytes)) != check.map_sha256)
+        {
+            return Err("direct assignment map differs from the reviewed SHA-256");
+        }
+        Ok(())
+    }
+
+    // Use the same bytes for the comparison and the review binding. The map
+    // stays pinned across deliveries; the report must match each inventory day.
+    pub(crate) fn require_direct<B: AsRef<[u8]>>(
+        &self,
+        grants: &Grants,
+        inventory: &[u8],
+        mut read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+    ) -> Result<(), &'static str> {
+        let Some(check) = &self.direct_check else {
+            return Ok(());
+        };
+        let policy = self.policy.as_ref().ok_or("expected a mapped policy")?;
+        let map = read(&check.map, 1)?;
+        self.check_direct_map(map.as_ref())?;
+        let report = read(&check.report, 16)?;
+        let (map, report) = (map.as_ref(), report.as_ref());
+        let matched = match policy.owner {
+            Owner::Entra => grants
+                .compare_entra_roles(self.scope(), inventory, policy, grants.date, map, report)?
+                .reconciled(),
+            Owner::Okta => grants
+                .compare_okta_users(self.scope(), inventory, policy, grants.date, map, report)?
+                .reconciled(),
+            _ => return Err("unsupported direct assignment owner"),
+        };
+        if !matched {
+            return Err(
+                "direct assignments disagree; compare the saved map and report with `app ownership PROFILE --entra-roles` or `--okta-users`",
+            );
+        }
+        Ok(())
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

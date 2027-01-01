@@ -53,10 +53,7 @@ impl Mapping {
             || Some(mapping.account.as_str()) != scope.account
             || mapping.service_principal_id == mapping.tenant_id
             || mapping.roles.keys().ne(policy.licenses.keys())
-            || matches!(
-                scope.application,
-                "microsoft-365" | "microsoft-365-copilot" | "microsoft-teams"
-            )
+            || !direct::supports(scope.application)
         {
             return Err(MAPPING);
         }
