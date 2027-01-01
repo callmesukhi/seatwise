@@ -202,6 +202,39 @@ def check_submission(directory, binary, run, guide, today, snapshot_pin, worklis
     return ("--route", path, "--route-sha256", route_pin)
 
 
+def check_entra_roles(directory, run, guide):
+    example = guide.split("### Compare direct Entra app roles\n", 1)[1].split("\n### ", 1)[0]
+    for language, paths in (
+        ("toml", ("seatwise.d/art.toml", "art-map.toml")),
+        ("csv", ("art.csv", "art-roles.csv", "art-members.csv")),
+        ("json", ("art-graph.json",)),
+    ):
+        blocks = example.split(f"```{language}\n")[1:]
+        if len(blocks) != len(paths):
+            raise SystemExit("Check the documented Entra example")
+        for path, block in zip(paths, blocks):
+            (directory / path).write_text(block.split("```", 1)[0], encoding="ascii")
+    args = ("app", "ownership", "art", "--entra-roles", "art-map.toml", "art-graph.json", "--json")
+    output = run(*args)
+    expected = {"matched": 2, "missing": 0, "unexpected": 0, "different_role": 0, "replaced": 0}
+    result = json.loads(output)
+    if result["kind"] != "entra_role_comparison" or not result["reconciled"] or result["counts"] != expected:
+        raise SystemExit("Expected two independently matched direct Entra grants")
+    path = directory / "art-graph.json"
+    graph = json.loads(path.read_bytes())
+    graph["pages"][0]["value"][0]["appRoleId"] = graph["service_principal"]["appRoles"][0]["id"]
+    path.write_bytes(json.dumps(graph).encode("ascii"))
+    drift = run(*args, expected=3)
+    if json.loads(drift)["counts"] != dict(expected, matched=1, different_role=1):
+        raise SystemExit("Missed a changed Entra role for a protected principal")
+    if any(private in output + drift for private in ("@", "grant-B", "art42", "cccccccc-", "Studio.Pro")):
+        raise SystemExit("Private Entra role evidence in aggregate output")
+    graph["pages"][0]["has_more"] = False
+    path.write_bytes(json.dumps(graph).encode("ascii"))
+    run(*args, expected=1)
+    (directory / "seatwise.d/art.toml").unlink()
+
+
 def capture_directory(directory, run, guide, today, *, direct):
     example = guide.split("### Verify a directory group downgrade\n", 1)[1].split("\n### ", 1)[0]
     example = example.replace("2026-12-20", today)
@@ -495,6 +528,7 @@ def check_evidence(directory, binary, run):
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
     check_directory_groups(directory, run, guide)
     check_directory_direct(directory, run, guide)
+    check_entra_roles(directory, run, guide)
     schema = json.loads(run("app", "grant-formats", "--json"))
     if schema["format"] != "grants-v1" or "attribute" not in schema["flat_routes"]["okta"]:
         raise SystemExit("Missing offline assignment connector contract")

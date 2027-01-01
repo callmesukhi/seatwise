@@ -9355,6 +9355,7 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 
 const GROUP_EXAMPLE: &str = "### Verify a directory group downgrade";
 const DIRECT_EXAMPLE: &str = "### Verify a direct IdP downgrade";
+const ENTRA_EXAMPLE: &str = "### Compare direct Entra app roles";
 
 fn group_csvs() -> [&'static str; 5] {
     directory_csvs(GROUP_EXAMPLE)
@@ -9381,6 +9382,150 @@ fn directory_csvs<const N: usize>(heading: &str) -> [&'static str; N] {
             .unwrap()
             .0
     })
+}
+
+fn entra_comparison(
+    inventory: &str,
+    map: &str,
+    export: &str,
+) -> Result<seatwise::apps::grants::EntraRoles, &'static str> {
+    use seatwise::apps::{collector::Scope, evidence::Policy, grants::Grants};
+    let day = jiff::civil::date(2026, 12, 20);
+    let [_, roles, members] = directory_csvs(ENTRA_EXAMPLE);
+    let grants =
+        Grants::from_directory(roles.as_bytes(), members.as_bytes(), "custom", "art", day)?;
+    let scope = Scope {
+        application: "custom",
+        workspace: "art",
+        account: Some("art42"),
+    };
+    let profile = documented_block(ENTRA_EXAMPLE, "```toml");
+    let policy: Policy = toml::from_str(profile.split_once("[policy]").unwrap().1).unwrap();
+    grants.compare_entra_roles(
+        scope,
+        inventory.as_bytes(),
+        &policy,
+        day,
+        map.as_bytes(),
+        export.as_bytes(),
+    )
+}
+
+#[test]
+fn entra_roles_compare_protected_and_active_principals_by_grant_and_role_not_position() {
+    use serde_json::{Value, json};
+    let [people, _, _] = directory_csvs(ENTRA_EXAMPLE);
+    let map = documented_block("Save `art-map.toml`", "```toml");
+    let mut graph: Value =
+        serde_json::from_str(documented_block(ENTRA_EXAMPLE, "```json")).unwrap();
+    graph["pages"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, json!({"value":[], "has_more":true}));
+    let compare = |data: &Value| entra_comparison(people, map, &data.to_string()).unwrap();
+    let counts = compare(&graph);
+    assert!(counts.reconciled());
+    assert_eq!(counts.matched, 2);
+    let pro = graph["pages"][2]["value"][0]["appRoleId"].clone();
+    graph["pages"][0]["value"][0]["appRoleId"] = pro;
+    let counts = compare(&graph);
+    assert!(!counts.reconciled());
+    assert_eq!((counts.matched, counts.different_role), (1, 1));
+    graph["pages"][0]["value"][0]["id"] = json!("grant-b");
+    let counts = compare(&graph);
+    assert_eq!((counts.replaced, counts.different_role), (1, 0));
+    graph["pages"][0]["value"][0]["principalId"] = json!("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+    let counts = compare(&graph);
+    assert_eq!(
+        (counts.matched, counts.missing, counts.unexpected),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn entra_roles_require_independent_scope_complete_pages_and_only_known_direct_grants() {
+    use serde_json::{Value, json};
+    let [people, _, _] = directory_csvs(ENTRA_EXAMPLE);
+    let map = documented_block("Save `art-map.toml`", "```toml");
+    let export = documented_block(ENTRA_EXAMPLE, "```json");
+    let graph: Value = serde_json::from_str(export).unwrap();
+    let other = json!("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+    for (pointer, replacement) in [
+        ("/tenant_id", other.clone()),
+        ("/as_of", json!("2026-12-19")),
+        ("/complete", json!(false)),
+        ("/total", json!(1)),
+        ("/service_principal/id", other.clone()),
+        ("/service_principal/appRoleAssignmentRequired", json!(false)),
+        ("/service_principal/accountEnabled", json!(false)),
+        (
+            "/service_principal/appRoles/0/allowedMemberTypes",
+            json!(["User", "Application"]),
+        ),
+        ("/service_principal/appRoles/1/isEnabled", json!(false)),
+        ("/service_principal/appRoles/0/value", json!("Studio.Admin")),
+        ("/pages/0/has_more", json!(false)),
+        ("/pages/1/has_more", json!(true)),
+        ("/pages/0/value/0/id", json!("grant-a")),
+        ("/pages/0/value/0/principalType", json!("Group")),
+        ("/pages/0/value/0/principalType", json!("ServicePrincipal")),
+        (
+            "/pages/0/value/0/principalId",
+            graph["service_principal"]["id"].clone(),
+        ),
+        (
+            "/pages/0/value/0/principalId",
+            json!("BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"),
+        ),
+        ("/pages/0/value/0/resourceId", other.clone()),
+        ("/pages/0/value/0/appRoleId", other),
+        (
+            "/pages/0/value/0/appRoleId",
+            json!("00000000-0000-0000-0000-000000000000"),
+        ),
+        (
+            "/pages/0/value/0/deletedDateTime",
+            json!("2026-12-20T12:00:00Z"),
+        ),
+        ("/pages/0", json!([true, graph["pages"][0]["value"]])),
+    ] {
+        let mut bad = graph.clone();
+        *bad.pointer_mut(pointer).unwrap() = replacement;
+        assert!(
+            entra_comparison(people, map, &bad.to_string()).is_err(),
+            "{pointer}"
+        );
+    }
+    let repeated = export.replace(
+        "\"complete\": true",
+        "\"complete\": false, \"complete\": true",
+    );
+    assert!(entra_comparison(people, map, &repeated).is_err());
+    assert!(
+        entra_comparison(
+            people,
+            &map.replace("Studio.Pro", ".Studio.Pro"),
+            &export.replace("Studio.Pro", ".Studio.Pro"),
+        )
+        .is_err()
+    );
+    for bad in [
+        map.replace("{ id = ", "[")
+            .replace(", value = ", ", ")
+            .replace(" }", "]"),
+        map.replace("art42", "art43"),
+        map.replace("Studio.Basic", "Studio.Other"),
+        map.replace("roles.pro", "roles.other"),
+    ] {
+        assert!(entra_comparison(people, &bad, export).is_err());
+    }
+    for bad in [
+        people.replace("art-2", "ART-1"),
+        people.replace("cccccccc-", "eeeeeeee-"),
+        people.lines().take(2).collect::<Vec<_>>().join("\n"),
+    ] {
+        assert!(entra_comparison(&bad, map, export).is_err());
+    }
 }
 
 fn direct_archive(

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use super::{Profile, ROOT, Result, Terminal, parse_date, path, profile_keys};
 use crate::apps::evidence::Owner;
 use crate::apps::grants::{
-    Authorities, GrantRecord, Grants, Ownership, OwnershipRecords, Source, schema,
+    Authorities, EntraRoles, GrantRecord, Grants, Ownership, OwnershipRecords, Source, schema,
 };
 use crate::apps::portfolio::document::ReviewId;
 
@@ -80,6 +80,45 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
             template(ui, &key, Path::new(&out))?;
         }
     }
+    Ok(())
+}
+
+pub(super) fn show_entra_roles(
+    ui: &mut Terminal<'_>,
+    profile: &Profile,
+    date: Date,
+    counts: &EntraRoles,
+    json: bool,
+) -> Result<()> {
+    if json {
+        let report = json!({
+            "kind":"entra_role_comparison", "version":1, "application":profile.application,
+            "workspace":profile.workspace, "as_of":date.to_string(),
+            "reconciled":counts.reconciled(), "counts":counts,
+        });
+        writeln!(ui.out, "{report}")?;
+        return Ok(());
+    }
+    writeln!(
+        ui.out,
+        "{} / {} | {date} UTC | Direct Entra app roles",
+        profile.application, profile.workspace
+    )?;
+    writeln!(
+        ui.out,
+        "{} matched | {} replaced | {} different role | {} missing from Graph | {} unexpected in Graph",
+        counts.matched, counts.replaced, counts.different_role, counts.missing, counts.unexpected
+    )?;
+    if !counts.reconciled() {
+        writeln!(
+            ui.out,
+            "Assignments need review. Check replication and collect fresh exports."
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Role comparison only. No proof of effective access, license cost or permission to change."
+    )?;
     Ok(())
 }
 

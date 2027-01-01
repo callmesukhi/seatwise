@@ -1,10 +1,12 @@
 //! Reconcile mapped assignments against a complete, trusted authority export.
 //! This does not establish that a group can be modified safely.
 
+mod entra;
 mod links;
 pub mod schema;
 mod snapshots;
 
+pub use entra::EntraRoles;
 pub(crate) use snapshots::Authorities;
 use snapshots::Records;
 
@@ -320,6 +322,11 @@ fn valid_id(s: &str) -> bool {
 
 pub(super) fn valid_user_id(id: &str) -> bool {
     valid_id(id) && !id.contains('@')
+}
+
+pub(super) fn distinct_ids(mut ids: impl Iterator<Item = impl AsRef<str>>) -> bool {
+    let mut seen = BTreeSet::new();
+    ids.all(|id| valid_user_id(id.as_ref()) && seen.insert(id.as_ref().to_ascii_lowercase()))
 }
 
 #[derive(Deserialize)]

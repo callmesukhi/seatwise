@@ -233,6 +233,10 @@ pub enum AppCommand {
         /// Include CSV record numbers for unresolved assignments (header is 1). No identities.
         #[arg(long)]
         show_records: bool,
+        /// Cross-check reconciled direct user grants against a reviewed role map and saved Graph export.
+        #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
+            requires = "profile", conflicts_with_all = ["all", "show_records"])]
+        entra_roles: Vec<PathBuf>,
     },
     /// Update a saved subscription in a terminal, retaining a private backup.
     Edit {
@@ -2339,10 +2343,22 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             as_of,
             json,
             show_records,
+            entra_roles,
             ..
         }) => {
             if let Some(key) = profile {
-                return ownership(ui, key, csv.as_deref(), *as_of, *json, *show_records);
+                return ownership(
+                    ui,
+                    key,
+                    csv.as_deref(),
+                    *as_of,
+                    *json,
+                    *show_records,
+                    entra_roles,
+                );
+            }
+            if !entra_roles.is_empty() {
+                return Err("choose one profile for --entra-roles".into());
             }
             if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                 return Err("portfolio ownership uses each profile's own settings".into());
@@ -2986,14 +3002,34 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "16" | "19" => invoices::guided(ui, choice == "19")?,
             "20" => {
-                let key = ui.prompt("Profile with independent grants or * for all mapped profiles (Enter to cancel):")?;
-                if !key.is_empty() {
+                let key = ui.prompt("Profile with independent grants, * for all or :entra to compare direct app roles (Enter to cancel):")?;
+                if key == ":entra" {
+                    ui.step("Direct user grants only. Use saved Graph evidence, not Microsoft 365 licenses. Enter cancels.")?;
+                    if let Some([key, map, report]) = handoff::prompt_artifacts(
+                        ui,
+                        [
+                            "Profile key:",
+                            "Reviewed role map TOML:",
+                            "Complete Entra app roles JSON:",
+                        ],
+                    )? {
+                        let _ = ownership(
+                            ui,
+                            &key,
+                            None,
+                            None,
+                            false,
+                            false,
+                            &[map.into(), report.into()],
+                        )?;
+                    }
+                } else if !key.is_empty() {
                     let show_records =
                         ui.confirm("Show CSV record numbers for unresolved assignments?", false)?;
                     if key == "*" {
                         let _ = portfolio::ownership_all(ui, false, show_records)?;
                     } else {
-                        let _ = ownership(ui, &key, None, None, false, show_records)?;
+                        let _ = ownership(ui, &key, None, None, false, show_records, &[])?;
                     }
                 }
             }
@@ -3828,6 +3864,7 @@ fn ownership(
     date: Option<Date>,
     json: bool,
     show_records: bool,
+    entra_roles: &[PathBuf],
 ) -> Result<ExitCode> {
     let profile = load(key)?;
     let policy = profile
@@ -3849,6 +3886,25 @@ fn ownership(
         .read(&profile, date, None)?
         .ok_or("missing grant evidence")?;
     let inventory = fs::File::open(path).map_err(|_| "cannot open assignment CSV")?;
+    if !entra_roles.is_empty() {
+        let [mapping, report] = entra_roles else {
+            return Err("provide one Entra role map and one Graph report".into());
+        };
+        let counts = grants.compare_entra_roles(
+            profile.scope(),
+            inventory,
+            policy,
+            date,
+            &super::managed::read_artifact(mapping, "Entra role map", 1)?,
+            &super::managed::read_artifact(report, "Entra app roles", 16)?,
+        )?;
+        grants::show_entra_roles(ui, &profile, date, &counts, json)?;
+        return Ok(if counts.reconciled() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(3)
+        });
+    }
     let (counts, records) = grants.compare_records(profile.scope(), inventory, policy, date)?;
     let matched = counts.reconciled();
     if json {

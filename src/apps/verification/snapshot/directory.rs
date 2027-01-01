@@ -11,18 +11,15 @@ use sha2::{Digest, Sha256};
 
 use super::{Baseline, Coverage, Phase, Snapshot, Status};
 use crate::apps::evidence::{Action, Finding, Owner};
-use crate::apps::grants::{GrantKind, Grants, schema::DIRECTORY_OWNERS, valid_user_id};
+use crate::apps::grants::{
+    GrantKind, Grants, distinct_ids, schema::DIRECTORY_OWNERS, valid_user_id,
+};
 use crate::apps::verification::{Assignment, compare_scenarios};
 use crate::hex_digest;
 
 const SCOPE: &str =
     "use one directory and one dedicated assignment per person of the requested kind";
 const SELECTION: &str = "select one directory downgrade to an independently populated tier";
-
-fn distinct_ids<'a>(mut ids: impl Iterator<Item = &'a String>) -> bool {
-    let mut seen = BTreeSet::new();
-    ids.all(|id| valid_user_id(id) && seen.insert(id.to_ascii_lowercase()))
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DirectoryMode {

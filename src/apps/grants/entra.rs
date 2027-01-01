@@ -1,0 +1,293 @@
+//! Compare direct Entra grants with independently collected Graph v1.0 app roles.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+
+use super::{GrantKind, Grants, Owner, Policy, Scope, distinct_ids, valid_user_id};
+use crate::apps::collector::identities;
+use crate::config::ObjectId;
+use crate::user::lowercase_uuid;
+
+const INVALID: &str = "expected a complete, minimized entra_app_roles v1 export";
+const MAPPING: &str = "check the Entra tenant, enterprise application and one role per license";
+const DIRECT: &str =
+    "reconcile one direct Entra directory assignment per person, including protected users";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mapping {
+    version: u8,
+    application: String,
+    workspace: String,
+    account: String,
+    tenant_id: ObjectId,
+    service_principal_id: ObjectId,
+    roles: BTreeMap<String, Role>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Role {
+    id: ObjectId,
+    value: String,
+}
+
+impl Mapping {
+    fn parse(bytes: &[u8], scope: Scope<'_>, policy: &Policy) -> Result<Self, &'static str> {
+        let table: toml::Table = toml::from_str(std::str::from_utf8(bytes).map_err(|_| MAPPING)?)
+            .map_err(|_| MAPPING)?;
+        // Serde also accepts a positional array for a struct. Require named role fields.
+        let roles = table
+            .get("roles")
+            .and_then(toml::Value::as_table)
+            .ok_or(MAPPING)?;
+        if !roles.values().all(toml::Value::is_table) {
+            return Err(MAPPING);
+        }
+        let mapping: Self = table.try_into().map_err(|_| MAPPING)?;
+        if mapping.version != 1
+            || mapping.application != scope.application
+            || mapping.workspace != scope.workspace
+            || Some(mapping.account.as_str()) != scope.account
+            || mapping.service_principal_id == mapping.tenant_id
+            || mapping.roles.keys().ne(policy.licenses.keys())
+            || matches!(
+                scope.application,
+                "microsoft-365" | "microsoft-365-copilot" | "microsoft-teams"
+            )
+        {
+            return Err(MAPPING);
+        }
+        Ok(mapping)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Export {
+    kind: String,
+    version: u8,
+    tenant_id: ObjectId,
+    as_of: String,
+    complete: bool,
+    total: usize,
+    service_principal: Resource,
+    pages: Vec<Page>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Resource {
+    id: ObjectId,
+    service_principal_type: String,
+    account_enabled: bool,
+    app_role_assignment_required: bool,
+    app_roles: Vec<Definition>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Definition {
+    id: ObjectId,
+    value: String,
+    is_enabled: bool,
+    allowed_member_types: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    has_more: bool,
+    value: Vec<Assignment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Assignment {
+    id: String,
+    principal_id: ObjectId,
+    principal_type: String,
+    resource_id: ObjectId,
+    app_role_id: ObjectId,
+    #[serde(rename = "deletedDateTime")]
+    _not_deleted: (),
+}
+
+/// Disjoint counts by directory principal. No identities, routing or approval.
+#[derive(Debug, Default, Serialize)]
+pub struct EntraRoles {
+    /// Same principal, assignment ID and mapped role in both sources.
+    pub matched: usize,
+    /// Same principal but another assignment ID, regardless of role.
+    pub replaced: usize,
+    /// Same principal and assignment ID but a different mapped role.
+    pub different_role: usize,
+    /// Expected principals absent from Graph.
+    pub missing: usize,
+    /// Graph principals absent from the reconciled inventory.
+    pub unexpected: usize,
+}
+
+impl EntraRoles {
+    /// All supplied grants agree. Does not establish effective access or safe mutation.
+    pub fn reconciled(&self) -> bool {
+        self.matched > 0
+            && self.replaced == 0
+            && self.different_role == 0
+            && self.missing == 0
+            && self.unexpected == 0
+    }
+}
+
+impl Export {
+    fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        // Reject positional records at every level, then check duplicate fields
+        // against the original bytes, not a reserialized JSON object.
+        let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        if !raw["service_principal"]["appRoles"]
+            .as_array()
+            .is_some_and(|roles| roles.iter().all(|role| role.is_object()))
+            || !raw["pages"].as_array().is_some_and(|pages| {
+                pages.iter().all(|page| {
+                    page["value"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().all(|row| row.is_object()))
+                })
+            })
+        {
+            return Err(INVALID);
+        }
+        drop(raw);
+        serde_json::from_slice(bytes).map_err(|_| INVALID)
+    }
+
+    fn assignments(
+        self,
+        mapping: &Mapping,
+        date: Date,
+    ) -> Result<BTreeMap<String, Assignment>, &'static str> {
+        let resource = self.service_principal;
+        if self.kind != "entra_app_roles"
+            || self.version != 1
+            || self.as_of != date.to_string()
+            || !self.complete
+            || self.pages.is_empty()
+            || self.tenant_id != mapping.tenant_id
+            || resource.id != mapping.service_principal_id
+            || resource.service_principal_type != "Application"
+            || !resource.account_enabled
+            || !resource.app_role_assignment_required
+        {
+            return Err(INVALID);
+        }
+        let mut definitions = BTreeMap::new();
+        let mut values = BTreeSet::new();
+        for role in resource.app_roles {
+            if !role.is_enabled
+                || role.allowed_member_types != ["User"]
+                || role.value.is_empty()
+                || role.value.starts_with('.')
+                || role.value.len() > 120
+                || !role
+                    .value
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
+                || !values.insert(role.value.to_ascii_lowercase())
+                || definitions.insert(role.id, role.value).is_some()
+            {
+                return Err(MAPPING);
+            }
+        }
+        let mut mapped = BTreeSet::new();
+        for role in mapping.roles.values() {
+            if definitions.get(&role.id) != Some(&role.value) || !mapped.insert(&role.id) {
+                return Err(MAPPING);
+            }
+        }
+        if mapped.len() != definitions.len() {
+            return Err(MAPPING);
+        }
+        let mut observed = BTreeMap::new();
+        let pages = self.pages.len();
+        for (index, page) in self.pages.into_iter().enumerate() {
+            if page.has_more != (index + 1 < pages) {
+                return Err(INVALID);
+            }
+            for grant in page.value {
+                if grant.principal_type != "User"
+                    || grant.resource_id != resource.id
+                    || grant.principal_id == resource.id
+                    || grant.principal_id == self.tenant_id
+                    || !definitions.contains_key(&grant.app_role_id)
+                    || observed
+                        .insert(grant.principal_id.to_string(), grant)
+                        .is_some()
+                {
+                    return Err(
+                        "expected unique direct user grants for the mapped enterprise application",
+                    );
+                }
+            }
+        }
+        if observed.len() != self.total || !distinct_ids(observed.values().map(|grant| &grant.id)) {
+            return Err(INVALID);
+        }
+        Ok(observed)
+    }
+}
+
+impl Grants {
+    /// Compare a complete application inventory and independent directory CSVs
+    /// with a reviewed TOML role map and minimized Graph `appRoleAssignedTo` JSON.
+    /// Confirm the nonfuture UTC date and actual tenant independently. Does not
+    /// establish commercial entitlement, user status, isolation or in-place support.
+    pub fn compare_entra_roles(
+        &self,
+        scope: Scope<'_>,
+        inventory: impl Read,
+        policy: &Policy,
+        date: Date,
+        mapping_toml: &[u8],
+        report_json: &[u8],
+    ) -> Result<EntraRoles, &'static str> {
+        if mapping_toml.len() > 1024 * 1024 || report_json.len() > 16 * 1024 * 1024 {
+            return Err("maximum Entra role map 1 MiB and report 16 MiB");
+        }
+        let mapping = Mapping::parse(mapping_toml, scope, policy)?;
+        let rows = scope.evaluate(inventory, policy, date, Some(self))?;
+        let users = identities(&rows)?;
+        if rows.is_empty() || users.len() != rows.len() || !distinct_ids(users.keys()) {
+            return Err(DIRECT);
+        }
+        let mut observed = Export::parse(report_json)?.assignments(&mapping, date)?;
+        let mut result = EntraRoles::default();
+        let mut principals = BTreeSet::new();
+        for row in &rows {
+            let Some(("directory", subject)) = self.bound_grant(row) else {
+                return Err(DIRECT);
+            };
+            if row.corroborated_route() != Some((Owner::Entra, GrantKind::Direct))
+                || subject.authority_id != mapping.tenant_id.as_str()
+                || !lowercase_uuid(&subject.user_id)
+                || subject.user_id == mapping.service_principal_id.as_str()
+                || subject.user_id == subject.authority_id
+                || !principals.insert(&subject.user_id)
+                || !valid_user_id(&subject.grant_id)
+            {
+                return Err(DIRECT);
+            }
+            let expected = mapping.roles.get(&row.license).ok_or(MAPPING)?;
+            match observed.remove(&subject.user_id) {
+                None => result.missing += 1,
+                Some(g) if g.id != subject.grant_id => result.replaced += 1,
+                Some(g) if g.app_role_id != expected.id => result.different_role += 1,
+                Some(_) => result.matched += 1,
+            }
+        }
+        result.unexpected = observed.len();
+        Ok(result)
+    }
+}

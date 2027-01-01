@@ -645,6 +645,93 @@ Exit codes with or without record numbers:
 - **3:** ownership needs review. A blocked route prevents proposals for that assignment. Any grant-only assignment stops the entire subscription audit and pricing, even with a positive access-loss assessment. Reconcile the source exports and rerun. Do not filter away other applications to obtain a match.
 - **1:** invalid input, such as mismatched dates, missing files, inconsistent snapshots or incomplete grant coverage.
 
+### Compare direct Entra app roles
+
+If one Entra enterprise application controls a mapped subscription through **one direct app role per user**, compare its assignments against both the application roster and independent directory CSVs. This optional offline check is separate from Figma, Microsoft 365 SKU licensing, and any approval or execution. It does not change an audit or its saved inputs.
+
+Start with a saved profile like `seatwise.d/art.toml`:
+
+```toml
+version = 1
+application = "custom"
+workspace = "art"
+account = "art42"
+csv = "art.csv"
+as_of = "2026-12-20"
+grants = { assignments = "art-roles.csv", memberships = "art-members.csv" }
+
+[policy]
+owner = "entra"
+licenses.pro.inactive = "review"
+licenses.basic.inactive = "keep"
+```
+
+Use the actual directory tenant and user object IDs (lowercase GUIDs) alongside the application's own stable IDs. The personal grant is the **assignment ID**, not the role ID. Here are `art.csv`, `art-roles.csv` and `art-members.csv` in order. As with ordinary ownership checks, retain all dependencies, not just the rows you want to match.
+
+```csv
+account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active
+art42,art-1,lea@example.com,pro,2025-01-01,false,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb,2026-12-18
+art42,art-2,ira@example.com,basic,2025-01-01,true,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,cccccccc-cccc-cccc-cccc-cccccccccccc,
+```
+
+```csv
+as_of,authority_id,grant_id,owner,kind,application,workspace,license
+2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,grant-A,entra,direct,custom,art,pro
+2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,grant-B,entra,direct,custom,art,basic
+```
+
+```csv
+as_of,authority_id,grant_id,user_id,email,inherited
+2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,grant-A,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb,lea@example.com,false
+2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,grant-B,cccccccc-cccc-cccc-cccc-cccccccccccc,ira@example.com,false
+```
+
+Independently review the provisioning rules with the app owner. Save `art-map.toml` **outside** `seatwise.d/` (1 MiB maximum). Bind the tenant and service principal **object ID**, not the client ID. Map each configured tier to one distinct role ID and exact claim value. Never infer a tier from a display name.
+
+```toml
+version = 1
+application = "custom"
+workspace = "art"
+account = "art42"
+tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+service_principal_id = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+roles.pro = { id = "11111111-1111-1111-1111-111111111111", value = "Studio.Pro" }
+roles.basic = { id = "22222222-2222-2222-2222-222222222222", value = "Studio.Basic" }
+```
+
+Collect the [service principal](https://learn.microsoft.com/graph/api/resources/serviceprincipal?view=graph-rest-1.0), all [role definitions](https://learn.microsoft.com/graph/api/resources/approle?view=graph-rest-1.0) and unfiltered [appRoleAssignedTo](https://learn.microsoft.com/graph/api/serviceprincipal-list-approleassignedto?view=graph-rest-1.0) results independently on the same UTC day. For the Graph v1.0 reads, use approved read access (`Application.Read.All`; delegated users also need a supported directory role). Confirm the tenant separately. Use the resource's incoming assignments, not its own `appRoleAssignments`. Recent changes can take time to replicate.
+
+Save only the fields shown in this Seatwise `entra_app_roles` v1 envelope as `art-graph.json` (16 MiB maximum). Follow [every page](https://learn.microsoft.com/graph/paging), even empty pages. Set `has_more` from the presence of `@odata.nextLink`; never include links or credentials. Check the total independently, preserve page order and require each [assignment](https://learn.microsoft.com/graph/api/resources/approleassignment?view=graph-rest-1.0) to have `deletedDateTime: null`. Mark complete only after checking coverage.
+
+```json
+{
+  "kind": "entra_app_roles", "version": 1, "as_of": "2026-12-20",
+  "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "complete": true, "total": 2,
+  "service_principal": {
+    "id": "dddddddd-dddd-dddd-dddd-dddddddddddd", "servicePrincipalType": "Application",
+    "accountEnabled": true, "appRoleAssignmentRequired": true,
+    "appRoles": [
+      {"id":"11111111-1111-1111-1111-111111111111","value":"Studio.Pro","isEnabled":true,"allowedMemberTypes":["User"]},
+      {"id":"22222222-2222-2222-2222-222222222222","value":"Studio.Basic","isEnabled":true,"allowedMemberTypes":["User"]}
+    ]
+  },
+  "pages": [
+    {"has_more":true,"value":[
+      {"id":"grant-B","principalType":"User","principalId":"cccccccc-cccc-cccc-cccc-cccccccccccc","resourceId":"dddddddd-dddd-dddd-dddd-dddddddddddd","appRoleId":"22222222-2222-2222-2222-222222222222","deletedDateTime":null}
+    ]},
+    {"has_more":false,"value":[
+      {"id":"grant-A","principalType":"User","principalId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","resourceId":"dddddddd-dddd-dddd-dddd-dddddddddddd","appRoleId":"11111111-1111-1111-1111-111111111111","deletedDateTime":null}
+    ]}
+  ]
+}
+```
+
+Run `seatwise app ownership art --entra-roles art-map.toml art-graph.json --json` or choose **20** then `:entra`. This example returns two matches. `entra_role_comparison` v1 counts principals, including protected users. `missing` and `unexpected` are relative to the reconciled roster. `replaced` means the assignment ID changed, even if the role also changed. `different_role` means only the role changed. Any discrepancy returns exit 3. Investigate and collect fresh exports before proceeding.
+
+Unreconciled CSVs, inconsistent page markers or totals, a disabled or optional-assignment resource, disabled or unmapped roles, default access, multiple grants, group or service principal assignments stop the check (exit 1). All role definitions must allow only `User`. Do not filter unsupported rows out. Use ordinary ownership checks for other setups, including Teams and Microsoft 365 Copilot.
+
+Seatwise cannot detect omissions shared by all exports. Agreement does not establish effective access, a paid license, permission to change a grant or support for an in-place role change. This report cannot replace independent before or after observations.
+
 ### Nested directory groups
 
 A group can have one application assignment and still provide access elsewhere through a parent. For directories with effective nesting, add `--group-links links.csv` to the separate directory exports, or set `group_links = "links.csv"` alongside `assignments` and `memberships` inside `grants`. Guided setup asks for this file after the membership CSV. `app check` reports the setting, not the contents. Without it Seatwise cannot infer relationships between different group IDs.
