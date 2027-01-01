@@ -249,6 +249,8 @@ pub(super) fn configure(
             "Verified Intercom workspace app ID (required, not the contract ID):"
         } else if app.id == "mailchimp" && capabilities.preset.is_some() {
             "Verified Mailchimp Marketing account ID (required, not an audience ID):"
+        } else if app.id == "datadog" && capabilities.preset.is_some() {
+            "Verified Datadog site and organization label (required, not a team name):"
         } else if app.id == "greenhouse" && capabilities.preset.is_some() {
             "Verified Greenhouse Recruiting organization label (required, not a job ID):"
         } else if app.id == "lever" && capabilities.preset.is_some() {

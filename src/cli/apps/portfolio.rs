@@ -1612,7 +1612,7 @@ mod tests {
         for app in [
             "lastpass",
             "crowdstrike",
-            "datadog",
+            "linkedin-recruiter",
             "servicenow",
             "jamf",
             "workday",

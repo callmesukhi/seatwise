@@ -5738,6 +5738,275 @@ fn salesloft_reconciles_paid_package_assignments_separately_from_registration_an
 }
 
 #[test]
+fn datadog_reviews_bundle_use_without_disrupting_quiet_on_call_coverage() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find, portfolio,
+    };
+    let app = find("datadog").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "response",
+        account: Some("us1-ops42"),
+    };
+    let (roster, report) = documented_evidence("### Datadog Incident Response");
+    let day = jiff::civil::date(2026, 12, 20);
+    let mut policy = app.recommended_policy_for("incident-response").unwrap();
+    assert!(
+        Scope {
+            account: None,
+            ..scope
+        }
+        .validate_policy(&policy)
+        .is_err()
+    );
+    let unconfirmed = scope
+        .evaluate(roster.as_bytes(), &policy, day, None)
+        .unwrap();
+    assert_eq!(
+        unconfirmed[4].classification,
+        Classification::InsufficientEvidence
+    );
+    policy.coverage_days = Some(120);
+    let c = app.capabilities(&policy.plan);
+    assert_eq!(c.inventory, Support::Supported);
+    assert_eq!(c.activity_import, Support::Unsupported);
+    assert_eq!(c.changes, Support::Unsupported);
+    let format = NativeReport::DatadogSeats;
+    let sources = scope.sources(&policy).unwrap();
+    assert!(!sources.iter().any(|s| s.kind == SourceKind::Api));
+    let native = sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Native(format))
+        .unwrap();
+    assert!(native.supplied.is_empty());
+    assert_eq!(
+        native.roster_activity,
+        ["last_on_call_duty", "last_incident_action"]
+    );
+    let joined = format
+        .import(
+            scope,
+            &policy,
+            roster.as_bytes(),
+            report.as_bytes(),
+            day,
+            120,
+        )
+        .unwrap();
+    for inventory in [roster.as_bytes(), joined.as_slice()] {
+        let result = scope
+            .evaluate_inventory(inventory, &policy, day, None)
+            .unwrap();
+        let seats = result.incident_response.unwrap();
+        assert_eq!(
+            (seats.assigned, seats.committed, seats.above_commitment),
+            (7, 5, 2)
+        );
+        let rows = result.rows;
+        assert!(rows[..4].iter().all(|r| r.outcome == Outcome::Keep));
+        assert!(rows[4..].iter().all(|r| r.outcome == Outcome::Review));
+        assert!(rows[0].last_active.is_none());
+        assert_eq!(rows[2].last_active, Some(jiff::civil::date(2026, 12, 10)));
+        assert_eq!(rows[3].last_active, Some(jiff::civil::date(2026, 12, 11)));
+        assert_eq!(rows[4].classification, Classification::Inactive);
+        assert!(
+            rows[5..]
+                .iter()
+                .all(|r| r.classification == Classification::InsufficientEvidence)
+        );
+        let mapped = portfolio::Mapped::new(scope, day, inventory, &policy);
+        let totals = portfolio::audit(&[mapped], &[]).unwrap().totals;
+        assert_eq!(totals.without_estimate, 1);
+        assert_eq!(totals.changes, 0);
+        let contract = toml::from_str(
+            "currency='USD'\nmodel='prepaid'\ntiers.seat={monthly_cents=500,purchased=7}",
+        )
+        .unwrap();
+        let priced = portfolio::Mapped {
+            contract: Some(&contract),
+            ..mapped
+        };
+        assert!(
+            portfolio::audit(&[priced], &[])
+                .unwrap_err()
+                .contains("peak concurrent")
+        );
+        let second = portfolio::Mapped {
+            scope: Scope {
+                workspace: "other",
+                ..scope
+            },
+            ..mapped
+        };
+        assert!(portfolio::audit(&[mapped, second], &[]).is_err());
+    }
+    let below = roster.replace(",7,5,", ",7,9,");
+    let result = scope
+        .evaluate_inventory(below.as_bytes(), &policy, day, None)
+        .unwrap();
+    assert_eq!(result.incident_response.unwrap().above_commitment, 0);
+    let audit = |csv: &str| scope.evaluate(csv.as_bytes(), &policy, day, None);
+    for invalid in ["unknown", "2026-12-21", "2026-01-31"] {
+        let csv = roster.replace("2026-12-10,", &format!("2026-12-10,{invalid}"));
+        let row = &audit(&csv).unwrap()[2];
+        assert_eq!(row.outcome, Outcome::Review);
+        assert_eq!(row.classification, Classification::InsufficientEvidence);
+    }
+    for csv in [
+        roster.replace("2026-12-20,2026-09-02", "2026-12-19,2026-09-02"),
+        roster.replace("2026-09-03", "2026-01-30"),
+        roster.replace("2026-09-02", ""),
+    ] {
+        assert_eq!(
+            audit(&csv).unwrap()[4].classification,
+            Classification::InsufficientEvidence
+        );
+    }
+    for flags in [
+        "true,false,false,false",
+        "false,true,false,false",
+        "false,false,true,false",
+        "false,false,false,true",
+    ] {
+        let csv = roster.replace(
+            ",7,5,false,false,false,false,true,",
+            &format!(",7,5,{flags},true,"),
+        );
+        assert!(audit(&csv).is_err(), "{flags}");
+    }
+    for bad in [
+        roster.replacen("true,us1-ops42", "false,us1-ops42", 1),
+        roster.replace("active,user,false", "active,admin,false"),
+        roster.replace("active,user,false", "active,user,true"),
+        roster.replace("active,user,false", "disabled,user,false"),
+        roster.replace(",7,5,", ",6,5,"),
+        roster.replacen(",7,5,", ",7,6,", 1),
+        roster.replace(",7,5,", ",7,0,"),
+        roster.replace(
+            "2026-12-20,incident-response",
+            "2026-12-19,incident-response",
+        ),
+        roster.replace("incident-response", "on-call"),
+        roster.replace("2026-02-01,true", ",true"),
+        roster.replace("000000000002", "000000000001"),
+        roster.replace("2026-12-20,,", "2026-12-20,2026-11-01,"),
+    ] {
+        assert!(audit(&bad).is_err(), "{bad}");
+    }
+    policy.signals[0] = "last_login".into();
+    assert!(scope.validate_policy(&policy).is_err());
+    policy.signals[0] = "last_on_call_duty".into();
+    for plan in [
+        "incident-response",
+        "on-call",
+        "incident-management",
+        "unknown",
+    ] {
+        policy.plan = plan.into();
+        assert!(app.capabilities(plan).pricing_models.is_empty());
+        if plan != "incident-response" {
+            assert!(app.recommended_policy_for(plan).is_err());
+            assert!(app.capabilities(plan).native_format.is_none());
+            policy.licenses.get_mut("seat").unwrap().inactive = Action::Review;
+            assert!(scope.validate_policy(&policy).is_err());
+        }
+        for action in [Action::Deactivate, Action::Unassign] {
+            policy.licenses.get_mut("seat").unwrap().inactive = action;
+            assert!(scope.validate_policy(&policy).is_err());
+        }
+    }
+}
+
+#[test]
+fn datadog_seats_checks_every_page_and_protected_assignment_without_activity() {
+    use seatwise::apps::{NativeReport, collector::Scope, find};
+    let scope = Scope {
+        application: "datadog",
+        workspace: "response",
+        account: Some("us1-ops42"),
+    };
+    let mut policy = find(scope.application)
+        .unwrap()
+        .recommended_policy_for("incident-response")
+        .unwrap();
+    policy.coverage_days = Some(120);
+    let (roster, report) = documented_evidence("### Datadog Incident Response");
+    let day = jiff::civil::date(2026, 12, 20);
+    let import = |data: &str| {
+        NativeReport::DatadogSeats.import(
+            scope,
+            &policy,
+            roster.as_bytes(),
+            data.as_bytes(),
+            day,
+            120,
+        )
+    };
+    let csv = String::from_utf8(import(report).unwrap()).unwrap();
+    assert!(!csv.contains("second") && !csv.contains("T08:"));
+    for bad in [
+        report.replace("us1-ops42", "us1-other"),
+        report.replace("incident_response", "on_call"),
+        report.replace("2026-12-20T", "2026-12-19T"),
+        report.replace("\"cursor\":null", "\"cursor\":\"first\""),
+        report.replace("\"cursor\":\"second\"", "\"cursor\":\"third\""),
+        report.replace("\"next_cursor\":null", "\"next_cursor\":\"third\""),
+        report.replace(",\"next_cursor\":null", ""),
+        report.replace("\"limit\":4", "\"limit\":3"),
+        report.replacen("\"limit\":4", "\"limit\":5", 1),
+        report.replace("seat-users", "users"),
+        report.replace("000000000002", "000000000001"),
+        report.replace("000000000001", "000000000009"),
+        report.replace("quiet@", "bridge@"),
+        report.replace("quiet@", "unknown@"),
+        report.replace("2026-02-01T08:00:00Z", "2026-02-01T08:00Z"),
+        report.replace("2026-02-01T08:00:00Z", "2026-02-01T08:00:60Z"),
+        report.replace("2026-02-01T08:00:00Z", "2026-02-01T08:00:00+00:00"),
+        report.replace("2026-02-01T08:00:00Z", "2026-02-02T08:00:00Z"),
+        report.replace(
+            "\"email\":\"bridge@",
+            "\"name\":\"private\",\"email\":\"bridge@",
+        ),
+    ] {
+        assert!(import(&bad).is_err(), "{bad}");
+    }
+    let mut sample: serde_json::Value = serde_json::from_str(report).unwrap();
+    let mut third = sample["pages"][1].clone();
+    third["data"].as_array_mut().unwrap().truncate(1);
+    sample["pages"][1]["data"].as_array_mut().unwrap().remove(0);
+    sample["pages"][1]["meta"]["next_cursor"] = "third".into();
+    third["meta"]["cursor"] = "third".into();
+    sample["pages"].as_array_mut().unwrap().push(third);
+    assert!(import(&sample.to_string()).is_ok());
+    assert!(import(&sample.to_string().replace("third", "second")).is_err());
+    let later = report.replace("2026-02-01T08:00:00Z", "2026-12-20T23:57:01Z");
+    let roster = roster.replace(
+        "bridge@example.com,seat,2026-02-01",
+        "bridge@example.com,seat,2026-12-20",
+    );
+    let same_day = |data: &str| {
+        NativeReport::DatadogSeats.import(
+            scope,
+            &policy,
+            roster.as_bytes(),
+            data.as_bytes(),
+            day,
+            120,
+        )
+    };
+    assert!(same_day(&later).is_err());
+    assert!(same_day(&later.replace("23:57:01Z", "23:57:00Z")).is_ok());
+    let seat = &mut sample["pages"][0]["data"][0];
+    seat["attributes"] = serde_json::json!(["bridge@example.com", "2026-02-01T08:00:00Z"]);
+    assert!(import(&sample.to_string()).is_err());
+    sample["pages"][0]["data"].as_array_mut().unwrap().remove(0);
+    assert!(import(&sample.to_string()).is_err());
+}
+
+#[test]
 fn lever_reconciles_active_roles_and_uses_only_successful_sign_ins_with_independent_work() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

@@ -1141,6 +1141,28 @@ def check_evidence(directory, binary, run):
     if (directory / "mismatched-greenhouse.csv").exists():
         raise SystemExit("Greenhouse service account mismatch produced a file")
 
+    example = guide.split("### Datadog Incident Response\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "datadog", "--plan", "incident-response", "--account", "us1-ops42",
+        "--recommended", "--coverage-days", "120")
+    complete_roster("datadog", "datadog-seats", "duties.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    seats = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0])
+    report = directory / "datadog-seats.json"
+    report.write_text(json.dumps(seats), encoding="ascii")
+    command = ("app", "import", "datadog", "--format", "datadog-seats", "--roster", "duties.csv",
+               "--report", report.name, "--as-of", "2026-12-20", "--period", "120", "--out")
+    run(*command, "datadog.csv")
+    audit = run("audit", "--app", "datadog", "datadog.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 7 | proposals: 0 | reviews: 3 | keeps: 4" not in audit
+            or "7 assigned | 5 committed | 2 above commitment now | billing peak unknown" not in audit
+            or "Inactive: 1 |" not in audit or "peak billing" not in audit or "chat apps" not in audit
+            or "unpriced" not in audit or any(key in audit for key in ("@", "us1-ops42", "2026-09-02", "20000000-"))):
+        raise SystemExit("Unexpected Datadog duty protection, evidence, pricing or disclosure")
+    seats["pages"][0]["data"][0]["attributes"]["assigned_at"] = "2026-02-02T08:00:00Z"
+    report.write_text(json.dumps(seats), encoding="ascii")
+    run(*command, "changed-datadog.csv", expected=1)
+    if (directory / "changed-datadog.csv").exists():
+        raise SystemExit("Changed protected Datadog assignment produced an inventory")
+
     example = guide.split("### Lever users and sign-ins\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "lever", "--plan", "levertrm", "--account", "talent42",
         "--recommended", "--coverage-days", "120")

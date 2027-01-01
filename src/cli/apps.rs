@@ -325,6 +325,8 @@ pub enum ImportFormat {
     ApolloUsers,
     /// Greenhouse Recruiting Harvest v3 users JSON. Activity comes from the roster.
     GreenhouseUsers,
+    /// Datadog Incident Response Seats v2 JSON. Supply duty and incident dates separately.
+    DatadogSeats,
     /// Lever users and successful sign-ins JSON (Audit Events add-on). Supply recruiting work separately.
     LeverActivity,
     /// Marketo Engage users JSON. Roles, allowance and activity come from the roster.
@@ -401,6 +403,7 @@ impl ImportFormat {
             Self::GithubLicenses => NativeReport::GithubLicenses,
             Self::ApolloUsers => NativeReport::ApolloUsers,
             Self::GreenhouseUsers => NativeReport::GreenhouseUsers,
+            Self::DatadogSeats => NativeReport::DatadogSeats,
             Self::LeverActivity => NativeReport::LeverActivity,
             Self::MarketoUsers => NativeReport::MarketoUsers,
             Self::LucidLicenses => NativeReport::LucidLicenses,
@@ -1091,6 +1094,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks inventory only. Supply independent paid work dates for both Lucidchart and Lucidspark."
         )?;
+    } else if app.id == "datadog" {
+        writeln!(
+            ui.out,
+            "Seats v2 confirms bundle assignments, not activity. Protect on-call duties even when no pages were received."
+        )?;
     } else if app.id == "greenhouse" {
         writeln!(
             ui.out,
@@ -1245,6 +1253,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::GithubLicenses => ImportFormat::GithubLicenses,
         NativeReport::ApolloUsers => ImportFormat::ApolloUsers,
         NativeReport::GreenhouseUsers => ImportFormat::GreenhouseUsers,
+        NativeReport::DatadogSeats => ImportFormat::DatadogSeats,
         NativeReport::LeverActivity => ImportFormat::LeverActivity,
         NativeReport::MarketoUsers => ImportFormat::MarketoUsers,
         NativeReport::LucidLicenses => ImportFormat::LucidLicenses,
@@ -1400,6 +1409,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::ApolloUsers) => {
             "Apollo Organization user identities (--format apollo-users, independent paid roster and activity required)"
+        }
+        SourceKind::Native(NativeReport::DatadogSeats) => {
+            "Datadog Incident Response assignments (--format datadog-seats, independent on-call and incident activity required)"
         }
         SourceKind::Native(NativeReport::GreenhouseUsers) => {
             "Greenhouse Recruiting active users (--format greenhouse-users, independent permissions and work dates required)"
@@ -2731,6 +2743,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                 NativeReport::Clickup
                     | NativeReport::ApolloUsers
                     | NativeReport::GreenhouseUsers
+                    | NativeReport::DatadogSeats
                     | NativeReport::LeverActivity
                     | NativeReport::MarketoUsers
                     | NativeReport::LucidLicenses
@@ -2837,6 +2850,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             "Trusted paid Suite roster CSV with Lucid user IDs, grant dates and independent work in both products:"
         } else if format == Some(ImportFormat::ApolloUsers) {
             "Trusted Apollo paid roster CSV with permission profile IDs and independent access and work dates:"
+        } else if format == Some(ImportFormat::DatadogSeats) {
+            "Datadog Incident Response roster CSV with protected duties and independent activity:"
         } else if format == Some(ImportFormat::GreenhouseUsers) {
             "Full Greenhouse Site Admin roster CSV with service accounts and independent activity:"
         } else if format == Some(ImportFormat::LeverActivity) {
@@ -2863,6 +2878,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             ImportFormat::ApolloUsers => {
                 "Minimized Apollo users JSON with all pages and separately verified Billing and Seat Managers:"
+            }
+            ImportFormat::DatadogSeats => {
+                "Minimized Datadog Seats v2 JSON with all incident_response pages:"
             }
             ImportFormat::GreenhouseUsers => {
                 "Minimized Harvest v3 active users JSON from both listings, with and without services:"
@@ -3300,6 +3318,7 @@ pub(super) fn renewals(
 struct Evaluation {
     rows: Vec<Finding>,
     creative_cloud: Option<evidence::CreativeCloud>,
+    incident_response: Option<evidence::IncidentResponse>,
     marketo: Option<evidence::Marketo>,
     microsoft_365: Option<evidence::Microsoft365>,
     grants: Option<apps::grants::Grants>,
@@ -3482,6 +3501,7 @@ fn evaluate_bytes(
     let evidence::Evaluated {
         mut rows,
         creative_cloud,
+        incident_response,
         marketo,
         microsoft_365,
         ..
@@ -3520,6 +3540,7 @@ fn evaluate_bytes(
     Ok(Evaluation {
         rows,
         creative_cloud,
+        incident_response,
         marketo,
         microsoft_365,
         grants,
@@ -3570,6 +3591,7 @@ fn display_mapped_summary(
     let Evaluation {
         rows,
         creative_cloud,
+        incident_response,
         marketo,
         microsoft_365,
         ..
@@ -3592,6 +3614,13 @@ fn display_mapped_summary(
             counts.api_allocations,
             counts.used_licenses,
             counts.purchased_seats,
+        )?;
+    }
+    if let Some(counts) = incident_response {
+        writeln!(
+            ui.out,
+            "Datadog Incident Response: {} assigned | {} committed | {} above commitment now | billing peak unknown",
+            counts.assigned, counts.committed, counts.above_commitment
         )?;
     }
     if let Some(counts) = marketo {

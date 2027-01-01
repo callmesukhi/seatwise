@@ -83,7 +83,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 64;
+pub const CATALOG_VERSION: u32 = 65;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -257,6 +257,7 @@ impl Application {
             | "mailchimp"
             | "greenhouse"
             | "lever"
+            | "datadog"
             | "marketo"
             | "semrush"
             | "docusign"
@@ -335,6 +336,9 @@ impl Application {
                 "Greenhouse Recruiting permissions do not establish per-user subscription charges",
             ),
             "lever" => Err("Lever access roles do not establish per-user subscription charges"),
+            "datadog" => Err(
+                "reconcile Datadog Incident Response commitments and peak concurrent seats separately",
+            ),
             "marketo" => Err(
                 "reconcile Marketo contacts, included Marketing Users, additional packs and add-ons separately",
             ),
@@ -532,6 +536,11 @@ impl Application {
                 Unknown,
                 "Owners and admins manage direct users. SCIM not verified. Revoking a user removes their API keys; check integrations and agency access separately.",
                 "https://mailchimp.com/help/manage-user-levels-in-your-account/",
+            ),
+            "datadog" if plan == "incident-response" => (
+                Conditional,
+                "The Seats API manages product assignments, not organization membership. Verify site, permissions and automatic seat claims. No Seatwise writer or verified SCIM seat route.",
+                "https://docs.datadoghq.com/api/latest/seats/",
             ),
             "semrush" if membership::SEMRUSH_ONE.contains(&plan) => (
                 Unknown,
@@ -1042,13 +1051,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://learning.postman.com/docs/administration/managing-your-team/team-members/manage-roles/",
         signals: &["last_workspace_activity", "last_team_work"],
     },
-    template(
-        ENGINEERING,
-        "datadog",
-        "Datadog",
-        "https://docs.datadoghq.com/",
-        "Separate user seats from metered infrastructure and review on-call coverage.",
-    ),
+    Application {
+        category: ENGINEERING,
+        id: "datadog",
+        name: "Datadog",
+        collection: Collection::Mapped,
+        activity: "Incident Response bundle: verify on-call duties and qualifying incident actions separately. Assignment dates, logins, views and synced chat are not evidence of paid use.",
+        actions: "Review only. Protect schedules, escalation policies, paging preferences and response owners. Check peak concurrent seats, commitments and automatic claims. Never disable the account.",
+        source: "https://docs.datadoghq.com/account_management/billing/incident_response/",
+        signals: &["last_on_call_duty", "last_incident_action"],
+    },
     Application {
         category: PROJECTS,
         id: "asana",

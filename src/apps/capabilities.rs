@@ -184,6 +184,7 @@ impl Application {
                 | "mailchimp"
                 | "greenhouse"
                 | "lever"
+                | "datadog"
                 | "marketo"
                 | "semrush"
                 | "docusign"
@@ -481,6 +482,7 @@ impl Application {
             "mailchimp" => super::membership::MAILCHIMP,
             "greenhouse" => super::membership::GREENHOUSE,
             "lever" => super::membership::LEVER,
+            "datadog" => &["incident-response"],
             "marketo" => super::membership::MARKETO,
             "semrush" => super::membership::SEMRUSH_ONE,
             "salesloft" => super::membership::SALESLOFT,
@@ -761,6 +763,12 @@ impl Application {
                     "Offline Lever v1 users:read:admin plus the Audit Events add-on with audit_events:read:admin for successful logins. Without the add-on, map dates independently.",
                 ),
             ),
+            Collection::Mapped if membership == Some(Membership::Datadog) => (
+                Unsupported,
+                Some(
+                    "Seat Management plus optional offline Seats v2: user_access_read and one of billing_read, incident_read or on_call_read. Verify both activity dates independently.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Marketo) => (
                 Unsupported,
                 Some(
@@ -997,6 +1005,7 @@ impl Application {
             "apollo" if membership.is_some() => Some(NativeReport::ApolloUsers),
             "greenhouse" if membership.is_some() => Some(NativeReport::GreenhouseUsers),
             "lever" if membership.is_some() => Some(NativeReport::LeverActivity),
+            "datadog" if membership.is_some() => Some(NativeReport::DatadogSeats),
             "marketo" if membership.is_some() => Some(NativeReport::MarketoUsers),
             "docusign" if membership.is_some() => Some(NativeReport::Docusign),
             "github-copilot" if plan_keys.contains(&plan) => Some(NativeReport::GithubCopilot),
@@ -1039,6 +1048,7 @@ impl Application {
                     super::reports::microsoft_licenses::sku(plan).map(|(_, id)| id)
                 }
                 Some(NativeReport::JetbrainsLicenses) => Some(super::membership::IDEA_PRODUCT),
+                Some(NativeReport::DatadogSeats) => Some(super::membership::DATADOG_SKU),
                 Some(NativeReport::GoogleWorkspace) => super::workspace_sku(plan),
                 _ => None,
             },
@@ -1052,6 +1062,7 @@ impl Application {
                         NativeReport::GithubLicenses
                             | NativeReport::ApolloUsers
                             | NativeReport::GreenhouseUsers
+                            | NativeReport::DatadogSeats
                             | NativeReport::LeverActivity
                             | NativeReport::MarketoUsers
                             | NativeReport::LucidLicenses
@@ -1166,6 +1177,9 @@ impl Application {
                 ),
                 "lever" if membership.is_some() => Some(
                     "seat: active users, not priced units. Protect Super Admins, Admins, custom roles, services, integration owners, approvers and active hiring responsibilities. No pricing or changes.",
+                ),
+                "datadog" if membership.is_some() => Some(
+                    "seat: one commercial Incident Response bundle only. Protect admins, services, integration owners, on-call and incident duties. No standalone products, pricing or changes.",
                 ),
                 "marketo" if membership.is_some() => Some(
                     "seat: 25 included Marketing Users plus packs of five. Reconcile all users, including API-only users. Protect admins, services and integration owners. No pricing or changes.",

@@ -1048,7 +1048,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v64 contains 60 named products and `custom`. **7 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v65 contains 60 named products and `custom`. **6 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2729,6 +2729,66 @@ seatwise audit --app greenhouse checked.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 The import checks identities, Site Admin status, agency affiliation and service flags. It does not establish job permissions, responsibilities or activity. The period describes the independent activity evidence. Expect five keeps and three reviews: one inactive by local policy, one recent login without recent recruiting work and one incomplete job history. No proposals or savings. [Entra SCIM](https://support.greenhouse.io/hc/en-us/articles/35654588835867-Configure-SCIM-for-Microsoft-Entra-ID) requires Plus or Pro and Entra SSO. It provisions users, not groups. Removing app access can [deactivate the user](https://support.greenhouse.io/hc/en-us/articles/115004791523-Deactivate-a-user), preventing access while retaining historical responsibilities.
+
+### Datadog Incident Response
+
+Use `incident-response` only for a paid, committed **bundle** on a commercial site. Confirm the single Incident Response tab in **Plan & Usage > Seat Management**. The [billing guide](https://docs.datadoghq.com/account_management/billing/incident_response/) distinguishes this bundle from standalone Incident Management and On-Call. They cannot be combined. Don't use this profile for trials, government sites, infrastructure usage or all Datadog members. Unknown plans allow Keep only.
+
+```sh
+seatwise app add datadog --plan incident-response --account us1-ops42 --recommended --coverage-days 120
+seatwise app roster datadog --source datadog-seats --out duties.csv
+```
+
+Use one verified site and organization label throughout. Independently record the tab's **seats in use** (`active_seats`, including protected users) and positive `committed_seats` on every row. The former can exceed the latter. Match active users by lowercase nonzero user UUID and email. Confirm the UTC day of the current assignment (`assigned_on`, the Upgraded date), not a login or account creation. Resolve discrepancies before continuing.
+
+Map each role to `user`, `admin` or `service`. Protect all administrators, services, integration owners, current or upcoming schedule participants, escalation policy members, users configured to receive pages and anyone with ongoing response duties. Check these separately, even for quiet rotations. If uncertain, protect the user until confirmed. Never enter human dates for services.
+
+- `last_on_call_duty`: latest confirmed participation, such as a completed shift. Receiving no pages does not establish inactivity.
+- `last_incident_action`: latest verified qualifying action by this person, such as changing severity, adding a timeline comment or assigning an incident task. Simply receiving a task, viewing or creating incidents, joining channels, synced chat and linked Jira comments don't count. Check explicit Datadog app actions in Slack and Teams. Set `other_channels_checked=false` if incomplete.
+
+Supply UTC dates for the current assignment only, with continuous coverage through `snapshot_date`. Leave unknown dates blank. Recent evidence from either product can retain a seat. An inactivity review requires **both** dates outside their windows and sufficient coverage. The example uses seven fictional assignments; fill `duties.csv` with these rows under the generated header:
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,committed_seats,on_call_schedule,escalation_policy,paging_preferences,response_owner,other_channels_checked,activity_through,last_on_call_duty,last_incident_action
+quiet@example.com,seat,2026-02-01,true,us1-ops42,20000000-0000-4000-8000-000000000001,2026-12-20,incident-response,active,user,false,7,5,true,false,false,false,true,2026-12-20,,
+bridge@example.com,seat,2026-02-01,true,us1-ops42,20000000-0000-4000-8000-000000000002,2026-12-20,incident-response,active,service,true,7,5,false,false,false,false,true,2026-12-20,,
+shift@example.com,seat,2026-02-01,false,us1-ops42,20000000-0000-4000-8000-000000000003,2026-12-20,incident-response,active,user,false,7,5,false,false,false,false,true,2026-12-20,2026-12-10,
+timeline@example.com,seat,2026-02-01,false,us1-ops42,20000000-0000-4000-8000-000000000004,2026-12-20,incident-response,active,user,false,7,5,false,false,false,false,true,2026-12-20,,2026-12-11
+past@example.com,seat,2026-02-01,false,us1-ops42,20000000-0000-4000-8000-000000000005,2026-12-20,incident-response,active,user,false,7,5,false,false,false,false,true,2026-12-20,2026-09-02,2026-09-03
+partial@example.com,seat,2026-02-01,false,us1-ops42,20000000-0000-4000-8000-000000000006,2026-12-20,incident-response,active,user,false,7,5,false,false,false,false,true,2026-12-20,,2026-09-03
+channels@example.com,seat,2026-02-01,false,us1-ops42,20000000-0000-4000-8000-000000000007,2026-12-20,incident-response,active,user,false,7,5,false,false,false,false,false,2026-12-20,2026-09-02,2026-09-03
+```
+
+Audit the CSV directly, or independently reconcile assignments using the optional **offline** `datadog-seats` format. An authorized external collector needs `user_access_read` plus one of `billing_read`, `incident_read` or `on_call_read` for [GET /api/v2/seats/users](https://docs.datadoghq.com/api/latest/seats/get-users-with-seats/) with `product_code=incident_response`. Do not probe On-Call actions: they can automatically claim seats. Seatwise never contacts Datadog.
+
+Save the minimized `seats.json` envelope below. Record the verified account, product request and UTC capture time yourself. Include every nonempty response page in order with a constant positive limit. Replace each distinct opaque cursor with a unique local key reused at the next page, using explicit `null` for the initial cursor and terminal next cursor. Remove names and unrelated fields. Keep exact UTC timestamps with seconds and `Z`. The API has no independent total or activity dates. `--period` refers to your separate activity coverage, not the age of the seat listing.
+
+```json
+{
+  "account":"us1-ops42","captured_at":"2026-12-20T23:57:00Z","product_code":"incident_response",
+  "pages":[
+    {"meta":{"limit":4,"cursor":null,"next_cursor":"second"},"data":[
+      {"type":"seat-users","id":"20000000-0000-4000-8000-000000000002","attributes":{"email":"bridge@example.com","assigned_at":"2026-02-01T08:00:00Z"}},
+      {"type":"seat-users","id":"20000000-0000-4000-8000-000000000001","attributes":{"email":"quiet@example.com","assigned_at":"2026-02-01T08:01:00Z"}},
+      {"type":"seat-users","id":"20000000-0000-4000-8000-000000000003","attributes":{"email":"shift@example.com","assigned_at":"2026-02-01T08:02:00Z"}},
+      {"type":"seat-users","id":"20000000-0000-4000-8000-000000000004","attributes":{"email":"timeline@example.com","assigned_at":"2026-02-01T08:03:00Z"}}
+    ]},
+    {"meta":{"limit":4,"cursor":"second","next_cursor":null},"data":[
+      {"type":"seat-users","id":"20000000-0000-4000-8000-000000000005","attributes":{"email":"past@example.com","assigned_at":"2026-02-01T08:04:00Z"}},
+      {"type":"seat-users","id":"20000000-0000-4000-8000-000000000006","attributes":{"email":"partial@example.com","assigned_at":"2026-02-01T08:05:00Z"}},
+      {"type":"seat-users","id":"20000000-0000-4000-8000-000000000007","attributes":{"email":"channels@example.com","assigned_at":"2026-02-01T08:06:00Z"}}
+    ]}
+  ]
+}
+```
+
+```sh
+seatwise app import datadog --format datadog-seats --roster duties.csv --report seats.json \
+  --as-of 2026-12-20 --period 120 --out checked.csv
+seatwise audit --app datadog checked.csv --as-of 2026-12-20 --show follow-ups
+```
+
+Expect four keeps and three reviews, only one inactive. No proposals or prices. Seven assigned seats against five committed means **two above commitment now**. The CLI and `Scope::evaluate_inventory` (`incident_response`) report current counts only. Even zero excess today cannot rule out earlier overages. Datadog bills peak concurrent assignments over the billing period with committed and on-demand rates. Unassigning now can't undo this month's peak. Check automatic claims, upcoming coverage and Status Pages benefits before reviewing terms. Never [disable a user](https://docs.datadoghq.com/account_management/users/) to reclaim a seat: this revokes application keys and personal access tokens.
 
 ### Lever users and sign-ins
 

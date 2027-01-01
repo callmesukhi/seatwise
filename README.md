@@ -26,6 +26,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Counted paid organization users](docs/applications.md#canva-enterprise) and offline Admin API activity and sign-in dates | Canva Enterprise (review only) |
 | [Paid Suite assignments](docs/applications.md#lucidchart-and-lucidspark) and optional offline license reconciliation | Lucidchart and Lucidspark on Lucid Suite Enterprise (review only) |
 | Mapped inventory with optional read-only API enrichment | GitLab.com, [Miro Enterprise](docs/applications.md#miro-enterprise) |
+| [On-call duties and qualifying incident actions](docs/applications.md#datadog-incident-response), optional offline Seats v2 reconciliation | Datadog Incident Response bundle (review only, no peak billing estimate) |
 | Organization member activity from offline JSON or an optional API, including reads without posts | [Slack Enterprise+](docs/applications.md#slack-enterprise-member-activity) (review only) |
 | Mapped paid roles, offline billing flags and optional access logs | [Slack self-service Fair Billing](docs/applications.md#slack-fair-billing) (review only). Other Slack profiles retain custom rules. |
 | Mapped core seats, independent non-call use and optional [daily call stats](docs/applications.md#gong-daily-call-activity) | [Gong Foundation](docs/applications.md#gong-foundation-seats) (review only). Other Gong profiles use operator-defined rules. |
@@ -74,7 +75,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | Claude |
-| Operator-supplied named-seat evidence and rules | 7 CSV templates and custom applications |
+| Operator-supplied named-seat evidence and rules | 6 CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

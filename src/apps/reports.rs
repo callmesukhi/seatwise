@@ -20,6 +20,7 @@ mod canva;
 mod chatgpt;
 mod clickup;
 mod cursor;
+mod datadog_seats;
 mod docker;
 mod docusign;
 mod gemini;
@@ -79,6 +80,9 @@ pub enum NativeReport {
     /// Greenhouse Recruiting active users, including services. No activity dates.
     #[serde(rename = "greenhouse-users")]
     GreenhouseUsers,
+    /// Datadog Incident Response bundle assignments. No activity dates.
+    #[serde(rename = "datadog-seats")]
+    DatadogSeats,
     /// Active Lever users and successful sign-ins from the Audit Events add-on.
     #[serde(rename = "lever-activity")]
     LeverActivity,
@@ -286,6 +290,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         NativeReport::GithubLicenses
             | NativeReport::ApolloUsers
             | NativeReport::GreenhouseUsers
+            | NativeReport::DatadogSeats
             | NativeReport::MarketoUsers
             | NativeReport::LucidLicenses
             | NativeReport::MicrosoftLicenses
@@ -440,6 +445,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
         | NativeReport::GithubLicenses
         | NativeReport::ApolloUsers
         | NativeReport::GreenhouseUsers
+        | NativeReport::DatadogSeats
         | NativeReport::MarketoUsers
         | NativeReport::LucidLicenses
         | NativeReport::MicrosoftLicenses
@@ -572,6 +578,7 @@ impl NativeReport {
             Self::GithubLicenses => "github-licenses",
             Self::ApolloUsers => "apollo-users",
             Self::GreenhouseUsers => "greenhouse-users",
+            Self::DatadogSeats => "datadog-seats",
             Self::LeverActivity => "lever-activity",
             Self::MarketoUsers => "marketo-users",
             Self::LucidLicenses => "lucid-licenses",
@@ -617,6 +624,7 @@ impl NativeReport {
             Self::GithubLicenses
             | Self::ApolloUsers
             | Self::GreenhouseUsers
+            | Self::DatadogSeats
             | Self::MarketoUsers
             | Self::LucidLicenses
             | Self::MicrosoftLicenses
@@ -676,6 +684,7 @@ impl NativeReport {
             | Self::GithubLicenses
             | Self::ApolloUsers
             | Self::GreenhouseUsers
+            | Self::DatadogSeats
             | Self::MarketoUsers
             | Self::LucidLicenses
             | Self::MicrosoftLicenses
@@ -733,6 +742,7 @@ impl NativeReport {
                         | Self::GithubLicenses
                         | Self::ApolloUsers
                         | Self::GreenhouseUsers
+                        | Self::DatadogSeats
                         | Self::MarketoUsers
                         | Self::LucidLicenses
                         | Self::MicrosoftLicenses
@@ -827,6 +837,13 @@ impl NativeReport {
                 roster,
                 &people,
                 scope.account.ok_or("missing Apollo team ID")?,
+                date,
+            )?,
+            Self::DatadogSeats => datadog_seats::parse(
+                report,
+                roster,
+                policy,
+                scope.account.ok_or("missing Datadog organization")?,
                 date,
             )?,
             Self::GreenhouseUsers => greenhouse_users::parse(
@@ -1001,6 +1018,7 @@ impl NativeReport {
                 | Self::GithubLicenses
                 | Self::ApolloUsers
                 | Self::GreenhouseUsers
+                | Self::DatadogSeats
                 | Self::MarketoUsers
                 | Self::LucidLicenses
                 | Self::MicrosoftLicenses
@@ -1074,6 +1092,7 @@ impl NativeReport {
                     | Self::GithubLicenses
                     | Self::ApolloUsers
                     | Self::GreenhouseUsers
+                    | Self::DatadogSeats
                     | Self::MarketoUsers
                     | Self::LucidLicenses
                     | Self::MicrosoftLicenses

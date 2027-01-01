@@ -538,6 +538,17 @@ pub struct CreativeCloud {
     pub purchased_seats: usize,
 }
 
+/// Datadog Incident Response bundle at capture, not the billing-period peak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IncidentResponse {
+    /// Current assignments, including protected and service users.
+    pub assigned: usize,
+    /// Independently confirmed bundle commitment.
+    pub committed: usize,
+    /// Assignments above the commitment now, not the invoiced on-demand quantity.
+    pub above_commitment: usize,
+}
+
 /// Standard Marketo Engage user allowance, independent of contact-based spend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Marketo {
@@ -570,6 +581,8 @@ pub struct Evaluated {
     pub rows: Vec<Finding>,
     /// Present only for a reconciled Creative Cloud named-user bundle.
     pub creative_cloud: Option<CreativeCloud>,
+    /// Present only for a reconciled Datadog Incident Response bundle.
+    pub incident_response: Option<IncidentResponse>,
     /// Present only for a reconciled standard Marketo Engage instance.
     pub marketo: Option<Marketo>,
     /// Present only for a reconciled Microsoft 365 suite SKU.
@@ -761,6 +774,7 @@ fn inspect_csv(
     }
     let membership =
         profile.and_then(|p| super::membership::Membership::for_plan(p.application, &policy.plan));
+    let datadog = membership == Some(super::membership::Membership::Datadog);
     if membership.is_none()
         && profile.is_some_and(|p| p.application == "microsoft-365")
         && (headers.contains_key("assignment_paths")
@@ -1083,6 +1097,9 @@ fn inspect_csv(
         };
         let slack_enterprise = membership == Some(super::membership::Membership::SlackEnterprise);
         let assigned = date(get(&policy.assigned), as_of);
+        if datadog && assigned.is_none() {
+            return Err("confirm every Datadog bundle seat assignment date");
+        }
         if slack_enterprise && assigned.is_none() {
             return Err("confirm the current assignment date of every Slack Enterprise+ member");
         }
@@ -1217,14 +1234,16 @@ fn inspect_csv(
                 (Outcome::Keep, "recent Google Workspace service event")
             }
             ("false", Some(_), Some(_), ..)
-                if slack_enterprise
+                if (slack_enterprise || datadog)
                     && observations
                         .iter()
                         .all(|s| s.last.is_some() || get(&s.column).is_empty())
                     && observations.iter().any(|s| s.recent == Some(true)) =>
             {
                 last_active = observations.iter().filter_map(|s| s.last).max();
-                let reason = if observations
+                let reason = if datadog {
+                    "recent Datadog on-call duty or qualifying incident action"
+                } else if observations
                     .iter()
                     .any(|s| s.column == "last_read_or_post" && s.recent == Some(true))
                 {
@@ -1528,6 +1547,8 @@ fn inspect_csv(
                     item.reason = "inactive by policy; check Greenhouse interviews, referrals and upcoming hiring responsibilities";
                 } else if membership == Some(super::membership::Membership::Lever) {
                     item.reason = "inactive by policy; check Lever approval chains, opportunity ownership and upcoming interviews";
+                } else if datadog {
+                    item.reason = "inactive by policy; verify Datadog response coverage, automatic seat claims and peak billing";
                 } else if membership == Some(super::membership::Membership::SlackEnterprise) {
                     item.reason =
                         "inactive by policy; verify other Slack use and Enterprise+ contract terms";
@@ -1595,6 +1616,7 @@ fn inspect_csv(
         Evaluated {
             rows: result,
             creative_cloud: population.creative_cloud,
+            incident_response: population.incident_response,
             marketo: population.marketo,
             microsoft_365: population.microsoft_365,
             native,

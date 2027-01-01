@@ -200,6 +200,8 @@ For [Greenhouse Recruiting](applications.md#greenhouse-recruiting-users), verify
 
 For [Lever](applications.md#lever-users-and-sign-ins), compare the whole active roster against Settings > Users, including custom roles and approvers. Verify Audit Events access and complete UTC coverage. A failed login, different protected role or incorrect success count must stop import. Check that a missing sign-in, a panel timestamp or a recent login alone cannot establish inactivity.
 
+For [Datadog Incident Response](applications.md#datadog-incident-response), reconcile the bundle tab against every saved Seats page. Change a protected user's assignment date and break a cursor link; either must stop import. Confirm a quiet on-call responder stays protected and neither missing channel coverage nor a missing date establishes inactivity. Do not use On-Call actions to test access.
+
 ## Check local inputs
 
 Use a private directory, a complete People CSV and its actual UTC export date. These commands don't read credentials or contact any service:

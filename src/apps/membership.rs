@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use super::{
     Application,
     contracts::Contract,
-    evidence::{CreativeCloud, Marketo, Microsoft365, Observation},
+    evidence::{CreativeCloud, IncidentResponse, Marketo, Microsoft365, Observation},
     reports::microsoft_licenses,
 };
 use crate::audit::recent;
@@ -19,6 +19,7 @@ pub(super) const CURSOR: &[&str] = &["teams-legacy", "teams-x", "enterprise"];
 pub(super) const GITHUB: &[&str] = &["cloud-personal", "cloud-managed"];
 pub(super) const GREENHOUSE: &[&str] = &["core", "plus", "pro"];
 pub(super) const LEVER: &[&str] = &["basic", "levertrm", "levertrm-enterprise"];
+pub(super) const DATADOG_SKU: &str = "incident_response";
 pub(super) const INTERCOM: &[&str] = &["essential", "advanced", "expert"];
 pub(super) const JETBRAINS: &[&str] = &["idea-ultimate"];
 pub(super) const IDEA_PRODUCT: &str = "II";
@@ -59,6 +60,7 @@ pub(super) enum Membership {
     Canva,
     Clickup,
     Cursor,
+    Datadog,
     Docusign,
     Github,
     Gong,
@@ -113,6 +115,7 @@ impl Membership {
             ("gong", "foundation") => Some(Self::Gong),
             ("greenhouse", _) if GREENHOUSE.contains(&plan) => Some(Self::Greenhouse),
             ("lever", _) if LEVER.contains(&plan) => Some(Self::Lever),
+            ("datadog", "incident-response") => Some(Self::Datadog),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             ("marketo", _) if MARKETO.contains(&plan) => Some(Self::Marketo),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
@@ -310,6 +313,21 @@ impl Membership {
                 "approval_chain",
                 "active_responsibilities",
                 "other_work_checked",
+                "activity_through",
+            ],
+            Self::Datadog => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "active_seats",
+                "committed_seats",
+                "on_call_schedule",
+                "escalation_policy",
+                "paging_preferences",
+                "response_owner",
+                "other_channels_checked",
                 "activity_through",
             ],
             Self::Marketo => &[
@@ -521,6 +539,7 @@ impl Membership {
                 "a recent invitee booking alone does not confirm host activity",
             ),
             Self::Adobe
+            | Self::Datadog
             | Self::Lucid
             | Self::Linear
             | Self::Github
@@ -598,6 +617,7 @@ pub(super) struct Population {
     expected: Option<(usize, usize)>,
     apollo_profiles: BTreeMap<String, String>,
     pub(super) creative_cloud: Option<CreativeCloud>,
+    pub(super) incident_response: Option<IncidentResponse>,
     pub(super) marketo: Option<Marketo>,
     pub(super) microsoft_365: Option<Microsoft365>,
     owners: usize,
@@ -763,6 +783,7 @@ impl Population {
                 | Membership::Mailchimp
                 | Membership::Greenhouse
                 | Membership::Lever
+                | Membership::Datadog
                 | Membership::Marketo
                 | Membership::Semrush
                 | Membership::Docusign
@@ -870,6 +891,56 @@ impl Population {
                 get("super_admins")
                     .parse()
                     .map_err(|_| "confirm the active Lever Super Admin count")?
+            }
+            Membership::Datadog => {
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !crate::user::lowercase_uuid(get("user_id"))
+                {
+                    return Err(
+                        "confirm the Datadog Incident Response bundle, date and seat user UUIDs",
+                    );
+                }
+                for field in [
+                    "on_call_schedule",
+                    "escalation_policy",
+                    "paging_preferences",
+                    "response_owner",
+                ] {
+                    if !matches!((get(field), protected), ("false", _) | ("true", "true")) {
+                        return Err(
+                            "confirm and protect all Datadog on-call and incident responsibilities",
+                        );
+                    }
+                }
+                if get("member_role") == "service"
+                    && (!get("last_on_call_duty").is_empty()
+                        || !get("last_incident_action").is_empty())
+                {
+                    return Err("do not attribute human activity to Datadog services");
+                }
+                review = match get("other_channels_checked") {
+                    "false" => {
+                        Some("check qualifying Datadog actions through integrations and chat apps")
+                    }
+                    "true"
+                        if super::evidence::date(get("activity_through"), as_of) != Some(as_of) =>
+                    {
+                        Some("verify Datadog activity coverage through the inventory date")
+                    }
+                    "true" => None,
+                    _ => return Err("confirm whether Datadog activity outside the UI was checked"),
+                };
+                let committed = get("committed_seats")
+                    .parse::<std::num::NonZeroUsize>()
+                    .map_err(|_| "confirm the committed Datadog Incident Response seat count")?
+                    .get();
+                self.incident_response = Some(IncidentResponse {
+                    assigned: total,
+                    committed,
+                    above_commitment: total.saturating_sub(committed),
+                });
+                committed
             }
             Membership::Marketo => {
                 let (api_only, reason) = self.marketo(plan, total, as_of, &get)?;
@@ -1398,6 +1469,7 @@ impl Population {
             (
                 Membership::Adobe
                 | Membership::Apollo
+                | Membership::Datadog
                 | Membership::Microsoft365
                 | Membership::Salesloft
                 | Membership::Marketo
@@ -1408,9 +1480,13 @@ impl Population {
                 "user",
             ) => false,
             (
-                Membership::Adobe | Membership::Gong | Membership::Microsoft365,
+                Membership::Adobe
+                | Membership::Datadog
+                | Membership::Gong
+                | Membership::Microsoft365,
                 "admin" | "service",
             ) => true,
+            (Membership::Datadog, _) => return Err("map Datadog roles to user, admin or service"),
             (Membership::Microsoft365, _) => {
                 return Err("map Microsoft 365 roles to user, admin or service");
             }
@@ -1640,6 +1716,7 @@ impl Population {
             Membership::AirtableWorkspace
             | Membership::AirtableOrganization
             | Membership::Apollo
+            | Membership::Datadog
             | Membership::Gong
             | Membership::Microsoft365
             | Membership::Intercom
