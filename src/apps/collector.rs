@@ -646,6 +646,9 @@ impl Scope<'_> {
         }
         let rows = evidence::collector_roster(roster, policy, date, *self)?;
         let account = headers.iter().position(|h| h == "account");
+        let membership = super::membership::Membership::for_plan(self.application, &policy.plan);
+        let role = headers.iter().position(|h| h == "member_role");
+        let service = headers.iter().position(|h| h == "service_account");
         let signals = signals(policy)?;
         if signals.iter().any(|s| headers.iter().any(|h| h == *s)) {
             return Err("use distinct collector signal names and omit them from the roster");
@@ -723,11 +726,18 @@ impl Scope<'_> {
                 if bound {
                     check_tier(policy, &row.license, &signals, dates.clone())?;
                 }
-                if self.onepassword_business(policy)
-                    && (row.license == "guest" || row.billing_limitation.is_some())
-                    && dates.clone().any(|date| !date.is_empty())
-                {
-                    return Err(super::onepassword::MEMBERS_ONLY);
+                if dates.clone().any(|date| !date.is_empty()) {
+                    if let Some(product) = membership {
+                        let field = |index: Option<usize>| {
+                            index.and_then(|i| record.get(i)).unwrap_or_default()
+                        };
+                        product.check_human_activity(field(role), field(service))?;
+                    }
+                    if self.onepassword_business(policy)
+                        && (row.license == "guest" || row.billing_limitation.is_some())
+                    {
+                        return Err(super::onepassword::MEMBERS_ONLY);
+                    }
                 }
                 if dates
                     .clone()

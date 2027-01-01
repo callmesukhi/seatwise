@@ -1101,6 +1101,9 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `adobe-creative-cloud` | [Named users](#adobe-creative-cloud) and separate license consumption. Check offline desktop work as well as cloud activity. |
 | `airtable` | [Paid collaborators](#airtable-paid-collaborators) across every permission surface or organization-wide Editor seats. Opening a base does not establish paid work. |
 | `cursor` | [Paid team seats](#cursor-team-seats), daily activity and independent paid work. Neither request counts nor an active day establish the need for a paid tier. |
+| `datadog` | [Incident Response bundle](#datadog-incident-response) assignments, not organization logins. Verify on-call duties and qualifying incident actions separately. |
+| `greenhouse`, `lever` | [Greenhouse Recruiting](#greenhouse-recruiting-users) and [Lever](#lever-users-and-sign-ins) access reviews. Verify recruiting work independently of sign-ins. |
+| `marketo` | [Marketing Users](#marketo-engage-users) include API-only identities, not contacts. Verify human activity independently of automation. |
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
 | `monday` | [Work Management](#monday-work-management) account day and independent board work. Confirm the single-product scope and reconcile guest groups separately. |
 | `gong` | [Foundation seat review](#gong-foundation-seats), [daily call activity](#gong-daily-call-activity) or mapped [Stats export](https://help.gong.io/apidocs/stats). Don't substitute a monthly total for a call date. |
@@ -1157,7 +1160,7 @@ seatwise app template training --roster roster.csv --period 120 --as-of 2026-12-
 
 Seatwise refuses the entire editable template if a signal header, account, user ID or email starts like a spreadsheet formula, even on a protected assignment. Generate the chosen report directly with a CSV library instead. Use `seatwise app check training --json` and read `collector_columns` from the `sources` entry for your format (`signals-v1` in this example). This is the exact ordered report header, not the roster header. Never prefix, rewrite or drop identifiers to get past the check.
 
-Have the trusted collector fill **only the date fields** in a copy called `activity.csv`. For example:
+Have the trusted collector fill **only the date fields** in a copy called `activity.csv`. Retain every assignment. In both collector formats, leave human dates blank for Datadog, Greenhouse and Lever service accounts and Marketo API-only users. The roster identifies these accounts, not the template. A date on any such row stops the entire import, even when protected. For example, for two human users:
 
 ```csv
 format,application,workspace,account,as_of,period,user_id,email,license,last_login,last_use,last_premium

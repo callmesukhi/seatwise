@@ -5738,6 +5738,92 @@ fn salesloft_reconciles_paid_package_assignments_separately_from_registration_an
 }
 
 #[test]
+fn external_collectors_check_human_dates_against_the_original_service_identity() {
+    use seatwise::apps::{collector::Scope, find};
+    let day = jiff::civil::date(2026, 12, 20);
+    for (application, plan, account, heading) in [
+        (
+            "datadog",
+            "incident-response",
+            "us1-ops42",
+            "### Datadog Incident Response",
+        ),
+        (
+            "greenhouse",
+            "plus",
+            "hire42",
+            "### Greenhouse Recruiting users",
+        ),
+        (
+            "lever",
+            "levertrm",
+            "talent42",
+            "### Lever users and sign-ins",
+        ),
+        ("marketo", "prime", "engage42", "### Marketo Engage users"),
+    ] {
+        let scope = Scope {
+            application,
+            workspace: "staff",
+            account: Some(account),
+        };
+        let mut policy = find(application)
+            .unwrap()
+            .recommended_policy_for(plan)
+            .unwrap();
+        policy.coverage_days = Some(120);
+        let mut source = documented_block(heading, "```csv").to_owned();
+        if application == "lever" {
+            source = source.replace(
+                ",true,false,8,1,false,false,true,",
+                ",true,true,8,1,false,false,true,",
+            );
+        }
+        let mut csv = csv::Reader::from_reader(source.as_bytes());
+        let headers = csv.headers().unwrap().clone();
+        let mut roster = csv::Writer::from_writer(Vec::new());
+        for record in std::iter::once(Ok(headers.clone())).chain(csv.records()) {
+            let record = record.unwrap();
+            roster
+                .write_record(record.iter().enumerate().filter_map(|(i, value)| {
+                    (!policy.signals.iter().any(|s| s == &headers[i])).then_some(value)
+                }))
+                .unwrap();
+        }
+        let roster = roster.into_inner().unwrap();
+        for (template, import) in [Scope::template, Scope::bound_template]
+            .into_iter()
+            .zip([Scope::import, Scope::import_bound])
+        {
+            let blank = template(&scope, &policy, &roster, day, 120).unwrap();
+            let mut csv = csv::Reader::from_reader(blank.as_slice());
+            let header = csv.headers().unwrap().clone();
+            let rows = csv.records().collect::<Result<Vec<_>, _>>().unwrap();
+            // The first two protected assignments are a person and a service.
+            // Reverse the report so a positional join cannot pass.
+            let report = |dated: usize| {
+                let mut out = csv::Writer::from_writer(Vec::new());
+                out.write_record(&header).unwrap();
+                for (index, row) in rows.iter().enumerate().rev() {
+                    let date = if index == dated { "2026-12-01" } else { "" };
+                    out.write_record(row.iter().take(row.len() - 1).chain([date]))
+                        .unwrap();
+                }
+                out.into_inner().unwrap()
+            };
+            let joined = import(&scope, &policy, &roster, &report(0), day, 120).unwrap();
+            assert!(
+                scope
+                    .evaluate(joined.as_slice(), &policy, day, None)
+                    .is_ok()
+            );
+            let error = import(&scope, &policy, &roster, &report(1), day, 120).unwrap_err();
+            assert!(error.contains("human activity"), "{application}: {error}");
+        }
+    }
+}
+
+#[test]
 fn datadog_reviews_bundle_use_without_disrupting_quiet_on_call_coverage() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

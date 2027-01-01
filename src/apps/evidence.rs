@@ -932,6 +932,9 @@ fn inspect_csv(
         let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;
         let license = get(&policy.license);
         let status_review = if let Some(product) = membership {
+            if policy.signals.iter().any(|column| !get(column).is_empty()) {
+                product.check_human_activity(get("member_role"), get("service_account"))?;
+            }
             population.record(
                 product,
                 &policy.plan,

@@ -1162,6 +1162,22 @@ def check_evidence(directory, binary, run):
     run(*command, "changed-datadog.csv", expected=1)
     if (directory / "changed-datadog.csv").exists():
         raise SystemExit("Changed protected Datadog assignment produced an inventory")
+    with (directory / "duties.csv").open(newline="", encoding="utf-8") as f:
+        roster = list(csv.reader(f))
+    with (directory / "responders.csv").open("x", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerows(row[:-2] for row in roster)
+    source = ("datadog", "--format", "signals-v2", "--roster", "responders.csv",
+              "--as-of", "2026-12-20", "--period", "120")
+    run("app", "template", *source, "--out", "duties-template.csv")
+    with (directory / "duties-template.csv").open(newline="", encoding="utf-8") as f:
+        dates = list(csv.reader(f))
+    service, = [row for row in dates if "bridge@example.com" in row]
+    service[-1] = "2026-12-19"
+    with (directory / "duties-activity.csv").open("x", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerows(dates)
+    run("app", "import", *source, "--report", "duties-activity.csv", "--out", "bad-duties.csv", expected=1)
+    if (directory / "bad-duties.csv").exists():
+        raise SystemExit("Collector attributed human work to a Datadog service account")
 
     example = guide.split("### Lever users and sign-ins\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "lever", "--plan", "levertrm", "--account", "talent42",

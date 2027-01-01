@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Both [external collector formats](docs/applications.md#external-activity-collectors) now reject human dates on Datadog, Greenhouse and Lever service accounts and Marketo API-only users before saving a joined CSV, not just at audit.
 - Catalog v65 replaces the Datadog template with [Incident Response bundle reviews](docs/applications.md#datadog-incident-response) and optional offline `datadog-seats` checks. Rebuild old profiles for this bundle only, without per-user prices or change rules. Regenerate open detailed reviews and decisions, and independently recheck settings before recapturing scheduled pins.
 - [Plan renewals after review](docs/applications.md#plan-renewals-after-review) with `review --all --decisions ... --preview --notice-within 90`, **24** then `:outlook`, or `Workspace::decision_forecast`. The window starts on the recheck date. Only accepted changes affect the forecast.
 - Catalog v64 replaces the generic [Lever template](docs/applications.md#lever-users-and-sign-ins) with access reviews and an optional offline `lever-activity` import. Rebuild earlier Lever profiles with the new roster, no pricing and Keep or Review rules only. Regenerate open detailed reviews and decisions. Independently review and recapture scheduled settings pins after this catalog change.

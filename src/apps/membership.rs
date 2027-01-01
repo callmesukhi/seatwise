@@ -463,6 +463,29 @@ impl Membership {
         }
     }
 
+    /// Check dated evidence against the original roster, not just the report.
+    pub(super) fn check_human_activity(
+        self,
+        role: &str,
+        service_account: &str,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::Datadog if role == "service" => {
+                Err("do not attribute human activity to Datadog services")
+            }
+            Self::Greenhouse if service_account == "true" => {
+                Err("do not attribute human activity to Greenhouse services")
+            }
+            Self::Lever if service_account == "true" => {
+                Err("do not attribute human activity to Lever services")
+            }
+            Self::Marketo if role == "api-only" => {
+                Err("do not attribute human activity to Marketo API-only users")
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// A recent secondary signal alone need not justify the license.
     pub(super) fn work_review(self, signals: &[Observation]) -> Option<&'static str> {
         let (work, reason) = match self {
@@ -737,9 +760,6 @@ impl Population {
             return Err("inconsistent Marketo user allowances");
         }
         if get("member_role") == "api-only" {
-            if !get("last_login").is_empty() || !get("last_marketo_work").is_empty() {
-                return Err("do not attribute human activity to Marketo API-only users");
-            }
             counts.api_only_users += 1;
         }
         let review = match get("other_use_checked") {
@@ -831,9 +851,6 @@ impl Population {
                 }
                 if get("service_account") == "true" {
                     self.services += 1;
-                    if !get("last_login").is_empty() || !get("last_recruiting_work").is_empty() {
-                        return Err("do not attribute human activity to Greenhouse services");
-                    }
                 }
                 review = match get("all_jobs_checked") {
                     "false" => Some(
@@ -871,11 +888,6 @@ impl Population {
                         );
                     }
                 }
-                if get("service_account") == "true"
-                    && (!get("last_login").is_empty() || !get("last_recruiting_work").is_empty())
-                {
-                    return Err("do not attribute human activity to Lever services");
-                }
                 review = match get("other_work_checked") {
                     "false" => {
                         Some("check Lever work beyond scheduled interviews and panel feedback")
@@ -912,12 +924,6 @@ impl Population {
                             "confirm and protect all Datadog on-call and incident responsibilities",
                         );
                     }
-                }
-                if get("member_role") == "service"
-                    && (!get("last_on_call_duty").is_empty()
-                        || !get("last_incident_action").is_empty())
-                {
-                    return Err("do not attribute human activity to Datadog services");
                 }
                 review = match get("other_channels_checked") {
                     "false" => {
