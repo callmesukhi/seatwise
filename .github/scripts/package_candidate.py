@@ -260,6 +260,10 @@ def check_directory_groups(directory, run, guide):
                     before_directory_sha256=hashlib.sha256(upstream.read_bytes()).hexdigest())
     if json.loads(checked.read_bytes()) != expected or hashlib.sha256(checked.read_bytes()).hexdigest() not in output:
         raise SystemExit("Expected private routing pinned to both pre-change exports")
+    before_groups = directory / "studio-before.json"
+    before_groups.write_bytes(upstream.read_bytes())
+    proof = ("--before-app", original.name, "--before-directory", before_groups.name,
+             "--group-review-sha256", hashlib.sha256(checked.read_bytes()).hexdigest())
     observed = (*inputs, "--observed", folder.name, "--directory-observed", upstream.name)
     for code in (0, 3):
         if code:
@@ -268,12 +272,23 @@ def check_directory_groups(directory, run, guide):
         receipt = directory / f"studio-receipt-{code}.json"
         output += run("verify", "--all", "--whole-inventory", *observed, "--as-of", today,
                       "--export", receipt.name, expected=code)
-        replay = run("app", "replay", *observed, "--receipt", receipt.name, "--receipt-sha256",
-                     hashlib.sha256(receipt.read_bytes()).hexdigest(), "--json", expected=code)
+        command = ("app", "replay", *observed, "--receipt", receipt.name, "--receipt-sha256",
+                   hashlib.sha256(receipt.read_bytes()).hexdigest(), "--json")
+        replay = run(*command, expected=code)
         summary = json.loads(replay)
-        if (summary["receipt_version"] != 7 or summary["needs_review"] != int(bool(code))
-                or any(s in output + replay for s in ("@", "app-1", "person-1", "group-pro", "studio-case"))):
+        combined = run(*command, *proof, expected=code)
+        if (summary["version"] != 1 or summary["receipt_version"] != 7 or summary["needs_review"] != int(bool(code))
+                or json.loads(combined) != dict(summary, version=4, checked_group_review=True)
+                or any(s in output + replay + combined for s in ("@", "app-1", "person-1", "group-pro", "studio-case"))
+                or pin in combined or proof[-1] in combined):
             raise SystemExit("Expected joint group and application results without private IDs")
+    for i in range(0, len(proof), 2):
+        run(*command, *proof[:i], *proof[i + 2:], expected=2)
+    if run(*command, *proof[:-1], hashlib.sha256(route.read_bytes()).hexdigest(), expected=1):
+        raise SystemExit("Snapshot-only routing must not reproduce checked routing")
+    before_groups.write_bytes(before_groups.read_bytes() + b"\n")
+    if run(*command, *proof, expected=1):
+        raise SystemExit("Reformatted pre-change evidence produced a replay result")
 
 
 def check_evidence(directory, binary, run):

@@ -154,11 +154,15 @@ impl Directory {
             "expected named directory observations with explicit group lists",
         )?;
         let scope = baseline.scope();
+        let date_matches = match phase {
+            Phase::Before => report.as_of == snapshot.archive.captured_on,
+            Phase::After => report.as_of == snapshot.as_of.to_string(),
+        };
         if report.kind != "directory_group_observations"
             || report.version != 1
             || !report.complete
             || report.snapshot_sha256 != snapshot.sha256
-            || report.as_of != snapshot.as_of.to_string()
+            || !date_matches
             || report.application != scope.application
             || report.workspace != scope.workspace
             || Some(report.account.as_str()) != scope.account
@@ -298,10 +302,19 @@ impl Snapshot {
         application_csv: &[u8],
         directory_json: &[u8],
     ) -> Result<Value, &'static str> {
-        let mut review = self.group_review(today)?;
         if self.as_of != today {
             return Err("compare pre-change observations on the snapshot date");
         }
+        self.reconstruct_group_review(today, application_csv, directory_json)
+    }
+
+    pub(super) fn reconstruct_group_review(
+        &self,
+        captured: Date,
+        application_csv: &[u8],
+        directory_json: &[u8],
+    ) -> Result<Value, &'static str> {
+        let mut review = self.group_review(captured)?;
         if application_csv.len() > super::MAX_SIZE {
             return Err("application observations exceed 64 MiB");
         }
@@ -311,7 +324,7 @@ impl Snapshot {
             baseline.scenarios_at(Coverage::WholeInventory, Phase::Before)?,
             application_csv,
             baseline.scope(),
-            today,
+            captured,
         )?;
         if seats.values().any(|s| *s != Status::Matches) {
             return Err(

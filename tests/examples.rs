@@ -7619,6 +7619,104 @@ fn checked_group_routing_requires_the_original_state_on_both_sides() {
 }
 
 #[test]
+fn historical_group_routing_checks_capture_day_even_after_later_sync() {
+    use seatwise::apps::verification::{Replay, Snapshot};
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let sync = day.tomorrow().unwrap();
+    let (host, audit, reply, pin) = group_decisions(day);
+    let archive = host
+        .archive_group_decisions(day, &audit, &reply, &pin, false)
+        .unwrap();
+    let parse = |on| {
+        Snapshot::parse_pinned(
+            &archive.snapshot_json,
+            &archive.snapshot_sha256,
+            &archive.worklist_json,
+            None,
+            on,
+            on,
+        )
+        .unwrap()
+    };
+    let [_, _, _, after, before] = group_csvs();
+    let post = documented_block(GROUP_EXAMPLE, "```json")
+        .replace("SNAPSHOT_PIN", &archive.snapshot_sha256);
+    let mut pre: Value = serde_json::from_str(&post).unwrap();
+    for field in ["direct_groups", "effective_groups"] {
+        pre["observations"][0][field] = json!(["group-pro"]);
+    }
+    let pre = pre.to_string();
+    let snapshot = parse(day);
+    let checked = snapshot
+        .checked_group_review(day, before.as_bytes(), pre.as_bytes())
+        .unwrap();
+    let proof = digest(serde_json::to_string_pretty(&checked).unwrap());
+    let after = after.replace("2026-12-20", "2026-12-21");
+    let post = post.replace("2026-12-20", "2026-12-21");
+    let next = parse(sync);
+    assert!(
+        next.checked_group_review(day, before.as_bytes(), pre.as_bytes())
+            .is_err()
+    );
+    let (receipt, receipt_pin) = next
+        .compare_groups(after.as_bytes(), post.as_bytes())
+        .unwrap()
+        .export()
+        .unwrap();
+    let replay = Replay::parse_pinned(
+        &archive.snapshot_json,
+        &archive.snapshot_sha256,
+        &archive.worklist_json,
+        &receipt,
+        &receipt_pin,
+        jiff::civil::date(2027, 3, 1),
+    )
+    .unwrap();
+    let verify = |csv: &str, json: &str, pin: &str| {
+        replay.check_groups_with_review(
+            after.as_bytes(),
+            post.as_bytes(),
+            csv.as_bytes(),
+            json.as_bytes(),
+            pin,
+        )
+    };
+    let summary = verify(before, &pre, &proof).unwrap();
+    assert_eq!((summary.matched, summary.needs_review), (2, 0));
+    assert_eq!(summary.observed_date, "2026-12-21");
+    let unchecked =
+        digest(serde_json::to_string_pretty(&snapshot.group_review(day).unwrap()).unwrap());
+    assert!(verify(before, &pre, &unchecked).is_err());
+    assert!(verify(&format!("{before}\n"), &pre, &proof).is_err());
+    assert!(verify(before, &format!("{pre}\n"), &proof).is_err());
+    assert!(verify(before, &post, &proof).is_err());
+    assert!(
+        replay
+            .check_groups_with_review(
+                after.as_bytes(),
+                format!("{post}\n").as_bytes(),
+                before.as_bytes(),
+                pre.as_bytes(),
+                &proof,
+            )
+            .is_err()
+    );
+    // Even a pin for a correctly formatted route cannot excuse conflicting pre-change grants.
+    let drift = pre.replacen(r#""group_only":true"#, r#""group_only":false"#, 1);
+    let mut forged = checked;
+    forged["before_directory_sha256"] = json!(digest(&drift));
+    assert!(
+        verify(
+            before,
+            &drift,
+            &digest(serde_json::to_string_pretty(&forged).unwrap())
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn group_receipt_needs_both_exports_including_the_empty_source_and_protected_member() {
     use seatwise::apps::verification::{Coverage, Replay, Snapshot};
     use serde_json::{Value, json};

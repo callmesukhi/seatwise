@@ -838,7 +838,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
             ui.step("4 Save manual bundle against pinned decisions, 5 Save middleware simulation against pinned decisions")?;
             ui.step("6 Replay a historical receipt, 7 Replay with independent middleware grants, 8 Replay with grants and the exact receiver route")?;
             ui.step("Directory groups: 9 Save one downgrade against pinned decisions, 10 Export snapshot-only routing, 11 Compare both exports, 12 Replay both exports")?;
-            ui.step("13 Recheck both systems before exporting one person's routing")?;
+            ui.step("13 Recheck both systems before exporting one person's routing, 14 Replay checked routing and both outcomes")?;
             match ui
                 .prompt("Choose a snapshot task (Enter to cancel):")?
                 .as_str()
@@ -855,6 +855,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     (false, false)
                 }
                 "12" => return replay::guided(ui, replay::Evidence::Directory),
+                "14" => return replay::guided(ui, replay::Evidence::CheckedDirectory),
                 choice @ ("4" | "5" | "9") => {
                     linked = true;
                     linked_workflow = choice == "5";
@@ -862,7 +863,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1 through 13".into()),
+                _ => return Err("choose 1 through 14".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {

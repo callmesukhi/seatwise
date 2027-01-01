@@ -78,6 +78,8 @@ Rehearse [directory group verification](applications.md#verify-a-directory-group
 
 For [pre-change routing](applications.md#recheck-both-systems-before-sharing-routing), give `app group-review` both fresh exports. Try an already assigned destination and a new effective group on the protected assignment. Neither may create a file. With unchanged assignments, compare the v2 routing digests to the original inputs. Confirm the same inputs cannot pass as a successful post-change comparison.
 
+For [checked replay](applications.md#replay-checked-routing-and-outcomes), retain the routing digest independently and use a later observation day. Try a snapshot-only routing digest and a reformatted pre-change export. Neither may produce a summary. With original files, a stale upstream grant must still require review even if the handoff reproduced.
+
 Put a second authority's assignment for the selected workspace in another profile's export. The selected audit must stop, even if the selected profile has no grant source. Supply both authorities together. Check that competing assignments for one person and license stay in review while unrelated assignments can still be priced.
 
 For [mixed sources](applications.md#mixed-assignment-sources), check a directory grant against a competing middleware rule. Try the same authority in both files, a stale flat export, and a directory ID on a flat-only roster row. Change a flat grant ID after audit and confirm the old worklist cannot be exported.

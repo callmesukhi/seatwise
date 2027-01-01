@@ -133,6 +133,8 @@ After separately approved manual work, use [`verify --template`](docs/applicatio
 
 Keep the receipt digest separately when you verify an assignment snapshot. [Replay a past comparison](docs/applications.md#replay-a-historical-receipt) with `seatwise app replay` or **27** then **6** to check the original evidence without reopening the workspace. For a workflow-managed change, choose **27** then **7** to [check for rules that could restore the old license](docs/applications.md#check-independent-middleware-grants) even when the app shows the right seat.
 
+For a directory downgrade, keep the **Group review SHA-256** from the pre-change check. Use **27** then **14** to [replay the handoff and both systems' outcomes](docs/applications.md#replay-checked-routing-and-outcomes) without exposing the member's IDs again.
+
 ## Quick start
 
 Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for prerelease downloads. To try one without Rust, [verify and extract the archive](docs/install.md#verify-a-prerelease-archive), then run the [sample audit](docs/first-audit.md#try-the-sample). Binaries are unsigned and not notarized.

@@ -960,6 +960,21 @@ Use the same `directory_group_observations` v1 schema for `before.json`. Collect
 
 The private v2 routing file adds `before_app_sha256` and `before_directory_sha256` to the v1 fields. Retain both original files privately and check these digests separately. Matching files do not prove collection time, current protections, activity, authorization or future synchronization. Verify those independently and collect **new** observations after any change.
 
+#### Replay checked routing and outcomes
+
+Keep the **Group review SHA-256** printed for `checked-routing.json` separately at handoff. To reproduce that exact routing and the subsequent v7 comparison without loading today's profiles, choose **27** then **14**, or run:
+
+```sh
+seatwise app replay --worklist queue.json --snapshot groups.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt result.json --receipt-sha256 RECEIPT_PIN --observed observed \
+  --directory-observed directory.json --group-review-sha256 GROUP_REVIEW_PIN \
+  --before-app before.csv --before-directory before.json --json
+```
+
+Use the single original CSV and directory JSON from **capture day** for `--before-*`. Use the original observation folder and directory JSON from **after sync** for the outcome, even if sync completed later. Seatwise checks everyone in both systems and reconstructs the routing privately. It doesn't need the routing file itself or expose it again. A snapshot-only routing digest, a changed export (even just new line endings) or missing evidence stops replay without a summary.
+
+The opt-in `historical_receipt_replay` v4 summary adds `checked_group_review: true` to the v1 counts. It means the checked routing was reproduced, not that someone received or approved it. Inspect `needs_review`: a stale effective group still returns exit 3. Without the three additional options, v1 replay checks the outcome only.
+
 ### Compare the outcome of manual work
 
 If you didn't [save original assignments](#save-original-assignments), use `--before` with a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the original profile, commercial terms and all grant, linked roster and usage evidence unchanged. With either method, after separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log.

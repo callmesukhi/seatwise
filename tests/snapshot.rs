@@ -86,7 +86,26 @@ fn joint_directory_receipt_replays_with_an_independently_encoded_stale_grant() {
     );
     let later = "2027-03-01".parse().unwrap();
     let replay = Replay::parse_pinned(before, pin, work, &receipt, &digest, later).unwrap();
-    let summary = replay.check_groups(app, directory).unwrap();
+    let original = std::str::from_utf8(app)
+        .unwrap()
+        .replace("pro,false", "pro,true")
+        .replacen("basic,true", "basic,false", 1);
+    let upstream = std::str::from_utf8(directory).unwrap().replace(
+        r#"["group-basic"],"effective_groups":["group-basic","group-pro"]"#,
+        r#"["group-pro"],"effective_groups":["group-pro"]"#,
+    );
+    // Independent pretty, sorted v2 routing, including both exact pre-change digests.
+    let review_pin = "95b693fac943da6600f213ab257b7b5b8cbabf83402641a7866cf30453a46dd0";
+    let summary = replay
+        .check_groups_with_review(
+            app,
+            directory,
+            original.as_bytes(),
+            upstream.as_bytes(),
+            review_pin,
+        )
+        .unwrap();
+    assert_eq!(summary.needs_review, 1);
     assert_eq!(summary.applications["custom"].selected.differs, 1);
     assert_eq!(
         summary.applications["custom"]

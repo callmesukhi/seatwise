@@ -174,6 +174,43 @@ impl Replay {
         self.check_with(Some(directory_json), |_| Ok(application_csv))
     }
 
+    /// Reconstruct the checked v2 routing against its independently saved digest,
+    /// then reproduce the joint v7 receipt. Pre-change evidence is from capture
+    /// day; the original outcome may have been observed later. Never returns
+    /// historical routing for reuse. Inspect `needs_review` even on success.
+    pub fn check_groups_with_review(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+        before_application_csv: &[u8],
+        before_directory_json: &[u8],
+        review_sha256: &str,
+    ) -> Result<ReplaySummary, String> {
+        self.check_review_pin(before_application_csv, before_directory_json, review_sha256)?;
+        self.check_groups(application_csv, directory_json)
+    }
+
+    pub(crate) fn check_review_pin(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+        pin: &str,
+    ) -> Result<(), &'static str> {
+        if self.version != 7 {
+            return Err("checked group routing requires a joint v7 receipt");
+        }
+        let captured = parse_export_date(&self.snapshot.archive.captured_on)?;
+        let review =
+            self.snapshot
+                .reconstruct_group_review(captured, application_csv, directory_json)?;
+        let bytes = serde_json::to_vec_pretty(&review)
+            .map_err(|_| "cannot encode checked group routing")?;
+        if !hex_digest(Sha256::digest(bytes)).eq_ignore_ascii_case(pin) {
+            return Err("original observations did not reproduce the checked group review SHA-256");
+        }
+        Ok(())
+    }
+
     /// Reproduce a whole-inventory middleware receipt (v4 or v6) from its
     /// original application CSV, then check a separately pinned, same-day
     /// `middleware_observations` v1 export. This does not prove who acted.

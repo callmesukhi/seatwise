@@ -33,6 +33,15 @@ pub struct Options {
     /// Exact original independent group observations (required for v7 only).
     #[arg(long, value_name = "JSON", conflicts_with_all = ["middleware_observed", "middleware_sha256", "route", "route_sha256"])]
     directory_observed: Option<PathBuf>,
+    /// Reproduce checked v2 routing using the independently saved Group review SHA-256.
+    #[arg(long, requires_all = ["directory_observed", "before_app", "before_directory"], value_name = "SHA256")]
+    group_review_sha256: Option<String>,
+    /// Exact application CSV used when exporting checked routing.
+    #[arg(long, requires = "group_review_sha256", value_name = "CSV")]
+    before_app: Option<PathBuf>,
+    /// Exact directory JSON used when exporting checked routing.
+    #[arg(long, requires = "group_review_sha256", value_name = "JSON")]
+    before_directory: Option<PathBuf>,
     /// Independent workflow grant observations for a whole-inventory middleware receipt.
     #[arg(long, requires = "middleware_sha256", value_name = "JSON")]
     middleware_observed: Option<PathBuf>,
@@ -60,6 +69,18 @@ impl Options {
             &self.receipt_sha256,
             today(),
         )?;
+        let checked = match (&self.group_review_sha256, &self.before_app, &self.before_directory) {
+            (Some(pin), Some(app), Some(directory)) if self.directory_observed.is_some() => {
+                replay.check_review_pin(
+                    &read_artifact(app, "pre-change application observations", 64)?,
+                    &read_artifact(directory, "pre-change directory observations", 16)?,
+                    pin,
+                )?;
+                true
+            }
+            (None, None, None) => false,
+            _ => return Err("supply both pre-change exports, group review digest and post-change directory observations".into()),
+        };
         let (summary, middleware, exact) =
             match (&self.middleware_observed, &self.middleware_sha256) {
                 (Some(path), Some(pin)) if !replay.is_portfolio() => {
@@ -121,12 +142,15 @@ impl Options {
                 struct Report<'a> {
                     kind: &'static str,
                     version: u8,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    checked_group_review: Option<bool>,
                     #[serde(flatten)]
                     summary: &'a ReplaySummary,
                 }
                 let report = Report {
                     kind: "historical_receipt_replay",
-                    version: 1,
+                    version: if checked { 4 } else { 1 },
+                    checked_group_review: checked.then_some(true),
                     summary: &summary,
                 };
                 writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
@@ -145,6 +169,12 @@ impl Options {
                 if let Some(other) = &counts.unselected {
                     display(ui, app, "unselected", other)?;
                 }
+            }
+            if checked {
+                writeln!(
+                    ui.out,
+                    "Reproduced checked routing from both pre-change exports."
+                )?;
             }
             if self.directory_observed.is_some() {
                 writeln!(
@@ -193,6 +223,7 @@ fn display(ui: &mut Terminal<'_>, app: &str, scope: &str, c: &Outcomes) -> Resul
 pub(super) enum Evidence {
     Application,
     Directory,
+    CheckedDirectory,
     Grants,
     Route,
 }
@@ -222,7 +253,8 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         receipt_sha256,
         observed,
     ] = answers;
-    let directory_observed = if matches!(evidence, Evidence::Directory) {
+    let directory_observed = if matches!(evidence, Evidence::Directory | Evidence::CheckedDirectory)
+    {
         let path = ui.prompt("Original directory group observations JSON:")?;
         if path.is_empty() {
             return Ok(());
@@ -231,6 +263,24 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
     } else {
         None
     };
+    let (group_review_sha256, before_app, before_directory) =
+        if matches!(evidence, Evidence::CheckedDirectory) {
+            let pin = ui.prompt("Independent Group review SHA-256 from checked routing (v2):")?;
+            if pin.is_empty() {
+                return Ok(());
+            }
+            let csv = ui.prompt("Original pre-change application CSV:")?;
+            if csv.is_empty() {
+                return Ok(());
+            }
+            let json = ui.prompt("Original pre-change directory JSON:")?;
+            if json.is_empty() {
+                return Ok(());
+            }
+            (Some(pin), Some(csv.into()), Some(json.into()))
+        } else {
+            (None, None, None)
+        };
     let (middleware_observed, middleware_sha256) =
         if matches!(evidence, Evidence::Grants | Evidence::Route) {
             let path =
@@ -267,6 +317,9 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         receipt_sha256,
         observed: observed.into(),
         directory_observed,
+        group_review_sha256,
+        before_app,
+        before_directory,
         middleware_observed,
         middleware_sha256,
         route,
