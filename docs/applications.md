@@ -1155,6 +1155,8 @@ Map the latest verified work requiring a paid license in each product, not login
 
 For an optional inventory cross-check, use read-only Lucid REST v1 data from [List Subscriptions](https://developer.lucid.co/reference/listsubscriptions), [List Licenses for Subscription](https://developer.lucid.co/reference/listsubscriptionlicenses) (`licenses:admin.readonly`) and [List Users](https://developer.lucid.co/reference/listusers) (`account.user:readonly` for account tokens or `account.users:admin.readonly` for admin user tokens). Follow every [next link](https://developer.lucid.co/reference/reference-rest#pagination) before projecting this private Seatwise JSON. Retain just the selected subscription, its complete grant list and the matching directory users. Omit names, avatars, unrelated users and credentials. Supply `captured_at` in UTC, verified `product_scope` and `complete` yourself. These attestations are not vendor fields.
 
+Use `YYYY-MM-DDTHH:MM:SSZ` throughout, optionally with one to nine fractional digits after a decimal point. The subscription must have started but not ended at capture. Each grant must already exist, even if it dates from a previous term.
+
 ```json
 {
   "captured_at":"2026-12-20T23:59:59Z", "product_scope":"enterprise-suite", "complete":true,

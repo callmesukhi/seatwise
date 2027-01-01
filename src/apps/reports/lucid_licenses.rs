@@ -66,8 +66,26 @@ fn snapshot(bytes: &[u8]) -> Result<Snapshot> {
 }
 
 fn utc(value: &str) -> Result<Timestamp> {
-    const INVALID: &str = "expected a Lucid UTC timestamp ending in Z";
-    if !value.ends_with('Z') || value.as_bytes().get(10) != Some(&b'T') {
+    const INVALID: &str = "expected a Lucid UTC timestamp with seconds ending in Z";
+    // Jiff also accepts partial times and normalizes :60 to :59. Neither
+    // establishes an exact instant for an assignment or term boundary.
+    let body = value.strip_suffix('Z').ok_or(INVALID)?;
+    let seconds = match body.split_once('.') {
+        Some((seconds, digits))
+            if (1..=9).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            seconds
+        }
+        Some(_) => return Err(INVALID),
+        None => body,
+    };
+    let bytes = seconds.as_bytes();
+    if bytes.len() != 19
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[17] > b'5'
+    {
         return Err(INVALID);
     }
     value.parse().map_err(|_| INVALID)
@@ -112,6 +130,13 @@ pub(super) fn parse(
     }
     let mut users = BTreeMap::new();
     for user in export.users {
+        if user
+            .roles
+            .iter()
+            .any(|role| role.is_empty() || role.trim() != role || role.contains(char::is_control))
+        {
+            return Err("expected nonempty Lucid administrative role names");
+        }
         if user.account_id.to_string() != account
             || !user.enabled
             || user.email.trim() != user.email

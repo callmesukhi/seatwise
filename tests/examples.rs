@@ -4630,7 +4630,35 @@ inactive="review"
     let original = import(report, 120).unwrap();
     let mut reordered: serde_json::Value = serde_json::from_str(report).unwrap();
     reordered["licenses"].as_array_mut().unwrap().reverse();
+    reordered["users"].as_array_mut().unwrap().reverse();
     assert_eq!(import(&reordered.to_string(), 120).unwrap(), original);
+    let capture = "2026-12-20T23:59:59Z";
+    let start = "2026-01-01T00:00:00Z";
+    let end = "2027-01-01T00:00:00Z";
+    assert_eq!(
+        import(
+            &report
+                .replace(start, capture)
+                .replace("09:00:00Z", "09:00:00.001Z"),
+            120
+        )
+        .unwrap(),
+        original
+    );
+    assert!(import(&report.replace(end, capture), 120).is_err());
+    for time in [
+        "09Z",
+        "09:00Z",
+        "090000Z",
+        "09:00:60Z",
+        "09:00:00,123Z",
+        "09:00:00.0000000001Z",
+    ] {
+        assert!(
+            import(&report.replace("09:00:00Z", time), 120).is_err(),
+            "{time}"
+        );
+    }
     for (from, to) in [
         ("\"complete\":true", "\"complete\":false"),
         ("enterprise-suite", "lucidchart"),
@@ -4651,6 +4679,7 @@ inactive="review"
             "\"userId\":101,\"enabled\":false",
         ),
         ("[\"account-owner\"]", "[]"),
+        ("[\"account-owner\"]", "[\" \"]"),
         ("\"roles\":[]", "\"roles\":[\"group-admin\"]"),
         ("kit@example.com", "ren@example.com"),
         ("\"enabled\":true", "\"enabled\":true,\"enabled\":true"),
