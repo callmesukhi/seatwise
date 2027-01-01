@@ -90,6 +90,8 @@ Split one shared group between two configured exports of the same directory. Eve
 
 For [direct Entra app roles](applications.md#compare-direct-entra-app-roles), keep both CSV exports unchanged. Change only a protected user's role in Graph, then separately replace the assignment ID. Expect exit 3 with different counts. A wrong resource, group assignment or unfinished page chain must fail without a summary. Never use role agreement to assert that Entra supports an in-place change.
 
+For [direct Okta app users](applications.md#compare-direct-okta-app-users), swap the two linked account IDs without changing either tier. Expect exit 3 with two account mismatches. Restore the links and change just the protected person's tier. Expect one tier mismatch. Refuse group assignments and unsynchronized users rather than filtering them out.
+
 Rehearse [direct IdP verification](applications.md#verify-a-direct-idp-downgrade) with two personal grants. Refuse routing if the change requires replacement. Check an unchanged assignment ID after a downgrade, then a recreated grant, an extra effective tier and a protected person's lost access. Reproducing the original routing must not clear those differences.
 
 Rehearse [directory group verification](applications.md#verify-a-directory-group-downgrade) with a protected destination holder. A shared destination must block capture. Check that only the selected member appears in administrator routing. Restore the old group alongside a correct application downgrade, omit the empty source binding, then remove the protected member's access. None may pass. Replay must require both exact exports.

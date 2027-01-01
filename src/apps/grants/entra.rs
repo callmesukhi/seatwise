@@ -6,8 +6,7 @@ use std::io::Read;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use super::{GrantKind, Grants, Owner, Policy, Scope, distinct_ids, valid_user_id};
-use crate::apps::collector::identities;
+use super::{Grants, Owner, Policy, Scope, direct, distinct_ids};
 use crate::config::ObjectId;
 use crate::user::lowercase_uuid;
 
@@ -75,7 +74,7 @@ struct Export {
     complete: bool,
     total: usize,
     service_principal: Resource,
-    pages: Vec<Page>,
+    pages: Vec<direct::Page<Assignment>>,
 }
 
 #[derive(Deserialize)]
@@ -95,13 +94,6 @@ struct Definition {
     value: String,
     is_enabled: bool,
     allowed_member_types: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Page {
-    has_more: bool,
-    value: Vec<Assignment>,
 }
 
 #[derive(Deserialize)]
@@ -150,13 +142,7 @@ impl Export {
         if !raw["service_principal"]["appRoles"]
             .as_array()
             .is_some_and(|roles| roles.iter().all(|role| role.is_object()))
-            || !raw["pages"].as_array().is_some_and(|pages| {
-                pages.iter().all(|page| {
-                    page["value"]
-                        .as_array()
-                        .is_some_and(|rows| rows.iter().all(|row| row.is_object()))
-                })
-            })
+            || !direct::named_pages(&raw)
         {
             return Err(INVALID);
         }
@@ -174,7 +160,6 @@ impl Export {
             || self.version != 1
             || self.as_of != date.to_string()
             || !self.complete
-            || self.pages.is_empty()
             || self.tenant_id != mapping.tenant_id
             || resource.id != mapping.service_principal_id
             || resource.service_principal_type != "Application"
@@ -211,28 +196,22 @@ impl Export {
             return Err(MAPPING);
         }
         let mut observed = BTreeMap::new();
-        let pages = self.pages.len();
-        for (index, page) in self.pages.into_iter().enumerate() {
-            if page.has_more != (index + 1 < pages) {
-                return Err(INVALID);
-            }
-            for grant in page.value {
-                if grant.principal_type != "User"
-                    || grant.resource_id != resource.id
-                    || grant.principal_id == resource.id
-                    || grant.principal_id == self.tenant_id
-                    || !definitions.contains_key(&grant.app_role_id)
-                    || observed
-                        .insert(grant.principal_id.to_string(), grant)
-                        .is_some()
-                {
-                    return Err(
-                        "expected unique direct user grants for the mapped enterprise application",
-                    );
-                }
+        for grant in direct::records(self.pages, self.total).ok_or(INVALID)? {
+            if grant.principal_type != "User"
+                || grant.resource_id != resource.id
+                || grant.principal_id == resource.id
+                || grant.principal_id == self.tenant_id
+                || !definitions.contains_key(&grant.app_role_id)
+                || observed
+                    .insert(grant.principal_id.to_string(), grant)
+                    .is_some()
+            {
+                return Err(
+                    "expected unique direct user grants for the mapped enterprise application",
+                );
             }
         }
-        if observed.len() != self.total || !distinct_ids(observed.values().map(|grant| &grant.id)) {
+        if !distinct_ids(observed.values().map(|grant| &grant.id)) {
             return Err(INVALID);
         }
         Ok(observed)
@@ -257,25 +236,20 @@ impl Grants {
             return Err("maximum Entra role map 1 MiB and report 16 MiB");
         }
         let mapping = Mapping::parse(mapping_toml, scope, policy)?;
-        let rows = scope.evaluate(inventory, policy, date, Some(self))?;
-        let users = identities(&rows)?;
-        if rows.is_empty() || users.len() != rows.len() || !distinct_ids(users.keys()) {
-            return Err(DIRECT);
-        }
+        let rows = self.direct_users(
+            scope,
+            inventory,
+            policy,
+            date,
+            Owner::Entra,
+            mapping.tenant_id.as_str(),
+        )?;
         let mut observed = Export::parse(report_json)?.assignments(&mapping, date)?;
         let mut result = EntraRoles::default();
-        let mut principals = BTreeSet::new();
-        for row in &rows {
-            let Some(("directory", subject)) = self.bound_grant(row) else {
-                return Err(DIRECT);
-            };
-            if row.corroborated_route() != Some((Owner::Entra, GrantKind::Direct))
-                || subject.authority_id != mapping.tenant_id.as_str()
-                || !lowercase_uuid(&subject.user_id)
+        for (row, subject) in rows {
+            if !lowercase_uuid(&subject.user_id)
                 || subject.user_id == mapping.service_principal_id.as_str()
                 || subject.user_id == subject.authority_id
-                || !principals.insert(&subject.user_id)
-                || !valid_user_id(&subject.grant_id)
             {
                 return Err(DIRECT);
             }

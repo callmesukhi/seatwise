@@ -4,16 +4,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use jiff::civil::Date;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{Profile, ROOT, Result, Terminal, parse_date, path, profile_keys};
+use super::{Profile, ROOT, Result, Terminal, path, profile_keys};
 use crate::apps::evidence::Owner;
 use crate::apps::grants::{
-    Authorities, EntraRoles, GrantRecord, Grants, Ownership, OwnershipRecords, Source, schema,
+    Authorities, EntraRoles, GrantRecord, Grants, OktaUsers, Ownership, OwnershipRecords, Source,
+    schema,
 };
 use crate::apps::portfolio::document::ReviewId;
 
@@ -83,43 +85,85 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn show_entra_roles(
-    ui: &mut Terminal<'_>,
-    profile: &Profile,
-    date: Date,
-    counts: &EntraRoles,
-    json: bool,
-) -> Result<()> {
-    if json {
-        let report = json!({
-            "kind":"entra_role_comparison", "version":1, "application":profile.application,
-            "workspace":profile.workspace, "as_of":date.to_string(),
-            "reconciled":counts.reconciled(), "counts":counts,
-        });
-        writeln!(ui.out, "{report}")?;
-        return Ok(());
+pub(super) enum Check<'a> {
+    Owners(bool),
+    Entra(&'a Path, &'a Path),
+    Okta(&'a Path, &'a Path),
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(super) enum Comparison {
+    Entra(EntraRoles),
+    Okta(OktaUsers),
+}
+
+impl Comparison {
+    pub(super) fn show(
+        &self,
+        ui: &mut Terminal<'_>,
+        profile: &Profile,
+        date: Date,
+        json: bool,
+    ) -> Result<ExitCode> {
+        let (kind, label, reconciled) = match self {
+            Self::Entra(c) => (
+                "entra_role_comparison",
+                "Direct Entra app roles",
+                c.reconciled(),
+            ),
+            Self::Okta(c) => (
+                "okta_user_comparison",
+                "Direct Okta app users",
+                c.reconciled(),
+            ),
+        };
+        if json {
+            let report = json!({
+                "kind":kind, "version":1, "application":profile.application,
+                "workspace":profile.workspace, "as_of":date.to_string(),
+                "reconciled":reconciled, "counts":self,
+            });
+            writeln!(ui.out, "{report}")?;
+        } else {
+            writeln!(
+                ui.out,
+                "{} / {} | {date} UTC | {label}",
+                profile.application, profile.workspace
+            )?;
+            match self {
+                Self::Entra(c) => writeln!(
+                    ui.out,
+                    "{} matched | {} replaced | {} different role | {} missing from Graph | {} unexpected in Graph",
+                    c.matched, c.replaced, c.different_role, c.missing, c.unexpected
+                )?,
+                Self::Okta(c) => writeln!(
+                    ui.out,
+                    "{} matched | {} different account | {} different tier | {} missing from Okta | {} unexpected in Okta",
+                    c.matched, c.different_account, c.different_tier, c.missing, c.unexpected
+                )?,
+            }
+            let (delay, comparison) = match self {
+                Self::Entra(_) => ("replication", "Role comparison"),
+                Self::Okta(_) => ("synchronization", "Account and tier comparison"),
+            };
+            if !reconciled {
+                writeln!(
+                    ui.out,
+                    "Assignments need review. Check {delay} and collect fresh exports."
+                )?;
+            }
+            writeln!(
+                ui.out,
+                "{comparison} only. No proof of effective access, license cost or permission to change."
+            )?;
+        }
+        Ok(if reconciled {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(3)
+        })
     }
-    writeln!(
-        ui.out,
-        "{} / {} | {date} UTC | Direct Entra app roles",
-        profile.application, profile.workspace
-    )?;
-    writeln!(
-        ui.out,
-        "{} matched | {} replaced | {} different role | {} missing from Graph | {} unexpected in Graph",
-        counts.matched, counts.replaced, counts.different_role, counts.missing, counts.unexpected
-    )?;
-    if !counts.reconciled() {
-        writeln!(
-            ui.out,
-            "Assignments need review. Check replication and collect fresh exports."
-        )?;
-    }
-    writeln!(
-        ui.out,
-        "Role comparison only. No proof of effective access, license cost or permission to change."
-    )?;
-    Ok(())
 }
 
 pub(super) fn show_comparison(
@@ -243,14 +287,11 @@ impl Exports {
         selected: Option<(&Profile, Date)>,
         mut digest: Option<&mut ReviewId>,
     ) -> Result<Grants> {
-        let mut dependency = |path: &Path| self.dependency(path, digest.as_deref_mut());
-        let assignments = dependency(source.assignments())?;
-        let (app, workspace, date) = match selected {
-            Some((p, date)) => (p.application.as_str(), p.workspace.as_str(), date),
-            // Empty scope selects no people. Other directories may have different dates.
-            None => ("", "", export_date(&assignments)?),
-        };
-        Ok(source.parse(&assignments, app, workspace, date, dependency)?)
+        Ok(
+            source.read_export(selected.map(|(p, date)| (p.scope(), date)), |path| {
+                self.dependency(path, digest.as_deref_mut())
+            })?,
+        )
     }
 }
 
@@ -285,20 +326,4 @@ fn other_sources(selected: Option<&Source>) -> Result<BTreeSet<Source>> {
         eprintln!("seatwise: invalid unselected profile TOML; ownership is declaration-only");
     }
     Ok(sources)
-}
-
-// The full parser checks every row against this stamp.
-fn export_date(input: &[u8]) -> Result<Date> {
-    #[derive(Deserialize)]
-    struct Stamp {
-        as_of: String,
-    }
-    let first = csv::ReaderBuilder::new()
-        .trim(csv::Trim::All)
-        .from_reader(input)
-        .deserialize::<Stamp>()
-        .next()
-        .ok_or("empty assignment dependency export")?
-        .map_err(|_| "cannot read assignment dependency date")?;
-    Ok(parse_date(&first.as_of)?)
 }

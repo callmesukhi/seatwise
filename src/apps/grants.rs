@@ -1,12 +1,15 @@
 //! Reconcile mapped assignments against a complete, trusted authority export.
 //! This does not establish that a group can be modified safely.
 
+mod direct;
 mod entra;
 mod links;
+mod okta;
 pub mod schema;
 mod snapshots;
 
 pub use entra::EntraRoles;
+pub use okta::OktaUsers;
 pub(crate) use snapshots::Authorities;
 use snapshots::Records;
 
@@ -57,24 +60,27 @@ impl Source {
         )
     }
 
-    pub(crate) fn assignments(&self) -> &Path {
+    fn assignments(&self) -> &Path {
         match self {
             Self::Flat(FlatSource::Legacy(path) | FlatSource::Bound { bound: path }) => path,
             Self::Directory { assignments, .. } => assignments,
         }
     }
 
-    pub(crate) fn parse<B: AsRef<[u8]>>(
+    // For unselected sources keep all authority claims, without selecting
+    // anyone or requiring the other subscription's application inventory.
+    pub(crate) fn read_export<B: AsRef<[u8]>>(
         &self,
-        assignments: &[u8],
-        application: &str,
-        workspace: &str,
-        date: Date,
-        mut dependency: impl FnMut(&Path) -> Result<B, &'static str>,
+        selected: Option<(Scope<'_>, Date)>,
+        mut file: impl FnMut(&Path) -> Result<B, &'static str>,
     ) -> Result<Grants, &'static str> {
-        self.parse_inputs(assignments, application, workspace, date, |path, _| {
-            dependency(path)
-        })
+        let assignments = file(self.assignments())?;
+        let bytes = assignments.as_ref();
+        let (app, workspace, date) = match selected {
+            Some((scope, date)) => (scope.application, scope.workspace, date),
+            None => ("", "", export_date(bytes)?),
+        };
+        self.parse_inputs(bytes, app, workspace, date, |path, _| file(path))
     }
 
     pub(super) fn parse_inputs<B: AsRef<[u8]>>(
@@ -127,6 +133,22 @@ impl Source {
             }
         }
     }
+}
+
+// The full parser checks every row against this stamp.
+fn export_date(input: &[u8]) -> Result<Date, &'static str> {
+    #[derive(Deserialize)]
+    struct Stamp {
+        as_of: String,
+    }
+    let first = csv::ReaderBuilder::new()
+        .trim(csv::Trim::All)
+        .from_reader(input)
+        .deserialize::<Stamp>()
+        .next()
+        .ok_or("empty assignment dependency export")?
+        .map_err(|_| "cannot read assignment dependency date")?;
+    crate::people::parse_export_date(&first.as_of)
 }
 
 /// How access reaches the application, independent of the directory vendor.

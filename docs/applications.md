@@ -732,6 +732,85 @@ Unreconciled CSVs, inconsistent page markers or totals, a disabled or optional-a
 
 Seatwise cannot detect omissions shared by all exports. Agreement does not establish effective access, a paid license, permission to change a grant or support for an in-place role change. This report cannot replace independent before or after observations.
 
+### Compare direct Okta app users
+
+An application roster and a directory export can agree on the person and license even when Okta links that person to a different account in the application. Check this offline for a mapped subscription with one direct, synchronized app assignment per person and one string profile attribute that determines the tier. Confirm that mapping with the application owner. Do not use this for SSO-only assignments, groups, Figma or Microsoft 365 licensing.
+
+Save `seatwise.d/desk.toml`:
+
+```toml
+version = 1
+application = "custom"
+workspace = "desk"
+account = "desk42"
+csv = "desk.csv"
+as_of = "2026-12-20"
+grants = { assignments = "desk-grants.csv", memberships = "desk-members.csv" }
+
+[policy]
+owner = "okta"
+licenses.pro.inactive = "review"
+licenses.basic.inactive = "keep"
+```
+
+Use independent `desk.csv`, `desk-grants.csv` and `desk-members.csv` files in that order. Keep every person, including protected users, and all grant dependencies. Use the canonical Okta org hostname as `authority_id`. The application `user_id` corresponds to Okta's `externalId`. The directory `user_id` corresponds to Okta's `id`, **not** an assignment ID. Keep the independent grant identifiers from the directory evidence.
+
+```csv
+account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active
+desk42,desk-1,rio@example.com,pro,2025-01-01,false,seatwise-example.okta.com,00uExampleA,2026-12-18
+desk42,desk-2,ani@example.com,basic,2025-01-01,true,seatwise-example.okta.com,00uExampleB,
+```
+
+```csv
+as_of,authority_id,grant_id,owner,kind,application,workspace,license
+2026-12-20,seatwise-example.okta.com,grant-one,okta,direct,custom,desk,pro
+2026-12-20,seatwise-example.okta.com,grant-two,okta,direct,custom,desk,basic
+```
+
+```csv
+as_of,authority_id,grant_id,user_id,email,inherited
+2026-12-20,seatwise-example.okta.com,grant-one,00uExampleA,rio@example.com,false
+2026-12-20,seatwise-example.okta.com,grant-two,00uExampleB,ani@example.com,false
+```
+
+Save `desk-map.toml` outside `seatwise.d/` (1 MiB maximum). Use the app instance ID, not the app name. `licenseTier` is a fictional, app-specific field, not a built-in Okta license property. Supply its exact profile key and one distinct value per configured license.
+
+```toml
+version = 1
+application = "custom"
+workspace = "desk"
+account = "desk42"
+domain = "seatwise-example.okta.com"
+app_id = "0oaExampleDesk"
+attribute = "licenseTier"
+tiers.pro = "Professional"
+tiers.basic = "Basic"
+```
+
+Independently collect the [application](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/application/other/getapplication) and [all app users](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/applicationusers/other/listapplicationusers) on the same UTC day with approved `okta.apps.read` access. Confirm the org and app instance separately. Use unfiltered `GET /api/v1/apps/{appId}/users`, following the `Link` header's `next` relation until absent. Set `has_more` accordingly. Check the total independently. Never save credentials, links, cursors, full profiles or raw responses here.
+
+Save just these fields in the Seatwise `okta_app_users` v1 envelope `desk-users.json` (16 MiB maximum):
+
+```json
+{
+  "kind": "okta_app_users", "version": 1, "as_of": "2026-12-20",
+  "domain": "seatwise-example.okta.com", "app": {"id":"0oaExampleDesk","status":"ACTIVE"},
+  "complete": true, "total": 2,
+  "pages": [
+    {"has_more":true,"value":[
+      {"id":"00uExampleB","externalId":"desk-2","scope":"USER","status":"PROVISIONED","syncState":"SYNCHRONIZED","profile":{"licenseTier":"Basic"}}
+    ]},
+    {"has_more":false,"value":[
+      {"id":"00uExampleA","externalId":"desk-1","scope":"USER","status":"ACTIVE","syncState":"SYNCHRONIZED","profile":{"licenseTier":"Professional"}}
+    ]}
+  ]
+}
+```
+
+Run `seatwise app ownership desk --okta-users desk-map.toml desk-users.json --json` or choose **20** then `:okta`. Expect two matches. Swap the `externalId` values and both links differ, even though the CSVs still agree. `okta_user_comparison` v1 counts each Okta user once. A `different_account` takes precedence over `different_tier`. `missing` and `unexpected` are relative to the reconciled inventory. Differences return exit 3.
+
+Incomplete pages, pages over 500 users, conflicting IDs, unknown tiers, extra fields, unreconciled grants or an inactive application stop the check (exit 1). Every app user must be `ACTIVE` or `PROVISIONED`, with `scope = USER`, `syncState = SYNCHRONIZED` and a linked `externalId`. Do not filter out exceptions. Neither status proves effective access. Agreement cannot prove the grant was never replaced, rule out omitted dependencies or authorize changes. This comparison does not change the audit or contact Okta.
+
 ### Nested directory groups
 
 A group can have one application assignment and still provide access elsewhere through a parent. For directories with effective nesting, add `--group-links links.csv` to the separate directory exports, or set `group_links = "links.csv"` alongside `assignments` and `memberships` inside `grants`. Guided setup asks for this file after the membership CSV. `app check` reports the setting, not the contents. Without it Seatwise cannot infer relationships between different group IDs.

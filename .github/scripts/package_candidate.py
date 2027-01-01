@@ -202,18 +202,22 @@ def check_submission(directory, binary, run, guide, today, snapshot_pin, worklis
     return ("--route", path, "--route-sha256", route_pin)
 
 
-def check_entra_roles(directory, run, guide):
-    example = guide.split("### Compare direct Entra app roles\n", 1)[1].split("\n### ", 1)[0]
+def write_direct_example(directory, guide, heading, key, assignments, report):
+    example = guide.split(f"### Compare direct {heading}\n", 1)[1].split("\n### ", 1)[0]
     for language, paths in (
-        ("toml", ("seatwise.d/art.toml", "art-map.toml")),
-        ("csv", ("art.csv", "art-roles.csv", "art-members.csv")),
-        ("json", ("art-graph.json",)),
+        ("toml", (f"seatwise.d/{key}.toml", f"{key}-map.toml")),
+        ("csv", (f"{key}.csv", assignments, f"{key}-members.csv")),
+        ("json", (report,)),
     ):
         blocks = example.split(f"```{language}\n")[1:]
         if len(blocks) != len(paths):
-            raise SystemExit("Check the documented Entra example")
+            raise SystemExit(f"Check the documented {heading} example")
         for path, block in zip(paths, blocks):
             (directory / path).write_text(block.split("```", 1)[0], encoding="ascii")
+
+
+def check_entra_roles(directory, run, guide):
+    write_direct_example(directory, guide, "Entra app roles", "art", "art-roles.csv", "art-graph.json")
     args = ("app", "ownership", "art", "--entra-roles", "art-map.toml", "art-graph.json", "--json")
     output = run(*args)
     expected = {"matched": 2, "missing": 0, "unexpected": 0, "different_role": 0, "replaced": 0}
@@ -233,6 +237,31 @@ def check_entra_roles(directory, run, guide):
     path.write_bytes(json.dumps(graph).encode("ascii"))
     run(*args, expected=1)
     (directory / "seatwise.d/art.toml").unlink()
+
+
+def check_okta_users(directory, run, guide):
+    write_direct_example(directory, guide, "Okta app users", "desk", "desk-grants.csv", "desk-users.json")
+    args = ("app", "ownership", "desk", "--okta-users", "desk-map.toml", "desk-users.json", "--json")
+    output = run(*args)
+    expected = {"matched": 2, "missing": 0, "unexpected": 0, "different_account": 0, "different_tier": 0}
+    result = json.loads(output)
+    if result["kind"] != "okta_user_comparison" or not result["reconciled"] or result["counts"] != expected:
+        raise SystemExit("Expected two independent Okta account and tier matches")
+    path = directory / "desk-users.json"
+    report = json.loads(path.read_bytes())
+    first, second = (page["value"][0] for page in report["pages"])
+    first["externalId"], second["externalId"] = second["externalId"], first["externalId"]
+    path.write_bytes(json.dumps(report).encode("ascii"))
+    drift = run(*args, expected=3)
+    result = json.loads(drift)
+    if result["reconciled"] or result["counts"] != dict(expected, matched=0, different_account=2):
+        raise SystemExit("Missed swapped Okta application account links")
+    if any(private in output + drift for private in ("@", "desk-1", "00uExample", "desk42", "Professional", "okta.com")):
+        raise SystemExit("Private Okta app user data in aggregate output")
+    first["syncState"] = "OUT_OF_SYNC"
+    path.write_bytes(json.dumps(report).encode("ascii"))
+    run(*args, expected=1)
+    (directory / "seatwise.d/desk.toml").unlink()
 
 
 def capture_directory(directory, run, guide, today, *, direct):
@@ -529,6 +558,7 @@ def check_evidence(directory, binary, run):
     check_directory_groups(directory, run, guide)
     check_directory_direct(directory, run, guide)
     check_entra_roles(directory, run, guide)
+    check_okta_users(directory, run, guide)
     schema = json.loads(run("app", "grant-formats", "--json"))
     if schema["format"] != "grants-v1" or "attribute" not in schema["flat_routes"]["okta"]:
         raise SystemExit("Missing offline assignment connector contract")

@@ -98,13 +98,7 @@ impl PortfolioOwnership {
                 .inventory(scope.application, Sha256::digest(bytes).into())
                 .map_err(at)?;
             let grants = source
-                .parse(
-                    file(source.assignments()).map_err(at)?.as_ref(),
-                    scope.application,
-                    scope.workspace,
-                    as_of,
-                    &mut file,
-                )
+                .read_export(Some((scope, as_of)), &mut file)
                 .map_err(at)?;
             let (evaluated, keys) =
                 evidence::inspect(bytes, policy, as_of, Some(scope), Some(&grants)).map_err(at)?;

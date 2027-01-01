@@ -1,6 +1,6 @@
 //! Saved CLI settings and evidence supplied by the host, never read from disk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use jiff::civil::Date;
@@ -18,7 +18,8 @@ use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
 use crate::apps::{
     ConnectorComparison, ConnectorInput, Profile, Source, SourceKind,
-    grants::{Grants, schema},
+    evidence::Policy,
+    grants::{Authorities, EntraRoles, Grants, OktaUsers, schema},
     valid_key,
 };
 use crate::people::{InventoryWindow, delivery_date, fresh_export, parse_export_date};
@@ -147,6 +148,13 @@ pub struct Workspace<'a> {
     profiles: Bindings,
 }
 
+struct DirectInputs<'a> {
+    scope: Scope<'a>,
+    inventory: &'a [u8],
+    policy: &'a Policy,
+    grants: Grants,
+}
+
 /// A completed, read-only portfolio run. No file has been written.
 pub struct ScheduledAudit {
     /// Private aggregate JSON for `seatwise app history`. No individual records
@@ -260,6 +268,78 @@ impl<'a> Workspace<'a> {
             },
             |path| self.file(path),
         )
+    }
+
+    /// Check one saved inventory against [direct Entra roles](Grants::compare_entra_roles).
+    /// Include every profile and grant source, even those outside the subscription.
+    /// Dated inventories may be historical; inboxes must be fresh as of `today` UTC.
+    pub fn compare_entra_roles(
+        &self,
+        key: &str,
+        today: Date,
+        mapping_toml: &[u8],
+        report_json: &[u8],
+    ) -> Result<EntraRoles, &'static str> {
+        let inputs = self.direct_inputs(key, today)?;
+        inputs.grants.compare_entra_roles(
+            inputs.scope,
+            inputs.inventory,
+            inputs.policy,
+            inputs.grants.date,
+            mapping_toml,
+            report_json,
+        )
+    }
+
+    /// Check one saved inventory against [direct Okta app users](Grants::compare_okta_users).
+    /// The same scope and freshness requirements as [`Self::compare_entra_roles`] apply.
+    pub fn compare_okta_users(
+        &self,
+        key: &str,
+        today: Date,
+        mapping_toml: &[u8],
+        report_json: &[u8],
+    ) -> Result<OktaUsers, &'static str> {
+        let inputs = self.direct_inputs(key, today)?;
+        inputs.grants.compare_okta_users(
+            inputs.scope,
+            inputs.inventory,
+            inputs.policy,
+            inputs.grants.date,
+            mapping_toml,
+            report_json,
+        )
+    }
+
+    fn direct_inputs(&self, key: &str, today: Date) -> Result<DirectInputs<'_>, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        let policy = profile
+            .policy
+            .as_ref()
+            .ok_or("use the native Figma People workflow")?;
+        let source = profile.grants.as_ref().ok_or("missing grant evidence")?;
+        let (date, inventory) = self
+            .inventory(profile, today, InventoryWindow::Historical)
+            .map_err(|(_, e)| e)?;
+        let scope = profile.scope();
+        let grants = source.read_export(Some((scope, date)), |path| self.file(path))?;
+        let mut index = Authorities::default();
+        let others: BTreeSet<_> = self
+            .profiles
+            .values()
+            .filter_map(|(p, _)| p.grants.as_ref())
+            .filter(|&s| s != source)
+            .collect();
+        for other in others {
+            index.record(&other.read_export(None, |path| self.file(path))?);
+        }
+        index.check(scope, Some(&grants))?;
+        Ok(DirectInputs {
+            scope,
+            inventory,
+            policy,
+            grants,
+        })
     }
 
     /// Join a collector or native file from [`Self::sources`] to a trusted roster
@@ -907,13 +987,7 @@ impl<'a> Workspace<'a> {
             }
             Ok(bytes)
         };
-        let grants = source.parse(
-            dependency(source.assignments())?,
-            &p.application,
-            &p.workspace,
-            date,
-            &mut dependency,
-        )?;
+        let grants = source.read_export(Some((p.scope(), date)), &mut dependency)?;
         Ok(Some(match &p.access_checks {
             Some(path) => grants.with_access_checks(dependency(path)?)?,
             None => grants,

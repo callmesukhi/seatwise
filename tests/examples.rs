@@ -9356,6 +9356,7 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 const GROUP_EXAMPLE: &str = "### Verify a directory group downgrade";
 const DIRECT_EXAMPLE: &str = "### Verify a direct IdP downgrade";
 const ENTRA_EXAMPLE: &str = "### Compare direct Entra app roles";
+const OKTA_EXAMPLE: &str = "### Compare direct Okta app users";
 
 fn group_csvs() -> [&'static str; 5] {
     directory_csvs(GROUP_EXAMPLE)
@@ -9526,6 +9527,246 @@ fn entra_roles_require_independent_scope_complete_pages_and_only_known_direct_gr
     ] {
         assert!(entra_comparison(&bad, map, export).is_err());
     }
+}
+
+fn okta_comparison(
+    people: &str,
+    assignments: &str,
+    map: &str,
+    report: &str,
+) -> Result<seatwise::apps::grants::OktaUsers, &'static str> {
+    use seatwise::apps::{collector::Scope, evidence::Policy, grants::Grants};
+    let day = jiff::civil::date(2026, 12, 20);
+    let [_, _, members] = directory_csvs(OKTA_EXAMPLE);
+    let grants = Grants::from_directory(
+        assignments.as_bytes(),
+        members.as_bytes(),
+        "custom",
+        "desk",
+        day,
+    )?;
+    let scope = Scope {
+        application: "custom",
+        workspace: "desk",
+        account: Some("desk42"),
+    };
+    let profile = documented_block(OKTA_EXAMPLE, "```toml");
+    let policy: Policy = toml::from_str(profile.split_once("[policy]").unwrap().1).unwrap();
+    grants.compare_okta_users(
+        scope,
+        people.as_bytes(),
+        &policy,
+        day,
+        map.as_bytes(),
+        report.as_bytes(),
+    )
+}
+
+#[test]
+fn okta_users_match_by_directory_id_and_check_protected_account_before_tier() {
+    let [people, grants, _] = directory_csvs(OKTA_EXAMPLE);
+    let map = documented_block("Save `desk-map.toml`", "```toml");
+    let report = documented_block(OKTA_EXAMPLE, "```json");
+    let compare = |report: &str| okta_comparison(people, grants, map, report).unwrap();
+    let counts = compare(report);
+    assert!(counts.reconciled());
+    assert_eq!(counts.matched, 2);
+
+    let changed = report.replace("\"Basic\"", "\"Professional\"");
+    let counts = compare(&changed);
+    assert!(!counts.reconciled());
+    assert_eq!((counts.matched, counts.different_tier), (1, 1));
+    let swapped = changed
+        .replace("desk-2", "temp")
+        .replace("desk-1", "desk-2")
+        .replace("temp", "desk-1");
+    let counts = compare(&swapped);
+    assert_eq!(
+        (
+            counts.matched,
+            counts.different_account,
+            counts.different_tier
+        ),
+        (0, 2, 0)
+    );
+    let counts = compare(&report.replace("00uExampleB", "00uExampleC"));
+    assert_eq!(
+        (counts.matched, counts.missing, counts.unexpected),
+        (1, 1, 1)
+    );
+    assert!(!counts.reconciled());
+}
+
+#[test]
+fn okta_users_require_a_complete_one_to_one_direct_and_synchronized_population() {
+    use serde_json::{Value, json};
+    let [people, grants, _] = directory_csvs(OKTA_EXAMPLE);
+    let map = documented_block("Save `desk-map.toml`", "```toml");
+    let report = documented_block(OKTA_EXAMPLE, "```json");
+    let export: Value = serde_json::from_str(report).unwrap();
+    for (pointer, replacement) in [
+        ("/as_of", json!("2026-12-19")),
+        ("/domain", json!("other.okta.com")),
+        ("/app/id", json!("0oaOther")),
+        ("/app/status", json!("INACTIVE")),
+        ("/app", json!(["0oaExampleDesk", "ACTIVE"])),
+        ("/complete", json!(false)),
+        ("/total", json!(3)),
+        ("/pages/0/has_more", json!(false)),
+        ("/pages/1/has_more", json!(true)),
+        ("/pages/0/value/0/id", json!("00uExampleA")),
+        ("/pages/0/value/0/id", json!("00uExamplea")),
+        ("/pages/0/value/0/id", json!("00gGroup")),
+        ("/pages/0/value/0/externalId", json!("DESK-1")),
+        ("/pages/0/value/0/externalId", json!(null)),
+        ("/pages/0/value/0/externalId", json!("")),
+        ("/pages/0/value/0/status", json!("PENDING")),
+        ("/pages/0/value/0/scope", json!("GROUP")),
+        ("/pages/0/value/0/syncState", json!("OUT_OF_SYNC")),
+        ("/pages/0/value/0/profile", json!({"licenseTier":"Unknown"})),
+        ("/pages/0/value/0/profile", json!({"role":"Basic"})),
+        (
+            "/pages/0/value/0/profile",
+            json!({"licenseTier":"Basic","name":"extra"}),
+        ),
+    ] {
+        let mut bad = export.clone();
+        *bad.pointer_mut(pointer).unwrap() = replacement;
+        assert!(
+            okta_comparison(people, grants, map, &bad.to_string()).is_err(),
+            "{pointer}"
+        );
+    }
+    let duplicate = report.replace(
+        "\"licenseTier\":",
+        "\"licenseTier\":\"Basic\",\"licenseTier\":",
+    );
+    assert!(okta_comparison(people, grants, map, &duplicate).is_err());
+    for bad in [
+        map.replace("desk42", "desk43"),
+        map.replace("tiers.pro", "tiers.other"),
+        map.replace("Professional", "basic"),
+        map.replace("licenseTier", "other"),
+    ] {
+        assert!(okta_comparison(people, grants, &bad, report).is_err());
+    }
+    assert!(okta_comparison(people, &grants.replace(",direct,", ",group,"), map, report).is_err());
+    for bad in [
+        people.replace("desk-2", "DESK-1"),
+        people.replace("00uExampleB", "00uExampleC"),
+        people.lines().take(2).collect::<Vec<_>>().join("\n"),
+    ] {
+        assert!(okta_comparison(&bad, grants, map, report).is_err());
+    }
+}
+
+#[test]
+fn okta_users_distinguish_missing_users_from_an_invalid_page() {
+    use serde_json::{Value, json};
+    let [people, grants, _] = directory_csvs(OKTA_EXAMPLE);
+    let map = documented_block("Save `desk-map.toml`", "```toml");
+    let mut report: Value =
+        serde_json::from_str(documented_block(OKTA_EXAMPLE, "```json")).unwrap();
+    let mut user = report["pages"][0]["value"][0].take();
+    report["pages"] = json!([{"has_more":false,"value":[]}]);
+    let compare = |report: &Value| okta_comparison(people, grants, map, &report.to_string());
+    report["total"] = json!(0);
+    let counts = compare(&report).unwrap();
+    assert!(!counts.reconciled());
+    assert_eq!(counts.missing, 2);
+    for i in 1..=501 {
+        user["id"] = json!(format!("00uOther{i}"));
+        user["externalId"] = json!(format!("other-{i}"));
+        report["pages"][0]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(user.clone());
+        report["total"] = json!(i);
+        if i == 500 {
+            assert_eq!(compare(&report).unwrap().unexpected, 500);
+        }
+    }
+    assert!(compare(&report).is_err());
+}
+
+#[test]
+fn workspace_direct_comparisons_read_other_grants_but_not_unrelated_inventories() {
+    let day = jiff::civil::date(2026, 12, 20);
+    let [people, grants, members] = directory_csvs(OKTA_EXAMPLE);
+    let profile = documented_block(OKTA_EXAMPLE, "```toml");
+    let map = documented_block("Save `desk-map.toml`", "```toml").as_bytes();
+    let report = documented_block(OKTA_EXAMPLE, "```json").as_bytes();
+    let other = "version=1\napplication='custom'\nworkspace='other'\naccount='other41'\n\
+        grants='other.csv'\n[policy]\nowner='okta'";
+    let check = |profile: &str, authority: &str, scope: &str, today| {
+        let flat = format!(
+            "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+            2026-12-19,custom,{scope},other@example.com,pro,okta,group,{authority},second\n"
+        );
+        workspace(&[
+            ("seatwise.d/desk.toml", profile),
+            ("seatwise.d/other.toml", other),
+            ("desk.csv", people),
+            ("incoming/people-2026-12-20.csv", people),
+            ("desk-grants.csv", grants),
+            ("desk-members.csv", members),
+            ("other.csv", &flat),
+        ])
+        .unwrap()
+        .compare_okta_users("desk", today, map, report)
+    };
+    let later = jiff::civil::date(2026, 12, 22);
+    assert!(
+        check(profile, "second.okta.com", "other", later)
+            .unwrap()
+            .reconciled()
+    );
+    assert!(
+        check(profile, "seatwise-example.okta.com", "other", day)
+            .unwrap_err()
+            .contains("inconsistent grant snapshots")
+    );
+    assert!(
+        check(profile, "second.okta.com", "desk", day)
+            .unwrap_err()
+            .contains("incomplete grant coverage")
+    );
+    let inbox = profile.replace("\r\n", "\n").replace(
+        "csv = \"desk.csv\"\nas_of = \"2026-12-20\"",
+        "inbox = \"incoming\"",
+    );
+    assert!(
+        check(&inbox, "second.okta.com", "other", day)
+            .unwrap()
+            .reconciled()
+    );
+    assert!(check(&inbox, "second.okta.com", "other", later).is_err());
+
+    let [people, roles, members] = directory_csvs(ENTRA_EXAMPLE);
+    let saved = workspace(&[
+        (
+            "seatwise.d/art.toml",
+            documented_block(ENTRA_EXAMPLE, "```toml"),
+        ),
+        ("art.csv", people),
+        ("art-roles.csv", roles),
+        ("art-members.csv", members),
+    ])
+    .unwrap();
+    let map = documented_block("Save `art-map.toml`", "```toml").as_bytes();
+    let report = documented_block(ENTRA_EXAMPLE, "```json").as_bytes();
+    assert!(
+        saved
+            .compare_entra_roles("art", day, map, report)
+            .unwrap()
+            .reconciled()
+    );
+    assert!(
+        saved
+            .compare_entra_roles("art", jiff::civil::date(2026, 12, 19), map, report)
+            .is_err()
+    );
+    assert!(saved.compare_okta_users("art", day, map, report).is_err());
 }
 
 fn direct_archive(

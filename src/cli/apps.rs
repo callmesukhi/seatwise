@@ -237,6 +237,10 @@ pub enum AppCommand {
         #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
             requires = "profile", conflicts_with_all = ["all", "show_records"])]
         entra_roles: Vec<PathBuf>,
+        /// Cross-check direct Okta users, linked app accounts and one mapped profile attribute.
+        #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
+            requires = "profile", conflicts_with_all = ["all", "show_records", "entra_roles"])]
+        okta_users: Vec<PathBuf>,
     },
     /// Update a saved subscription in a terminal, retaining a private backup.
     Edit {
@@ -2344,21 +2348,20 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             json,
             show_records,
             entra_roles,
-            ..
+            okta_users,
+            all,
         }) => {
             if let Some(key) = profile {
-                return ownership(
-                    ui,
-                    key,
-                    csv.as_deref(),
-                    *as_of,
-                    *json,
-                    *show_records,
-                    entra_roles,
-                );
+                let check = match (entra_roles.as_slice(), okta_users.as_slice()) {
+                    ([], []) => grants::Check::Owners(*show_records),
+                    ([map, report], []) => grants::Check::Entra(map, report),
+                    ([], [map, report]) => grants::Check::Okta(map, report),
+                    _ => return Err("provide one map and one report for a single directory".into()),
+                };
+                return ownership(ui, key, csv.as_deref(), *as_of, *json, check);
             }
-            if !entra_roles.is_empty() {
-                return Err("choose one profile for --entra-roles".into());
+            if !all || !entra_roles.is_empty() || !okta_users.is_empty() {
+                return Err("choose one profile for direct directory comparisons".into());
             }
             if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                 return Err("portfolio ownership uses each profile's own settings".into());
@@ -3002,26 +3005,30 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "16" | "19" => invoices::guided(ui, choice == "19")?,
             "20" => {
-                let key = ui.prompt("Profile with independent grants, * for all or :entra to compare direct app roles (Enter to cancel):")?;
-                if key == ":entra" {
-                    ui.step("Direct user grants only. Use saved Graph evidence, not Microsoft 365 licenses. Enter cancels.")?;
-                    if let Some([key, map, report]) = handoff::prompt_artifacts(
-                        ui,
+                let key = ui.prompt("Profile with independent grants, * for all, :entra for direct roles or :okta for direct app users (Enter to cancel):")?;
+                if matches!(key.as_str(), ":entra" | ":okta") {
+                    let prompts = if key == ":entra" {
+                        ui.step("Direct user grants only. Use saved Graph evidence, not Microsoft 365 licenses. Enter cancels.")?;
                         [
                             "Profile key:",
                             "Reviewed role map TOML:",
                             "Complete Entra app roles JSON:",
-                        ],
-                    )? {
-                        let _ = ownership(
-                            ui,
-                            &key,
-                            None,
-                            None,
-                            false,
-                            false,
-                            &[map.into(), report.into()],
-                        )?;
+                        ]
+                    } else {
+                        ui.step("Direct, synchronized app users only. Use a minimized export without credentials. Enter cancels.")?;
+                        [
+                            "Profile key:",
+                            "Reviewed Okta profile map TOML:",
+                            "Complete Okta app users JSON:",
+                        ]
+                    };
+                    if let Some([profile, map, report]) = handoff::prompt_artifacts(ui, prompts)? {
+                        let check = if key == ":entra" {
+                            grants::Check::Entra(Path::new(&map), Path::new(&report))
+                        } else {
+                            grants::Check::Okta(Path::new(&map), Path::new(&report))
+                        };
+                        let _ = ownership(ui, &profile, None, None, false, check)?;
                     }
                 } else if !key.is_empty() {
                     let show_records =
@@ -3029,7 +3036,14 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     if key == "*" {
                         let _ = portfolio::ownership_all(ui, false, show_records)?;
                     } else {
-                        let _ = ownership(ui, &key, None, None, false, show_records, &[])?;
+                        let _ = ownership(
+                            ui,
+                            &key,
+                            None,
+                            None,
+                            false,
+                            grants::Check::Owners(show_records),
+                        )?;
                     }
                 }
             }
@@ -3863,8 +3877,7 @@ fn ownership(
     csv: Option<&Path>,
     date: Option<Date>,
     json: bool,
-    show_records: bool,
-    entra_roles: &[PathBuf],
+    check: grants::Check<'_>,
 ) -> Result<ExitCode> {
     let profile = load(key)?;
     let policy = profile
@@ -3886,25 +3899,31 @@ fn ownership(
         .read(&profile, date, None)?
         .ok_or("missing grant evidence")?;
     let inventory = fs::File::open(path).map_err(|_| "cannot open assignment CSV")?;
-    if !entra_roles.is_empty() {
-        let [mapping, report] = entra_roles else {
-            return Err("provide one Entra role map and one Graph report".into());
-        };
-        let counts = grants.compare_entra_roles(
-            profile.scope(),
-            inventory,
-            policy,
-            date,
-            &super::managed::read_artifact(mapping, "Entra role map", 1)?,
-            &super::managed::read_artifact(report, "Entra app roles", 16)?,
-        )?;
-        grants::show_entra_roles(ui, &profile, date, &counts, json)?;
-        return Ok(if counts.reconciled() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::from(3)
-        });
-    }
+    let show_records = match check {
+        grants::Check::Entra(mapping, report) => {
+            let counts = grants.compare_entra_roles(
+                profile.scope(),
+                inventory,
+                policy,
+                date,
+                &super::managed::read_artifact(mapping, "Entra role map", 1)?,
+                &super::managed::read_artifact(report, "Entra app roles", 16)?,
+            )?;
+            return grants::Comparison::Entra(counts).show(ui, &profile, date, json);
+        }
+        grants::Check::Okta(mapping, report) => {
+            let counts = grants.compare_okta_users(
+                profile.scope(),
+                inventory,
+                policy,
+                date,
+                &super::managed::read_artifact(mapping, "Okta profile map", 1)?,
+                &super::managed::read_artifact(report, "Okta app users", 16)?,
+            )?;
+            return grants::Comparison::Okta(counts).show(ui, &profile, date, json);
+        }
+        grants::Check::Owners(show_records) => show_records,
+    };
     let (counts, records) = grants.compare_records(profile.scope(), inventory, policy, date)?;
     let matched = counts.reconciled();
     if json {

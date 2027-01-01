@@ -4,7 +4,9 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare direct Okta app users](docs/applications.md#compare-direct-okta-app-users) offline with `app ownership PROFILE --okta-users MAP_TOML REPORT_JSON`, task **20** then `:okta`, or `Grants::compare_okta_users`. Check the linked application ID and tier, including protected people.
 - [Compare direct Entra app roles](docs/applications.md#compare-direct-entra-app-roles) offline with `app ownership PROFILE --entra-roles MAP_TOML REPORT_JSON`, task **20** then `:entra`, or `Grants::compare_entra_roles`. This is not a Microsoft 365 SKU or access check.
+- `Workspace::compare_okta_users` and `Workspace::compare_entra_roles` check saved inventories against all supplied grant sources, including claims from unselected profiles.
 - [Verify one in-place direct IdP downgrade](docs/applications.md#verify-a-direct-idp-downgrade) with `snapshot --directory-direct`, `app direct-review`, `verify` and `app replay --direct-review-sha256`. Check independent grants and effective seats for everyone without writing to the directory.
 - [Compare two statement dates](docs/applications.md#compare-two-statement-dates) with `contracts capacity --history`, **36** then `:history`, or `Batch::with_history`. Two-date reports distinguish signed snapshot changes from additional consumption. Single-date reports retain the v1 layout.
 - [Compare device, workforce and credit contracts together](docs/applications.md#compare-several-contracts-together) using `contracts capacity`, task **36** or `capacity::Batch`. Create private terms and blank statements with `:new` and `:template` in task **1**. The overview counts contracts above and below purchase, never combined units or savings.
