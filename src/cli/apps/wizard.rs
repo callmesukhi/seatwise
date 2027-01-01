@@ -727,6 +727,10 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             ui.out,
             "Figma pricing and policies stay in the separate Figma configuration."
         )?;
+        writeln!(
+            ui.out,
+            "  3  Configure verified directory and optional Activity Logs evidence"
+        )?;
     }
     let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
     match setting.as_str() {
@@ -738,6 +742,34 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 return super::agreements::manage(ui, id, false);
             }
             renewal(ui, &mut profile)?;
+        }
+        "3" if profile.config.is_some() => {
+            writeln!(ui.out, "Every audit will require a verified Figma ID for each person on the People export date.")?;
+            let directory = ui.prompt("Directory CSV path (Enter to cancel, - to remove both requirements):")?;
+            if directory.is_empty() {
+                return Ok(());
+            }
+            if directory == "-" {
+                if !ui.confirm("Stop requiring saved Figma evidence, including for scheduled audits?", false)? {
+                    return Ok(());
+                }
+                profile.figma_directory = None;
+                profile.figma_activity = None;
+            } else {
+                profile.figma_directory = Some(directory.into());
+                let activity = ui.prompt("Activity Logs JSON path (Enter to keep current setting, - for directory only):")?;
+                match activity.as_str() {
+                    "" => {}
+                    "-" => {
+                        if profile.figma_activity.is_some() && !ui.confirm("Stop requiring file activity evidence?", false)? {
+                            return Ok(());
+                        }
+                        profile.figma_activity = None;
+                    }
+                    _ => profile.figma_activity = Some(activity.into()),
+                }
+            }
+            super::profile_config(&profile, profile.config.as_deref().ok_or("missing Figma policy")?)?;
         }
         "3" if profile.policy.is_some() => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;

@@ -211,7 +211,7 @@ pub enum Command {
         #[arg(long, value_enum, requires = "export")]
         report_details: Option<ReportDetails>,
         /// Include named department totals from the dated directory in the private report.
-        #[arg(long, requires_all = ["directory", "export"])]
+        #[arg(long, requires = "export")]
         departments: bool,
         /// Run once offline for a scheduler. Save totals only; use today's or yesterday's UTC export.
         /// Exit 3 for findings or incomplete evidence, 0 for a clear audit.
@@ -766,6 +766,18 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 );
             }
             let profile = app.as_deref().map(apps::load).transpose()?;
+            let saved_directory = profile
+                .as_ref()
+                .is_some_and(|p| p.figma_directory.is_some());
+            if saved_directory && cli.directory.is_some() {
+                return Err(
+                    "use the profile's saved Figma evidence instead of --directory or --activity"
+                        .into(),
+                );
+            }
+            if *departments && !saved_directory && cli.directory.is_none() {
+                return Err("--departments requires --directory or a saved Figma directory".into());
+            }
             if profile.is_some() && cli.config != Path::new(DEFAULT_FILE_NAME) {
                 return Err("use the profile's policy instead of --config with --app".into());
             }
@@ -816,8 +828,13 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             if *scheduled {
                 window.check(date, today())?;
             }
+            let config = match &profile {
+                Some(p) => apps::with_figma_evidence(p, config, date)?,
+                None => config,
+            };
             activity::check_date(&config, date)?;
             let people = load_audit_people(&path, open_csv(&path)?)?;
+            config.check_profile_directory(&people, date)?;
             ui.step("[3/3] Evaluate seat usage\n")?;
             if ui.input.is_some() && show.is_none() && export.is_none() {
                 let review = review::Review {

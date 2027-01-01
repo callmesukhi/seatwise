@@ -36,7 +36,7 @@ Record 1 is the header. A multiline CSV record counts once; excluded and quarant
 
 Every report counts assignments and projections per tier for all accepted people and separately for guests, even those excluded by policy. **Active paid** is the number of paid assignees with at least one dated use or edit in that product's configured window. Views count as use, not proof that a paid license is required. Missing dates don't prove inactivity. `non_scim_changes` counts proposals without affirmative CSV provisioning, not the total blocked by a live provider.
 
-For named department totals, add `--directory directory.csv --departments` to an audit with `--export`. Only matching export-day department evidence is used; missing evidence has a separate row. Department names and small groups can be sensitive, so they are opt-in, never printed in the summary or included in scheduled reports. JSON uses `usage` (absent tiers have zero assignments); CSV uses section `usage` with the population in `target`.
+For named department totals, add `--directory directory.csv --departments` to an audit with `--export`, or just `--departments` for a single Figma profile with a [saved directory](applications.md#save-figma-evidence). Only matching export-day department evidence is used; missing evidence has a separate row. Department names and small groups can be sensitive, so they are opt-in, never printed in the summary or included in scheduled reports. JSON uses `usage` (absent tiers have zero assignments); CSV uses section `usage` with the population in `target`.
 
 ## Estimate billing impact
 

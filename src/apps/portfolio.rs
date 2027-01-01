@@ -255,6 +255,9 @@ fn evaluate(
         if roster.rows().is_empty() {
             return Err(at("no accepted Figma People records"));
         }
+        f.config
+            .check_profile_directory(&roster, f.as_of)
+            .map_err(at)?;
         let summary = match f.selected {
             Some(records) => report::Summary::for_selection(&roster, f.config, f.as_of, records)?,
             None => {

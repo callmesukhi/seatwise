@@ -13,6 +13,8 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 
 `seatwise app add figma --name design --config seatwise.toml` registers an existing policy. Run `seatwise app list` and `seatwise audit --app design`. Each profile in `seatwise.d/` uses paths relative to that working directory. Supply `--csv FILE --as-of YYYY-MM-DD` or `--inbox DIR` when adding a profile to save a default source. Override both the CSV and its date together. Existing Figma commands continue to work without profiles.
 
+Use `app edit design` setting **3** to [require a verified Figma directory and optional file activity](docs/applications.md#save-figma-evidence). Single and portfolio audits then use the same evidence, including scheduled runs.
+
 ## Choose an application
 
 | Evidence path | Applications |

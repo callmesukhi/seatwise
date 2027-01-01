@@ -868,11 +868,22 @@ impl<'a> Workspace<'a> {
                 .as_ref()
                 .map(|s| s.get(key.as_str()).copied().unwrap_or_default());
             if let Some(path) = &p.config {
-                let config = self.figma_config(path).map_err(at)?;
+                let mut config = self.figma_config(path).map_err(at)?;
+                if let Some(directory) = &p.figma_directory {
+                    let activity = p
+                        .figma_activity
+                        .as_deref()
+                        .map(|path| self.file(path))
+                        .transpose()
+                        .map_err(at)?;
+                    config = config
+                        .with_profile_evidence(self.file(directory).map_err(at)?, activity, as_of)
+                        .map_err(at)?;
+                }
                 if let Some(ids) = &mut ids {
                     ids.insert(
                         key.clone(),
-                        ReviewId::figma(key, p, as_of, self.file(path)?, inventory)?,
+                        ReviewId::figma(key, p, as_of, self.file(path)?, &config, inventory)?,
                     );
                 }
                 people.push((p, as_of, inventory, config, records));

@@ -1098,6 +1098,97 @@ fn application_history_explains_offsetting_changes_in_an_unchanged_portfolio() {
 }
 
 #[test]
+fn saved_figma_sources_protect_the_whole_roster_and_bind_even_unchanged_reviews() {
+    use seatwise::apps::portfolio::{InputStatus, Schedule};
+
+    let day = jiff::civil::date(2026, 12, 20);
+    let people = SAMPLE_PEOPLE
+        .lines()
+        .filter(|s| s.starts_with("name,") || s.starts_with("Casey ") || s.starts_with("Emery "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let directory = "as_of,email,figma_user_id,email_verified,department,groups\n\
+        2026-12-20,casey@example.com,42,true,Engineering,On call\n\
+        2026-12-20,emery@example.com,43,true,Marketing,-\n";
+    let activity = r#"{"version":1,"org_id":"12","from":"2026-11-01","through":"2026-12-20","file_activity":[["43","2026-12-19"]]}"#;
+    let mut files = [
+        (
+            "seatwise.d/training.toml",
+            include_str!("../examples/custom.toml"),
+        ),
+        (
+            "examples/licenses.sample.csv",
+            include_str!("../examples/licenses.sample.csv"),
+        ),
+        (
+            "seatwise.d/design.toml",
+            "version=1\napplication='figma'\nworkspace='design'\n\
+            config='policy.toml'\ncsv='people.csv'\nas_of='2026-12-20'\n\
+            figma_directory='directory.csv'\nfigma_activity='activity.json'",
+        ),
+        (
+            "policy.toml",
+            "figma_plan='enterprise'\nactivity_org_id='12'\n[policies]\nprotected_groups=['On call']",
+        ),
+        ("people.csv", people.as_str()),
+        ("directory.csv", directory),
+        ("activity.json", activity),
+    ];
+    let saved = workspace(&files).unwrap();
+    let results = saved.audit(day).unwrap();
+    let design = results
+        .subscriptions
+        .iter()
+        .find(|s| s.application == "figma")
+        .unwrap();
+    assert_eq!((design.changes, design.reviews, design.keeps), (0, 1, 1));
+    let request = saved.decision_template_holding_figma(day).unwrap();
+    let preview = |host: &Workspace<'_>| {
+        host.preview_decisions(day, &request.audit_json, &request.sheet, false)
+    };
+    assert!(preview(&saved).is_ok());
+    assert!(workspace(&files[..6]).unwrap().audit(day).is_err());
+    for (i, changed) in [
+        (5, directory.replace("Marketing", "Sales")),
+        (6, format!("{activity}\n")),
+    ] {
+        let mut updated = files;
+        updated[i].1 = &changed;
+        let other = workspace(&updated).unwrap();
+        assert_eq!(
+            other.scheduled(day).unwrap().summary_json,
+            saved.scheduled(day).unwrap().summary_json
+        );
+        assert!(preview(&other).is_err());
+    }
+    for (i, invalid) in [
+        (5, directory.replace("42,true", "42,false")),
+        (5, directory.replacen("2026-12-20", "2026-12-19", 1)),
+        (5, directory.replace("casey@", "other@")),
+        (
+            5,
+            format!("{directory}2026-12-20,other@example.com,44,true,Design,-\n"),
+        ),
+        (6, activity.replace("\"12\"", "\"13\"")),
+        (6, activity.replace("\"43\"", "\"44\"")),
+        (6, activity.replace("2026-12-20", "2026-12-19")),
+        (6, activity.replace("2026-12-19", "2026-10-31")),
+        (6, r#"[1,"12","2026-11-01","2026-12-20",[]]"#.into()),
+    ] {
+        let mut broken = files;
+        broken[i].1 = &invalid;
+        let host = workspace(&broken).unwrap();
+        let check = host.check_schedule(day, Schedule::default()).unwrap();
+        assert_eq!(check.profiles["design"], InputStatus::InvalidEvidence);
+        assert!(!check.ready() && host.scheduled(day).is_err() && host.audit(day).is_err());
+    }
+    let only_directory = files[2].1.split("\nfigma_activity").next().unwrap();
+    files[2].1 = only_directory;
+    let unassisted = workspace(&files[..6]).unwrap().audit(day).unwrap();
+    assert_eq!(unassisted.totals.changes, results.totals.changes + 1);
+}
+
+#[test]
 fn offline_mixed_decisions_require_mapped_cases_and_bind_even_a_quiet_figma_profile() {
     let day = jiff::civil::date(2026, 12, 20);
     let mapped = (

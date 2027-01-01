@@ -12,6 +12,27 @@ After setup the home screen shows common audit and reporting tasks. Type `?` for
 
 At the inventory prompt, enter a CSV path and its actual UTC export date, type `:inbox` to [receive recurring deliveries](#deliver-an-inventory), or press Enter to choose later. To switch sources after setup, use **10** then setting **1**. Skipping the prompt while editing preserves the previous source.
 
+### Save Figma evidence
+
+If you use a [trusted directory](first-audit.md#trusted-directory-evidence) to protect groups, enforce department minimums or reconcile supplemental file activity, save the paths on the **individual Figma profile**. For example, with an Enterprise policy that specifies `activity_org_id`:
+
+```sh
+seatwise app add figma --name design --config seatwise.toml --account 123 \
+  --csv people.csv --as-of 2026-12-20 \
+  --figma-directory verified.csv --figma-activity activity.json
+seatwise app check design
+seatwise audit --app design
+seatwise audit --all
+```
+
+Omit `--figma-activity` for directory-only use. For existing profiles use `seatwise app edit design` setting **3**, or set top-level `figma_directory` and optional `figma_activity` paths in the profile. The editor keeps the activity setting on Enter. Use `-` and confirm to stop requiring a source. This doesn't delete any exports. A settings check reports requirements, not the contents or paths of the files.
+
+Unlike an ad hoc `--directory`, the saved CSV (up to 64 MiB) must match **every** People row, including guests and administrators, with a unique native Figma ID and independently verified email on that exact UTC day. Extra identities, missing verification or quarantined records stop the audit. Unknown group or department information still needs review when required by policy.
+
+The optional local `activity fetch` extract (up to 16 MiB) must match the policy's organization, end on the People date and reference only verified directory IDs. Investigate unmatched actors, including former members, rather than deleting rows to force a match. A recent creation or duplication can block a downgrade for review. Missing events never prove inactivity. This never fetches data automatically.
+
+Refresh these files before delivering a new People export, including for an inbox. A named audit uses the saved requirements even with a different People file and date. Don't combine them with one-off `--directory` or `--activity` flags. The home view, portfolios, scheduled checks, delivery and offline `Workspace` use the same sources. Changing either file, even without changing totals, requires a new detailed portfolio audit before preview. These settings do not carry into standalone provider commands: supply independent evidence there explicitly.
+
 ## First mapped audit
 
 From a checkout or bundle with fictional data:
@@ -2842,7 +2863,7 @@ seatwise app history earlier.json portfolio.json --dashboard history.html
 
 Every profile needs its own saved dated CSV or trusted inbox. `--only` selects specific profile keys. Use a unique workspace per subscription. Duplicate workspaces or byte-identical inventories within one application stop consolidation. Vendor accounts must also be distinct except for separately reconciled [Google Workspace editions](#combine-editions-for-one-google-customer) or [Microsoft 365 E3 and E5](#combine-e3-and-e5-in-one-tenant). Independently check for overlapping bundles and differently formatted copies: Seatwise cannot discover them. Use single-profile audits for overlapping subscriptions. Never price a bundled add-on twice.
 
-Counts are **assignments, not unique people**. Each entry retains its own evidence date and inventory. The portfolio shows only priced subscriptions in each currency subtotal and counts missing estimates separately. For per-assignment billing the annual equivalent is twelve next-month reductions, not additional savings. For prepaid billing next-month savings can be negative due to top-ups. Review deadlines within 90 days, including overdue notices. `--show changes` reveals emails and evidence; `--show proposals` omits them. JSON defaults to totals. Use `--report-details proposals` for proposed changes, `follow-ups` for manual reviews only, or `records` or `emails` for all records. Summaries and follow-ups cannot be selected with `review --from`. Figma uses its own People engine; use a standalone Figma audit when supplying `--directory` or `--activity`.
+Counts are **assignments, not unique people**. Each entry retains its own evidence date and inventory. The portfolio shows only priced subscriptions in each currency subtotal and counts missing estimates separately. For per-assignment billing the annual equivalent is twelve next-month reductions, not additional savings. For prepaid billing next-month savings can be negative due to top-ups. Review deadlines within 90 days, including overdue notices. `--show changes` reveals emails and evidence; `--show proposals` omits them. JSON defaults to totals. Use `--report-details proposals` for proposed changes, `follow-ups` for manual reviews only, or `records` or `emails` for all records. Summaries and follow-ups cannot be selected with `review --from`. Figma uses its own People engine; [save evidence per profile](#save-figma-evidence) instead of passing global directory or activity flags to a portfolio.
 
 **Prepaid capacity** counts each tier separately before adding the counts. In the `training` example, seven purchased seats include two already unused. The proposals free two pro seats but consume one unused basic seat and need one extra basic purchase. That leaves three reusable seats, not four. Surplus pro seats cannot offset the basic purchase. Blank capacity means no prepaid estimate, not zero. **Planned growth** shows the separate monthly cost avoidance only for subscriptions with forecast additions. Do not add it to invoice or renewal savings.
 

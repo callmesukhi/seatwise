@@ -599,6 +599,12 @@ pub struct AddProfile {
     /// Trusted directory of dated exports.
     #[arg(long)]
     inbox: Option<PathBuf>,
+    /// Require a complete same-day CSV of verified Figma identities for every audit.
+    #[arg(long, value_name = "CSV")]
+    figma_directory: Option<PathBuf>,
+    /// Require a saved Figma Activity Logs extract through the People export day.
+    #[arg(long, requires = "figma_directory", value_name = "JSON")]
+    figma_activity: Option<PathBuf>,
     /// Subscription key for a mapped application.
     #[arg(long)]
     plan: Option<String>,
@@ -764,11 +770,38 @@ fn figma_config(path: &Path, account: Option<&str>) -> Result<crate::Config> {
     Ok(config)
 }
 
+pub(super) fn with_figma_evidence(
+    profile: &Profile,
+    config: crate::Config,
+    date: Date,
+) -> Result<crate::Config> {
+    let Some(path) = &profile.figma_directory else {
+        return Ok(config);
+    };
+    let directory = super::managed::read_artifact(path, "saved Figma directory", 64)?;
+    let activity = profile
+        .figma_activity
+        .as_deref()
+        .map(|path| super::managed::read_artifact(path, "saved Figma activity", 16))
+        .transpose()?;
+    Ok(config.with_profile_evidence(&directory, activity.as_deref(), date)?)
+}
+
+fn profile_config(profile: &Profile, path: &Path) -> Result<crate::Config> {
+    let config = figma_config(path, profile.account.as_deref())?;
+    if profile.figma_activity.is_some() && config.activity_org_id.is_none() {
+        return Err(
+            "saved Figma activity requires activity_org_id and figma_plan = \"enterprise\"".into(),
+        );
+    }
+    Ok(config)
+}
+
 fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
     let app = profile.validate()?;
     let file = path(key)?;
     if let Some(config) = &profile.config {
-        figma_config(config, profile.account.as_deref())?;
+        profile_config(profile, config)?;
     }
     fs::create_dir_all(ROOT)?;
     let text = toml::to_string_pretty(profile)?;
@@ -1376,7 +1409,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     let config = profile
         .config
         .as_deref()
-        .map(|path| figma_config(path, profile.account.as_deref()))
+        .map(|path| profile_config(&profile, path))
         .transpose()?;
     let plan = profile
         .policy
@@ -1422,6 +1455,10 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         });
         if policy.is_some() {
             report["grant_inputs"] = grants::inputs(&profile);
+        }
+        if profile.figma_directory.is_some() {
+            report["figma_directory"] = json!(true);
+            report["figma_activity"] = json!(profile.figma_activity.is_some());
         }
         if policy.is_some_and(|p| p.collector_spec_sha256.is_some()) {
             report["collector_pinned"] = json!(true);
@@ -1651,6 +1688,23 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             ui.out,
             "Use the Figma People CSV workflow, not mapped imports."
         )?;
+        if profile.figma_directory.is_some() {
+            writeln!(
+                ui.out,
+                "Required: complete verified Figma directory for the People date."
+            )?;
+            if profile.figma_activity.is_some() {
+                writeln!(
+                    ui.out,
+                    "Required: Activity Logs extract through the same UTC date."
+                )?;
+            }
+        } else {
+            writeln!(
+                ui.out,
+                "Use `seatwise app edit {key}` setting 3 to save independent Figma evidence."
+            )?;
+        }
     }
     if profile.inbox.is_some() {
         writeln!(
@@ -1885,6 +1939,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 csv,
                 as_of,
                 inbox,
+                figma_directory,
+                figma_activity,
                 plan,
                 owner,
                 grants,
@@ -1999,6 +2055,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     workspace: workspace.clone().unwrap_or_else(|| key.to_owned()),
                     account: account.clone(),
                     config: figma.then(|| config.to_owned()),
+                    figma_directory: figma_directory.clone(),
+                    figma_activity: figma_activity.clone(),
                     policy: (!figma).then_some(policy),
                     renewal: None,
                     contract: None,
@@ -2787,6 +2845,8 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
         workspace,
         account: None,
         config,
+        figma_directory: None,
+        figma_activity: None,
         policy: None,
         renewal: None,
         contract: None,

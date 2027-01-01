@@ -561,13 +561,16 @@ impl FigmaAudit {
         let config = parse_config(&text, &file.to_string_lossy())?;
         let account = figma_tenant(&config, profile.account.as_deref())?;
         coverage.check(key, profile, account, date, bytes)?;
+        let config = super::with_figma_evidence(profile, config, date)?;
         let people = load_audit_people(path, bytes)?;
+        config.check_profile_directory(&people, date)?;
         let report = Report::audit(&people, &config, date, false);
         let review_id = crate::apps::portfolio::document::ReviewId::figma(
             key,
             profile,
             date,
             text.as_bytes(),
+            &config,
             bytes,
         )?;
         Ok(Self {

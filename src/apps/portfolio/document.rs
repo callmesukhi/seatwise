@@ -89,6 +89,7 @@ impl ReviewId {
         profile: &Profile,
         date: Date,
         config: &[u8],
+        settings: &crate::Config,
         inventory: &[u8],
     ) -> Result<String, &'static str> {
         let mut digest = Sha256::new();
@@ -104,6 +105,12 @@ impl ReviewId {
             .map_err(|_| "cannot encode Figma review settings")?,
         );
         digest.update(Sha256::digest(config));
+        if let Some(directory) = settings.profile_directory_sha256 {
+            digest.update(directory);
+            if let Some(activity) = &settings.activity {
+                digest.update(activity.digest.as_bytes());
+            }
+        }
         Ok(Self(digest).finish(None, inventory))
     }
 

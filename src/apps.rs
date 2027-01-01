@@ -1320,6 +1320,10 @@ pub(crate) struct Profile {
     pub workspace: String,
     pub account: Option<String>,
     pub config: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub figma_directory: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub figma_activity: Option<PathBuf>,
     pub csv: Option<PathBuf>,
     pub as_of: Option<String>,
     pub inbox: Option<PathBuf>,
@@ -1380,6 +1384,21 @@ impl Profile {
             return Err("expected profile version 1 and a lowercase workspace key");
         }
         self.scope().validate()?;
+        if self.figma_activity.is_some() && self.figma_directory.is_none() {
+            return Err("figma_activity requires a saved figma_directory");
+        }
+        if let Some(directory) = &self.figma_directory {
+            if app.id != "figma" || directory.as_os_str().is_empty() {
+                return Err("figma_directory requires a directory CSV path on a Figma profile");
+            }
+            if self
+                .figma_activity
+                .as_ref()
+                .is_some_and(|path| path.as_os_str().is_empty() || path == directory)
+            {
+                return Err("use a separate file for figma_activity");
+            }
+        }
         if self.csv.is_some() != self.as_of.is_some()
             || (self.inbox.is_some() && self.csv.is_some())
         {

@@ -16648,9 +16648,95 @@ fn recent_file_activity_only_adds_review_and_never_fills_blank_evidence() {
     fs::write(&path, data.to_string()).unwrap();
     let signal = text(&run().stdout);
     assert!(signal.contains("file created or duplicated") && !signal.contains("Full -> View"));
+    let cli = |args: &[&str]| run_in(&dir.0, args);
+    let sources = [
+        "--figma-directory",
+        "directory.csv",
+        "--figma-activity",
+        "activity.json",
+    ];
+    assert!(
+        !cli(&[&["app", "add", "custom"][..], &sources].concat())
+            .status
+            .success()
+    );
+    assert!(
+        !cli(&["app", "add", "figma", "--figma-activity", "activity.json"])
+            .status
+            .success()
+    );
+    fs::create_dir(dir.0.join("inbox")).unwrap();
+    let added = cli(&[
+        &[
+            "app",
+            "add",
+            "figma",
+            "--inbox",
+            "inbox",
+            "--account",
+            "123",
+        ][..],
+        &sources,
+    ]
+    .concat());
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let settings = cli(&["app", "check", "figma", "--json"]);
+    let metadata: serde_json::Value = serde_json::from_slice(&settings.stdout).unwrap();
+    assert_eq!(metadata["figma_directory"], true);
+    assert_eq!(metadata["figma_activity"], true);
+    assert!(!text(&settings.stdout).contains("activity.json"));
+    let deliver = [
+        "app",
+        "deliver",
+        "figma",
+        "--csv",
+        "people.csv",
+        "--as-of",
+        &day,
+    ];
+    fs::write(&path, data.to_string().replace("\"42\"", "\"99\"")).unwrap();
+    assert!(!cli(&deliver).status.success());
+    assert_eq!(fs::read_dir(dir.0.join("inbox")).unwrap().count(), 0);
+    fs::write(&path, data.to_string()).unwrap();
+    assert!(cli(&deliver).status.success());
+    assert_eq!(
+        text(&cli(&["audit", "--app", "figma", "--show", "all"]).stdout),
+        signal
+    );
+    assert!(
+        !cli(&["audit", "--app", "figma", "--directory", "directory.csv"])
+            .status
+            .success()
+    );
+    let portfolio = cli(&["audit", "--all"]);
+    let summary = text(&portfolio.stdout);
+    assert!(
+        summary.contains("proposals: 0 | reviews: 2 | keeps: 0"),
+        "{summary}"
+    );
+    assert!(!summary.contains('@') && !summary.to_lowercase().contains("design"));
+    let private = cli(&[
+        "audit",
+        "--app",
+        "figma",
+        "--departments",
+        "--export",
+        "dept.json",
+    ]);
+    assert!(private.status.success() && !text(&private.stdout).contains("design"));
+    let details = fs::read_to_string(dir.0.join("dept.json")).unwrap();
+    assert!(details.contains("Department: design") && !details.contains('@'));
+    assert!(cli(&["app", "check", "--all"]).status.success());
     data["org_id"] = serde_json::json!("13");
     fs::write(&path, data.to_string()).unwrap();
     assert!(!run().status.success());
+    assert_eq!(cli(&["app", "check", "--all"]).status.code(), Some(3));
+    assert!(
+        !cli(&["audit", "--all", "--scheduled", "--export", "unsafe.json"])
+            .status
+            .success()
+    );
+    assert!(!dir.0.join("unsafe.json").exists());
 }
 
 #[test]

@@ -381,6 +381,7 @@ impl Billing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub(crate) directory: Directory,
+    pub(crate) profile_directory_sha256: Option<[u8; 32]>,
     pub(crate) webhook_url: Option<String>,
     pub(crate) activity_org_id: Option<String>,
     pub(crate) activity: Option<crate::directory::FileActivity>,
@@ -972,6 +973,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
     if issues.is_empty() {
         Ok(Config {
             directory: Directory::default(),
+            profile_directory_sha256: None,
             webhook_url: raw.webhook_url,
             activity_org_id: raw.activity_org_id,
             activity: None,
