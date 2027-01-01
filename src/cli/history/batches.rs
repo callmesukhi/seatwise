@@ -1,4 +1,4 @@
-//! Read execution artifacts without loading provider settings or credentials.
+//! Read execution artifacts without opening provider sessions or credentials.
 
 mod guided;
 pub(in crate::cli) use guided::guided;
@@ -11,7 +11,8 @@ use crate::cli::apps::handoff::check_directory;
 use crate::cli::managed::{read_artifact, read_snapshot, receipt};
 use crate::cli::{Result, Terminal, today, write_private_file};
 use crate::receipts::{
-    self, Batch, ObservationSummary, Observations, Population, ReplaySummary, ReviewedBatch, State,
+    self, Batch, ObservationSummary, Observations, PolicyInputs, PolicySummary, Population,
+    ReplaySummary, ReviewedBatch, State,
 };
 
 pub(in crate::cli) fn load(path: &Path) -> Result<Batch> {
@@ -59,9 +60,61 @@ pub struct CheckReceipt {
     /// Independently retained SHA-256 of the IdP observations.
     #[arg(long, requires = "idp_observed")]
     idp_sha256: Option<String>,
+    #[command(flatten)]
+    policy: OriginalPolicy,
     /// Print only the UTC day, provider, terminal state and aggregate counts as JSON.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, clap::Args)]
+struct OriginalPolicy {
+    /// Recompute reviewed decisions using this archived policy, not current settings.
+    #[arg(long, requires_all = ["plan", "original_people"], value_name = "TOML")]
+    original_policy: Option<PathBuf>,
+    /// Exact People export used at preview.
+    #[arg(long, requires = "original_policy", value_name = "CSV")]
+    original_people: Option<PathBuf>,
+    /// Directory supplied at preview, only if originally used.
+    #[arg(long, requires = "original_policy", value_name = "CSV")]
+    original_directory: Option<PathBuf>,
+    /// Activity Logs extract supplied at preview, only if originally used.
+    #[arg(long, requires = "original_directory", value_name = "JSON")]
+    original_activity: Option<PathBuf>,
+}
+
+impl OriginalPolicy {
+    fn replay(&self, batch: &ReviewedBatch) -> Result<ReplaySummary> {
+        if self == &Self::default() {
+            return Ok(batch.summary());
+        }
+        let (Some(config), Some(people)) = (&self.original_policy, &self.original_people) else {
+            return Err("provide both --original-policy and --original-people".into());
+        };
+        let read = |path: &Path, kind: &str, limit| -> Result<Vec<u8>> {
+            if !path.symlink_metadata()?.is_file() {
+                return Err(format!("expected regular {kind}, not a link").into());
+            }
+            read_artifact(path, kind, limit)
+        };
+        let directory = self
+            .original_directory
+            .as_ref()
+            .map(|path| read(path, "original directory", 64))
+            .transpose()?;
+        let activity = self
+            .original_activity
+            .as_ref()
+            .map(|path| read(path, "original activity", 16))
+            .transpose()?;
+        Ok(batch.replay_policy(PolicyInputs {
+            config: std::str::from_utf8(&read(config, "original policy", 1)?)
+                .map_err(|_| "expected a UTF-8 policy")?,
+            people: &read(people, "original People export", 64)?,
+            directory: directory.as_deref(),
+            activity: activity.as_deref(),
+        })?)
+    }
 }
 
 /// Capture independently confirmed Figma evidence at collection, not during replay.
@@ -238,19 +291,21 @@ impl CheckReceipt {
     pub(in crate::cli) fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         let inputs = &self.inputs;
         let (summary, observations) = match (&self.plan, &self.plan_sha256) {
-            (None, None) if self.observed.is_none() => (
-                receipts::replay(
-                    &read_snapshot(&inputs.snapshot)?,
-                    &inputs.snapshot_sha256,
-                    &read_artifact(&inputs.receipt, "receipt", 2)?,
-                    &inputs.receipt_sha256,
-                    today(),
-                )?,
-                None,
-            ),
+            (None, None) if self.observed.is_none() && self.policy == OriginalPolicy::default() => {
+                (
+                    receipts::replay(
+                        &read_snapshot(&inputs.snapshot)?,
+                        &inputs.snapshot_sha256,
+                        &read_artifact(&inputs.receipt, "receipt", 2)?,
+                        &inputs.receipt_sha256,
+                        today(),
+                    )?,
+                    None,
+                )
+            }
             (Some(path), Some(pin)) => {
                 let batch = inputs.reviewed(path, pin)?;
-                (batch.summary(), self.compare(&batch)?)
+                (self.policy.replay(&batch)?, self.compare(&batch)?)
             }
             _ => return Err("provide both --plan and --plan-sha256".into()),
         };
@@ -261,6 +316,10 @@ impl CheckReceipt {
 
 fn outcome(summary: &ReplaySummary, observations: Option<&ObservationSummary>) -> ExitCode {
     if summary.state == State::Completed
+        && !summary
+            .policy
+            .as_ref()
+            .is_some_and(PolicySummary::needs_review)
         && !observations.is_some_and(ObservationSummary::needs_review)
     {
         ExitCode::SUCCESS
@@ -277,8 +336,12 @@ fn display(
 ) -> Result<()> {
     if json {
         let mut report = serde_json::to_value(summary)?;
-        report["version"] = if let Some(results) = observations {
+        if let Some(results) = observations {
             report["observations"] = serde_json::to_value(results)?;
+        }
+        report["version"] = if summary.policy.is_some() {
+            5
+        } else if let Some(results) = observations {
             if results.idp.is_some() { 4 } else { 3 }
         } else if summary.reviewed_proposals.is_some() {
             2
@@ -312,24 +375,41 @@ fn display(
         for (outcome, count) in &summary.counts {
             writeln!(ui.out, "  {count} {outcome}")?;
         }
+        let counts = |out: &mut dyn Write, label: &str, group: &receipts::Continuity| {
+            writeln!(
+                out,
+                "  {label}: {} matched, {} differ, {} missing",
+                group.matched, group.differs, group.missing
+            )
+        };
+        if let Some(policy) = &summary.policy {
+            counts(
+                ui.out,
+                "Original policy vs selected proposals",
+                &policy.selected,
+            )?;
+            counts(
+                ui.out,
+                "Original policy vs excluded proposals",
+                &policy.excluded,
+            )?;
+            writeln!(
+                ui.out,
+                "  {} other offline proposals outside this provider preview",
+                policy.other_proposals
+            )?;
+        }
         if let Some(results) = observations {
             writeln!(
                 ui.out,
                 "Observed {} UTC | {} additional identities",
                 results.observed_date, results.added
             )?;
-            let mut counts = |label: &str, group: &receipts::Continuity| {
-                writeln!(
-                    ui.out,
-                    "  {label}: {} matched, {} differ, {} missing",
-                    group.matched, group.differs, group.missing
-                )
-            };
-            counts("Selected vs targets", &results.selected)?;
-            counts("Others vs original seats", &results.unselected)?;
+            counts(ui.out, "Selected vs targets", &results.selected)?;
+            counts(ui.out, "Others vs original seats", &results.unselected)?;
             if let Some(idp) = &results.idp {
-                counts("IdP selected vs targets", &idp.selected)?;
-                counts("IdP excluded vs original grants", &idp.excluded)?;
+                counts(ui.out, "IdP selected vs targets", &idp.selected)?;
+                counts(ui.out, "IdP excluded vs original grants", &idp.excluded)?;
             }
         }
         writeln!(

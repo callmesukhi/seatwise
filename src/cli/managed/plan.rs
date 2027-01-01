@@ -3,7 +3,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -18,9 +17,9 @@ use super::{
 };
 use crate::cli::{load_audit_people, open_csv};
 use crate::people::{fresh_export, today};
-use crate::receipts::PLAN_MIB as MAX_MIB;
+use crate::receipts::{PLAN_MIB as MAX_MIB, policy_hash};
 use crate::seat_requirements::MAPPING_VERSION;
-use crate::{ChangeDirection, Config, People, UserEmail};
+use crate::{Config, People};
 
 // Hash exactly the bytes consumed by the importer, including quarantined rows.
 struct Csv {
@@ -34,35 +33,6 @@ impl Read for Csv {
         self.digest.update(&buf[..n]);
         Ok(n)
     }
-}
-
-fn policy_hash(config: &Config) -> Result<String> {
-    // Billing is report-only. Switching off dry run must not invalidate a preview.
-    let p = config.policies();
-    let protected: BTreeSet<_> = p.protected_users().iter().map(UserEmail::as_str).collect();
-    let policy = json!({
-        "mode": config.mode().as_str(),
-        "ownership": config.ownership,
-        "figma_plan": config.figma_plan().map(|v| v.as_str()),
-        "figma_direct": config.figma_direct(),
-        "okta": config.okta(),
-        "entra": config.entra(),
-        "providers": config.providers(),
-        "max_changes_per_run": config.safety().max_changes_per_run(),
-        "inactivity_days": config.inactivity_days(),
-        "new_hire_grace_days": p.new_hire_grace_days(),
-        "new_paid_seat_grace_days": p.new_paid_seat_grace_days(),
-        "guest_handling": p.guest_handling(),
-        "protect_admins": p.protect_admins(),
-        "protected_users": protected,
-        "protected_groups": p.protected_groups(),
-        "department_floors": p.minimum_seat_by_department(),
-        "directory": config.directory.evidence().collect::<Vec<_>>(),
-        "activity_sha256": config.activity.as_ref().map(|a| &a.digest),
-        "apply_upgrades": p.may_apply(ChangeDirection::Upgrade),
-        "apply_downgrades": p.may_apply(ChangeDirection::Downgrade),
-    });
-    Ok(hex_digest(Sha256::digest(serde_json::to_vec(&policy)?)))
 }
 
 enum Mode<'a> {

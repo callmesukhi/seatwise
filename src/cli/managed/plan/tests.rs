@@ -7,7 +7,7 @@ use crate::cli::{Terminal, managed};
 use crate::entra::mock as entra;
 use crate::figma::mock::{self, people_csv, user, users};
 use crate::okta::mock as okta;
-use crate::receipts::{State, replay, replay_with_plan};
+use crate::receipts::{PolicyInputs, ReviewedBatch, State, replay, replay_with_plan};
 
 struct Files {
     csv: PathBuf,
@@ -223,6 +223,35 @@ fn approval_binds_the_compared_preview_before_exclusions_without_reopening_the_p
     assert_eq!(summary.state, State::Completed);
     assert_eq!(summary.reviewed_proposals, Some(3));
     assert_eq!(summary.counts["already at target"], 1);
+    let batch = ReviewedBatch::parse_pinned(
+        &snapshot,
+        &pin(&snapshot),
+        &log,
+        &pin(&log),
+        &saved,
+        &pin(&saved),
+        date,
+    )
+    .unwrap();
+    let inputs = PolicyInputs {
+        config: &mock::POLICY.replace("dry_run = false", "dry_run = true"),
+        people: &fs::read(&files.csv).unwrap(),
+        directory: None,
+        activity: None,
+    };
+    let policy = batch.replay_policy(inputs).unwrap().policy.unwrap();
+    assert_eq!(policy.selected.matched, 1);
+    assert_eq!(policy.excluded.matched, 2);
+    assert!(!policy.needs_review());
+    assert!(
+        batch
+            .replay_policy(PolicyInputs {
+                config: &mock::POLICY
+                    .replace("apply_downgrades = true", "apply_downgrades = false"),
+                ..inputs
+            })
+            .is_err()
+    );
     let mut changed: Value = serde_json::from_slice(&saved).unwrap();
     changed["preview"]["changes"][0]["reason"] = json!("edited exclusion");
     assert!(check(&serde_json::to_vec_pretty(&changed).unwrap()).is_err());
@@ -307,7 +336,7 @@ fn plans_bind_identity_provider_groups_and_app_roles() {
         let check = |plan: &str| {
             let pin = hex_digest(Sha256::digest(plan.as_bytes()));
             let log = log.replace(matched.sha256(), &pin);
-            replay_with_plan(
+            ReviewedBatch::parse_pinned(
                 &snapshot,
                 &hex_digest(Sha256::digest(&snapshot)),
                 log.as_bytes(),
@@ -317,7 +346,20 @@ fn plans_bind_identity_provider_groups_and_app_roles() {
                 today(),
             )
         };
-        assert_eq!(check(&saved).unwrap().state, State::Interrupted);
+        let batch = check(&saved).unwrap();
+        let inputs = PolicyInputs {
+            config: if label == "okta-plan" {
+                okta::POLICY
+            } else {
+                entra::POLICY
+            },
+            people: &fs::read(&files.csv).unwrap(),
+            directory: None,
+            activity: None,
+        };
+        let replay = batch.replay_policy(inputs).unwrap();
+        assert_eq!(replay.state, State::Interrupted);
+        assert_eq!(replay.policy.unwrap().selected.matched, 1);
         // Even a syntactically valid reassignment with fresh pins is not this selection.
         let other = if label == "okta-plan" {
             "00gOther"

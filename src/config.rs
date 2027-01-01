@@ -405,7 +405,6 @@ impl Config {
         self.ownership.get(figma_id).map(String::as_str)
     }
 
-    #[cfg(any(feature = "cli", test))]
     pub(crate) fn routes_to(&self, provider: &str, id: &str) -> bool {
         self.mode != ManagementMode::Hybrid || self.owner_for(id) == Some(provider)
     }

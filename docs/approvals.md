@@ -106,7 +106,7 @@ seatwise check-receipt --snapshot snapshots/before.json --snapshot-sha256 SNAPSH
   --plan plans/review.plan.json --plan-sha256 PLAN_PIN --json
 ```
 
-For a **v1 approval**, omit both plan arguments. Seatwise won't attach a plan retroactively. A **v2 approval** requires both. Seatwise checks the whole plan (up to 16 MiB), including consistent identities and grant mappings across excluded proposals. The snapshot must be an exact ordered subset for the same provider, tenant, application and export date, including original and target seats, users, groups and app roles. It doesn't recalculate the original policy or activity.
+For a **v1 approval**, omit both plan arguments. Seatwise won't attach a plan retroactively. A **v2 approval** requires both. Seatwise checks the whole plan (up to 16 MiB), including consistent identities and grant mappings across excluded proposals. The snapshot must be an exact ordered subset for the same provider, tenant, application and export date, including original and target seats, users, groups and app roles. Recalculating the original decisions requires [additional evidence](#reproduce-original-audit-decisions).
 
 Both modes check the pinned Figma Direct, Okta or Entra snapshot (up to 1 MiB) and execution log (up to 2 MiB), the approval's snapshot digest and selected records, then the ordered attempts, results and terminal counts. No policy or credentials are needed. For manual and middleware comparison JSON use [`app replay`](applications.md#replay-a-historical-receipt) instead.
 
@@ -119,6 +119,24 @@ Both modes check the pinned Figma Direct, Okta or Entra snapshot (up to 1 MiB) a
 | 1 | Invalid evidence, including a partial JSONL line, inconsistent record order, a future UTC day or changed bytes. No summary. |
 
 Pins detect changes relative to a trusted copy. They don't authenticate a writer, prove who approved a move, establish current access or authorize a retry. For unresolved outcomes, recheck the actual assignments.
+
+### Reproduce original audit decisions
+
+To check whether the original activity justified the proposed seats, choose **34**, then **6**. Supply the pinned batch and full plan, then the archived policy and exact People export. Enter `-` for an optional source only if it wasn't used at preview. Enter on a blank line cancels.
+
+```sh
+seatwise check-receipt --snapshot snapshots/before.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt snapshots/before.receipt.jsonl --receipt-sha256 RECEIPT_PIN \
+  --plan plans/review.plan.json --plan-sha256 PLAN_PIN \
+  --original-policy archive/seatwise.toml --original-people archive/people.csv \
+  --original-directory archive/directory.csv --original-activity archive/activity.json --json
+```
+
+Omit `--original-activity` if unused and both optional flags if there was no directory. Use regular files, not links: up to 1 MiB for the policy, 64 MiB per CSV and 16 MiB for activity. Seatwise never opens the current workspace policy by default. Keep these files private. The plan binds the effective policy and normalized directory, not their formatting. Billing terms and `dry_run` don't affect that comparison. The People export and activity extract must match byte for byte. A different mapping revision, invalid inputs, quarantined rows, changed owner settings or an exceeded batch limit stop replay without a report. Use the original build when mappings differ.
+
+The offline audit uses the **export date**, not today. It checks every reviewed record's member and provisioning status, applicable ownership and direction rules, original and proposed seats, reason and confidence. For example, a recent file creation requiring review cannot corroborate a downgrade, even on an excluded row. JSON v5 separates `policy.selected` and `policy.excluded` into `matched`, `differs` and `missing` (no audit result for that record). Any difference or missing result returns exit 3. `other_proposals` counts offline changes outside this provider preview. They may have failed live checks or belonged to a different owner and are not discrepancies by themselves.
+
+This check does not reconstruct live identities, provider eligibility or a complete set of live candidates. It cannot validate the accuracy of the source data. Add `--observed` and optionally `--idp-observed` with their pins for independent outcomes. A matching policy never overrides a stopped or interrupted batch or conflicting observations.
 
 ### Compare independent Figma exports
 

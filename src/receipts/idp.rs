@@ -152,13 +152,14 @@ impl ReviewedBatch {
         }
         let approved: BTreeSet<_> = self.batch.changes.iter().map(|c| c.record).collect();
         let mut idp = IdpSummary::default();
-        for (id, change) in &self.review.proposals {
+        for proposal in &self.review.proposals {
+            let change = &proposal.change;
             let (counts, seat) = if approved.contains(&change.record) {
                 (&mut idp.selected, change.to)
             } else {
                 (&mut idp.excluded, change.from)
             };
-            match subjects.remove(id) {
+            match subjects.remove(&proposal.id) {
                 None => counts.missing += 1,
                 Some(row) if row.matches(plan, change.record, seat) => counts.matched += 1,
                 Some(_) => counts.differs += 1,

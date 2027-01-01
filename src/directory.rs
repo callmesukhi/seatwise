@@ -10,9 +10,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::config::valid_figma_id;
-#[cfg(feature = "cli")]
-use crate::people::fresh_export;
-use crate::people::parse_export_date;
+use crate::people::{fresh_export, parse_export_date};
 use crate::{Config, People, UserEmail};
 
 #[derive(Serialize, Deserialize)]
@@ -274,18 +272,24 @@ impl Directory {
         scim: Option<bool>,
         today: Date,
     ) -> bool {
-        if scim == Some(false) || self.0.ids.get(id).is_some_and(|bound| bound != email) {
+        scim != Some(false)
+            && (scim == Some(true) || self.0.entries.contains_key(email))
+            && self.consistent_with(email, id, today)
+    }
+
+    // Absence is not corroboration. Only enforce the bindings present in this export.
+    pub(crate) fn consistent_with(&self, email: &UserEmail, id: &str, today: Date) -> bool {
+        if self.0.ids.get(id).is_some_and(|bound| bound != email) {
             return false;
         }
         match self.0.entries.get(email) {
-            None => scim == Some(true),
+            None => true,
             Some(entry) => {
                 entry.verified && fresh_export(entry.date, today) && entry.id.as_deref() == Some(id)
             }
         }
     }
 
-    #[cfg(feature = "cli")]
     pub(crate) fn evidence(&self) -> impl Iterator<Item = impl serde::Serialize + '_> {
         self.0.entries.iter().map(|(email, entry)| {
             (

@@ -4,7 +4,8 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
-- Check [independent Okta and Entra evidence](docs/approvals.md#check-independent-okta-or-entra-assignments) alongside Figma exports with `check-receipt --idp-observed FILE --idp-sha256 PIN` or guided task **34**, choice **5**. Only this option adds v4 grant counts for selected and excluded proposals.
+- [Reproduce a plan's original audit decisions](docs/approvals.md#reproduce-original-audit-decisions) with `check-receipt --original-policy TOML --original-people CSV` or guided task **34**, choice **6**. The opt-in v5 report checks selected and excluded proposals separately, with optional Figma and IdP outcomes.
+- Check [independent Okta and Entra evidence](docs/approvals.md#check-independent-okta-or-entra-assignments) alongside Figma exports with `check-receipt --idp-observed FILE --idp-sha256 PIN` or guided task **34**, choice **5**. Version 4 adds grant counts for selected and excluded proposals.
 - Catalog v58 replaces the Apollo template with [Organization seat review](docs/applications.md#apollo-organization) and optional offline `apollo-users` reconciliation. Separate free managers from paid users. Existing Apollo profiles with pricing or change rules must be revised. Regenerate detailed reviews.
 - Catalog v57 adds an optional [Outreach sign-in reader](docs/applications.md#outreach-unlocked-seats). The live reader and offline import reconcile the full unlocked roster by GUID and email, reject error pages and require separate work evidence. Both are review only. Regenerate detailed reviews.
 - Detect [Figma identity, seat and protection changes](docs/applications.md#check-figma-assignment-continuity) with `app check --all --show-figma-pin` and `--expect-figma-pin` on scheduled checks and audits. Combine it with either mapped guard. Only Figma pin requests use readiness JSON v7.

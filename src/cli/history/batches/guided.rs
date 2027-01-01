@@ -19,13 +19,13 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     ui.step("Figma Direct, Okta or Entra. Offline only. Use independently saved digests. Enter cancels.")?;
     writeln!(
         ui.out,
-        "  1  Check a receipt without a saved plan (v1 approval)\n  2  Check a receipt against its plan (v2 approval)\n  3  Save new Figma observations for a plan-backed batch\n  4  Recheck saved observations and both rosters\n  5  Recheck both rosters plus Okta or Entra assignments"
+        "  1  Check a receipt without a saved plan (v1 approval)\n  2  Check a receipt against its plan (v2 approval)\n  3  Save new Figma observations for a plan-backed batch\n  4  Recheck saved observations and both rosters\n  5  Recheck both rosters plus Okta or Entra assignments\n  6  Reproduce the original audit decisions for the full plan"
     )?;
     let choice = ui.prompt("Choose a task:")?;
     match choice.as_str() {
         "" => return Ok(()),
-        "1" | "2" | "3" | "4" | "5" => (),
-        _ => return Err("choose 1, 2, 3, 4 or 5".into()),
+        "1" | "2" | "3" | "4" | "5" | "6" => (),
+        _ => return Err("choose 1, 2, 3, 4, 5 or 6".into()),
     }
     let Some([snapshot, snapshot_sha256, receipt, receipt_sha256]) = ask(
         ui,
@@ -67,8 +67,34 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         observed_sha256: None,
         idp_observed: None,
         idp_sha256: None,
+        policy: Default::default(),
         json: false,
     };
+    if choice == "6" {
+        let Some([policy, people, directory]) = ask(
+            ui,
+            [
+                "Original seatwise.toml:",
+                "Original People CSV:",
+                "Directory CSV used at preview (- if none):",
+            ],
+        )?
+        else {
+            return Ok(());
+        };
+        check.policy.original_policy = Some(policy.into());
+        check.policy.original_people = Some(people.into());
+        if directory != "-" {
+            check.policy.original_directory = Some(directory.into());
+            let Some([activity]) = ask(ui, ["Activity Logs JSON used at preview (- if none):"])?
+            else {
+                return Ok(());
+            };
+            if activity != "-" {
+                check.policy.original_activity = Some(activity.into());
+            }
+        }
+    }
     if matches!(choice.as_str(), "4" | "5") {
         let Some([dir, pin]) = ask(
             ui,

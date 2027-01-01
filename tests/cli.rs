@@ -1089,6 +1089,156 @@ fn check_receipt_requires_the_whole_pinned_plan_and_an_exact_ordered_subset() {
 }
 
 #[test]
+fn check_receipt_reproduces_decisions_before_exclusions_and_checks_original_evidence() {
+    use seatwise::people::{REQUIRED_COLUMNS, activity_columns};
+    use serde_json::{Value, json};
+
+    let dir = Workspace::new("policy-replay");
+    let save = |name: &str, bytes: &[u8]| {
+        fs::write(dir.0.join(name), bytes).unwrap();
+        sha256(bytes)
+    };
+    let config = "mode='figma_direct'\nfigma_plan='enterprise'\nactivity_org_id='55'\n\
+        [figma_direct]\ntenant_id='912'\nallowed_user_ids=['1002','1003','1004']\n\
+        [safety]\nmax_changes_per_run=2\n[policies]\napply_downgrades=true";
+    save("policy.toml", config.as_bytes());
+    save("seatwise.toml", b"never read current policy");
+    let mut people = REQUIRED_COLUMNS
+        .into_iter()
+        .chain(activity_columns())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut directory = "as_of,email,figma_user_id,email_verified,department,groups\n".to_owned();
+    for (name, id) in [("a", "1002"), ("b", "1003"), ("c", "1004")] {
+        people.push_str(&format!(
+            "\nExample,{name}@example.com,member,2024-01-01,Full,2024-01-01,true"
+        ));
+        for column in activity_columns() {
+            people.push(',');
+            if column == "last_seen_dev_mode" {
+                people.push_str("2026-01-20");
+            }
+        }
+        directory.push_str(&format!("2026-01-30,{name}@example.com,{id},true,,-\n"));
+    }
+    let csv_pin = save("people.csv", people.as_bytes());
+    save("directory.csv", directory.as_bytes());
+    let activity = br#"{"version":1,"org_id":"55","from":"2026-01-01","through":"2026-01-30","file_activity":[["1003","2026-01-29"]]}"#;
+    save("activity.json", activity);
+    let at = "2026-01-31T12:00:00Z";
+    let movement = json!({"record":2,"user_id":"1002","previous_seat":"Full","target_seat":"Dev"});
+    let snapshot = json!({"version":1,"provider":"figma_direct","tenant_id":"912",
+        "created_at":at,"export_date":"2026-01-30","changes":[movement]});
+    let snapshot_pin = save("batch.json", snapshot.to_string().as_bytes());
+    let mut chosen = movement;
+    chosen["reason"] = json!("Recent activity: Dev Mode use on 2026-01-20 (90-day window)");
+    chosen["confidence"] = json!("High");
+    let mut excluded = chosen.clone();
+    excluded["record"] = json!(3);
+    excluded["user_id"] = json!("1003");
+    // Independent compact, recursively key-sorted policy fingerprints.
+    let mut plan = json!({"version":1,"inputs":{"export_date":"2026-01-30",
+        "mapping_version":seatwise::seat_requirements::MAPPING_VERSION, "csv_sha256":csv_pin,
+        "policy_sha256":"cf7e36155d0dea812c594de39c0fec74a5878b90b11306f3f100450f205b8665"},
+        "preview":{"provider":"figma_direct","tenant_id":"912","changes":[chosen,excluded]}});
+    let run = |plan: &Value, extra: &[&str], code| {
+        let plan_pin = save("plan.json", &serde_json::to_vec_pretty(plan).unwrap());
+        let approval = json!({"event":"approved","at":at,"version":2,"provider":"figma_direct",
+            "snapshot_sha256":snapshot_pin,"records":[2],"plan_sha256":plan_pin});
+        let log = format!(
+            "{approval}\n\
+            {{\"event\":\"started\",\"record\":2,\"at\":\"{at}\"}}\n\
+            {{\"event\":\"result\",\"record\":2,\"status\":\"verified\",\"at\":\"{at}\"}}\n\
+            {{\"event\":\"completed\",\"verified\":1,\"already_at_target\":0,\"at\":\"{at}\"}}\n"
+        );
+        let log_pin = save("run.jsonl", log.as_bytes());
+        let mut args = vec![
+            "check-receipt",
+            "--json",
+            "--snapshot",
+            "batch.json",
+            "--snapshot-sha256",
+            &snapshot_pin,
+            "--plan",
+            "plan.json",
+            "--plan-sha256",
+            &plan_pin,
+            "--receipt",
+            "run.jsonl",
+            "--receipt-sha256",
+            &log_pin,
+            "--original-policy",
+            "policy.toml",
+        ];
+        args.extend_from_slice(extra);
+        let output = run_in(&dir.0, &args);
+        assert_eq!(output.status.code(), Some(code), "{}", text(&output.stderr));
+        for value in [
+            "@",
+            "1002",
+            "1003",
+            "2026-01-20",
+            "Dev Mode",
+            &csv_pin,
+            &plan_pin,
+        ] {
+            assert!(!text(&output.stdout).contains(value) && !text(&output.stderr).contains(value));
+        }
+        if code == 1 || code == 2 {
+            assert!(output.stdout.is_empty());
+            return Value::Null;
+        }
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["version"], 5);
+        assert_eq!(report["state"], "completed");
+        report["policy"].clone()
+    };
+    let args = ["--original-people", "people.csv"];
+    run(&plan, &[], 2);
+    let result = run(&plan, &args, 0);
+    assert_eq!(
+        result,
+        json!({"selected":{"matched":1,"differs":0,"missing":0},
+        "excluded":{"matched":1,"differs":0,"missing":0},"other_proposals":1})
+    );
+    for (path, replacement) in [
+        ("/preview/changes/1/reason", "edited"),
+        ("/preview/changes/1/confidence", "Medium"),
+        ("/preview/changes/1/target_seat", "View"),
+    ] {
+        let mut other = plan.clone();
+        *other.pointer_mut(path).unwrap() = json!(replacement);
+        assert_eq!(run(&other, &args, 3)["excluded"]["differs"], 1);
+    }
+    let mut old = plan.clone();
+    old["inputs"]["mapping_version"] = json!("previous");
+    run(&old, &args, 1);
+    plan["inputs"]["policy_sha256"] =
+        json!("0b0255b8529764a381d42d07dc8c71c330dc9c78d1d5d99933b7cfb608ea6d76");
+    run(&plan, &args, 1);
+    let with_activity = [
+        "--original-people",
+        "people.csv",
+        "--original-directory",
+        "directory.csv",
+        "--original-activity",
+        "activity.json",
+    ];
+    // The excluded member now needs review, even though the seat move succeeded.
+    let result = run(&plan, &with_activity, 3);
+    assert_eq!(result["selected"]["matched"], 1);
+    assert_eq!(result["excluded"]["differs"], 1);
+    save("activity.json", &[activity.as_slice(), b"\n"].concat());
+    run(&plan, &with_activity, 1);
+    save("activity.json", activity);
+    save(
+        "people.csv",
+        people.replace("Example", "Changed").as_bytes(),
+    );
+    run(&plan, &with_activity, 1);
+}
+
+#[test]
 fn check_receipt_compares_all_figma_members_independently_of_okta_outcomes() {
     use serde_json::{Value, json};
 

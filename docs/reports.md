@@ -80,6 +80,8 @@ For plan-linked approvals, [capture independent Figma exports](approvals.md#comp
 
 With [separately pinned Okta or Entra observations](approvals.md#check-independent-okta-or-entra-assignments), v4 also reports `observations.idp.selected` and `observations.idp.excluded`. These count the same proposals from the upstream perspective. Don't add them to the Figma population or treat an absent `idp` section in an older report as a match.
 
+With [original audit inputs](approvals.md#reproduce-original-audit-decisions), v5 reports `policy.selected`, `policy.excluded` and `policy.other_proposals`. Only requested observation layers appear. Even a completed receipt with matching seats needs investigation if the reviewed reasons or confidence don't reproduce.
+
 `--dashboard` creates a new, standalone, read-only HTML file without scripts, external requests, department names or individual records. Expand a month for assignments, guest consumption and projections. Add `--financials` to include monthly cost and savings comparisons in both the terminal and dashboard (one currency, no conversion, negative savings are increases). Costs are omitted by default.
 
 Open the dashboard locally or put **only that file** behind authenticated HTTPS on a private static host. Do not serve the reports directory. No access control is built into the file.

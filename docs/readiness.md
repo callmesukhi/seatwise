@@ -229,6 +229,8 @@ Record the build revision, integration, expected and observed outcomes, blocked 
 
 For Okta and Entra pilots, archive [independent assignment observations](approvals.md#check-independent-okta-or-entra-assignments) for every previewed user, including exclusions. Rehearse an overlap or wrong role with synthetic files. Expect exit 3 even if the observed Figma seats all match.
 
+If retention allows, [reproduce the original decisions](approvals.md#reproduce-original-audit-decisions) with the archived policy, People CSV and any original directory and activity inputs. Verify that restoring dry run preserves the comparison but substituting the next export stops it. A matching decision does not confirm that a provider applied it.
+
 ## Optional automation and sharing
 
 Run a [scheduled audit](reports.md#schedule-an-offline-audit) on a private, completed delivery. Confirm the fresh summary matches the expected population. Seatwise can't detect a truncated export that ends on a complete row. The audit never sends a notification. Inspect `seatwise notify send --report reports/summary.json --preview` before authorizing any delivery to a test receiver. Use a dedicated webhook credential, not a Figma token. Review small-population counts for sensitivity.

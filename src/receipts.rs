@@ -4,10 +4,14 @@
 
 mod idp;
 mod observations;
+mod policy;
 pub use idp::IdpSummary;
 pub use observations::{
     CapturedObservations, Continuity, ObservationSummary, Observations, Population,
 };
+#[cfg(feature = "cli")]
+pub(crate) use policy::policy_hash;
+pub use policy::{PolicyInputs, PolicySummary};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,6 +56,9 @@ pub struct ReplaySummary {
     /// Absent for v1 approvals, which have no review plan binding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviewed_proposals: Option<usize>,
+    /// Recomputed offline decisions, only for [`ReviewedBatch::replay_policy`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicySummary>,
     /// Number of selected records per recorded outcome, using the history labels.
     pub counts: BTreeMap<&'static str, usize>,
 }
@@ -111,8 +118,17 @@ struct Review {
     tenant: String,
     export_date: Date,
     csv_sha256: String,
-    proposals: Vec<(String, Change)>,
+    mapping_version: String,
+    policy_sha256: String,
+    proposals: Vec<Proposal>,
     idp: Option<IdpPlan>,
+}
+
+struct Proposal {
+    id: String,
+    change: Change,
+    reason: String,
+    confidence: String,
 }
 
 impl ReviewedBatch {
@@ -264,6 +280,7 @@ impl Batch {
             state: self.state,
             stopped_step: self.stopped_step,
             reviewed_proposals,
+            policy: None,
             provider: self.provider.clone(),
         }
     }
@@ -463,6 +480,8 @@ fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<Review> {
         return None;
     }
     let csv_sha256 = inputs.get("csv_sha256")?.as_str()?.to_owned();
+    let mapping_version = inputs.get("mapping_version")?.as_str()?.to_owned();
+    let policy_sha256 = inputs.get("policy_sha256")?.as_str()?.to_owned();
     let preview = plan.get_mut("preview")?;
     let fields = preview.as_object_mut()?;
     for key in ["version", "created_at", "export_date"] {
@@ -470,16 +489,18 @@ fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<Review> {
             return None;
         }
     }
+    let mut explanations = Vec::new();
     for row in preview.get_mut("changes")?.as_array_mut()? {
         let fields = row.as_object_mut()?;
-        if fields.remove("reason")?.as_str()?.trim().is_empty()
-            || !matches!(
-                fields.remove("confidence")?.as_str()?,
-                "High" | "Medium" | "Low"
-            )
-        {
+        let (Value::String(reason), Value::String(confidence)) =
+            (fields.remove("reason")?, fields.remove("confidence")?)
+        else {
+            return None;
+        };
+        if reason.trim().is_empty() || !matches!(confidence.as_str(), "High" | "Medium" | "Low") {
             return None;
         }
+        explanations.push((reason, confidence));
     }
     // Validate *all* identities and mappings together, even if the snapshot
     // contains only one row. No batch cap applies to a full preview.
@@ -507,7 +528,18 @@ fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<Review> {
         tenant: saved[tenant_field].as_str()?.to_owned(),
         export_date: saved["export_date"].as_str()?.parse().ok()?,
         csv_sha256,
-        proposals: rows,
+        mapping_version,
+        policy_sha256,
+        proposals: rows
+            .into_iter()
+            .zip(explanations)
+            .map(|((id, change), (reason, confidence))| Proposal {
+                id,
+                change,
+                reason,
+                confidence,
+            })
+            .collect(),
         idp,
     })
 }

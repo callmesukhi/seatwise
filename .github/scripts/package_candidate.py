@@ -1702,10 +1702,13 @@ def check_native_receipt(directory, run):
         (observed / name).write_bytes(data)
         return hashlib.sha256(data).hexdigest()
 
-    people = ("name,email,role,date_added,seat_type,paid_seat_date_assigned,scim_provisioned\n"
-              "A,a@example.com,member,2024-01-01,Full,2024-01-01,true\n"
-              "B,b@example.com,admin,2024-01-01,Full,2024-01-01,false\n"
-              "C,c@example.com,member,2024-01-01,Full,2024-01-01,true\n")
+    with (directory / "examples/people.sample.csv").open(encoding="utf-8", newline="") as sample:
+        signals = [key for key in next(csv.reader(sample)) if key.startswith(("last_seen_", "last_edit_"))]
+    dates = ",".join("2026-01-20" if key == "last_seen_dev_mode" else "" for key in signals)
+    people = (f"name,email,role,date_added,seat_type,paid_seat_date_assigned,scim_provisioned,{','.join(signals)}\n"
+              f"A,a@example.com,member,2024-01-01,Full,2024-01-01,true,{dates}\n"
+              f"B,b@example.com,admin,2024-01-01,Full,2024-01-01,false,{dates}\n"
+              f"C,c@example.com,member,2024-01-01,Full,2024-01-01,true,{dates}\n")
     ids = ("as_of,email,figma_user_id,email_verified,department,groups\n"
            "2026-01-30,a@example.com,3750,true,,-\n"
            "2026-01-30,b@example.com,3752,true,,-\n"
@@ -1761,7 +1764,23 @@ def check_native_receipt(directory, run):
                 target_seat="Dev", previous_group_id="00gFull", target_group_id="00gDev")
     excluded = dict(move, record=2, figma_user_id="3750", okta_user_id="00uExcluded")
     snapshot = dict(scope, version=1, created_at=at, export_date=inputs["export_date"], changes=[move])
-    preview = dict(scope, changes=[dict(row, confidence="High", reason="Example") for row in (excluded, move)])
+    policy = """mode = "identity_provider"
+figma_plan = "enterprise"
+[safety]
+max_changes_per_run = 2
+[policies]
+apply_downgrades = true
+[okta]
+domain = "sample.okta.com"
+app_id = "0oaDesign"
+figma_tenant_id = "731"
+groups = {full="00gFull", dev="00gDev", collab="00gCollab", view="00gView"}
+"""
+    save("policy.toml", policy)
+    inputs.update(mapping_version="2026-12-29.2",
+                  policy_sha256="1389c919f90791fb65d568b15ac6ce543f89b7207721596a262d9bfd48c522bf")
+    reason = "Recent activity: Dev Mode use on 2026-01-20 (90-day window)"
+    preview = dict(scope, changes=[dict(row, confidence="High", reason=reason) for row in (excluded, move)])
     plan = json.dumps(dict(version=1, preview=preview, inputs=inputs), sort_keys=True, indent=2)
     pin = save("okta.json", json.dumps(snapshot))
     plan_pin = save("okta.plan.json", plan)
@@ -1789,6 +1808,15 @@ def check_native_receipt(directory, run):
                 or result["observations"]["unselected"]["matched"] != 2
                 or any(value in output for value in ("00g", "00u", "3751", "3750", "@", idp_pin))):
             raise SystemExit("Expected separate private-target and excluded Okta grant counts")
+        replay = (*check, idp_pin, "--json", "--original-policy", "native-evidence/policy.toml",
+                  "--original-people", "native-evidence/before.csv")
+        match = dict(matched=1, differs=0, missing=0)
+        result.update(version=5, policy=dict(selected=match, excluded=match, other_proposals=0))
+        if json.loads(run(*replay, expected=3 if overlap else 0)) != result:
+            raise SystemExit("Matching policy must not hide an overlapping upstream assignment")
+    save("policy.toml", policy.replace("00gDev", "00gOther"))
+    if run(*replay, expected=1):
+        raise SystemExit("Replayed a policy with a changed destination group")
 
 
 def check_figma_continuity(directory, run, stamp):

@@ -67,11 +67,11 @@ struct Manifest {
 /// Outcomes for original Figma identities, independent of recorded write status.
 #[derive(Debug, Default, Serialize)]
 pub struct Continuity {
-    /// Expected Figma membership and seat, or the expected IdP principal, membership and grant.
+    /// Expected membership, assignment or policy decision was corroborated.
     pub matched: usize,
-    /// Same Figma ID, but a conflicting identity, status, assignment or seat.
+    /// Conflicting identity, status, assignment, seat or recommendation.
     pub differs: usize,
-    /// No observation for the original immutable ID.
+    /// No observation or audit result for the original record.
     pub missing: usize,
 }
 
@@ -151,7 +151,7 @@ fn roster(input: Population<'_>, date: Date) -> Result<BTreeMap<String, Member>,
     Ok(roster)
 }
 
-fn csv_pin(bytes: &[u8]) -> Result<String, &'static str> {
+pub(super) fn csv_pin(bytes: &[u8]) -> Result<String, &'static str> {
     if bytes.len() > 64 * 1024 * 1024 {
         return Err("expected each People and directory CSV to be at most 64 MiB");
     }
@@ -268,10 +268,10 @@ impl ReviewedBatch {
             return Err("original People CSV differs from the reviewed plan");
         }
         let before = roster(before, self.review.export_date)?;
-        for (id, proposal) in &self.review.proposals {
-            if !before.get(id).is_some_and(|person| {
-                person.record == proposal.record
-                    && person.seat == proposal.from
+        for proposal in &self.review.proposals {
+            if !before.get(&proposal.id).is_some_and(|person| {
+                person.record == proposal.change.record
+                    && person.seat == proposal.change.from
                     && person.role == Role::Member
                     && person.provisioned
             }) {
