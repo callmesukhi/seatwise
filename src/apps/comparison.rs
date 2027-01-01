@@ -28,7 +28,7 @@ pub enum ConnectorInput {
 pub enum ConnectorComparison {
     /// Normalized imports in trusted roster order.
     Report {
-        /// Import format key.
+        /// Import format key or [`collector::UPGRADE`] for a cross-version comparison.
         format: &'static str,
         /// Assignments including protected and retained rows.
         assignments: usize,
@@ -176,29 +176,42 @@ impl Profile {
         })
     }
 
-    fn compare_imports(
+    fn compare_joined(
         &self,
         format: &'static str,
-        [reference, candidate]: [&[u8]; 2],
+        [original, new]: [&[u8]; 2],
         date: Date,
-        join: impl Fn(&[u8]) -> Result<Vec<u8>, &'static str>,
     ) -> Result<ConnectorComparison, &'static str> {
-        let original = join(reference)?;
-        let assignments = self.check_import(&original, date)?;
-        let new = join(candidate)?;
-        let count = self.check_import(&new, date)?;
+        let assignments = self.check_import(original, date)?;
+        let count = self.check_import(new, date)?;
         // Both imports write one record per assignment in trusted roster order.
-        let mut before = csv::Reader::from_reader(original.as_slice());
-        let mut after = csv::Reader::from_reader(new.as_slice());
+        let mut before = csv::Reader::from_reader(original);
+        let mut after = csv::Reader::from_reader(new);
         let invalid = "incompatible normalized report layout";
-        if assignments != count
-            || before.headers().map_err(|_| invalid)? != after.headers().map_err(|_| invalid)?
-        {
+        let headers = before.headers().map_err(|_| invalid)?;
+        if assignments != count || headers != after.headers().map_err(|_| invalid)? {
             return Err(invalid);
         }
+        // Both imports and audits checked the version and binding. Only the
+        // provenance marker must differ when upgrading from v1 to v2.
+        let marker = if format == collector::UPGRADE {
+            Some(
+                headers
+                    .iter()
+                    .position(|h| h == collector::MARKERS[0])
+                    .ok_or(invalid)?,
+            )
+        } else {
+            None
+        };
         let mut changed_assignments = 0;
         for (a, b) in before.byte_records().zip(after.byte_records()) {
-            if a.map_err(|_| invalid)? != b.map_err(|_| invalid)? {
+            let (a, b) = (a.map_err(|_| invalid)?, b.map_err(|_| invalid)?);
+            if a.iter()
+                .zip(&b)
+                .enumerate()
+                .any(|(i, (x, y))| Some(i) != marker && x != y)
+            {
                 changed_assignments += 1;
             }
         }
@@ -218,9 +231,31 @@ impl Profile {
         period: u32,
     ) -> Result<ConnectorComparison, &'static str> {
         let (policy, inventory) = self.microsoft_inventory(roster, licenses, date, period)?;
-        self.compare_imports(graph::SUITE_USAGE, reports, date, |usage| {
-            graph::supplement_suite(&inventory, policy, usage, date, period)
-        })
+        let join = |usage| graph::supplement_suite(&inventory, policy, usage, date, period);
+        self.compare_joined(
+            graph::SUITE_USAGE,
+            [&join(reports[0])?, &join(reports[1])?],
+            date,
+        )
+    }
+
+    pub(crate) fn compare_collector_upgrade(
+        &self,
+        roster: &[u8],
+        reference: &[u8],
+        candidate: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let join = |kind, report| self.import_report(kind, roster, report, date, period);
+        self.compare_joined(
+            collector::UPGRADE,
+            [
+                &join(SourceKind::Collector, reference)?,
+                &join(SourceKind::BoundCollector, candidate)?,
+            ],
+            date,
+        )
     }
 
     pub(crate) fn compare_connector(
@@ -239,9 +274,8 @@ impl Profile {
                     SourceKind::Native(format) => format.key(),
                     _ => return Err("choose a native file import or external collector"),
                 };
-                self.compare_imports(format, [reference, candidate], date, |report| {
-                    self.import_report(kind, roster, report, date, period)
-                })
+                let join = |report| self.import_report(kind, roster, report, date, period);
+                self.compare_joined(format, [&join(reference)?, &join(candidate)?], date)
             }
             ConnectorInput::BoundFlat => {
                 let scope = self.scope();

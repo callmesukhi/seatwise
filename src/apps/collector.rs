@@ -18,6 +18,8 @@ use crate::{UserEmail, hex_digest};
 pub const FORMAT: &str = "signals-v1";
 /// Activity report carrying the SHA-256 of the exact collection specification.
 pub const BOUND_FORMAT: &str = "signals-v2";
+/// Comparison only: an unbound reference and a separately collected bound candidate.
+pub const UPGRADE: &str = "signals-v1-to-v2";
 pub(super) const SPEC_COLUMN: &str = "spec_sha256";
 pub(crate) const PIN_REQUIRED: &str =
     "this policy requires signals-v2 with the reviewed collector specification";

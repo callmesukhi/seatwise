@@ -1866,6 +1866,18 @@ def check_connector(directory, run):
             raise SystemExit("Expected one private connector difference")
     candidate.unlink()
 
+    upgrade = (*compare, "--reference", signals, "--format", "signals-v1-to-v2", "--period", "120")
+    bound_report = (directory / "examples/connector.signals-v2.csv").read_bytes()
+    candidate.write_bytes(bound_report)
+    upgraded = json.loads(run(*upgrade))
+    if (not upgraded["matches"] or upgraded["assignments"] != 4
+            or upgraded["changed_assignments"] or upgraded["format"] != "signals-v1-to-v2"):
+        raise SystemExit("The independent workshop collector upgrade changed the evidence")
+    candidate.write_bytes(bound_report.replace(b"2025-10-09", b"2025-10-08"))
+    if json.loads(run(*upgrade, expected=3))["changed_assignments"] != 1:
+        raise SystemExit("Collector upgrade missed a protected assignment")
+    candidate.write_bytes(bound_report)
+
     join = ("app", "import", "workshop", "--format", "signals-v1", "--roster", roster,
             "--period", "120", "--as-of", "2026-01-31", "--report")
     swapped = (directory / signals).read_text(encoding="ascii").replace("app-9", "other")
@@ -1915,6 +1927,8 @@ def check_connector(directory, run):
         raise SystemExit("Saved a forecast after reinterpreting a premium signal")
     profile.write_bytes(original_profile.replace(
         b"[policy]", f'[policy]\ncollector_spec_sha256 = "{pin}"'.encode("ascii")))
+    run(*upgrade, expected=1)
+    candidate.unlink()
     run("app", "import", *args, "--report", "dates-v2.csv", "--check-only")
     run("audit", "--app", "workshop", "joined-v2.csv", "--as-of", "2026-01-31")
     run("audit", "--app", "workshop", "joined.csv", "--as-of", "2026-01-31", expected=1)

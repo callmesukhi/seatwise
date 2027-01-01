@@ -1,0 +1,5 @@
+format,application,workspace,account,as_of,period,user_id,email,license,spec_sha256,last_use,last_login,last_export
+signals-v2,custom,workshop,demo-team,2026-01-31,120,app-2,ren@example.com,pro,76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7,2025-10-18,2025-10-16,
+signals-v2,custom,workshop,demo-team,2026-01-31,120,app-7,kit@example.com,pro,76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7,2026-01-25,2026-01-22,2025-10-15
+signals-v2,custom,workshop,demo-team,2026-01-31,120,app-9,tay@example.com,pro,76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7,2025-10-12,2025-10-10,2025-10-09
+signals-v2,custom,workshop,demo-team,2026-01-31,120,app-3,sol@example.com,pro,76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7,2026-01-20,2026-01-20,2026-01-19

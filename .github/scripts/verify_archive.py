@@ -37,6 +37,7 @@ FILES = (
     "examples/connector.grants.csv",
     "examples/connector.roster.csv",
     "examples/connector.signals.csv",
+    "examples/connector.signals-v2.csv",
     "examples/custom.toml",
     "examples/jetbrains.sample.csv",
     "examples/licenses.sample.csv",

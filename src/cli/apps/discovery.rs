@@ -4,7 +4,7 @@ use super::{
     CATALOG, CompareConnector, Profile, Result, Terminal, load, matches_query, parse_date,
     roster_key, show_source,
 };
-use crate::apps::{Application, Collection, SourceKind, find, grants::schema, graph};
+use crate::apps::{Application, Collection, SourceKind, collector, find, grants::schema, graph};
 
 const START: &[(&str, &str)] = &[
     ("1", "Connect an application"),
@@ -171,6 +171,12 @@ fn comparison(
         .find(|s| s.kind == SourceKind::BoundCollector)
     {
         options.push((roster_key(s.kind), super::source_label(s.kind)));
+        if sources.iter().any(|s| s.kind == SourceKind::Collector) {
+            options.push((
+                collector::UPGRADE,
+                "Collector upgrade: signals-v1 reference and signals-v2 candidate",
+            ));
+        }
     }
     if options.is_empty() {
         writeln!(
@@ -197,6 +203,10 @@ fn comparison(
     let graph_usage = format == graph::SUITE_USAGE;
     let source = if graph_usage {
         suite
+    } else if format == collector::UPGRADE {
+        sources
+            .iter()
+            .find(|s| s.kind == SourceKind::BoundCollector)
     } else {
         sources.iter().find(|s| roster_key(s.kind) == format)
     };
@@ -429,6 +439,19 @@ mod tests {
             ("signals-v1", Some(120))
         );
         assert!(screen.contains("last_export") && !screen.contains("demo-team"));
+        let (upgrade, screen) = choose(
+            workshop,
+            "4\n120\n2026-01-31\nroster.csv\nold.csv\nnew.csv\n",
+        );
+        let upgrade = upgrade.unwrap();
+        assert_eq!(upgrade.format, "signals-v1-to-v2");
+        assert_eq!(upgrade.period, Some(120));
+        assert!(screen.contains("signals-v1 reference and signals-v2 candidate"));
+        let pinned = workshop.replace(
+            "[policy]",
+            "[policy]\ncollector_spec_sha256='76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7'",
+        );
+        assert!(!choose(&pinned, "\n").1.contains("Collector upgrade"));
         assert!(
             choose(workshop, "2\n2026-01-31\nroster.csv\nref.csv\n\n")
                 .0

@@ -432,7 +432,7 @@ pub struct ImportSource {
 pub struct CompareConnector {
     /// Mapped profile key. Only its settings are read.
     profile: String,
-    /// signals-v1, signals-v2, a native format from app check, microsoft-usage, bound-flat or directory.
+    /// signals-v1, signals-v2, signals-v1-to-v2 (v1 reference, v2 candidate), a native format from app check, microsoft-usage, bound-flat or directory.
     #[arg(long)]
     format: String,
     /// Original trusted assignment roster, common to both outputs.
@@ -523,6 +523,15 @@ impl CompareConnector {
                 self.period
                     .ok_or("provide --period for report comparisons")?,
             )?
+        } else if self.format == apps::collector::UPGRADE {
+            profile.compare_collector_upgrade(
+                &roster,
+                &read_artifact(&self.reference, "signals-v1 reference", 64)?,
+                &read_artifact(&self.candidate, "signals-v2 candidate", 64)?,
+                self.as_of,
+                self.period
+                    .ok_or("provide --period for report comparisons")?,
+            )?
         } else if self.format == schema::DIRECTORY {
             let inputs = profile.directory_inputs()?;
             profile.compare_directory(
@@ -594,6 +603,12 @@ impl CompareConnector {
                 ui.out,
                 "Compared normalized evidence only. No files or licenses changed."
             )?;
+            if self.format == apps::collector::UPGRADE {
+                writeln!(
+                    ui.out,
+                    "Check the meaning of each date separately. The v1 report has no mapping digest."
+                )?;
+            }
         }
         Ok(if result.matches() {
             ExitCode::SUCCESS

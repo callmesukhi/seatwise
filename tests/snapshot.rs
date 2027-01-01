@@ -637,13 +637,7 @@ fn independently_encoded_tier_mapping_binds_every_workshop_assignment() {
     let settings =
         Workspace::from_files([("seatwise.d/workshop.toml", profile.as_bytes())]).unwrap();
     assert_eq!(settings.collector_spec("workshop").unwrap().1, pin);
-    let report = format!(
-        "format,application,workspace,account,as_of,period,user_id,email,license,spec_sha256,last_use,last_login,last_export\n\
-         signals-v2,custom,workshop,demo-team,2026-01-31,120,app-3,sol@example.com,pro,{pin},2026-01-20,2026-01-20,2026-01-19\n\
-         signals-v2,custom,workshop,demo-team,2026-01-31,120,app-9,tay@example.com,pro,{pin},2025-10-12,2025-10-10,2025-10-09\n\
-         signals-v2,custom,workshop,demo-team,2026-01-31,120,app-7,kit@example.com,pro,{pin},2026-01-25,2026-01-22,2025-10-15\n\
-         signals-v2,custom,workshop,demo-team,2026-01-31,120,app-2,ren@example.com,pro,{pin},2025-10-18,2025-10-16,\n"
-    );
+    let report = include_str!("../examples/connector.signals-v2.csv");
     let joined = settings
         .import_report(
             "workshop",
@@ -686,6 +680,59 @@ fn independently_encoded_tier_mapping_binds_every_workshop_assignment() {
                 "bundled_activity = ['last_export']"
             ),
             &joined
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn collector_upgrade_compares_all_dates_but_never_relaxes_a_reviewed_mapping() {
+    use seatwise::apps::{ConnectorComparison, portfolio::Workspace};
+
+    let profile = include_str!("../examples/connector.toml");
+    let reference = include_str!("../examples/connector.signals.csv");
+    let candidate = include_str!("../examples/connector.signals-v2.csv");
+    let compare = |settings: &str, legacy: &str, bound: &str| {
+        Workspace::from_files([("seatwise.d/workshop.toml", settings.as_bytes())])
+            .unwrap()
+            .compare_collector_upgrade(
+                "workshop",
+                include_bytes!("../examples/connector.roster.csv"),
+                legacy.as_bytes(),
+                bound.as_bytes(),
+                "2026-01-31".parse().unwrap(),
+                120,
+            )
+    };
+    assert!(compare(profile, reference, candidate).unwrap().matches());
+    // Two dates change for one protected user; the other change fills a blank.
+    let changed = candidate
+        .replace("2025-10-10,2025-10-09", "2025-10-09,2025-10-08")
+        .replace("2025-10-16,", "2025-10-16,2025-10-15");
+    assert!(matches!(
+        compare(profile, reference, &changed).unwrap(),
+        ConnectorComparison::Report {
+            format: "signals-v1-to-v2",
+            assignments: 4,
+            changed_assignments: 2,
+        }
+    ));
+    let pinned = profile.replace(
+        "[policy]",
+        "[policy]\ncollector_spec_sha256='76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7'",
+    );
+    assert!(compare(&pinned, reference, candidate).is_err());
+    assert!(compare(profile, candidate, reference).is_err());
+    let remapped = profile.replace(
+        "premium_activity = \"last_export\"",
+        "bundled_activity = ['last_export']",
+    );
+    assert!(compare(&remapped, reference, candidate).is_err());
+    assert!(
+        compare(
+            profile,
+            reference,
+            &candidate.replace("tay@example.com,pro,76d1", "tay@example.com,pro,86d1")
         )
         .is_err()
     );

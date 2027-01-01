@@ -1267,6 +1267,23 @@ For both grant comparisons, the reference must reconcile to the roster first. Re
 
 Exit **0** means the normalized evidence matches. Exit **3** means a difference or unresolved candidate grants. An invalid input stops the comparison without a result (exit **1**; syntax errors **2**). `connector_comparison` JSON v1 includes `matches`, catalog version, format and aggregate counts only. Each input must be a regular file of at most 64 MiB. No joined file is written. The command only reads the named profile and supplied files, not saved inventories or other authorities. It doesn't certify the connector, authenticate either source or establish that the original roster was complete.
 
+### Check a collector upgrade
+
+Before [requiring a reviewed mapping](#require-a-reviewed-mapping), run the old and new collectors independently on the same frozen source. Review the [v2 specification](#bind-activity-to-the-tier-mapping) against the old collector's actual definitions. Matching dates cannot establish that a legacy collector understood a premium feature the same way.
+
+In **31**, choose **Collector upgrade**. Or try the [workshop profile](#check-a-custom-connector) and bundled reports:
+
+```sh
+seatwise app compare-connector workshop --format signals-v1-to-v2 \
+  --as-of 2026-01-31 --period 120 --roster examples/connector.roster.csv \
+  --reference examples/connector.signals.csv \
+  --candidate examples/connector.signals-v2.csv --json
+```
+
+Expect `matches: true`, `assignments: 4` and `changed_assignments: 0`. Both reports must pass their own import and audit checks. Only the validated `seatwise_collector` marker differs by design. Changing two dates for one protected assignment counts once. Filling an unknown date also counts as a change. Differences exit **3** even when recommendations match. A wrong digest, swapped versions or incomplete roster join exits **1** without a comparison.
+
+`signals-v1-to-v2` is a comparison mode, not an import format. It never rewrites an export, pins a profile or relaxes a pin. Once pinned, compare two `signals-v2` reports instead. Keep the original specification and evidence private. Don't copy a digest onto a legacy report to make it pass.
+
 ### ChatGPT workspace analytics
 
 Use the [workspace user report](https://help.openai.com/en/articles/10875114-workspace-analytics-for-chatgpt-enterprise-and-edu) for an Enterprise or Edu workspace with standard ChatGPT seats. In Admin Console, an analytics viewer, admin or owner can choose **Usage > Overview > Export > Workspace reports**. The export ignores page filters. Confirm the exact UTC range, last refresh and account independently. Reports can lag by up to 48 hours. Don't change the date to make a report look fresh.

@@ -334,6 +334,23 @@ impl<'a> Workspace<'a> {
         profile.compare_connector(input, roster, reference, candidate, date)
     }
 
+    /// Compare a trusted `signals-v1` reference against a `signals-v2` candidate
+    /// before pinning the profile. Both must cover the same original roster,
+    /// UTC date and period. Only the validated version marker is excluded.
+    /// A match cannot establish how the legacy collector interpreted each date.
+    pub fn compare_collector_upgrade(
+        &self,
+        key: &str,
+        roster: &[u8],
+        reference: &[u8],
+        candidate: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        profile.compare_collector_upgrade(roster, reference, candidate, date, period)
+    }
+
     /// Compare two complete directory connector outputs for one frozen roster.
     /// Key each map by the configured [`Self::grant_inputs`] layout names, without
     /// extensions, excluding access checks. Include unselected subscriptions,

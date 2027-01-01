@@ -3147,6 +3147,39 @@ fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs()
             assert!(bad.stdout.is_empty() && !text(&bad.stderr).contains('@'));
         }
     }
+    let v1 = include_str!("../examples/connector.signals.csv");
+    let v2 = include_str!("../examples/connector.signals-v2.csv");
+    fs::write(dir.0.join("approved.csv"), v1).unwrap();
+    fs::write(dir.0.join("candidate.csv"), v2).unwrap();
+    let upgrade = |options: &[&str]| compare("signals-v1-to-v2", "candidate.csv", options);
+    let same = upgrade(&period);
+    assert!(same.status.success(), "{}", text(&same.stderr));
+    let summary: serde_json::Value = serde_json::from_slice(&same.stdout).unwrap();
+    assert_eq!(
+        summary,
+        serde_json::json!({
+            "kind":"connector_comparison", "version":1, "catalog_version":seatwise::apps::CATALOG_VERSION,
+            "format":"signals-v1-to-v2", "assignments":4, "changed_assignments":0, "matches":true
+        })
+    );
+    for rejected in [
+        upgrade(&[]),
+        compare("signals-v1", "candidate.csv", &period),
+        compare("signals-v2", "candidate.csv", &period),
+    ] {
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty());
+    }
+    fs::write(dir.0.join("candidate.csv"), v2.replace("2025-10-09", "")).unwrap();
+    let drift = upgrade(&period);
+    assert_eq!(drift.status.code(), Some(3));
+    let mut expected = summary;
+    expected["matches"] = false.into();
+    expected["changed_assignments"] = 1.into();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&drift.stdout).unwrap(),
+        expected
+    );
     assert!(!dir.0.join("joined.csv").exists());
 }
 
