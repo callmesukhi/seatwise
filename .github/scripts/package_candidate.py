@@ -1757,7 +1757,8 @@ def check_agreement(directory, run):
         raise SystemExit("Grouped selection must include held stock and price the shared bill once")
     run("report", "--all", "--only", "east,west", "--export", "joint-summary.json")
     data = (directory / "joint-summary.json").read_bytes()
-    totals = json.loads(data)["totals"]
+    summary = json.loads(data)
+    totals = summary["totals"]
     usd = totals["currencies"]["USD"]
     if (partial["currencies"] or partial["without_estimate"] != 1
             or held["changes"] != 1 or held["currencies"]["USD"]["next_month_savings_cents"] != -500
@@ -1773,6 +1774,13 @@ def check_agreement(directory, run):
     run("app", "history", "joint-summary.json", "--dashboard", "joint.html")
     if b"Agreement suite" not in (directory / "joint.html").read_bytes():
         raise SystemExit("Historical report lost its agreement")
+    outlook = json.loads(run("contracts", "outlook", "--from", "joint-summary.json", "--json"))
+    day = datetime.fromisoformat(summary["run_date"])
+    days = (datetime(2027, 11, 2) - day).days
+    band = outlook["overdue" if days < 0 else "in_window" if days <= 90 else "later"]
+    if (outlook["within_days"] != 90 or band["contracts"] != 1 or band["subscriptions"] != 2
+            or band["currencies"] != {"USD": usd} or "suite" in json.dumps(outlook)):
+        raise SystemExit("Renewal outlook must count the shared invoice once at its notice deadline")
     with (directory / "paid.csv").open("a", encoding="ascii") as invoices:
         invoices.write("agreement,suite,2025-02,USD,19000,16000,true\n")
     run("contracts", "reconcile", "--invoices", "paid.csv", "--export", "joint-invoices.json")

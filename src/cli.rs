@@ -158,7 +158,7 @@ pub enum Command {
     Snapshot(Snapshot),
     /// Prepare blank observations, compare effective access or check a middleware dry run.
     Verify(Verify),
-    /// Manage contracts, save billing scopes, estimate overages or reconcile invoices.
+    /// Manage contracts, plan renewals, estimate overages or reconcile invoices.
     Contracts {
         /// Defaults to list.
         #[command(subcommand)]
@@ -636,6 +636,20 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 return Err("verify does not use --config".into());
             }
             return apps::handoff::verify(ui, options);
+        }
+        Command::Contracts {
+            command:
+                Some(ContractCommand::Outlook {
+                    from,
+                    within,
+                    json,
+                    export,
+                }),
+        } => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("contracts outlook uses only the saved summary, not --config".into());
+            }
+            apps::portfolio::outlook(ui, from, *within, export.as_deref(), *json)
         }
         Command::Contracts {
             command:

@@ -328,6 +328,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dates = workspace.renewals(today, None)?;
     assert_eq!(dates.missing, ["design"]);
     assert_eq!(dates.notices[0].notice_deadline, "2027-11-02");
+    let outlook = history.renewal_outlook(today, 90)?;
+    assert_eq!(outlook.in_window.contracts, 0);
+    assert_eq!(outlook.undated.without_estimate, 1);
+    assert_eq!(
+        outlook.later.currencies["USD"].renewal_annual_savings_cents,
+        37800
+    );
     let paid = b"application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n\
         custom,sample,2026-11,USD,10900,10900,true\n";
     let invoices = invoices::reconcile(&workspace.billing_scope()?, paid.as_slice(), today, None)?;

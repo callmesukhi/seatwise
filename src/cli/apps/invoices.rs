@@ -19,6 +19,21 @@ const MAX_SCOPE_MIB: u64 = 16;
 pub enum ContractCommand {
     /// Show the terms saved in each profile.
     List,
+    /// Group a saved portfolio's forecasts by notice deadline, without opening current profiles.
+    Outlook {
+        /// Aggregate JSON from audit --all or report --all, not a detailed audit.
+        #[arg(long, value_name = "SUMMARY")]
+        from: PathBuf,
+        /// Days after the saved run date, inclusive. Overdue and undated contracts stay separate.
+        #[arg(long, default_value_t = crate::apps::portfolio::document::NOTICE_WINDOW)]
+        within: u16,
+        /// Print aggregate JSON without local identifiers.
+        #[arg(long)]
+        json: bool,
+        /// New private .json file.
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
     /// Create or edit a shared invoice in an interactive terminal.
     Agreement {
         /// Shared agreement key, not a profile name.

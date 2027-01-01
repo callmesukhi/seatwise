@@ -3662,6 +3662,23 @@ Either settings pin flag selects v8, retaining the other requested fields. `sett
 | `incomplete_figma` | Supply a numeric tenant, saved directory, complete membership and assignment dates and any protection data required by policy. |
 | `input_only` | The file was fresh and readable, but invalid settings, changed scope or a prior reconciliation failure prevented checking its contents. |
 
+### Plan renewals from a saved audit
+
+To see which forecast amounts had notice deadlines in the next 90 days **when the audit ran**, use a trusted aggregate portfolio summary. No current profiles or inventory files are needed for the second command.
+
+```sh
+seatwise report --all --export portfolio.json
+seatwise contracts outlook --from portfolio.json --within 90
+```
+
+Or choose **6**, type `:outlook` instead of a calendar path and enter the summary file and number of days. Enter accepts 90 days. Use `--within 0` for deadlines on the run date only.
+
+The four groups partition the saved report. `in_window` includes both the UTC run date and the final day. `overdue` means the notice deadline had already passed, not that the agreement renewed. `later` covers subsequent deadlines. `undated` means the report had no deadline. For example, a renewal on January 1, 2028 with 60 days' notice has a deadline of November 2, 2027. On a January 1, 2027 audit, the sample's USD 378 annual opportunity falls under **Later** with 90 days, or **In window** with 365 days. Neither is a confirmed invoice reduction.
+
+Each group shows the first deadline if known, oldest inventory date, catalog keys, subscription and contract counts, unpriced subscriptions and forecasts per currency. A shared agreement counts as one contract. An incomplete or unpriced agreement contributes no cost, even if some members have rates. A filtered input covers only the subscriptions saved in it.
+
+Use `--json` or `--export new.json` for private `renewal_outlook` v1 JSON without local names, agreement IDs or personal records. Only ordinary `audit --all` or `report --all` summary JSON (v1-v5, up to 16 MiB) is accepted. Older summaries without a renewal breakdown don't acquire one. This is not a check of today's terms. Use [`renewals`](#contracts-and-deadlines) to identify individual contracts and confirm current deadlines.
+
 ## Contracts and deadlines
 
 Use `seatwise contracts list` and `seatwise renewals --within 90` from the private directory. An optional `[renewal]` table on a standalone profile or shared agreement records a quoted `date` and `notice_days` (0–730). Deadlines are calendar days, not business days. Passed deadlines stay visible; renewals are never assumed.

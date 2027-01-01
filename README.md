@@ -126,6 +126,8 @@ Model [seat minimums and caps](docs/applications.md#shared-seat-commitments) acr
 
 [Compare portfolio runs](docs/applications.md#compare-portfolio-runs) with **8** or `seatwise app history earlier.json later.json --json`. Changes in forecast costs are shown only for currencies with the same priced subscriptions.
 
+Use `seatwise contracts outlook --from portfolio.json --within 90` to [group forecasts by notice deadline](docs/applications.md#plan-renewals-from-a-saved-audit). The window starts on the saved audit date. Overdue, later and undated contracts stay separate.
+
 [Reconcile paid invoices](docs/applications.md#reconcile-paid-invoices) independently of projections. Use `contracts reconcile --invoices paid.csv --from-month 2025-01 --through-month 2025-03` to spot missing months and total confirmed savings by currency. Before regrouping subscriptions, [save the old billing scope](docs/applications.md#when-invoices-change) so earlier months still count the right invoices.
 
 The [sample renewal forecast](docs/applications.md#contracts-and-deadlines) shows why the breakdown matters. Of the USD 378 annual opportunity, USD 270 comes from dropping unused capacity without changing anyone's license. The two proposed downgrades account for the other USD 108. Choose **Review proposals across profiles** or use [`review --preview`](docs/applications.md#manual-handoff-and-ownership) to compare selected changes across subscriptions. You can [include Figma in a forecast](docs/applications.md#preview-figma-alongside-mapped-proposals), but only mapped selections can become manual worklists.

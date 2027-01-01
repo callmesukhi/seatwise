@@ -1540,6 +1540,60 @@ fn settings_guard_allows_new_deliveries_but_not_a_revised_shared_agreement() {
 }
 
 #[test]
+fn renewal_outlook_uses_the_saved_day_and_keeps_past_and_missing_terms_out_of_scope() {
+    let day = jiff::civil::date(2026, 12, 20);
+    let mut history = seatwise::apps::portfolio::History::new(jiff::civil::date(2028, 1, 1));
+    let mut files = Vec::new();
+    for (key, deadline, currency, price) in [
+        ("past", Some("2026-12-19"), "USD", 100),
+        ("now", Some("2026-12-20"), "USD", 200),
+        ("last", Some("2027-03-20"), "CAD", 300),
+        ("beyond", Some("2027-03-21"), "USD", 400),
+        ("unknown", None, "USD", 500),
+    ] {
+        let mut profile = format!(
+            "version=1\napplication='custom'\nworkspace='{key}'\ncsv='{key}.csv'\nas_of='{day}'\n\
+             policy.licenses.pro.inactive='unassign'\ncontract.currency='{currency}'\n\
+             contract.model='per_assignment'\ncontract.tiers.pro.monthly_cents={price}\n"
+        );
+        if let Some(date) = deadline {
+            profile.push_str(&format!("renewal={{date='{date}',notice_days=0}}"));
+        }
+        files.push((format!("seatwise.d/{key}.toml"), profile));
+        files.push((
+            format!("{key}.csv"),
+            AGREEMENT_ROSTER.replace("lee@", &format!("{key}@")),
+        ));
+    }
+    let saved = Workspace::from_files(
+        files
+            .iter()
+            .map(|(path, data)| (path.as_str(), data.as_bytes())),
+    )
+    .unwrap();
+    history
+        .add(&saved.scheduled(day).unwrap().summary_json)
+        .unwrap();
+    let outlook = history.renewal_outlook(day, 90).unwrap();
+    let due = &outlook.in_window;
+    assert_eq!(due.first_deadline, Some("2026-12-20"));
+    assert_eq!(due.contracts, 2);
+    assert_eq!(due.currencies["USD"].renewal_annual_savings_cents, 2400);
+    assert_eq!(due.currencies["CAD"].renewal_annual_savings_cents, 3600);
+    assert_eq!(outlook.overdue.currencies["USD"].current_monthly_cents, 100);
+    assert_eq!(outlook.later.currencies["USD"].current_monthly_cents, 400);
+    assert_eq!(outlook.undated.currencies["USD"].current_monthly_cents, 500);
+    let today = history.renewal_outlook(day, 0).unwrap();
+    assert_eq!(today.in_window.contracts, 1);
+    assert_eq!(today.later.first_deadline, Some("2027-03-20"));
+    assert!(
+        history
+            .renewal_outlook(day.tomorrow().unwrap(), 90)
+            .is_err()
+    );
+}
+
+#[test]
 fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
     let day = jiff::civil::date(2026, 12, 20);
     let (east, terms, roster) = (SUITE_EAST, SUITE_TERMS, AGREEMENT_ROSTER);
@@ -1608,6 +1662,9 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
     assert_eq!(app.currencies, all.totals.currencies);
     assert_eq!(app.currencies["USD"].current_monthly_cents, 3300);
     let missing = history.by_application(next).unwrap();
+    let past = history.renewal_outlook(next, 90).unwrap().overdue;
+    assert_eq!((past.contracts, past.without_estimate), (1, 2));
+    assert!(past.currencies.is_empty());
     let app = &missing.applications["custom"];
     assert_eq!(
         (app.oldest_inventory, app.newest_inventory),

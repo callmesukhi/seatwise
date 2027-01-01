@@ -12450,6 +12450,96 @@ fn application_overview_groups_workspaces_without_converting_currencies_or_netti
 }
 
 #[test]
+fn contracts_outlook_counts_one_shared_invoice_without_current_files_or_local_names() {
+    let dir = shared_agreement("renewal-outlook");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let profiles = dir.0.join("seatwise.d");
+    let terms = profiles.join("agreements/suite.toml");
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let renewal = today.checked_add(jiff::Span::new().days(60)).unwrap();
+    fs::write(
+        &terms,
+        fs::read_to_string(&terms)
+            .unwrap()
+            .replace("2028-01-01", &renewal.to_string()),
+    )
+    .unwrap();
+    assert!(
+        run(&["report", "--all", "--export", "summary.json"])
+            .status
+            .success()
+    );
+    assert!(
+        run(&[
+            "audit",
+            "--all",
+            "--report-details",
+            "records",
+            "--export",
+            "details.json"
+        ])
+        .status
+        .success()
+    );
+    fs::rename(profiles, dir.0.join("archived")).unwrap();
+    let args = [
+        "contracts",
+        "outlook",
+        "--from",
+        "summary.json",
+        "--within",
+        "0",
+    ];
+    let export = [&args[..], &["--export", "renewal.json", "--json"]].concat();
+    let result = run(&export);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let path = dir.0.join("renewal.json");
+    let saved = fs::read(&path).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),
+        data
+    );
+    assert_eq!(data["kind"], "renewal_outlook");
+    let due = &data["in_window"];
+    assert_eq!(due["contracts"], 1);
+    assert_eq!(due["subscriptions"], 2);
+    assert_eq!(due["applications"], serde_json::json!(["custom", "gong"]));
+    assert_eq!(due["first_deadline"], today.to_string());
+    let usd = &due["currencies"]["USD"];
+    assert_eq!(usd["current_monthly_cents"], 9500);
+    assert_eq!(usd["renewal_split"]["without_changes_cents"], 24000);
+    assert_eq!(usd["renewal_split"]["from_changes_cents"], 2400);
+    assert_eq!(usd["prepaid"]["additional_needed"], 1);
+    let screen = run(&args);
+    assert!(text(&screen.stdout).contains("potential annual renewal savings 264.00"));
+    for private in ["suite", "east", "west", "@"] {
+        assert!(!text(&saved).contains(private) && !text(&screen.stdout).contains(private));
+    }
+    assert!(!run(&export).status.success());
+    assert_eq!(fs::read(path).unwrap(), saved);
+    let mut changed: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("summary.json")).unwrap()).unwrap();
+    changed["reports"]["east"]["notice_deadline"] = serde_json::Value::Null;
+    fs::write(dir.0.join("invalid.json"), changed.to_string()).unwrap();
+    for from in ["details.json", "invalid.json", "renewal.json"] {
+        let failed = run(&[
+            "contracts",
+            "outlook",
+            "--from",
+            from,
+            "--json",
+            "--export",
+            "invalid-output.json",
+        ]);
+        assert!(!failed.status.success() && failed.stdout.is_empty());
+        assert!(!dir.0.join("invalid-output.json").exists());
+    }
+}
+
+#[test]
 fn shared_agreement_prices_each_scenario_once_and_binds_review_and_history() {
     let dir = shared_agreement("shared-billing");
     let run = |args: &[&str]| run_in(&dir.0, args);
@@ -15412,6 +15502,10 @@ fn executive_exports_and_history_remain_local_and_aggregate_only() {
     let old_html = fs::read_to_string(dir.0.join("legacy.html")).unwrap();
     assert!(old_html.contains("USD 378.00") && !old_html.contains("from proposals"));
     assert_eq!(old_html, fs::read_to_string(dir.0.join("v2.html")).unwrap());
+    let outlook = run(&["contracts", "outlook", "--from", "legacy.json"]);
+    assert!(outlook.status.success());
+    assert!(text(&outlook.stdout).contains("potential annual renewal savings 378.00"));
+    assert!(!text(&outlook.stdout).contains("from proposals"));
     legacy["reports"]["training"]["summary"]["billing"]["inventory"]["pro"]["unused_now"] =
         serde_json::json!(5);
     fs::write(dir.0.join("conflict.json"), legacy.to_string()).unwrap();

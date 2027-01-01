@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Group historical forecasts by notice deadline](docs/applications.md#plan-renewals-from-a-saved-audit) with `contracts outlook --from portfolio.json`, **6** then `:outlook`, or `History::renewal_outlook`. Overdue, later and undated terms stay out of the selected window. Count shared invoices once.
 - [Guard scheduled forecasts](docs/applications.md#check-scheduled-settings) against changed policies, sources, contracts and shared terms without freezing activity. Use `app check --all --show-settings-pin` once, then `--expect-settings-pin` on the check and scheduled job. `SchedulePins` combines the same checks in offline Rust hosts.
 - Prepare [private directory observations](docs/applications.md#verify-a-directory-group-downgrade) with `verify --directory-template`, **27** then **15**, or `Snapshot::directory_template`. A pinned group snapshot supplies the scope, application IDs and tier names, never the answers.
 - Catalog v63 replaces the generic [Greenhouse Recruiting](docs/applications.md#greenhouse-recruiting-users) template with Core, Plus and Pro access reviews and optional offline Harvest v3 reconciliation. Rebuild old Greenhouse profiles with the new roster and no pricing or change rules. Unrecognized plans allow Keep only. Regenerate open detailed portfolio audits and decisions after upgrading.

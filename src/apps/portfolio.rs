@@ -24,7 +24,7 @@ pub use history::{
     ApplicationChange, ApplicationHistory, ApplicationTrend, CostChange, History, PrepaidChange,
     ScopeChange, Trend,
 };
-pub use notices::{Notice, Notices};
+pub use notices::{Notice, NoticeBand, Notices, RenewalOutlook};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
 use readiness::EvaluationError;

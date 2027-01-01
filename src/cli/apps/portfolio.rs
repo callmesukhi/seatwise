@@ -1045,6 +1045,60 @@ fn render_home<Level>(p: &Document<Level>, date: Date) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+pub(in crate::cli) fn outlook(
+    ui: &mut Terminal<'_>,
+    from: &Path,
+    within: u16,
+    export: Option<&Path>,
+    json: bool,
+) -> Result<()> {
+    let mut history = History::new(today());
+    history.add(&read_artifact(
+        from,
+        "portfolio summary",
+        SUMMARY_LIMIT_MIB,
+    )?)?;
+    let (date, _) = history.runs().next().ok_or("missing portfolio summary")?;
+    let report = history.renewal_outlook(date, within)?;
+    if let Some(path) = export {
+        super::write_json(path, &report, Some(SUMMARY_LIMIT_MIB))?;
+    }
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
+    }
+    writeln!(
+        ui.out,
+        "Saved audit: {date} UTC | notice window: 0 to {within} days from audit"
+    )?;
+    for (label, band) in [
+        ("In window", report.in_window),
+        ("Overdue at audit", report.overdue),
+        ("Later", report.later),
+        ("No deadline", report.undated),
+    ] {
+        writeln!(
+            ui.out,
+            "\n{label} | contracts: {} | subscriptions: {} | without estimates: {}",
+            band.contracts, band.subscriptions, band.without_estimate
+        )?;
+        if let Some(oldest) = band.oldest_inventory {
+            let apps = band.applications.into_iter().collect::<Vec<_>>().join(", ");
+            write!(ui.out, "  {apps} | oldest inventory: {oldest}")?;
+            if let Some(first) = band.first_deadline {
+                write!(ui.out, " | first notice deadline: {first}")?;
+            }
+            writeln!(ui.out)?;
+            display_currencies(ui, &band.currencies)?;
+        }
+    }
+    writeln!(
+        ui.out,
+        "Historical estimates, not realized savings. Check current terms before giving notice."
+    )?;
+    Ok(())
+}
+
 pub(in crate::cli) fn applications(
     ui: &mut Terminal<'_>,
     only: &[String],

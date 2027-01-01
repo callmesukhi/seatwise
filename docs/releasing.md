@@ -47,6 +47,7 @@ The Microsoft 365 example must reject an omitted assignment path, then count six
 
 The same E3/E5 pair must appear as one Microsoft 365 entry in `report --all --by-application --json`, with two unpriced subscriptions and no local profile keys or tenant identifiers.
 The Sales Navigator Advanced Plus example must reject a revoked license, reconcile five active assignments and distinguish one inactive holder from onboarding and coverage reviews without disclosing seat identifiers.
+`contracts outlook` on the shared invoice summary must place both subscriptions and one invoice in the same notice window, preserving the entire USD forecast without the local agreement ID.
 The Docusign eSignature example must retain the Admin and Viewer, distinguish one inactive Sender from two other reviews and omit send counts from the joined roster.
 The GitHub Enterprise Cloud example must reconcile four assignments across two organizations, including a protected owner and a paid collaborator, without copying logins or repository names. Only one of the two reviews should count as inactive.
 The standalone JetBrains usage sample must count four All Products Pack sessions across three distinct allocations with a peak of two for 1,800 seconds and 16,200 allocation-seconds of use.
