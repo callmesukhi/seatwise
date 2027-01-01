@@ -58,7 +58,16 @@ Run `./seatwise --version` on Linux or macOS, or `.\seatwise.exe --version` in P
 
 ### Install the verified CLI for your user
 
-From a **verified** archive with `BINARY.sha256`, double-click `install.command` on macOS or `install.cmd` on Windows. From a terminal use `./seatwise install` on Linux or macOS, or `.\seatwise.exe install` on Windows. Older archives, including v0.2.0, don't include installers.
+From a **verified** development archive, double-click `install.command` on macOS or `install.cmd` on Windows. On Linux run `./seatwise install --welcome` in a terminal. Older archives, including v0.2.0, don't include installers.
+
+The launcher installs the CLI and offers two choices without requiring `PATH` setup:
+
+1. **Try the offline demo.** Explore the built-in example without reading profiles or saving files.
+2. **Open a private workspace.** Create a private folder first or choose one you trust. Enter its full path without quotes. Use a directory outside the extracted archive and the installation `bin`, not a symbolic link. Seatwise opens the application menu there. It doesn't remember the path.
+
+Press Enter to finish. Reopening the launcher checks the installed executable against the archive. If the bytes match, it offers the same menu without reinstalling. If they differ, it stops. Use the [upgrade procedure](#upgrade-or-roll-back-an-archive-installation) instead. Keep the verified archive if you plan to reopen it this way.
+
+For a **noninteractive, create-only install**, use `./seatwise install` on Linux or macOS, or `.\seatwise.exe install` on Windows. This command refuses even an identical existing copy. `--welcome` never prompts when input or output is redirected, and cannot be combined with upgrade or rollback.
 
 The installer checks the executable and its staged copy against `BINARY.sha256`. This detects copy errors; it cannot authenticate the program you just ran. It installs only the CLI into `~/.local/bin` or `%LOCALAPPDATA%\Seatwise\bin` and refuses to overwrite an existing file. No administrator rights, network calls or shell edits are needed. Use a trusted per-user directory on a filesystem that supports hard links. Add it to your user `PATH` if needed. Save the printed **executable** SHA-256 for upgrades and keep the extracted guides and examples separately.
 

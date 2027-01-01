@@ -913,27 +913,46 @@ fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
     let result = install();
     assert!(result.status.success(), "{}", text(&result.stderr));
     assert!(text(&result.stdout).contains(&hash));
-    let output = Command::new(&dest).arg("--version").output().unwrap();
-    assert_eq!(
-        text(&output.stdout).trim(),
-        format!("seatwise {}", env!("CARGO_PKG_VERSION"))
-    );
-    fs::write(&dest, "existing").unwrap();
-    assert!(!install().status.success());
-    assert_eq!(fs::read_to_string(&dest).unwrap(), "existing");
-    let previous = sha256(b"existing");
-    let backup = dest.with_file_name(format!("seatwise.previous{}", std::env::consts::EXE_SUFFIX));
-    let replace = |option: &str, expected: &str| {
+    let modified = dest.metadata().unwrap().modified().unwrap();
+    let repeated = install();
+    assert!(repeated.status.success(), "{}", text(&repeated.stderr));
+    assert!(text(&repeated.stdout).contains("Already installed"));
+    assert!(!text(&repeated.stdout).contains("Try the offline demo"));
+    assert_eq!(dest.metadata().unwrap().modified().unwrap(), modified);
+    let plain = |args: &[&str]| {
         Command::new(dir.0.join(binary))
-            .args(["install", option, expected])
+            .arg("install")
+            .args(args)
             .env("HOME", &dir.0)
             .env("LOCALAPPDATA", &dir.0)
             .current_dir(&dir.0)
             .output()
             .unwrap()
     };
-    let upgrade = |expected: &str| replace("--upgrade-from", expected);
-    let rollback = |expected: &str| replace("--rollback-to", expected);
+    assert!(text(&plain(&[]).stderr).contains("without overwriting"));
+    for operation in ["--upgrade-from", "--rollback-to"] {
+        assert_eq!(
+            plain(&["--welcome", operation, &hash]).status.code(),
+            Some(2)
+        );
+    }
+    fs::write(&checksum, format!("{}  {binary}\n", "0".repeat(64))).unwrap();
+    assert!(!install().status.success());
+    fs::write(&checksum, format!("{hash}  {binary}\n")).unwrap();
+    let output = Command::new(&dest).arg("--version").output().unwrap();
+    assert_eq!(
+        text(&output.stdout).trim(),
+        format!("seatwise {}", env!("CARGO_PKG_VERSION"))
+    );
+    fs::write(&dest, "existing").unwrap();
+    let different = install();
+    assert!(!different.status.success());
+    assert!(text(&different.stderr).contains("different Seatwise executable"));
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "existing");
+    let previous = sha256(b"existing");
+    let backup = dest.with_file_name(format!("seatwise.previous{}", std::env::consts::EXE_SUFFIX));
+    let upgrade = |expected: &str| plain(&["--upgrade-from", expected]);
+    let rollback = |expected: &str| plain(&["--rollback-to", expected]);
     assert!(!upgrade(&"0".repeat(64)).status.success());
     assert!(!backup.exists());
     fs::write(&backup, "older").unwrap();

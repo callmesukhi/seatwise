@@ -1845,13 +1845,18 @@ def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_on
         with TemporaryDirectory(prefix="seatwise test ") as home:
             env = dict(os.environ, HOME=home, LOCALAPPDATA=home)
             command = ["cmd.exe", "/d", "/c", installer] if windows else [str(directory / installer)]
-            subprocess.run(command, cwd=directory, env=env, check=True)
+            subprocess.run(command, cwd=directory, env=env, stdin=subprocess.DEVNULL, check=True)
             installed = Path(home) / ("Seatwise" if windows else ".local") / "bin" / binary
             if installed.read_bytes() != (directory / binary).read_bytes():
                 raise SystemExit("Installed binary differs from the release")
+            reopened = subprocess.check_output(command, cwd=directory, env=env,
+                                               stdin=subprocess.DEVNULL, encoding="utf-8")
+            if ("Already installed" not in reopened or "Try the offline demo" in reopened
+                    or installed.read_bytes() != (directory / binary).read_bytes()):
+                raise SystemExit("The launcher must recognize the same installation without prompting in CI")
             previous = installed.with_suffix(".previous")
             installed.rename(previous)
-            subprocess.run(command, cwd=directory, env=env, check=True)
+            subprocess.run(command, cwd=directory, env=env, stdin=subprocess.DEVNULL, check=True)
             if installed.read_bytes() != previous.read_bytes():
                 raise SystemExit("Reinstall did not preserve the previous executable")
             report = subprocess.check_output(

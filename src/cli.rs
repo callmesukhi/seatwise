@@ -101,6 +101,9 @@ pub enum Command {
     },
     /// Install the CLI for this user from a verified, extracted release archive.
     Install {
+        /// Reuse an identical installation and offer the demo or a private workspace in a terminal.
+        #[arg(long, conflicts_with_all = ["upgrade_from", "rollback_to"])]
+        welcome: bool,
         /// Replace only an existing executable with this SHA-256, keeping a rollback copy.
         #[arg(long, value_name = "SHA256")]
         upgrade_from: Option<String>,
@@ -536,13 +539,19 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             demo::run(ui, *show_proposals)
         }
         Command::Install {
+            welcome,
             upgrade_from,
             rollback_to,
         } => {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {
                 return Err("install does not use --config".into());
             }
-            install::run(ui, upgrade_from.as_deref(), rollback_to.as_deref())
+            install::run(
+                ui,
+                *welcome,
+                upgrade_from.as_deref(),
+                rollback_to.as_deref(),
+            )
         }
         Command::App(menu) => return apps::run(ui, &cli.config, menu),
         Command::Report(PortfolioReport {

@@ -136,6 +136,8 @@ This digest-only check does not prove the executable was compiled from that comm
 
 ### Rehearse on a clean machine
 
+From a verified archive, open the [launcher](install.md#install-the-verified-cli-for-your-user) with the user bin off `PATH`. Try the demo, then reopen the same launcher. Expect no replacement and no shell changes. Choose an existing private folder with spaces in its name, check that its profiles open there, and confirm the archive cannot be selected as the workspace. A different installed executable must block the launcher. CI checks repeat invocation without a terminal; also rehearse the actual double-click experience on Windows and macOS.
+
 Use an authorized test machine for each supported OS and architecture. This step **runs both binaries**. First verify the candidate and the [v0.2.0 archive](https://github.com/callmesukhi/seatwise/releases/tag/v0.2.0) separately, check their revisions and any required publisher signatures, and extract them to separate trusted directories. Stop if the OS blocks either binary. Record each **executable** SHA-256 from independently verified copies, not the archive checksums or a sidecar alone.
 
 Copy only [`check_install.py`](../.github/scripts/check_install.py) from the trusted reviewed source to a separate directory. It needs Python 3.10 or later, not Git, Rust, a repository or any packages. Replace the placeholders below with the two extracted directories containing `seatwise` or `seatwise.exe`, candidate version without `v`, full commit and both executable digests. Use `python` instead of `python3` on Windows.

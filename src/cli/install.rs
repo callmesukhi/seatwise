@@ -41,6 +41,7 @@ fn destination() -> Result<PathBuf> {
 
 pub(super) fn run(
     ui: &mut Terminal<'_>,
+    welcome: bool,
     upgrade_from: Option<&str>,
     rollback_to: Option<&str>,
 ) -> Result<()> {
@@ -76,6 +77,24 @@ pub(super) fn run(
     }
     if !bin.symlink_metadata()?.is_dir() {
         return Err("expected a regular per-user bin directory, not a link".into());
+    }
+    if welcome && target.try_exists()? {
+        if digest(&target)? != hash {
+            return Err("a different Seatwise executable is installed; verify it and use install --upgrade-from to replace it".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if target.metadata()?.permissions().mode() & 0o100 == 0 {
+                return Err("the existing installation is not executable".into());
+            }
+        }
+        writeln!(
+            ui.out,
+            "Already installed at {}. No files replaced.",
+            target.display()
+        )?;
+        return finish(ui, &source, &bin, revision, &hash, welcome);
     }
     if let Some(expected) = rollback_to {
         if !digest(&backup)?.eq_ignore_ascii_case(expected) {
@@ -145,7 +164,104 @@ pub(super) fn run(
         env!("CARGO_PKG_VERSION"),
         target.display()
     )?;
+    finish(ui, &source, &bin, revision, &hash, welcome)
+}
+
+fn finish(
+    ui: &mut Terminal<'_>,
+    source: &Path,
+    bin: &Path,
+    revision: &str,
+    hash: &str,
+    welcome: bool,
+) -> Result<()> {
     writeln!(ui.out, "Revision: {revision}\nExecutable SHA-256: {hash}")?;
     writeln!(ui.out, "Add {} to your user PATH if needed.", bin.display())?;
-    Ok(())
+    if !welcome || ui.input.is_none() {
+        return Ok(());
+    }
+    ui.step("Reopen this launcher while the installed copy matches. No PATH changes needed.")?;
+    loop {
+        match ui
+            .prompt("1 Try the offline demo, 2 Open a private workspace (Enter to finish):")?
+            .as_str()
+        {
+            "" => return Ok(()),
+            "1" => super::demo::run(ui, false)?,
+            "2" => {
+                let folder = ui.prompt("Full path to an existing, trusted private folder outside this archive (Enter to go back):")?;
+                if folder.is_empty() {
+                    continue;
+                }
+                let Some(path) = workspace(Path::new(&folder), source, bin)? else {
+                    writeln!(
+                        ui.out,
+                        "Choose a full directory path outside the archive and installation bin, not a link."
+                    )?;
+                    continue;
+                };
+                // Use this verified archive, never a PATH lookup or an existing
+                // installation. Keep the workspace local to the child process.
+                if digest(source)? != hash {
+                    return Err("archive executable changed; verify the archive again".into());
+                }
+                let status = std::process::Command::new(source)
+                    .arg("app")
+                    .current_dir(path)
+                    .status()?;
+                if !status.success() {
+                    return Err("Seatwise is installed, but the workspace session failed".into());
+                }
+            }
+            _ => writeln!(ui.out, "Choose 1, 2 or Enter.")?,
+        }
+    }
+}
+
+fn workspace(folder: &Path, source: &Path, bin: &Path) -> Result<Option<PathBuf>> {
+    if !folder.is_absolute() || !folder.try_exists()? || !folder.symlink_metadata()?.is_dir() {
+        return Ok(None);
+    }
+    let folder = folder.canonicalize()?;
+    let archive = source
+        .parent()
+        .ok_or("missing archive directory")?
+        .canonicalize()?;
+    Ok(
+        (!folder.starts_with(archive) && !folder.starts_with(bin.canonicalize()?))
+            .then_some(folder),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn welcome_can_try_the_demo_and_decline_a_workspace_without_opening_profiles() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let archive = root.join("examples");
+        let source = archive.join("seatwise");
+        let bin = root.join("src");
+        let answers = format!("1\nn\n2\n\n2\n{}\n\n", archive.display());
+        let mut input = answers.as_bytes();
+        let mut output = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut input),
+            out: &mut output,
+            color: false,
+        };
+        finish(&mut ui, &source, &bin, "revision", "digest", true).unwrap();
+        let log = String::from_utf8(output).unwrap();
+        assert!(log.contains("17 assignments") && log.contains("Choose a full directory path"));
+        assert!(!log.contains("Seatwise / Applications") && !log.contains('@'));
+        for invalid in [Path::new("."), &bin.join("cli"), &bin.join("../examples")] {
+            assert!(workspace(invalid, &source, &bin).unwrap().is_none());
+        }
+        let chosen = root.join("tests");
+        assert_eq!(
+            workspace(&chosen, &source, &bin).unwrap(),
+            Some(chosen.canonicalize().unwrap())
+        );
+    }
 }
