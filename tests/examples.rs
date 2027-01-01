@@ -3466,21 +3466,7 @@ fn slack_enterprise_counts_reads_but_not_blank_history_or_access_logs() {
         find,
     };
     use serde_json::{Value, json};
-    let sample = include_str!("../docs/applications.md")
-        .split_once("### Slack Enterprise+ member activity\n")
-        .unwrap()
-        .1;
-    let block = |prefix: &str| {
-        sample
-            .split_once(prefix)
-            .unwrap()
-            .1
-            .split_once("```")
-            .unwrap()
-            .0
-    };
-    let roster = block("```csv\n");
-    let report = block("```json\n");
+    let (roster, report) = documented_evidence("### Slack Enterprise+ member activity");
     let day = jiff::civil::date(2026, 12, 20);
     let scope = Scope {
         application: "slack",
@@ -3535,7 +3521,11 @@ fn slack_enterprise_counts_reads_but_not_blank_history_or_access_logs() {
         Some(jiff::civil::date(2026, 12, 18))
     );
     let invalid = import(
-        &roster.replace(",4,2026-12-20,\n", ",4,2026-12-20,2026-12-31\n"),
+        &roster.replacen(
+            "member,false,4,2026-12-20,",
+            "member,false,4,2026-12-20,2026-12-31",
+            1,
+        ),
         report,
     )
     .unwrap();
