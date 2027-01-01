@@ -825,6 +825,29 @@ def check_evidence(directory, run):
             or any(key in audit for key in ("@", "T77", "U72", "2026-09-02"))):
         raise SystemExit("Unexpected Slack eligibility, activity, pricing or disclosure")
 
+    example = guide.split("### Slack Enterprise+ member activity\n", 1)[1].split("\n### ", 1)[0]
+    run("app", "add", "slack", "--name", "org-chat", "--plan", "enterprise-plus", "--account", "E77",
+        "--recommended", "--days", "30", "--coverage-days", "90")
+    complete_roster("org-chat", "slack-activity", "org-chat.csv", example.split("```csv\n", 1)[1].split("```", 1)[0])
+    members = example.split("```json\n", 1)[1].split("```", 1)[0]
+    report = directory / "org-chat.json"
+    check = ("app", "import", "org-chat", "--format", "slack-activity", "--roster", "org-chat.csv",
+             "--report", report.name, "--as-of", "2026-12-20", "--period", "90", "--out", "org-checked.csv")
+    conflict = json.loads(members)
+    conflict["activity"][0]["members"][0]["team_id"] = "T77"
+    report.write_text(json.dumps(conflict), encoding="ascii")
+    run(*check, expected=1)
+    if (directory / "org-checked.csv").exists():
+        raise SystemExit("Unexpected output after workspace-scoped Slack analytics")
+    report.write_text(members, encoding="ascii")
+    run(*check)
+    audit = run("audit", "--app", "org-chat", "org-checked.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
+    if ("assignments: 4 | proposals: 0 | reviews: 2 | keeps: 2" not in audit
+            or "Inactive: 1 |" not in audit or "Record 4: seat | inactive" not in audit
+            or "Record 5: seat | missing" not in audit or "unpriced" not in audit
+            or any(key in audit for key in ("@", "E77", "U72", "2026-11-20", "Fair Billing"))):
+        raise SystemExit("Unexpected Slack Enterprise+ retention, pricing or disclosure")
+
     example = guide.split("### Gong Foundation seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "gong", "--name", "calls", "--plan", "foundation", "--account", "us-12345",
         "--recommended", "--coverage-days", "120")

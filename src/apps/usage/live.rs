@@ -23,6 +23,7 @@ mod gong;
 mod miro;
 mod monday;
 mod outreach;
+mod slack_enterprise;
 mod zoom;
 
 const INVALID: &str = "incomplete or inconsistent application response";
@@ -430,7 +431,7 @@ impl Adapter<'_> {
     fn application(&self) -> &'static str {
         match self {
             Self::Google(_) => "google-workspace",
-            Self::Slack(_) => "slack",
+            Self::Slack(_) | Self::SlackEnterprise(_) => "slack",
             Self::Gitlab(_) => "gitlab",
             Self::Gong(_) => "gong",
             Self::Outreach(_) => "outreach",
@@ -546,6 +547,7 @@ impl Roster<'_> {
         let users = match adapter {
             Adapter::Google(a) => google(agent, &auth, a, as_of)?,
             Adapter::Slack(a) => slack(agent, &auth, a, as_of)?,
+            Adapter::SlackEnterprise(a) => slack_enterprise::fetch(agent, &auth, a, &self)?,
             Adapter::Zoom(a) => zoom::fetch(agent, &auth, a, as_of, ids)?,
             Adapter::Monday(a) => monday::fetch(agent, &auth, a, &self)?,
             Adapter::Outreach(_) => outreach::fetch(agent, &auth, &self)?,

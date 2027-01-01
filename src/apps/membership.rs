@@ -65,6 +65,7 @@ pub(super) enum Membership {
     Microsoft365,
     Salesloft,
     Slack,
+    SlackEnterprise,
     Navigator,
     Monday,
     Asana,
@@ -100,6 +101,7 @@ impl Membership {
             ("canva", "enterprise") => Some(Self::Canva),
             ("lucidchart", "enterprise-suite") => Some(Self::Lucid),
             ("slack", _) if SLACK_FAIR.contains(&plan) => Some(Self::Slack),
+            ("slack", "enterprise-plus") => Some(Self::SlackEnterprise),
             ("gong", "foundation") => Some(Self::Gong),
             ("mailchimp", _) if MAILCHIMP.contains(&plan) => Some(Self::Mailchimp),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
@@ -153,6 +155,15 @@ impl Membership {
                 "api_allocations",
                 "used_licenses",
                 "purchased_seats",
+                "activity_through",
+            ],
+            Self::SlackEnterprise => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "active_seats",
                 "activity_through",
             ],
             Self::Slack => &[
@@ -431,6 +442,7 @@ impl Membership {
             | Self::Gong
             | Self::Mailchimp
             | Self::Microsoft365
+            | Self::SlackEnterprise
             | Self::Navigator => {
                 return None;
             }
@@ -609,6 +621,7 @@ impl Population {
                 | Membership::Docusign
                 | Membership::Gong
                 | Membership::Slack
+                | Membership::SlackEnterprise
                 | Membership::Canva
                 | Membership::Lucid
                 | Membership::Salesloft
@@ -631,26 +644,30 @@ impl Population {
                 review = reason;
                 used
             }
-            Membership::Slack => {
+            Membership::Slack | Membership::SlackEnterprise => {
                 if get("product_scope") != plan
                     || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
                     || !super::reports::slack_billing::user_id(get("user_id"))
                 {
-                    return Err(
-                        "confirm the Slack Fair Billing plan, snapshot date and member IDs",
-                    );
-                }
-                match get("billing_active") {
-                    "true" => self.billable += 1,
-                    "false" => (),
-                    _ => return Err("verify Slack billing_active independently of access logs"),
+                    return Err("confirm the Slack plan, snapshot date and member IDs");
                 }
                 if super::evidence::date(get("activity_through"), as_of) != Some(as_of) {
                     review = Some("verify Slack activity coverage through the inventory date");
                 }
-                get("billable_members")
-                    .parse()
-                    .map_err(|_| "confirm the separate Slack billable member count")?
+                if product == Membership::SlackEnterprise {
+                    0
+                } else {
+                    match get("billing_active") {
+                        "true" => self.billable += 1,
+                        "false" => (),
+                        _ => {
+                            return Err("verify Slack billing_active independently of access logs");
+                        }
+                    }
+                    get("billable_members")
+                        .parse()
+                        .map_err(|_| "confirm the separate Slack billable member count")?
+                }
             }
             Membership::Gong => {
                 if get("product_scope") != plan
@@ -1101,11 +1118,15 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
-            (Membership::Slack, "primary-owner") => {
+            (Membership::Slack | Membership::SlackEnterprise, "primary-owner") => {
                 self.owners += 1;
                 true
             }
-            (Membership::Slack, "owner" | "admin") => true,
+            (Membership::Slack | Membership::SlackEnterprise, "owner" | "admin") => true,
+            (Membership::SlackEnterprise, "member") => false,
+            (Membership::SlackEnterprise, _) => {
+                return Err("include only Slack full members and their organization roles");
+            }
             (Membership::Slack, "member" | "multi-channel-guest") => false,
             (Membership::Slack, _) => {
                 return Err(
@@ -1259,6 +1280,12 @@ impl Population {
                     return Err(
                         "Creative Cloud user allocations plus API allocations must match Used licenses",
                     );
+                }
+                Ok(None)
+            }
+            Membership::SlackEnterprise => {
+                if self.owners != 1 {
+                    return Err("include exactly one protected Slack organization Primary Owner");
                 }
                 Ok(None)
             }

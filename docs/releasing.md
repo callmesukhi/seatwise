@@ -39,6 +39,7 @@ The Canva Enterprise example must reconcile two user pages against five paid ass
 The Lucid Suite example must reconcile four licenses with a separately ordered directory. Expect two keeps and two reviews, only one inactive, without pricing or proposals.
 The Gong Foundation sample must count five core seats, exclude two free Collaborators and reject inconsistent company totals. Only one review is inactive; separate application seats and incomplete coverage require investigation.
 The Slack Fair Billing example must reject a billing-eligible exclusion. Expect four eligible members across five paid roles, two reviews, one inactive finding and no savings estimate.
+The Slack Enterprise+ example must reject a workspace-scoped response. Keep the quiet reader and protected owner, and distinguish an inactive member from one with missing activity. Expect two reviews and no pricing or changes.
 The Creative Cloud Enterprise example must reconcile five named users to seven used licenses, identify an overlapping profile and reject a missing API allocation.
 The Microsoft 365 example must reject an omitted assignment path, then count six E3 assignment paths as five licensed users. The additional Graph CSV must reconstruct the four service dates without changing other suite activity. Removing one Graph date must change one assignment with an empty service-date roster and stop comparison with a conflicting populated roster. Combining disjoint E3 and E5 rosters in one tenant must yield ten assignments, six reviews, four keeps, no proposals and no estimates.
 

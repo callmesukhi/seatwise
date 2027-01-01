@@ -393,6 +393,7 @@ impl Application {
         match self.collection {
             // Foundation always binds the company and both dates, even for offline audits.
             Collection::GongDaily => policy.plan != "foundation" && policy.signals.len() > 1,
+            Collection::AccessLogs if policy.plan == "enterprise-plus" => false,
             Collection::OutreachUsers => false,
             Collection::MiroMembers => policy.signals.iter().any(|s| s == "last_miro_activity"),
             Collection::ZoomHosts => policy
@@ -443,6 +444,7 @@ impl Application {
                 "pro",
                 "business-plus",
                 "enterprise",
+                "enterprise-plus",
                 "pro-fair",
                 "business-plus-fair",
             ],
@@ -525,6 +527,9 @@ impl Application {
     }
 
     pub(crate) fn fixed_signals(&self, plan: &str) -> Option<&'static [&'static str]> {
+        if self.id == "slack" && plan == "enterprise-plus" {
+            return Some(&["last_read_or_post", "last_other_use"]);
+        }
         if self.id == "gong" && plan == "foundation" {
             return Some(&["last_gong_activity", "last_active"]);
         }
@@ -604,17 +609,25 @@ impl Application {
                     "Tech-admin approved OAuth api:stats:user-actions; US company API label us-<digits>, 30-118 day policy",
                 ),
             ),
-            Collection::AccessLogs => (
-                match plan {
-                    "pro" | "business-plus" => Conditional,
-                    _ if membership.is_some() => Conditional,
-                    "free" | "enterprise" => Unsupported,
-                    _ => Unknown,
-                },
+            Collection::AccessLogs if plan == "enterprise-plus" => (
+                Conditional,
                 Some(
-                    "admin user token, individual workspace only; app fetch reads access logs, not billing status",
+                    "Enterprise+ org user token with admin.analytics:read; member metadata and activity for the last completed UTC day. Last active is limited to 90 days; verify other use separately.",
                 ),
             ),
+            Collection::AccessLogs
+                if matches!(plan, "pro" | "business-plus")
+                    || membership == Some(Membership::Slack) =>
+            {
+                (
+                    Conditional,
+                    Some(
+                        "admin user token, individual workspace only; app fetch reads access logs, not billing status",
+                    ),
+                )
+            }
+            Collection::AccessLogs if matches!(plan, "free" | "enterprise") => (Unsupported, None),
+            Collection::AccessLogs => (Unknown, None),
             Collection::CopilotSeats => (
                 match plan {
                     "business" | "enterprise" => Conditional,
@@ -897,6 +910,7 @@ impl Application {
             Collection::Mapped | Collection::Template => (Unsupported, None),
         };
         let native_format = match self.id {
+            "slack" if plan == "enterprise-plus" => Some(NativeReport::SlackActivity),
             "slack" if membership.is_some() => Some(NativeReport::SlackBilling),
             "microsoft-365" if membership.is_some() => Some(NativeReport::MicrosoftLicenses),
             "microsoft-365" | "microsoft-teams" | "microsoft-365-copilot" => {
@@ -1034,6 +1048,9 @@ impl Application {
             preset: match self.id {
                 "microsoft-365" if membership.is_some() => Some(
                     "seat: one assigned member per SKU, including disabled accounts. Protect admins, services and integration owners. Review only; no pricing or changes.",
+                ),
+                "slack" if plan == "enterprise-plus" => Some(
+                    "seat: count regular organization members including protected owners and admins, not guests or Frontline members. Check reads or posts and other use, not access logs. No pricing or changes.",
                 ),
                 "slack" if membership.is_some() => Some(
                     "seat: review enabled paid roles, including multi-channel guests. Check billing_active separately from work. Protect owners, admins and integrations. No pricing or changes.",

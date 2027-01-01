@@ -1058,7 +1058,11 @@ fn inspect_csv(
         } else {
             status_review
         };
+        let slack_enterprise = membership == Some(super::membership::Membership::SlackEnterprise);
         let assigned = date(get(&policy.assigned), as_of);
+        if slack_enterprise && assigned.is_none() {
+            return Err("confirm the current assignment date of every Slack Enterprise+ member");
+        }
         let rule = policy.licenses.get(license);
         if let Some(base) = rule.and_then(|r| r.requires.as_ref()) {
             required_bases.insert((email.clone(), base.clone()));
@@ -1188,6 +1192,24 @@ fn inspect_csv(
             ),
             ("false", Some(_), Some(_), ..) if recent_work => {
                 (Outcome::Keep, "recent Google Workspace service event")
+            }
+            ("false", Some(_), Some(_), ..)
+                if slack_enterprise
+                    && observations
+                        .iter()
+                        .all(|s| s.last.is_some() || get(&s.column).is_empty())
+                    && observations.iter().any(|s| s.recent == Some(true)) =>
+            {
+                last_active = observations.iter().filter_map(|s| s.last).max();
+                let reason = if observations
+                    .iter()
+                    .any(|s| s.column == "last_read_or_post" && s.recent == Some(true))
+                {
+                    "recent Slack message read or post"
+                } else {
+                    "recent independently verified Slack use"
+                };
+                (Outcome::Keep, reason)
             }
             ("false", Some(_), Some(r), Some(_), _) => {
                 if bundled.is_some_and(|(_, active)| active) {
@@ -1477,6 +1499,9 @@ fn inspect_csv(
                     item.reason = "inactive across Lucid Suite; check document and shape library transfers and automatic licensing";
                 } else if membership == Some(super::membership::Membership::Apollo) {
                     item.reason = "inactive by policy; check Apollo sequences, deals, scheduled messages and mailbox ownership";
+                } else if membership == Some(super::membership::Membership::SlackEnterprise) {
+                    item.reason =
+                        "inactive by policy; verify other Slack use and Enterprise+ contract terms";
                 } else {
                     item.reason = "inactive by policy; investigate without changing the license";
                 }

@@ -142,7 +142,7 @@ impl Adapter<'_> {
     pub(crate) fn evidence_date(&self) -> EvidenceDate {
         match self {
             Self::Gong(_) => EvidenceDate::CompletedDay,
-            Self::Zoom(_) => EvidenceDate::Yesterday,
+            Self::Zoom(_) | Self::SlackEnterprise(_) => EvidenceDate::Yesterday,
             Self::MicrosoftCopilot(_) => EvidenceDate::Refresh,
             _ => EvidenceDate::Today,
         }
@@ -455,6 +455,7 @@ impl Scope<'_> {
             let date = match format {
                 NativeReport::Graph | NativeReport::Docker => EvidenceDate::Refresh,
                 NativeReport::Notion
+                | NativeReport::SlackActivity
                 | NativeReport::Docusign
                 | NativeReport::Cursor
                 | NativeReport::Gemini

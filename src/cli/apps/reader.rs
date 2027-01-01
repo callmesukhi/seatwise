@@ -192,7 +192,7 @@ fn check_date(adapter: &Adapter<'_>, as_of: Date) -> Result<()> {
     let now = today();
     match adapter.evidence_date() {
         EvidenceDate::Yesterday if now.yesterday()? == as_of => Ok(()),
-        EvidenceDate::Yesterday => Err("use yesterday's UTC inventory date for Zoom".into()),
+        EvidenceDate::Yesterday => Err("use yesterday's UTC inventory date for this reader".into()),
         EvidenceDate::CompletedDay if as_of >= now => {
             Err("use a completed UTC inventory day for Gong".into())
         }

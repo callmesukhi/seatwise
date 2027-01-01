@@ -25,6 +25,10 @@ pub(in crate::apps) fn team_id(id: &str) -> bool {
     id.starts_with('T') && slack_id(id)
 }
 
+pub(in crate::apps) fn enterprise_id(id: &str) -> bool {
+    id.starts_with('E') && slack_id(id)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {

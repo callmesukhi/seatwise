@@ -3458,6 +3458,189 @@ fn docusign_reconciles_the_whole_account_and_reviews_only_senders() {
 }
 
 #[test]
+fn slack_enterprise_counts_reads_but_not_blank_history_or_access_logs() {
+    use seatwise::apps::{
+        ActivityHistory, NativeReport, SourceKind,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find,
+    };
+    use serde_json::{Value, json};
+    let sample = include_str!("../docs/applications.md")
+        .split_once("### Slack Enterprise+ member activity\n")
+        .unwrap()
+        .1;
+    let block = |prefix: &str| {
+        sample
+            .split_once(prefix)
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0
+    };
+    let roster = block("```csv\n");
+    let report = block("```json\n");
+    let day = jiff::civil::date(2026, 12, 20);
+    let scope = Scope {
+        application: "slack",
+        workspace: "org-chat",
+        account: Some("E77"),
+    };
+    let app = find("slack").unwrap();
+    let mut policy = app.recommended_policy_for("enterprise-plus").unwrap();
+    policy.coverage_days = Some(90);
+    let format = NativeReport::SlackActivity;
+    let paths = |policy: &_| {
+        scope
+            .sources(policy)
+            .unwrap()
+            .into_iter()
+            .filter(|s| matches!(s.kind, SourceKind::Api | SourceKind::Native(_)))
+            .map(|s| (s.kind, s.history))
+            .collect::<Vec<_>>()
+    };
+    let sources = paths(&policy);
+    assert_eq!(sources.len(), 2);
+    assert!(sources.iter().all(|(_, history)| matches!(
+        history,
+        ActivityHistory::BoundedEvents {
+            first_stale_period: None,
+            maximum_days: Some(90),
+            ..
+        }
+    )));
+    policy.days = 91;
+    assert!(paths(&policy).is_empty());
+    policy.days = 30;
+    let import = |csv: &str, body: &str| {
+        format.import(scope, &policy, csv.as_bytes(), body.as_bytes(), day, 90)
+    };
+    let joined = import(roster, report).unwrap();
+    let evaluate = |data: &[u8]| scope.evaluate(data, &policy, day, None).unwrap();
+    let rows = evaluate(&joined);
+    assert!(rows.iter().all(|r| r.billing_eligible.is_none()));
+    assert_eq!(rows[1].outcome, Outcome::Keep);
+    assert_eq!(rows[1].last_active, Some(day));
+    assert!(rows[1].reason.contains("read or post"));
+    assert_eq!(rows[2].classification, Classification::Inactive);
+    assert_eq!(rows[2].outcome, Outcome::Review);
+    assert_eq!(rows[3].classification, Classification::InsufficientEvidence);
+    assert_eq!(rows[3].last_active, None);
+    let other = import(&roster.replace("2026-11-10", "2026-12-18"), report).unwrap();
+    let independent = evaluate(&other);
+    assert_eq!(independent[3].outcome, Outcome::Keep);
+    assert_eq!(
+        independent[3].last_active,
+        Some(jiff::civil::date(2026, 12, 18))
+    );
+    let invalid = import(
+        &roster.replace(",4,2026-12-20,\n", ",4,2026-12-20,2026-12-31\n"),
+        report,
+    )
+    .unwrap();
+    assert_eq!(evaluate(&invalid)[1].outcome, Outcome::Review);
+    let incomplete = import(&roster.replace(",4,2026-12-20,", ",4,2026-12-19,"), report).unwrap();
+    assert_eq!(
+        evaluate(&incomplete)[2].classification,
+        Classification::InsufficientEvidence
+    );
+    let recent = import(roster, &report.replace("1795132800", "1795219200")).unwrap();
+    assert_eq!(evaluate(&recent)[2].outcome, Outcome::Keep);
+    let reassigned = import(
+        &roster.replace(
+            "jo@example.com,seat,2025-01-01",
+            "jo@example.com,seat,2026-11-21",
+        ),
+        report,
+    )
+    .unwrap();
+    assert_eq!(evaluate(&reassigned)[2].last_active, None);
+    for malformed in [
+        roster.replace("primary-owner", "admin"),
+        roster.replace("member,false", "admin,false"),
+        roster.replace("member,false", "member,true"),
+        roster.replace(",4,", ",5,"),
+        roster.replace("U72", "U71"),
+        roster.replace("member,false", "multi-channel-guest,false"),
+        roster.replace("last_other_use", "last_access"),
+        roster.replace("2025-01-01", "2018-01-01"),
+    ] {
+        assert!(import(&malformed, report).is_err());
+    }
+    let original: Value = serde_json::from_str(report).unwrap();
+    for (pointer, value) in [
+        ("/metadata/0/ok", json!(false)),
+        ("/metadata/0/response_metadata", Value::Null),
+        (
+            "/metadata/0/members/0",
+            json!(["kim@example.com", "U71", "E77", "E77", 1600000000]),
+        ),
+        ("/metadata/0/members/1/email", json!("other@example.com")),
+        ("/metadata/0/members/1/email", Value::Null),
+        ("/metadata/0/members/0/user_id", json!("W74")),
+        ("/metadata/0/response_metadata/next_cursor", json!("other")),
+        ("/metadata/1/total_count", json!(3)),
+        ("/metadata/1/cursor", json!("")),
+        ("/activity/0/members/0/team_id", json!("T77")),
+        ("/activity/0/members/1/enterprise_id", json!("E78")),
+        ("/activity/0/members/1/date_created", json!(1600000001)),
+        ("/activity/0/members/1/is_admin", json!(true)),
+        ("/activity/0/members/1/is_restricted", json!(true)),
+        ("/activity/0/members/1/active_day_count", json!(2)),
+        ("/activity/0/members/1/active_day_count", json!(0)),
+        ("/activity/0/members/2/message_count", json!(1)),
+        ("/activity/0/members/2/date_last_active", json!(1789948800)),
+        ("/activity/0/members/2/date_last_active", json!(1797811200)),
+        ("/activity/0/date", json!("2026-12-19")),
+        (
+            "/activity/0/available_date_range/start_date",
+            json!("2026-09-23"),
+        ),
+        (
+            "/activity/0/available_date_range/end_date",
+            json!("2026-12-21"),
+        ),
+    ] {
+        let mut bad = original.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        assert!(import(roster, &bad.to_string()).is_err(), "{pointer}");
+    }
+    for bad in [
+        report.replacen("\"user_id\":", "\"user_id\":\"U71\",\"user_id\":", 1),
+        report.replacen("\"email\":", "\"phone\":\"private\",\"email\":", 1),
+        report.replace(
+            "\"active_day_count\":1",
+            "\"active_day_count\":0,\"active_day_count\":1",
+        ),
+    ] {
+        assert!(import(roster, &bad).is_err());
+    }
+    let too_old = String::from_utf8(joined)
+        .unwrap()
+        .replace("2026-11-20", "2026-09-21");
+    assert!(
+        scope
+            .evaluate(too_old.as_bytes(), &policy, day, None)
+            .is_err()
+    );
+    assert!(
+        NativeReport::SlackBilling
+            .import(
+                scope,
+                &policy,
+                roster.as_bytes(),
+                report.as_bytes(),
+                day,
+                90
+            )
+            .is_err()
+    );
+    policy.licenses.get_mut("seat").unwrap().inactive = Action::Deactivate;
+    assert!(scope.validate_policy(&policy).is_err());
+}
+
+#[test]
 fn slack_fair_billing_is_neither_access_nor_an_invoice() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

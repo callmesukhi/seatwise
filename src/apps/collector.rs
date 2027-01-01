@@ -305,6 +305,13 @@ impl Scope<'_> {
             {
                 return Err("bind the Slack workspace ID starting with T, not an Enterprise ID");
             }
+            if product == super::membership::Membership::SlackEnterprise
+                && !self
+                    .account
+                    .is_some_and(super::reports::slack_billing::enterprise_id)
+            {
+                return Err("bind the Slack Enterprise+ organization ID starting with E");
+            }
             if product == super::membership::Membership::Navigator
                 && !self.account.is_some_and(super::usage::numeric_id)
             {

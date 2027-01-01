@@ -59,6 +59,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 pub(crate) enum Adapter<'a> {
     Google(&'a str),
     Slack(&'a str),
+    SlackEnterprise(&'a str),
     Copilot(&'a str),
     MicrosoftCopilot(&'a str),
     Gitlab(&'a str),
@@ -181,6 +182,16 @@ impl<'a> Adapter<'a> {
         }
         let adapter = match application.collection {
             Collection::Directory if google_customer(account) => Self::Google(account),
+            Collection::AccessLogs if p.plan == "enterprise-plus" => {
+                if !super::reports::slack_billing::enterprise_id(account)
+                    || p.window_for("last_read_or_post") > super::reports::slack_activity::DAYS
+                {
+                    return Err(
+                        "use a Slack organization ID starting with E and at most 90 days for Last active",
+                    );
+                }
+                Self::SlackEnterprise(account)
+            }
             Collection::AccessLogs if account.starts_with('T') => Self::Slack(account),
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
             Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
@@ -245,6 +256,7 @@ impl<'a> Adapter<'a> {
         match self {
             Self::Google(_) => "last_login",
             Self::Slack(_) => "last_access",
+            Self::SlackEnterprise(_) => "last_read_or_post",
             Self::Gitlab(_) => "last_gitlab_activity",
             Self::Gong(_) => "last_gong_activity",
             Self::Outreach(_) => "last_sign_in",
@@ -259,6 +271,7 @@ impl<'a> Adapter<'a> {
         match self {
             Self::Copilot(_) => Some(COPILOT_RETENTION),
             Self::Gong(_) => Some(GONG_PERIOD),
+            Self::SlackEnterprise(_) => Some(super::reports::slack_activity::DAYS),
             _ => None,
         }
     }
@@ -272,6 +285,7 @@ impl<'a> Adapter<'a> {
             | Self::Gong(a)
             | Self::Outreach(a)
             | Self::Slack(a)
+            | Self::SlackEnterprise(a)
             | Self::Copilot(a)
             | Self::MicrosoftCopilot(a)
             | Self::Gitlab(a) => a,
@@ -292,6 +306,7 @@ impl<'a> Adapter<'a> {
                 | Self::Miro(_)
                 | Self::Monday(_)
                 | Self::Outreach(_)
+                | Self::SlackEnterprise(_)
                 | Self::Zoom(_)
         ) && ids.len() != rows.len()
         {
@@ -308,6 +323,7 @@ impl<'a> Adapter<'a> {
                 Self::Zoom(_) => zoom::valid_id(id),
                 Self::Google(_) => google_id(id),
                 Self::Slack(_) => id.bytes().all(|b| b.is_ascii_alphanumeric()),
+                Self::SlackEnterprise(_) => super::reports::slack_billing::user_id(id),
             };
             if !valid {
                 return Err("invalid vendor user ID");
@@ -354,7 +370,13 @@ impl<'a> Adapter<'a> {
         }) {
             return Err("activity outside the reader's reporting period; fetch again");
         }
-        if matches!(self, Self::Zoom(_) | Self::Outreach(_)) {
+        if matches!(self, Self::SlackEnterprise(_)) {
+            super::reports::slack_activity::completed(as_of)?;
+        }
+        if matches!(
+            self,
+            Self::Zoom(_) | Self::Outreach(_) | Self::SlackEnterprise(_)
+        ) {
             for name in policy.columns().chain([&policy.assigned]) {
                 column(headers, name)?;
             }

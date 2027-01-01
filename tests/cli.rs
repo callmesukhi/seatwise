@@ -1709,6 +1709,72 @@ fn offline_check_distinguishes_vendor_provisioning_from_read_eligibility() {
 }
 
 #[test]
+fn slack_enterprise_preflight_binds_yesterdays_organization_without_a_token() {
+    let dir = Workspace::new("slack-enterprise");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |id: &str| {
+        run(&[
+            "app",
+            "add",
+            "slack",
+            "--account",
+            id,
+            "--plan",
+            "enterprise-plus",
+            "--recommended",
+            "--coverage-days",
+            "90",
+        ])
+    };
+    assert!(!add("T77").status.success());
+    assert!(add("E77").status.success());
+    let check = run(&["app", "check", "slack", "--json"]);
+    assert!(check.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let sources = json["sources"].as_array().unwrap();
+    let native = sources
+        .iter()
+        .find(|s| s["format"] == "slack-activity")
+        .unwrap();
+    let api = sources.iter().find(|s| s["kind"] == "api").unwrap();
+    assert_eq!(api["date"], "yesterday");
+    assert_eq!(api["roster"], native["roster"]);
+    assert_eq!(api["supplied"], serde_json::json!(["last_read_or_post"]));
+    assert_eq!(
+        native["roster_activity"],
+        serde_json::json!(["last_other_use"])
+    );
+    assert!(!text(&check.stdout).contains("E77"));
+    let now = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let yesterday = now.yesterday().unwrap().to_string();
+    let fetch = |day: &str| {
+        run(&[
+            "app",
+            "fetch",
+            "slack",
+            "--roster",
+            "members.csv",
+            "--as-of",
+            day,
+            "--check-only",
+        ])
+    };
+    let csv = format!(
+        "account,user_id,email,license,protected,assigned_on,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,activity_through,last_other_use\n\
+        E77,U72,lee@example.com,seat,true,2025-01-01,{yesterday},enterprise-plus,active,primary-owner,true,1,{yesterday},\n"
+    );
+    fs::write(dir.0.join("members.csv"), csv).unwrap();
+    assert!(!fetch(&now.to_string()).status.success());
+    let out = fetch(&yesterday);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let summary = text(&out.stdout);
+    assert!(summary.contains("No credential read or vendor contacted"));
+    assert!(!summary.contains('@') && !summary.contains("U72"));
+}
+
+#[test]
 fn assignment_templates_are_private_and_do_not_require_a_working_profile() {
     let dir = Workspace::new("grant-templates");
     let run = |args: &[&str]| run_in(&dir.0, args);

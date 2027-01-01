@@ -772,7 +772,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v58 contains 60 named products and `custom`. **11 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v59 contains 60 named products and `custom`. **11 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -837,7 +837,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `docker` | [Team or Business product licenses](#docker-product-licenses), not organization seats. Optional Desktop Insights CSV on Business only. |
 | `postman` | [Paid team roles](#postman-team-seats), not the sum of role counts. The Team members sign-in date is not workspace activity. |
 | `zoom` | Reconcile [Workplace licenses](#zoom-workplace-licenses). Use [host report intervals](#zoom-host-reports) or supply `last_hosted` from actual dated events. [Active Host totals](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0059073) are not meeting dates or paid-feature evidence. |
-| `slack` | [Access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with human `last_active`. [Fair Billing](#slack-fair-billing) checks eligibility separately. |
+| `slack` | [Enterprise+](#slack-enterprise-member-activity) checks organization-wide reads or posts and independent other use. Workspace [access logs](https://docs.slack.dev/reference/methods/team.accessLogs/) include API traffic; combine `last_access` with human `last_active`. [Fair Billing](#slack-fair-billing) checks eligibility separately. |
 | `webex` | [Control Hub user management CSV](#webex-suite) for a single Suite site. Service access includes background refreshes. Supply independent paid-feature dates. |
 | `smartsheet` | [Seat type CSV](#smartsheet-paid-members) separates general and paid use. Only paid Members count in the roster. |
 | `hubspot` | Map [current seats](#hubspot-seats), active status, eligibility for View-Only and dates for both general and paid use. |
@@ -2084,6 +2084,76 @@ seatwise audit --app docusign checked.csv --as-of 2026-12-20 --show follow-ups
 
 Expect two protected keeps and three reviews. Only record 3 is inactive. Record 4 has recent other work but no recent send. Record 5 has no verified send date. None releases a seat.
 
+### Slack Enterprise+ member activity
+
+Use `enterprise-plus` for **one organization**, not a workspace or the legacy `enterprise` profile. [Slack counts reading or sending a message](https://slack.com/help/articles/360057638533-Understand-the-data-in-your-Slack-analytics-dashboard) in a channel or DM as activity. A quiet reader can be active with zero posts. Neither access logs nor a billing flag establish that. This review never calculates Fair Billing credits, prices a negotiated contract or changes access.
+
+```sh
+seatwise app add slack --name org-chat --plan enterprise-plus --account E77 --recommended --days 30 --coverage-days 90
+seatwise app roster org-chat --source slack-activity --out members.csv
+```
+
+Verify the full-member population against the contract and admin directory independently. Count each active, paid full member once across workspaces. Include the protected organization `primary-owner` (exactly one), every `owner`, `admin` and `member`. Protect workspace administrators, service accounts and integration owners too, even if their organization role is `member`. Exclude guests, Frontline accounts, invitations, bots, external and deactivated users. If the counts or licensing scope cannot be reconciled, stop. The API does not identify paid seats.
+
+Use the current assignment day, not the account creation day. Confirm coverage through the snapshot. Supply `last_other_use` for independently dated human work outside message reads and posts, such as joining a huddle. Leave unknown dates blank. Never substitute sign-ins, automated traffic or a fabricated date. Synthetic `members.csv`:
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,activity_through,last_other_use
+kim@example.com,seat,2025-01-01,true,E77,U71,2026-12-20,enterprise-plus,active,primary-owner,true,4,2026-12-20,
+ren@example.com,seat,2025-01-01,false,E77,U72,2026-12-20,enterprise-plus,active,member,false,4,2026-12-20,
+jo@example.com,seat,2025-01-01,false,E77,U73,2026-12-20,enterprise-plus,active,member,false,4,2026-12-20,2026-11-10
+lee@example.com,seat,2025-01-01,false,E77,W74,2026-12-20,enterprise-plus,active,member,false,4,2026-12-20,2026-11-10
+```
+
+For offline import, minimize all pages of [member metadata](https://docs.slack.dev/reference/methods/admin.analytics.members.metadata/) and [member activity](https://docs.slack.dev/reference/methods/admin.analytics.members.activity/) to the fields below. Use an authorized organization user token with `admin.analytics:read`. For both methods omit `team_id`, searches and individual IDs; use `member_types=regular_members,org_owners,org_admins,workspace_owners,workspace_admins`. Set activity `date` and metadata `include_deactivated_since` to the latest completed UTC reporting day. Verify the organization and date independently. Preserve each request cursor starting at `""` and each response's `next_cursor`; omit `response_metadata` on completion. Page boundaries need not match. Do not include tokens, profile details, workspace names or message content.
+
+Synthetic `members.json` (a local envelope, not a raw Slack response):
+
+```json
+{
+  "enterprise_id":"E77","as_of":"2026-12-20",
+  "metadata":[
+    {"cursor":"","ok":true,"total_count":4,"members":[
+      {"user_id":"U71","team_id":"E77","enterprise_id":"E77","date_created":1600000000,"email":"kim@example.com"},
+      {"user_id":"U72","team_id":"E77","enterprise_id":"E77","date_created":1600000000,"email":"ren@example.com"}
+    ],"response_metadata":{"next_cursor":"more"}},
+    {"cursor":"more","ok":true,"total_count":4,"members":[
+      {"user_id":"U73","team_id":"E77","enterprise_id":"E77","date_created":1600000000,"email":"jo@example.com"},
+      {"user_id":"W74","team_id":"E77","enterprise_id":"E77","date_created":1600000000,"email":"lee@example.com"}
+    ]}
+  ],
+  "activity":[
+    {"cursor":"","ok":true,"date":"2026-12-20","available_date_range":{"start_date":"2026-09-22","end_date":"2026-12-20"},"total_count":4,"members":[
+      {"user_id":"U71","team_id":"E77","enterprise_id":"E77","date_created":1600000000,"account_type":"member","is_restricted":false,"is_ultra_restricted":false,"is_primary_owner":true,"is_owner":true,"is_admin":true,"active_day_count":1,"message_count":2,"date_last_active":1797724800},
+      {"user_id":"U72","team_id":"E77","enterprise_id":"E77","date_created":1600000000,"account_type":"member","is_restricted":false,"is_ultra_restricted":false,"is_primary_owner":false,"is_owner":false,"is_admin":false,"active_day_count":1,"message_count":0,"date_last_active":1797724800},
+      {"user_id":"U73","team_id":"E77","enterprise_id":"E77","date_created":1600000000,"account_type":"member","is_restricted":false,"is_ultra_restricted":false,"is_primary_owner":false,"is_owner":false,"is_admin":false,"active_day_count":0,"message_count":0,"date_last_active":1795132800},
+      {"user_id":"W74","team_id":"E77","enterprise_id":"E77","date_created":1600000000,"account_type":"member","is_restricted":false,"is_ultra_restricted":false,"is_primary_owner":false,"is_owner":false,"is_admin":false,"active_day_count":0,"message_count":0}
+    ]}
+  ]
+}
+```
+
+```sh
+seatwise app import org-chat --format slack-activity --roster members.csv --report members.json --as-of 2026-12-20 --period 90 --out checked-members.csv
+seatwise audit --app org-chat checked-members.csv --as-of 2026-12-20 --show follow-ups
+```
+
+`--period 90` is the inclusive limit on Slack's **Last active** field, not 90 daily observations. The snapshot must be the latest day in its available range and the range must cover at least those 90 days. A daily `active_day_count` of 1 establishes use that day. A zero by itself establishes nothing about earlier days. An omitted or pre-assignment last-use date cannot establish inactivity. At the default 90-day cutoff this source can only confirm recent use or leave it unknown. For longer histories, supply independently mapped dates. Use shorter windows only when justified by your policy.
+
+Recent verified use on either signal can justify keeping a seat even if the other date is blank. An inactive finding requires both dates and sufficient coverage. Expect two keeps and two reviews. Record 4 last read or posted on November 20, just outside the 30-day window, with no newer other use. Record 5 has no known read or post date. Only record 4 is classified inactive. Neither is a proposed change.
+
+**Optional experimental reader:** use the same roster layout for yesterday UTC, updating the snapshot, assignment and coverage evidence. Replace `YYYY-MM-DD` with yesterday's date.
+
+```sh
+seatwise app fetch org-chat --roster members.csv --as-of YYYY-MM-DD --check-only
+seatwise app login org-chat
+seatwise app fetch org-chat --roster members.csv --as-of YYYY-MM-DD --out latest.csv
+seatwise audit --app org-chat latest.csv --as-of YYYY-MM-DD
+seatwise app logout org-chat
+```
+
+Only an explicit fetch with `--out` contacts Slack. It checks [token scope](https://docs.slack.dev/reference/methods/auth.test/), then retrieves one snapshot using the two methods above, up to 100 pages of 500 members per method. Slack returns additional profile fields and usage counters; the reader discards them. It sends no roster, never requests conversations, and appends only source markers and `last_read_or_post`. Hidden emails, a changed population, unexpected roles, stale data, missing pages, conflicting timestamps and rate limits stop the read without saving partial results. Confirm the actual token scope, plan and terms separately.
+
 ### Slack Fair Billing
 
 Choose `pro-fair` or `business-plus-fair` only for a single Pro or Business+ workspace bought on Slack's website by card or self-service invoice. These are Seatwise policy keys, not new Slack editions. Keep `pro` or `business-plus` for custom rules. Don't apply this review to negotiated agreements or Enterprise.
@@ -2785,9 +2855,10 @@ seatwise app logout office
 
 Use **Check a roster offline without a token** or `--check-only` instead of `--out` before login. This checks the inventory date, mapped headers, account and stable identity relationships. It reports the number of assignments missing independent activity, not names or dates. Missing activity values remain unknown. It neither opens the credential store nor writes a file. A live fetch repeats these checks before reading the token. Neither operation establishes that the roster is complete, grants are safe or the evidence covers the policy window.
 
-Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the independent activity columns shown by `app check PROFILE`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
+Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports), [Slack Enterprise+](#slack-enterprise-member-activity) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the independent activity columns shown by `app check PROFILE`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
 
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
+- [Slack Enterprise+](#slack-enterprise-member-activity): use `--account E...` and an organization user token with `admin.analytics:read` for yesterday's member snapshot. This does not use workspace access logs or billing flags.
 - [Outreach](#outreach-unlocked-seats): use `users.read`, verify the token's organization separately and supply `last_outreach_activity` for all unlocked seats. The reader appends `last_sign_in`, not a last-work date.
 - Slack: `--account T...` with `pro`, `business-plus` or the corresponding [Fair Billing](#slack-fair-billing) key. Use a workspace user token with the broad `admin` scope or offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
 - GitHub Copilot: `--account example-org --plan business` or `enterprise`, GitHub.com organization owner with read access to Copilot seats (classic token: `read:org`). Use the organization login and numeric assignee IDs. Each billed ID must occur exactly once in both sources. Pending cancellations are protected. Corroborate `last_copilot_activity` with independent Copilot usage, not commits or GitHub logins.

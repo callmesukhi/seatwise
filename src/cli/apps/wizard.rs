@@ -164,6 +164,10 @@ pub(super) fn configure(
         profile.account = Some(ui.prompt(
             "Verified Gong company label (required; use us-<digits> for optional Stats reads):",
         )?);
+    } else if app.id == "slack" && p.plan == "enterprise-plus" {
+        profile.account = Some(ui.prompt(
+            "Slack Enterprise+ organization ID starting with E (required, not a workspace ID):",
+        )?);
     } else if app.collection == crate::apps::Collection::OutreachUsers {
         let account = ui.prompt(
             "Confirmed Outreach account label (required for users JSON or optional reads, Enter to skip):",

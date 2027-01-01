@@ -271,7 +271,7 @@ pub enum AppCommand {
         /// Trusted inventory including stable user_id values.
         #[arg(long)]
         roster: PathBuf,
-        /// UTC inventory date (today, yesterday for Zoom, a completed day for Gong, or the Microsoft Copilot refresh date).
+        /// UTC inventory date (today, yesterday for Zoom or Slack Enterprise+, a completed day for Gong, or the Microsoft Copilot refresh date).
         #[arg(long,value_parser=parse_date)]
         as_of: Date,
         /// Check the roster offline. No credential access, vendor request or output file.
@@ -314,6 +314,8 @@ pub enum ImportFormat {
     NavigatorLicenses,
     /// Slack team.billableInfo pages for self-service plans. Activity comes from the roster.
     SlackBilling,
+    /// Slack Enterprise+ organization member metadata and activity JSON.
+    SlackActivity,
     /// Redacted JetBrains Account v1 named licenses JSON with independent IDE work.
     JetbrainsLicenses,
     /// Intercom v2.19 redacted teammate list and successful login pages.
@@ -379,6 +381,7 @@ impl ImportFormat {
             Self::MicrosoftLicenses => NativeReport::MicrosoftLicenses,
             Self::NavigatorLicenses => NativeReport::NavigatorLicenses,
             Self::SlackBilling => NativeReport::SlackBilling,
+            Self::SlackActivity => NativeReport::SlackActivity,
             Self::JetbrainsLicenses => NativeReport::JetbrainsLicenses,
             Self::Intercom => NativeReport::Intercom,
             Self::Canva => NativeReport::Canva,
@@ -849,6 +852,8 @@ fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result
             .iter()
             .map(|app| {
                 let mut data = json!(app);
+                data["source"] = json!(app.evidence_source(plan));
+                data["signals"] = json!(app.fixed_signals(plan).unwrap_or(app.signals));
                 data["provisioning"] = json!(app.provisioning(plan));
                 data["capabilities"] = json!(app.capabilities(plan));
                 data
@@ -865,12 +870,20 @@ fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result
         writeln!(
             ui.out,
             "{} ({}) / {}\n  {}\n  {}\n  {}",
-            app.name, app.id, app.category, app.activity, app.actions, app.source
+            app.name,
+            app.id,
+            app.category,
+            app.activity,
+            app.actions,
+            app.evidence_source(plan)
         )?;
         describe(ui, app, plan)?;
         let access = app.provisioning(plan);
         writeln!(ui.out, "  {:?}: {}", access.status, access.note)?;
-        if let Some(url) = access.source.filter(|url| *url != app.source) {
+        if let Some(url) = access
+            .source
+            .filter(|url| *url != app.evidence_source(plan))
+        {
             writeln!(ui.out, "  {url}")?;
         }
         if !app.signals.is_empty() && app.fixed_signals(plan).is_none() {
@@ -1004,7 +1017,7 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
     } else if app.id == "slack" {
         writeln!(
             ui.out,
-            "Import checks periodic billing eligibility only. Access logs and human activity are separate."
+            "slack-billing checks periodic eligibility only. slack-activity checks Enterprise+ message reads or posts, not workspace access logs."
         )?;
     } else if app.id == "intercom" {
         writeln!(
@@ -1132,6 +1145,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::MicrosoftLicenses => ImportFormat::MicrosoftLicenses,
         NativeReport::NavigatorLicenses => ImportFormat::NavigatorLicenses,
         NativeReport::SlackBilling => ImportFormat::SlackBilling,
+        NativeReport::SlackActivity => ImportFormat::SlackActivity,
         NativeReport::JetbrainsLicenses => ImportFormat::JetbrainsLicenses,
         NativeReport::Intercom => ImportFormat::Intercom,
         NativeReport::Canva => ImportFormat::Canva,
@@ -1289,6 +1303,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::SlackBilling) => {
             "Slack Fair Billing eligibility (--format slack-billing, not usage or invoice amounts)"
+        }
+        SourceKind::Native(NativeReport::SlackActivity) => {
+            "Slack Enterprise+ members (--format slack-activity, reads or posts, not billing)"
         }
         SourceKind::Native(NativeReport::JetbrainsLicenses) => {
             "JetBrains Account assigned licenses (--format jetbrains-licenses, independent IDE work required)"
@@ -1617,6 +1634,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 .any(|s| matches!(s.kind, SourceKind::Native(_)))
         {
             let guidance = match app.id {
+                "slack" if plan == "enterprise-plus" => {
+                    "Slack member analytics requires a last_read_or_post window of at most 90 days. Use mapped evidence for longer windows."
+                }
                 "smartsheet" => {
                     "Smartsheet import requires an eligible plan, account binding and the Member activity and paid activity signals."
                 }
@@ -2580,6 +2600,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
                     | NativeReport::LucidLicenses
                     | NativeReport::MicrosoftLicenses
                     | NativeReport::SlackBilling
+                    | NativeReport::SlackActivity
                     | NativeReport::Cursor
                     | NativeReport::Airtable
                     | NativeReport::Asana
@@ -2670,6 +2691,8 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     };
     let roster = ui.prompt(if format == Some(ImportFormat::SlackBilling) {
             "Trusted paid-role roster CSV with billing flags, access dates and independent human activity:"
+        } else if format == Some(ImportFormat::SlackActivity) {
+            "Trusted full-member roster with Slack organization roles and independent last_other_use:"
         } else if graph_usage.is_some() {
             "Trusted roster CSV with Entra IDs, assignment paths, blank or matching service dates and independent last_other_use:"
         } else if format == Some(ImportFormat::MicrosoftLicenses) {
@@ -2707,6 +2730,9 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
             }
             ImportFormat::SlackBilling => {
                 "Redacted Slack team.billableInfo JSON with workspace ID and all pages:"
+            }
+            ImportFormat::SlackActivity => {
+                "Minimized Slack Enterprise+ member metadata and activity pages JSON:"
             }
             ImportFormat::JetbrainsLicenses => {
                 "Redacted JetBrains Account assigned license pages JSON (never activation codes or keys):"

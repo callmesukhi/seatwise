@@ -34,6 +34,7 @@ mod notion;
 pub(super) mod outreach;
 mod postman;
 mod salesforce;
+pub(super) mod slack_activity;
 pub(super) mod slack_billing;
 pub(super) mod smartsheet;
 mod webex;
@@ -84,6 +85,9 @@ pub enum NativeReport {
     /// Slack self-service Fair Billing flags, not an activity report.
     #[serde(rename = "slack-billing")]
     SlackBilling,
+    /// Slack Enterprise+ organization member metadata and read/post activity.
+    #[serde(rename = "slack-activity")]
+    SlackActivity,
     /// Redacted JetBrains Account v1 assigned license pages for a single product.
     #[serde(rename = "jetbrains-licenses")]
     JetbrainsLicenses,
@@ -285,6 +289,12 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<(NativeR
             .ok_or("missing report signals")?
     };
     let periods = match format {
+        NativeReport::SlackActivity => {
+            if minimum > slack_activity::DAYS {
+                return Err("Slack Last active covers at most 90 days; use mapped evidence");
+            }
+            Periods::OneOf(vec![slack_activity::DAYS])
+        }
         NativeReport::Graph => {
             let choices = graph::periods(app.id, minimum);
             if choices.is_empty() {
@@ -490,6 +500,9 @@ pub(super) fn check_join(
     if format == NativeReport::Cursor {
         cursor::check_period(date, period)?;
     }
+    if format == NativeReport::SlackActivity {
+        slack_activity::completed(date)?;
+    }
     // A range export cannot report an event before the range. Last-seen
     // snapshots, in contrast, may legitimately predate the requested coverage.
     if format.bounded_events()
@@ -509,6 +522,7 @@ impl NativeReport {
         matches!(
             self,
             Self::Notion
+                | Self::SlackActivity
                 | Self::Chatgpt
                 | Self::Docusign
                 | Self::GithubCopilot
@@ -535,6 +549,7 @@ impl NativeReport {
             Self::MicrosoftLicenses => "microsoft-licenses",
             Self::NavigatorLicenses => "navigator-licenses",
             Self::SlackBilling => "slack-billing",
+            Self::SlackActivity => "slack-activity",
             Self::JetbrainsLicenses => "jetbrains-licenses",
             Self::Intercom => "intercom",
             Self::Canva => "canva",
@@ -580,6 +595,7 @@ impl NativeReport {
             Self::Docker => &policy.signals[..2],
             Self::Graph | Self::Canva => &policy.signals,
             Self::Chatgpt
+            | Self::SlackActivity
             | Self::Docusign
             | Self::JetbrainsLicenses
             | Self::Notion
@@ -621,6 +637,7 @@ impl NativeReport {
             | Self::MicrosoftLicenses
             | Self::NavigatorLicenses
             | Self::SlackBilling
+            | Self::SlackActivity
             | Self::JetbrainsLicenses
             | Self::Intercom
             | Self::Canva
@@ -674,6 +691,7 @@ impl NativeReport {
                         | Self::MicrosoftLicenses
                         | Self::NavigatorLicenses
                         | Self::SlackBilling
+                        | Self::SlackActivity
                         | Self::JetbrainsLicenses
                         | Self::Intercom
                         | Self::Canva
@@ -784,6 +802,13 @@ impl NativeReport {
                 report,
                 &people,
                 scope.account.ok_or("missing Slack workspace ID")?,
+                date,
+            )?,
+            Self::SlackActivity => slack_activity::parse(
+                report,
+                roster,
+                policy,
+                scope.account.ok_or("missing Slack organization ID")?,
                 date,
             )?,
             Self::JetbrainsLicenses => jetbrains_licenses::parse(
@@ -910,6 +935,7 @@ impl NativeReport {
                 | Self::MicrosoftLicenses
                 | Self::NavigatorLicenses
                 | Self::SlackBilling
+                | Self::SlackActivity
                 | Self::JetbrainsLicenses
                 | Self::Intercom
                 | Self::Canva
@@ -978,6 +1004,7 @@ impl NativeReport {
                     | Self::MicrosoftLicenses
                     | Self::NavigatorLicenses
                     | Self::SlackBilling
+                    | Self::SlackActivity
                     | Self::JetbrainsLicenses
                     | Self::Intercom
                     | Self::Canva

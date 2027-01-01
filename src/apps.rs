@@ -39,7 +39,7 @@ pub enum Collection {
     Template,
     /// Mapped inventory plus optional Google Directory data.
     Directory,
-    /// Mapped inventory plus optional Slack access logs.
+    /// Mapped inventory plus Slack workspace access logs or Enterprise+ member analytics.
     AccessLogs,
     /// Mapped inventory plus optional organization Copilot seat activity.
     CopilotSeats,
@@ -60,7 +60,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 58;
+pub const CATALOG_VERSION: u32 = 59;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -199,6 +199,16 @@ const fn template(
 }
 
 impl Application {
+    /// Evidence reference for the selected plan, where it differs from the default.
+    pub fn evidence_source(&self, plan: &str) -> &'static str {
+        match (self.id, plan) {
+            ("slack", "enterprise-plus") => {
+                "https://docs.slack.dev/reference/methods/admin.analytics.members.activity/"
+            }
+            _ => self.source,
+        }
+    }
+
     pub(crate) fn can_price(&self, plan: &str) -> bool {
         !self.pricing_models(plan).is_empty()
     }
@@ -207,7 +217,7 @@ impl Application {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
             "microsoft-365" if self.plan_keys().contains(&plan) => &[],
-            "slack" if membership::SLACK_FAIR.contains(&plan) => &[],
+            "slack" if membership::Membership::for_plan(self.id, plan).is_some() => &[],
             "gong" if plan == "foundation" => &[],
             "zoom" if zoom_workplace(self.id, plan) => &[Prepaid],
             "mural" if plan == mural::TIERED => &[Prepaid],
@@ -255,7 +265,7 @@ impl Application {
                 "Microsoft 365 enabled units do not establish subscription prices or renewal terms",
             ),
             "slack" if !self.can_price(plan) => Err(
-                "Slack Fair Billing eligibility does not establish charges, credits or cash savings",
+                "Slack activity and Fair Billing eligibility do not establish charges, credits or cash savings",
             ),
             "gong" if plan == "foundation" => Err(
                 "reconcile Gong Foundation, application seats and renewal allowances separately",
@@ -357,7 +367,9 @@ impl Application {
             ),
             "slack" => (
                 match plan {
-                    "business-plus" | "business-plus-fair" | "enterprise" => Documented,
+                    "business-plus" | "business-plus-fair" | "enterprise" | "enterprise-plus" => {
+                        Documented
+                    }
                     "free" | "pro" | "pro-fair" => Unsupported,
                     _ => Unknown,
                 },
@@ -704,8 +716,8 @@ pub const CATALOG: &[Application] = &[
         category: COMMUNICATION,
         name: "Slack",
         collection: Collection::AccessLogs,
-        activity: "Pro and Business+: verify human activity separately from access logs, which include API traffic. Choose a -fair key only for confirmed self-service Fair Billing.",
-        actions: "Fair Billing: review only. Automatic credits after over 28 days of inactivity are not cash savings. Other plans use custom rules.",
+        activity: "Enterprise+: check organization-wide message reads or posts and independent other use. Pro and Business+: access logs include API traffic. Choose a -fair key only for confirmed self-service Fair Billing.",
+        actions: "Enterprise+ and Fair Billing: review only. Automatic Fair Billing credits after over 28 days of inactivity are not cash savings. Other plans use custom rules.",
         source: "https://slack.com/help/articles/218915077-Slacks-Fair-Billing-Policy",
         signals: &["last_access", "last_active"],
     },
