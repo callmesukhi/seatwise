@@ -653,6 +653,24 @@ seatwise verify --all --worklist bundle.json --snapshot before.assignments.json 
 
 Use today's or yesterday's UTC observation date, no earlier than capture. Verify the order separately for same-day events. Add `--whole-inventory` to both verification commands to check all original users. The v3 manual receipt identifies the snapshot digest and `selection` or `whole_inventory` coverage. It compares against the **archived** selection, not today's policy. A digest checks bytes against the value you saved; it doesn't authenticate the source. Never substitute a snapshot for a fresh middleware dry run, Figma provider verification or permission to make changes. [Middleware snapshots](#preserve-a-middleware-review) require the original simulation at capture.
 
+### Replay a historical receipt
+
+When `verify --snapshot` writes a comparison, retain the printed **Receipt SHA-256** independently, even on exit 3. Keep the original worklist, snapshot, comparison JSON and observation CSVs private and unchanged. If retention rules require deleting the evidence, the receipt alone cannot reproduce it.
+
+To revisit the earlier comparison without loading the original workspace, choose **27** then **6**, or supply both separately stored digests:
+
+```sh
+seatwise app replay --worklist bundle.json --snapshot before.assignments.json \
+  --snapshot-sha256 SNAPSHOT_PIN --receipt comparison.json \
+  --receipt-sha256 RECEIPT_PIN --observed observed --json
+```
+
+Use the original directory of `PROFILE.csv` files for a portfolio, even if it has just one profile. For a single-profile manual or middleware comparison, pass one CSV instead. Each input file is limited to 64 MiB. Only snapshot comparisons (v3-v6) qualify, not a simulation, provider journal or comparison against a live roster. The pinned files determine the date, scope and coverage. There is no override.
+
+Seatwise repeats the comparison and checks the **entire** receipt, including the original observation digests and any decision and simulation bindings. Even changing line endings can prevent replay. Exit 1 means the evidence couldn't reproduce the receipt. Exit 0 means the receipt reproduced and all counted records matched. Exit 3 means it reproduced with unresolved outcomes: for example, a selected downgrade matched but a protected assignment disappeared.
+
+`historical_receipt_replay` JSON v1 separates `selected` and `unselected` counts by application. `unselected` is `null` for selection-only comparisons, not zero. The summary omits local names, records and digests. It does not recheck today's access, establish who acted, or prove savings. Use `verify` with fresh observations for a new comparison. Don't retry a change based on a historical result.
+
 ### Bind a snapshot to external decisions
 
 A valid manual worklist can still be the wrong selection. Ordinary `snapshot` checks the selected assignments, not whether a team accepted them. For a [returned decision sheet](#record-external-review-decisions), choose **27**, then **4**, or run the command below. Use the complete `review --all` bundle and the same trusted sheet digest you used at preview and export:

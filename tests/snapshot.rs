@@ -206,6 +206,65 @@ const EFFECTIVE: &[u8] =
     custom,ops,,2026-12-31,first,lee@example.com,paid,false,true,false\n\
     custom,ops,,2026-12-31,second,jo@example.com,paid,false,true,false\n";
 
+// Saved by the c21d90e CLI, not re-encoded from the current comparison.
+const RECEIPT: &[u8] = br#"{
+  "coverage": "whole_inventory",
+  "inventory_date": "2026-12-31",
+  "kind": "manual_evidence_comparison",
+  "matched": 1,
+  "needs_review": 1,
+  "observations_sha256": "88bdf10e54e6d60a1cff2ae8cbf39c79e0e3d997c31f91c287aea270243729ae",
+  "observed_date": "2026-12-31",
+  "profile": "ops",
+  "records": {
+    "2": "matches",
+    "3": "differs"
+  },
+  "review_id": "6def3877223c39e583c55ec775e11c4e2df3c666137b4301d052dc8aeb1ded2c",
+  "selected_records": [
+    2
+  ],
+  "snapshot_sha256": "5bae11496851356b638ffe059db9ce49371284686bc51caa30bbdf28b11cb73f",
+  "version": 3,
+  "worklist_sha256": "0c586d653029a79c30547ce554e5cba76db58d64beba101ae479da656c1a23a2"
+}"#;
+const RECEIPT_PIN: &str = "39f179fbf296c5eb6e5edda23a54b20cbbe8d0742f48f36a1761cd036860f3f5";
+
+#[test]
+fn expired_observations_can_reproduce_but_not_replace_the_historical_receipt() {
+    use seatwise::apps::verification::Replay;
+
+    let later = "2027-04-01".parse().unwrap();
+    let original = "2026-12-31".parse().unwrap();
+    assert!(Snapshot::parse_pinned(BEFORE, PIN, WORKLIST, Some("ops"), original, later).is_err());
+    let parse =
+        |day, digest: &str| Replay::parse_pinned(BEFORE, PIN, WORKLIST, RECEIPT, digest, day);
+    assert!(parse("2026-12-30".parse().unwrap(), RECEIPT_PIN).is_err());
+    assert!(parse(later, PIN).is_err());
+    let replay = parse(later, &RECEIPT_PIN.to_ascii_uppercase()).unwrap();
+    let summary = replay.check(&BTreeMap::from([("ops", EFFECTIVE)])).unwrap();
+    assert_eq!(summary.observed_date, "2026-12-31");
+    assert_eq!((summary.matched, summary.needs_review), (1, 1));
+    let outcomes = &summary.applications["custom"];
+    assert_eq!(outcomes.selected.matched, 1);
+    assert_eq!(outcomes.unselected.as_ref().unwrap().differs, 1);
+    let changed = std::str::from_utf8(EFFECTIVE)
+        .unwrap()
+        .replace("lee@", "Lee@");
+    // Same normalized email and totals, but different evidence bytes.
+    assert!(
+        replay
+            .check(&BTreeMap::from([("ops", changed.as_bytes())]))
+            .is_err()
+    );
+    assert!(
+        replay
+            .check(&BTreeMap::from([("ops", EFFECTIVE), ("extra", EFFECTIVE)]))
+            .is_err()
+    );
+    assert!(replay.check(&BTreeMap::new()).is_err());
+}
+
 #[test]
 fn offline_replay_reports_the_unintended_loss_without_disclosing_identities() {
     let day = "2026-12-31".parse().unwrap();
@@ -227,6 +286,10 @@ fn offline_replay_reports_the_unintended_loss_without_disclosing_identities() {
     assert!(snapshot.compare(&evidence, Coverage::Selection).is_err());
     let comparison = snapshot.compare(&evidence, whole).unwrap();
     assert_eq!((comparison.matched, comparison.needs_review), (1, 1));
+    assert_eq!(
+        comparison.export().unwrap(),
+        (RECEIPT.to_vec(), RECEIPT_PIN.into())
+    );
     let receipt = comparison.receipt;
     assert_eq!(receipt["version"], 3);
     assert_eq!(receipt["snapshot_sha256"], PIN);

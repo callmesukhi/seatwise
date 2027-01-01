@@ -371,6 +371,19 @@ def check_evidence(directory, run):
     expected = dict(verified, version=6, decisions=binding, snapshot_sha256=linked_pin)
     if json.loads((directory / "ops-linked-verified.json").read_bytes()) != expected:
         raise SystemExit("Decision-bound replay must preserve the exact simulation and independent result")
+    for version, snap, digest, receipt in [
+        (4, "ops-before.json", pin, "ops-verified.json"),
+        (6, "ops-linked.json", linked_pin, "ops-linked-verified.json"),
+    ]:
+        receipt_pin = hashlib.sha256((directory / receipt).read_bytes()).hexdigest()
+        output = run("app", "replay", "--worklist", private.name, "--snapshot", snap,
+                     "--snapshot-sha256", digest, "--receipt", receipt, "--receipt-sha256", receipt_pin,
+                     "--observed", "ops-observed.csv", "--json")
+        history = json.loads(output)
+        if (history["receipt_version"] != version or history["needs_review"]
+                or history["applications"]["custom"]["selected"]["matched"] != 1
+                or any(s in output for s in ("@", "ops", "orgA", "app-1", receipt_pin, dry_run_pin))):
+            raise SystemExit("Historical workflow comparison lost its scope or exposed private identifiers")
 
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),

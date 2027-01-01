@@ -46,6 +46,8 @@ pub struct AppMenu {
 // Building all application arguments eagerly exhausts the Windows debug main stack.
 #[command(defer = true)]
 pub enum AppCommand {
+    /// Reproduce a historical verification receipt offline using the original evidence.
+    Replay(handoff::replay::Options),
     /// Compare aggregate-only portfolio JSON files by run date.
     History {
         /// Summary files produced by audit --all.
@@ -1627,6 +1629,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         load(key).map_err(|_| "cannot load application profile; check `seatwise app list`")
     };
     match &menu.command {
+        Some(AppCommand::Replay(options)) => return options.run(ui),
         Some(AppCommand::History {
             files,
             dashboard,

@@ -15,10 +15,12 @@ use super::valid_key;
 use crate::UserEmail;
 
 pub(crate) mod snapshot;
+pub use snapshot::replay::{ApplicationOutcomes, Outcomes, Replay, ReplaySummary};
 pub use snapshot::{Comparison, Snapshot};
 
 /// Which original records to include in a template or outcome comparison.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Coverage {
     /// Check all entitlements of selected users and report only selected records.
     Selection,

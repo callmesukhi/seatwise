@@ -116,6 +116,8 @@ Before manual work, [save the original assignments](docs/applications.md#save-or
 
 After separately approved manual work, use [`verify --template`](docs/applications.md#compare-the-outcome-of-manual-work) to list the entitlements to check. Fill the blank states from independent application exports, then use `verify --all` to compare every selected subscription. Add [`--whole-inventory`](docs/applications.md#check-users-outside-the-selection) to both commands to check every original assignment, including protected users outside the selection.
 
+Keep the receipt digest separately when you verify an assignment snapshot. [Replay a past comparison](docs/applications.md#replay-a-historical-receipt) with `seatwise app replay` or **27** then **6** to check the original evidence without reopening the workspace.
+
 ## Quick start
 
 Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for prerelease downloads. To try one without Rust, [verify and extract the archive](docs/install.md#verify-a-prerelease-archive), then run the [sample audit](docs/first-audit.md#try-the-sample). Binaries are unsigned and not notarized.

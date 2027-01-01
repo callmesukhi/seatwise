@@ -1,6 +1,7 @@
 //! Export a manual review queue, never a provider plan or a source of authorization.
 
 pub(in crate::cli) mod decisions;
+pub(super) mod replay;
 pub(in crate::cli) mod snapshot;
 pub use snapshot::Snapshot;
 
@@ -826,17 +827,18 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     let (capture, template) = match mode {
         Check::Snapshot => {
             ui.step("Private assignment snapshots. Use only your own snapshot and a separately retained digest.")?;
-            match ui.prompt("1 Save without a decision sheet, 2 Prepare blank observations, 3 Compare effective licenses, 4 Save manual bundle against pinned decisions, 5 Save middleware simulation against pinned decisions (Enter to cancel):")?.as_str() {
+            match ui.prompt("1 Save without a decision sheet, 2 Prepare blank observations, 3 Compare effective licenses, 4 Save manual bundle against pinned decisions, 5 Save middleware simulation against pinned decisions, 6 Replay a historical receipt (Enter to cancel):")?.as_str() {
                 "1" => (true, false),
                 "2" => (false, true),
                 "3" => (false, false),
+                "6" => return replay::guided(ui),
                 choice @ ("4" | "5") => {
                     linked = true;
                     linked_workflow = choice == "5";
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1, 2, 3, 4 or 5".into()),
+                _ => return Err("choose 1, 2, 3, 4, 5 or 6".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {
@@ -1174,7 +1176,23 @@ impl Verify {
         let matched = result.matched;
         let pending = result.needs_review;
         self.describe_source(ui)?;
-        export_json(&self.export, &result.receipt)?;
+        if self.snapshot.is_some() {
+            if self.export.extension().is_none_or(|ext| ext != "json") {
+                return Err("use a new .json file for application reports".into());
+            }
+            let (bytes, pin) = result.export()?;
+            write_private_file(&self.export, "comparison receipt", |mut file| {
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                Ok(())
+            })?;
+            writeln!(
+                ui.out,
+                "Keep this digest separately. Receipt SHA-256: {pin}"
+            )?;
+        } else {
+            export_json(&self.export, &result.receipt)?;
+        }
         if self.whole_inventory {
             writeln!(
                 ui.out,

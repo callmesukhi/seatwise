@@ -1,5 +1,7 @@
 //! Replay the CLI's private pre-change snapshot without a current workspace.
 
+pub(super) mod replay;
+
 use std::collections::BTreeMap;
 
 use jiff::civil::Date;
@@ -292,6 +294,16 @@ impl Snapshot {
         if !fresh_export(as_of, today) {
             return Err("observations must be from today or yesterday UTC");
         }
+        Self::load(snapshot, expected_sha256, worklist, profile, as_of)
+    }
+
+    fn load(
+        snapshot: &[u8],
+        expected_sha256: &str,
+        worklist: &[u8],
+        profile: Option<&str>,
+        as_of: Date,
+    ) -> Result<Self, &'static str> {
         if snapshot.len() > MAX_SIZE {
             return Err("assignment snapshot exceeds 64 MiB");
         }
@@ -382,6 +394,16 @@ pub struct Comparison {
     pub receipt: Value,
 }
 
+impl Comparison {
+    /// Exact private CLI receipt bytes and the digest to retain separately.
+    pub fn export(&self) -> Result<(Vec<u8>, String), &'static str> {
+        let bytes =
+            serde_json::to_vec_pretty(&self.receipt).map_err(|_| "cannot encode receipt")?;
+        let digest = hex_digest(Sha256::digest(&bytes));
+        Ok((bytes, digest))
+    }
+}
+
 pub(crate) struct Receipts<'a> {
     as_of: Date,
     coverage: Coverage,
@@ -441,7 +463,12 @@ impl<'a> Receipts<'a> {
         }
     }
 
-    pub(crate) fn add(&mut self, key: &str, entry: &Entry, observed: &[u8]) -> Result<(), String> {
+    pub(crate) fn add(
+        &mut self,
+        key: &str,
+        entry: &Entry,
+        observed: &[u8],
+    ) -> Result<BTreeMap<usize, Status>, String> {
         let results = entry
             .baseline
             .compare(observed, self.as_of, self.coverage)
@@ -462,7 +489,7 @@ impl<'a> Receipts<'a> {
                 json!(entry.baseline.selection().into_keys().collect::<Vec<_>>());
         }
         self.profiles.insert(key.to_owned(), receipt);
-        Ok(())
+        Ok(results)
     }
 
     pub(crate) fn finish(mut self, all: bool) -> Result<Comparison, String> {

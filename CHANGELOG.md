@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Replay historical snapshot comparisons](docs/applications.md#replay-a-historical-receipt) using `app replay`, **27** then **6**, or the offline Rust `Replay` API. Separate selected outcomes from other assignment losses without treating old observations as current.
 - Group [selected or accepted changes](docs/applications.md#record-external-review-decisions) with `review --all --preview --by-application` or **24** then `:apps`. Keep shared invoices, unpriced subscriptions and potential access loss visible without naming profiles or agreements.
 - [Prepare a private workflow request from accepted decisions](docs/applications.md#prepare-a-workflow-request-from-decisions) with `review --middleware-records` or task 24 then `:middleware`. Requires a separate matching records audit. No manual re-selection or transmission.
 - [Check a middleware simulation against the full external review](docs/applications.md#check-a-simulation-against-external-decisions) with `snapshot --app`, task 27 then 5 or `Workspace::archive_middleware_decisions`. The v6 verification receipt retains both review digests and the simulation digest. Existing unlinked snapshots remain readable.

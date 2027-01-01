@@ -1,0 +1,184 @@
+//! Historical receipts are reproducible evidence, not fresh observations.
+
+use std::collections::BTreeMap;
+
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{Coverage, MAX_SIZE, Receipts, Snapshot, Status, hex_digest, parse_export_date};
+
+/// A pinned historical comparison. The private snapshot cannot be reused to
+/// create templates or issue new receipts for expired observation dates.
+pub struct Replay {
+    snapshot: Snapshot,
+    coverage: Coverage,
+    version: u8,
+    digest: String,
+}
+
+/// Assignment counts, not distinct people, changes made or money saved.
+#[derive(Default, Debug, Serialize)]
+pub struct Outcomes {
+    /// Observations agree with the expected assignment and access.
+    pub matched: usize,
+    /// At least one required tier was not reported.
+    pub incomplete: usize,
+    /// Conflicting assignment, administrator or access evidence.
+    pub differs: usize,
+    /// Access loss still requires a separate investigation.
+    pub access_review: usize,
+}
+
+/// Separate the selected changes from other original assignments.
+#[derive(Default, Debug, Serialize)]
+pub struct ApplicationOutcomes {
+    /// Original records selected in the worklist.
+    pub selected: Outcomes,
+    /// Other original records, absent for selection-only comparisons.
+    pub unselected: Option<Outcomes>,
+}
+
+/// Minimized results returned only after reproducing the exact original receipt.
+#[derive(Debug, Serialize)]
+pub struct ReplaySummary {
+    /// UTC day of the independent observations, not the replay date.
+    pub observed_date: String,
+    /// Original comparison format, including its decision and simulation bindings.
+    pub receipt_version: u8,
+    /// Whether the comparison included every original assignment.
+    pub coverage: Coverage,
+    /// Number of original records consistent with their observations.
+    pub matched: usize,
+    /// All nonmatching records, including unresolved access loss.
+    pub needs_review: usize,
+    /// Grouped by catalog key, without profile names or individual records.
+    pub applications: BTreeMap<String, ApplicationOutcomes>,
+}
+
+impl Replay {
+    /// Check independently retained snapshot and receipt digests, then read the
+    /// original scope, coverage and date. Use [`Self::check`] to reproduce the
+    /// receipt before relying on any results. Neither digest authenticates the sender.
+    pub fn parse_pinned(
+        snapshot: &[u8],
+        snapshot_sha256: &str,
+        worklist: &[u8],
+        receipt: &[u8],
+        receipt_sha256: &str,
+        today: Date,
+    ) -> Result<Self, &'static str> {
+        // Only route from this header. The entire document, including nested
+        // results and all digests, must match the regenerated CLI encoding.
+        #[derive(Deserialize)]
+        struct Header {
+            version: u8,
+            kind: String,
+            profile: Option<String>,
+            snapshot_sha256: String,
+            observed_date: String,
+            coverage: Coverage,
+        }
+        if receipt.len() > MAX_SIZE {
+            return Err("comparison receipt exceeds 64 MiB");
+        }
+        let digest = hex_digest(Sha256::digest(receipt));
+        if !digest.eq_ignore_ascii_case(receipt_sha256) {
+            return Err("receipt differs from the expected SHA-256");
+        }
+        let header: Header = serde_json::from_slice(receipt)
+            .map_err(|_| "expected a snapshot comparison receipt")?;
+        let profile = match (header.kind.as_str(), header.profile.as_deref()) {
+            ("manual_evidence_comparison", Some(key)) => Some(key),
+            ("manual_portfolio_comparison", None) => None,
+            _ => return Err("expected a single or portfolio snapshot comparison"),
+        };
+        let date = parse_export_date(&header.observed_date)?;
+        if date > today {
+            return Err("future observation date; check the UTC date");
+        }
+        if !(3..=6).contains(&header.version)
+            || !header.snapshot_sha256.eq_ignore_ascii_case(snapshot_sha256)
+        {
+            return Err("receipt does not reference the expected assignment snapshot");
+        }
+        Ok(Self {
+            snapshot: Snapshot::load(snapshot, snapshot_sha256, worklist, profile, date)?,
+            coverage: header.coverage,
+            version: header.version,
+            digest,
+        })
+    }
+
+    /// Exact private observation keys to supply. Not for public display.
+    pub fn profiles(&self) -> impl Iterator<Item = &str> {
+        self.snapshot.profiles()
+    }
+
+    /// Whether the original comparison used a directory of profile CSVs.
+    pub fn is_portfolio(&self) -> bool {
+        self.snapshot.archive.all
+    }
+
+    /// Recompute the entire comparison from the original CSV bytes. An exact
+    /// replay can still contain unresolved outcomes; inspect `needs_review`.
+    pub fn check(&self, observations: &BTreeMap<&str, &[u8]>) -> Result<ReplaySummary, String> {
+        if !self.profiles().eq(observations.keys().copied()) {
+            return Err("expected observations for exactly the snapshot profiles".into());
+        }
+        self.check_with(|key| Ok(observations[key]))
+    }
+
+    pub(crate) fn check_with<T: AsRef<[u8]>>(
+        &self,
+        mut read: impl FnMut(&str) -> Result<T, String>,
+    ) -> Result<ReplaySummary, String> {
+        let archive = &self.snapshot.archive;
+        let mut receipts = Receipts::new(
+            self.snapshot.as_of,
+            self.coverage,
+            &archive.worklist_sha256,
+            Some(&self.snapshot),
+        );
+        let mut applications = BTreeMap::<String, ApplicationOutcomes>::new();
+        for (key, entry) in &archive.profiles {
+            let results = receipts
+                .add(key, entry, read(key)?.as_ref())
+                .map_err(|_| "cannot compare the original observations; check scope, date, coverage and identity")?;
+            let app = applications
+                .entry(entry.baseline.scope().application.to_owned())
+                .or_default();
+            if self.coverage == Coverage::WholeInventory {
+                app.unselected.get_or_insert_default();
+            }
+            let selected = entry.baseline.selection();
+            for (record, status) in results {
+                let counts = if selected.contains_key(&record) {
+                    &mut app.selected
+                } else {
+                    app.unselected
+                        .as_mut()
+                        .ok_or("unexpected unselected record")?
+                };
+                match status {
+                    Status::Matches => counts.matched += 1,
+                    Status::Incomplete => counts.incomplete += 1,
+                    Status::Differs => counts.differs += 1,
+                    Status::AccessReview => counts.access_review += 1,
+                }
+            }
+        }
+        let comparison = receipts.finish(archive.all)?;
+        if comparison.export()?.1 != self.digest {
+            return Err("original observations did not reproduce the exact receipt".into());
+        }
+        Ok(ReplaySummary {
+            observed_date: self.snapshot.as_of.to_string(),
+            receipt_version: self.version,
+            coverage: self.coverage,
+            matched: comparison.matched,
+            needs_review: comparison.needs_review,
+            applications,
+        })
+    }
+}

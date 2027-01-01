@@ -8437,6 +8437,32 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
     assert_eq!(result.receipt["dry_run_sha256"], pin);
     assert_eq!(result.receipt["snapshot_sha256"], checked.snapshot_sha256);
     assert_eq!(result.receipt["worklist_sha256"], checked.worklist_sha256);
+    let reproduce = |receipt: &[u8]| {
+        seatwise::apps::verification::Replay::parse_pinned(
+            &saved,
+            &checked.snapshot_sha256,
+            &worklist,
+            receipt,
+            &sha256(receipt),
+            today,
+        )
+        .unwrap()
+        .check(&[("ops", observed.as_bytes())].into())
+    };
+    let (bytes, _) = result.export().unwrap();
+    let history = reproduce(&bytes).unwrap();
+    let app = &history.applications["custom"];
+    assert_eq!(app.selected.matched, 1);
+    assert_eq!(app.unselected.as_ref().unwrap().matched, 1);
+    for field in [
+        "/dry_run_sha256",
+        "/decisions/sheet_sha256",
+        "/decisions/audit_sha256",
+    ] {
+        let mut changed = result.receipt.clone();
+        *changed.pointer_mut(field).unwrap() = json!("a".repeat(64));
+        assert!(reproduce(&serde_json::to_vec_pretty(&changed).unwrap()).is_err());
+    }
 }
 
 #[test]
@@ -9595,6 +9621,52 @@ fn pinned_assignment_snapshot_verifies_without_the_original_workspace() {
         serde_json::json!({"2":"matches","3":"differs"})
     );
     assert_eq!(receipt["selected_records"], serde_json::json!([2]));
+    let receipt_pin = sha256(raw.as_bytes());
+    assert!(text(&result.stdout).contains(&format!("Receipt SHA-256: {receipt_pin}")));
+    let replay = |snapshot_pin: &str, digest: &str| {
+        run(&[
+            "app",
+            "replay",
+            "--snapshot",
+            "before.json",
+            "--snapshot-sha256",
+            snapshot_pin,
+            "--receipt",
+            "receipt.json",
+            "--receipt-sha256",
+            digest,
+            "--observed",
+            "effective.csv",
+            "--worklist",
+            "queue.json",
+            "--json",
+        ])
+    };
+    let history = replay(&pin, &receipt_pin);
+    assert_eq!(history.status.code(), Some(3), "{}", text(&history.stderr));
+    let counts: serde_json::Value = serde_json::from_slice(&history.stdout).unwrap();
+    assert_eq!(counts["kind"], "historical_receipt_replay");
+    assert_eq!(counts["applications"]["custom"]["selected"]["matched"], 1);
+    assert_eq!(counts["applications"]["custom"]["unselected"]["differs"], 1);
+    for value in ["ops", "first", "second", "record", "@", &pin, &receipt_pin] {
+        assert!(!text(&history.stdout).contains(value), "{value}");
+    }
+    for wrong in [replay(&pin, &pin), replay(&receipt_pin, &receipt_pin)] {
+        assert_eq!(wrong.status.code(), Some(1));
+        assert!(wrong.stdout.is_empty());
+    }
+    for edited in [
+        raw.replace("\"differs\"", "\"matches\""),
+        raw.replace("\"matched\": 1", "\"matched\": 2, \"matched\": 1"),
+        raw.replace("\"whole_inventory\"", "\"selection\""),
+        format!("{raw}\n"),
+    ] {
+        assert_ne!(raw, edited);
+        fs::write(dir.0.join("receipt.json"), &edited).unwrap();
+        let refused = replay(&pin, &sha256(edited.as_bytes()));
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty());
+    }
 }
 
 #[test]
@@ -9885,6 +9957,42 @@ fn portfolio_verification_requires_complete_inputs_and_reports_unresolved_select
             whole["profiles"][key]["records"]
         );
     }
+    let digest = sha256(&fs::read(dir.0.join("replay.json")).unwrap());
+    let historical = || {
+        run(&[
+            "app",
+            "replay",
+            "--snapshot",
+            "frozen.json",
+            "--snapshot-sha256",
+            &pin,
+            "--receipt",
+            "replay.json",
+            "--receipt-sha256",
+            &digest,
+            "--observed",
+            "observed",
+            "--worklist",
+            "bundle.json",
+            "--json",
+        ])
+    };
+    let output = historical();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["coverage"], "selection");
+    assert_eq!(summary["applications"]["custom"]["selected"]["matched"], 2);
+    assert!(summary["applications"]["custom"]["unselected"].is_null());
+    assert!(!text(&output.stdout).contains("sales") && !text(&output.stdout).contains("training"));
+    fs::write(observed.join("extra.csv"), effective("sales")).unwrap();
+    let refused = historical();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    fs::remove_file(observed.join("extra.csv")).unwrap();
+    fs::remove_file(observed.join("training.csv")).unwrap();
+    let refused = historical();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
 }
 
 #[test]
@@ -11614,6 +11722,25 @@ fn decision_snapshot_rejects_a_different_valid_bundle_and_drift_outside_the_sele
     assert!(compared.status.success(), "{}", text(&compared.stderr));
     let receipt: Value = serde_json::from_slice(&read("receipt.json")).unwrap();
     use seatwise::apps::verification::{Coverage, Snapshot};
+    let historical = run(&[
+        "app",
+        "replay",
+        "--snapshot",
+        "before.json",
+        "--snapshot-sha256",
+        &sha256(&original),
+        "--receipt",
+        "receipt.json",
+        "--receipt-sha256",
+        &sha256(&read("receipt.json")),
+        "--observed",
+        "observed",
+        "--worklist",
+        "accepted.json",
+    ]);
+    assert!(historical.status.success(), "{}", text(&historical.stderr));
+    assert!(text(&historical.stdout).contains("Reproduced receipt v5"));
+    assert!(text(&historical.stdout).contains("Selection only"));
     let date = day.parse().unwrap();
     let replay = Snapshot::parse_pinned(
         &original,
