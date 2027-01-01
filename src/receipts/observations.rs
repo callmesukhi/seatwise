@@ -6,7 +6,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{ReviewedBatch, decode, hex_digest};
+use super::{IdpSummary, ReviewedBatch, decode, hex_digest};
 use crate::people::Role;
 use crate::{Config, Seat, UserEmail, read_people};
 
@@ -67,12 +67,18 @@ struct Manifest {
 /// Outcomes for original Figma identities, independent of recorded write status.
 #[derive(Debug, Default, Serialize)]
 pub struct Continuity {
-    /// Same verified ID, email, join day, role and provisioning status, with the expected seat.
+    /// Expected Figma membership and seat, or the expected IdP principal, membership and grant.
     pub matched: usize,
-    /// Same ID, but a conflicting identity, role, provisioning status or seat.
+    /// Same Figma ID, but a conflicting identity, status, assignment or seat.
     pub differs: usize,
     /// No observation for the original immutable ID.
     pub missing: usize,
+}
+
+impl Continuity {
+    pub(super) fn needs_review(&self) -> bool {
+        self.differs != 0 || self.missing != 0
+    }
 }
 
 /// Whole-roster observations, not evidence of who made a change or of sign-in.
@@ -86,15 +92,18 @@ pub struct ObservationSummary {
     pub unselected: Continuity,
     /// Previously unseen immutable IDs, including replacements.
     pub added: usize,
+    /// Separately pinned upstream evidence for the preview, only when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idp: Option<IdpSummary>,
 }
 
 impl ObservationSummary {
     /// Any mismatch requires investigation. Always check the receipt state separately.
     pub fn needs_review(&self) -> bool {
         self.added != 0
-            || [&self.selected, &self.unselected]
-                .iter()
-                .any(|group| group.differs != 0 || group.missing != 0)
+            || self.selected.needs_review()
+            || self.unselected.needs_review()
+            || self.idp.as_ref().is_some_and(IdpSummary::needs_review)
     }
 }
 
@@ -150,6 +159,22 @@ fn csv_pin(bytes: &[u8]) -> Result<String, &'static str> {
 }
 
 impl ReviewedBatch {
+    pub(super) fn observation_time(
+        &self,
+        observed_at: &str,
+        now: Timestamp,
+    ) -> Result<Timestamp, &'static str> {
+        let observed: Timestamp = observed_at
+            .parse()
+            .map_err(|_| "invalid observation instant")?;
+        if observed.to_string() != observed_at || observed <= self.batch.last || observed > now {
+            return Err(
+                "expected a canonical UTC observation after the last receipt event and not in the future",
+            );
+        }
+        Ok(observed)
+    }
+
     /// At collection, bind trusted exports to this receipt. Supply the separately
     /// confirmed Figma tenant, actual canonical UTC capture time and current
     /// instant. This records an attestation; it cannot authenticate old files.
@@ -238,14 +263,7 @@ impl ReviewedBatch {
         observed_at: &str,
         now: Timestamp,
     ) -> Result<ObservationSummary, &'static str> {
-        let observed: Timestamp = observed_at
-            .parse()
-            .map_err(|_| "invalid observation instant")?;
-        if observed.to_string() != observed_at || observed <= self.batch.last || observed > now {
-            return Err(
-                "expected a canonical UTC observation after the last receipt event and not in the future",
-            );
-        }
+        let observed = self.observation_time(observed_at, now)?;
         if csv_pin(before.people)? != self.review.csv_sha256 {
             return Err("original People CSV differs from the reviewed plan");
         }
@@ -298,6 +316,7 @@ impl ReviewedBatch {
             selected,
             unselected,
             added: after.len(),
+            idp: None,
         })
     }
 }

@@ -1753,6 +1753,43 @@ def check_native_receipt(directory, run):
     if compared != result:
         raise SystemExit("A verified seat move must not hide a changed administrator role")
 
+    guide = (directory / "docs/approvals.md").read_text(encoding="utf-8")
+    sample = guide.split("### Check independent Okta or Entra assignments\n")[1].split("```json\n")[1]
+    idp = json.loads(sample.split("```")[0])
+    scope = dict(provider="okta", domain="sample.okta.com", app_id="0oaDesign", figma_tenant_id="731")
+    move = dict(record=4, figma_user_id="3751", okta_user_id="00uChosen", previous_seat="Full",
+                target_seat="Dev", previous_group_id="00gFull", target_group_id="00gDev")
+    excluded = dict(move, record=2, figma_user_id="3750", okta_user_id="00uExcluded")
+    snapshot = dict(scope, version=1, created_at=at, export_date=inputs["export_date"], changes=[move])
+    preview = dict(scope, changes=[dict(row, confidence="High", reason="Example") for row in (excluded, move)])
+    plan = json.dumps(dict(version=1, preview=preview, inputs=inputs), sort_keys=True, indent=2)
+    pin = save("okta.json", json.dumps(snapshot))
+    plan_pin = save("okta.plan.json", plan)
+    events[0].update(provider="okta", snapshot_sha256=pin, plan_sha256=plan_pin)
+    receipt_pin = save_log(events)
+    manifest.update(receipt_sha256=receipt_pin, after_sha256=save("after.csv", after.replace(
+        "b@example.com,member", "b@example.com,admin")))
+    observed_pin = save("observations.json", json.dumps(manifest))
+    idp.update(receipt_sha256=receipt_pin, observations_sha256=observed_pin)
+    check = ("check-receipt", "--snapshot", "native-evidence/okta.json", "--snapshot-sha256", pin,
+             "--receipt", "native.receipt.jsonl", "--receipt-sha256", receipt_pin,
+             "--plan", "native-evidence/okta.plan.json", "--plan-sha256", plan_pin,
+             "--observed", observed.name, "--observed-sha256", observed_pin,
+             "--idp-observed", "native-evidence/idp.json", "--idp-sha256")
+    for overlap in (False, True):
+        if overlap:
+            idp["subjects"][0]["group_ids"].append("00gFull")
+        idp_pin = save("idp.json", json.dumps(idp))
+        output = run(*check, idp_pin, "--json", expected=3 if overlap else 0)
+        result = json.loads(output)
+        upstream = dict(selected=dict(matched=int(not overlap), differs=int(overlap), missing=0),
+                        excluded=dict(matched=1, differs=0, missing=0))
+        if (result["version"] != 4 or result["observations"]["idp"] != upstream
+                or result["observations"]["selected"]["matched"] != 1
+                or result["observations"]["unselected"]["matched"] != 2
+                or any(value in output for value in ("00g", "00u", "3751", "3750", "@", idp_pin))):
+            raise SystemExit("Expected separate private-target and excluded Okta grant counts")
+
 
 def check_figma_continuity(directory, run, stamp):
     with (directory / "examples/people.sample.csv").open(encoding="utf-8", newline="") as sample:

@@ -19,13 +19,13 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     ui.step("Figma Direct, Okta or Entra. Offline only. Use independently saved digests. Enter cancels.")?;
     writeln!(
         ui.out,
-        "  1  Check a receipt without a saved plan (v1 approval)\n  2  Check a receipt against its plan (v2 approval)\n  3  Save new Figma observations for a plan-backed batch\n  4  Recheck saved observations and both rosters"
+        "  1  Check a receipt without a saved plan (v1 approval)\n  2  Check a receipt against its plan (v2 approval)\n  3  Save new Figma observations for a plan-backed batch\n  4  Recheck saved observations and both rosters\n  5  Recheck both rosters plus Okta or Entra assignments"
     )?;
     let choice = ui.prompt("Choose a task:")?;
     match choice.as_str() {
         "" => return Ok(()),
-        "1" | "2" | "3" | "4" => (),
-        _ => return Err("choose 1, 2, 3 or 4".into()),
+        "1" | "2" | "3" | "4" | "5" => (),
+        _ => return Err("choose 1, 2, 3, 4 or 5".into()),
     }
     let Some([snapshot, snapshot_sha256, receipt, receipt_sha256]) = ask(
         ui,
@@ -49,7 +49,7 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         let Some([plan, pin]) = ask(ui, ["Original full plan JSON:", "Plan SHA-256:"])? else {
             return Ok(());
         };
-        if matches!(choice.as_str(), "3" | "4") {
+        if matches!(choice.as_str(), "3" | "4" | "5") {
             ui.step("Include before.csv, before-directory.csv, after.csv and after-directory.csv. Use complete exports from one Figma tenant.")?;
             if choice == "3" {
                 return capture(ui, inputs, plan, pin);
@@ -65,9 +65,11 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         plan_sha256,
         observed: None,
         observed_sha256: None,
+        idp_observed: None,
+        idp_sha256: None,
         json: false,
     };
-    if choice == "4" {
+    if matches!(choice.as_str(), "4" | "5") {
         let Some([dir, pin]) = ask(
             ui,
             [
@@ -80,6 +82,20 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         };
         check.observed = Some(dir.into());
         check.observed_sha256 = Some(pin);
+    }
+    if choice == "5" {
+        let Some([path, pin]) = ask(
+            ui,
+            [
+                "Independent IdP observations JSON for all previewed users:",
+                "Retained IdP observations SHA-256:",
+            ],
+        )?
+        else {
+            return Ok(());
+        };
+        check.idp_observed = Some(path.into());
+        check.idp_sha256 = Some(pin);
     }
     if check.run(ui)? != ExitCode::SUCCESS {
         ui.step("Investigate the unresolved outcomes before any further changes.")?;

@@ -1216,47 +1216,48 @@ fn check_receipt_compares_all_figma_members_independently_of_okta_outcomes() {
     assert_eq!(duplicate.status.code(), Some(1));
     assert!(duplicate.stdout.is_empty());
     assert_eq!(fs::read(&path).unwrap(), saved);
-    let run = |data: &Value, status: i32| {
+    let replay = |data: &Value, status: i32, extra: &[&str]| {
         let manifest_pin = save("evidence/observations.json", &data.to_string());
-        let output = run_in(
-            &dir.0,
-            &[
-                "check-receipt",
-                "--json",
-                "--snapshot",
-                "batch.json",
-                "--snapshot-sha256",
-                &pin,
-                "--plan",
-                "plan.json",
-                "--plan-sha256",
-                &plan_pin,
-                "--receipt",
-                "run.jsonl",
-                "--receipt-sha256",
-                &sha256(&fs::read(dir.0.join("run.jsonl")).unwrap()),
-                "--observed",
-                "evidence",
-                "--observed-sha256",
-                &manifest_pin,
-            ],
-        );
+        let receipt_pin = sha256(&fs::read(dir.0.join("run.jsonl")).unwrap());
+        let mut args = vec![
+            "check-receipt",
+            "--json",
+            "--snapshot",
+            "batch.json",
+            "--snapshot-sha256",
+            &pin,
+            "--plan",
+            "plan.json",
+            "--plan-sha256",
+            &plan_pin,
+            "--receipt",
+            "run.jsonl",
+            "--receipt-sha256",
+            &receipt_pin,
+            "--observed",
+            "evidence",
+            "--observed-sha256",
+            &manifest_pin,
+        ];
+        args.extend_from_slice(extra);
+        let output = run_in(&dir.0, &args);
         assert_eq!(
             output.status.code(),
             Some(status),
             "{}",
             text(&output.stderr)
         );
-        for field in ["@", "Private", "00g", "9812", "611", &manifest_pin] {
+        for field in ["@", "Private", "00g", "00u", "9812", "611", &manifest_pin] {
             assert!(!text(&output.stderr).contains(field) && !text(&output.stdout).contains(field));
         }
-        if status == 1 {
+        if matches!(status, 1 | 2) {
             assert!(output.stdout.is_empty());
             Value::Null
         } else {
             serde_json::from_slice(&output.stdout).unwrap()
         }
     };
+    let run = |data: &Value, status: i32| replay(data, status, &[]);
     let clean = run(&manifest, 0);
     assert_eq!(report["observations"], clean["observations"]);
     assert_eq!(
@@ -1267,6 +1268,87 @@ fn check_receipt_compares_all_figma_members_independently_of_okta_outcomes() {
             "selected":{"matched":1,"differs":0,"missing":0},
             "unselected":{"matched":1,"differs":0,"missing":0}}})
     );
+    let idp = json!({
+        "version":1,"provider":"okta","directory":"sample.okta.com","application_id":"0oaPrivate",
+        "figma_tenant_id":"9812","receipt_sha256":log_pin,
+        "observations_sha256":sha256(manifest.to_string().as_bytes()),"observed_at":"2026-01-31T12:00:02Z",
+        "subjects":[
+            {"figma_user_id":"612","directory_user_id":"00uTwo","account_active":true,
+             "app_active":true,"dedicated":true,"group_ids":["00gFull"],
+             "grants":[{"seat":"Full","group_id":"00gFull","role_id":null}]},
+            {"figma_user_id":"611","directory_user_id":"00uOne","account_active":true,
+             "app_active":true,"dedicated":true,"group_ids":["00gView"],
+             "grants":[{"seat":"View","group_id":"00gView","role_id":null}]}
+        ]
+    });
+    let with_idp = |data: &Value, upstream: &Value, status| {
+        let digest = save("upstream.json", &upstream.to_string());
+        replay(
+            data,
+            status,
+            &["--idp-observed", "upstream.json", "--idp-sha256", &digest],
+        )
+    };
+    let verified = with_idp(&manifest, &idp, 0);
+    assert_eq!(verified["version"], 4);
+    assert_eq!(
+        verified["observations"]["idp"],
+        json!({
+            "selected":{"matched":1,"differs":0,"missing":0},
+            "excluded":{"matched":1,"differs":0,"missing":0}
+        })
+    );
+    replay(&manifest, 2, &["--idp-observed", "upstream.json"]);
+    replay(
+        &manifest,
+        1,
+        &["--idp-observed", "upstream.json", "--idp-sha256", &pin],
+    );
+    for (path, value, expected) in [
+        (
+            "/subjects/1/group_ids",
+            json!(["00gView", "00gFull"]),
+            "selected",
+        ),
+        ("/subjects/1/grants/0/seat", json!("Full"), "selected"),
+        (
+            "/subjects/1/directory_user_id",
+            json!("00uOther"),
+            "selected",
+        ),
+        ("/subjects/1/account_active", json!(false), "selected"),
+        ("/subjects/0/grants", json!([]), "excluded"),
+        ("/subjects/0/dedicated", json!(false), "excluded"),
+        ("/subjects/0/app_active", json!(false), "excluded"),
+    ] {
+        let mut drift = idp.clone();
+        *drift.pointer_mut(path).unwrap() = value;
+        let result = with_idp(&manifest, &drift, 3);
+        assert_eq!(result["observations"]["idp"][expected]["differs"], 1);
+        assert_eq!(result["observations"]["selected"]["matched"], 1);
+    }
+    let mut partial_idp = idp.clone();
+    partial_idp["subjects"].as_array_mut().unwrap().remove(0);
+    assert_eq!(
+        with_idp(&manifest, &partial_idp, 3)["observations"]["idp"]["excluded"]["missing"],
+        1
+    );
+    for (path, value) in [
+        ("/observations_sha256", json!(pin)),
+        ("/receipt_sha256", json!(plan_pin)),
+        ("/directory", json!("other.okta.com")),
+        ("/application_id", json!("0oaDifferent")),
+        ("/observed_at", json!("2026-01-31T12:00:00Z")),
+        ("/observed_at", json!("2026-02-01T12:00:00Z")),
+        ("/subjects/1/figma_user_id", json!("612")),
+        ("/subjects/1/figma_user_id", json!("619")),
+        ("/subjects/1/directory_user_id", json!("00uTwo")),
+        ("/subjects/0/grants/0/role_id", json!("admin")),
+    ] {
+        let mut invalid = idp.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        with_idp(&manifest, &invalid, 1);
+    }
     for (key, value) in [
         ("figma_tenant_id", json!("9813")),
         ("receipt_sha256", json!(pin)),
@@ -1326,6 +1408,10 @@ fn check_receipt_compares_all_figma_members_independently_of_okta_outcomes() {
     let partial = run(&interrupted, 3);
     assert_eq!(partial["state"], "interrupted");
     assert_eq!(partial["observations"], clean["observations"]);
+    let mut retained = idp;
+    retained["receipt_sha256"] = interrupted["receipt_sha256"].clone();
+    retained["observations_sha256"] = json!(sha256(interrupted.to_string().as_bytes()));
+    assert_eq!(with_idp(&interrupted, &retained, 3)["state"], "interrupted");
     save("evidence/extra.csv", before);
     run(&interrupted, 1);
 }

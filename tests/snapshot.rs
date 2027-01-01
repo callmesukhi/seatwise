@@ -409,6 +409,102 @@ fn completed_native_receipt_can_still_have_an_unselected_admin_seat_loss() {
     );
 }
 
+#[test]
+fn entra_replay_checks_the_app_role_even_when_the_group_and_figma_seat_match() {
+    use seatwise::receipts::{Observations, ReviewedBatch};
+
+    // Independent v2 approval and v1 collector evidence for one Full to View move.
+    let snapshot = br#"{"provider":"entra","tenant_id":"11111111-0000-4000-8000-000000000000","service_principal_id":"22222222-0000-4000-8000-000000000000","figma_tenant_id":"44","changes":[{"record":2,"figma_user_id":"52","assignment":{"entra_user_id":"33333333-0000-4000-8000-000000000000","source":{"seat":"Full","group_id":"44444444-0000-4000-8000-000000000000","role_id":"55555555-0000-4000-8000-000000000000"},"destination":{"seat":"View","group_id":"66666666-0000-4000-8000-000000000000","role_id":"77777777-0000-4000-8000-000000000000"}}}],"created_at":"2026-01-31T12:00:00Z","export_date":"2026-01-30","version":1}"#;
+    let plan = br#"{
+  "inputs": {
+    "csv_sha256": "26e23ead7570bb792ac1e3b7e1d4b701d07f2419949d3590e254d53ba3836321",
+    "export_date": "2026-01-30",
+    "mapping_version": "2026-01-01.1",
+    "policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "preview": {
+    "changes": [
+      {
+        "assignment": {
+          "destination": {
+            "group_id": "66666666-0000-4000-8000-000000000000",
+            "role_id": "77777777-0000-4000-8000-000000000000",
+            "seat": "View"
+          },
+          "entra_user_id": "33333333-0000-4000-8000-000000000000",
+          "source": {
+            "group_id": "44444444-0000-4000-8000-000000000000",
+            "role_id": "55555555-0000-4000-8000-000000000000",
+            "seat": "Full"
+          }
+        },
+        "confidence": "High",
+        "figma_user_id": "52",
+        "reason": "Example",
+        "record": 2
+      }
+    ],
+    "figma_tenant_id": "44",
+    "provider": "entra",
+    "service_principal_id": "22222222-0000-4000-8000-000000000000",
+    "tenant_id": "11111111-0000-4000-8000-000000000000"
+  },
+  "version": 1
+}"#;
+    let log = br#"{"event":"approved","at":"2026-01-31T12:00:00Z","provider":"entra","version":2,"records":[2],"plan_sha256":"2e5eb04cda4a20b89d449062c69b3e75c1c7eb8b3a13827263b87d87878f5eec","snapshot_sha256":"ec37586e001fcaf1ea85be2e986679c4ec7dd8750049f4e6bff4845d1c992178"}
+{"event":"started","at":"2026-01-31T12:00:00Z","record":2}
+{"event":"result","at":"2026-01-31T12:00:00Z","record":2,"status":"verified"}
+{"event":"completed","at":"2026-01-31T12:00:00Z","verified":1,"already_at_target":0}
+"#;
+    let batch = ReviewedBatch::parse_pinned(
+        snapshot,
+        "ec37586e001fcaf1ea85be2e986679c4ec7dd8750049f4e6bff4845d1c992178",
+        log,
+        "455463678dbe4d18843860455c653dc295bcd2c2975d3be0f02a0a0dd5440aa0",
+        plan,
+        "2e5eb04cda4a20b89d449062c69b3e75c1c7eb8b3a13827263b87d87878f5eec",
+        "2026-01-31".parse().unwrap(),
+    )
+    .unwrap();
+    let before = "name,email,role,date_added,seat_type,paid_seat_date_assigned,scim_provisioned\nA,a@example.com,member,2024-01-01,Full,2024-01-01,true\n";
+    let ids = "as_of,email,figma_user_id,email_verified,department,groups\n2026-01-30,a@example.com,52,true,,-\n";
+    let after = before.replace("Full", "View");
+    let directory = ids.replace("2026-01-30", "2026-01-31");
+    let files = Observations {
+        manifest: br#"{"version":1,"figma_tenant_id":"44","receipt_sha256":"455463678dbe4d18843860455c653dc295bcd2c2975d3be0f02a0a0dd5440aa0","observed_at":"2026-01-31T14:00:00Z","before_count":1,"after_count":1,"before_directory_sha256":"1be8e38261544927f884b7776ec427905caadbe0fbe966dd0aa142555b8ad738","after_sha256":"b33bce74905f7ea19fbc280298a833be43f0b1ce195ff70dd5324f0445b7b417","after_directory_sha256":"ea65a1428807fefcd1b19bb873b6d0f8ed9e45b447f3fa1ed33b3ba8e29390db"}"#,
+        manifest_sha256: "03acdc47074a891302a106fee307c68aaad1222277f53233acb8571fecb43af0",
+        before: before.as_bytes(),
+        before_directory: ids.as_bytes(),
+        after: after.as_bytes(),
+        after_directory: directory.as_bytes(),
+    };
+    let idp = r#"{"version":1,"provider":"entra","directory":"11111111-0000-4000-8000-000000000000","application_id":"22222222-0000-4000-8000-000000000000","figma_tenant_id":"44","receipt_sha256":"455463678dbe4d18843860455c653dc295bcd2c2975d3be0f02a0a0dd5440aa0","observations_sha256":"03acdc47074a891302a106fee307c68aaad1222277f53233acb8571fecb43af0","observed_at":"2026-01-31T14:00:00Z","subjects":[{"figma_user_id":"52","directory_user_id":"33333333-0000-4000-8000-000000000000","account_active":true,"app_active":true,"dedicated":true,"group_ids":["66666666-0000-4000-8000-000000000000"],"grants":[{"seat":"View","group_id":"66666666-0000-4000-8000-000000000000","role_id":"77777777-0000-4000-8000-000000000000"}]}]}"#;
+    let pin = "8a55c877c0bd5efafa011588e7fc0baac771a8ba3d72b0b08c866f636e696977";
+    let now = "2026-01-31T14:00:00Z".parse().unwrap();
+    let exact = batch
+        .compare_with_idp(files, idp.as_bytes(), pin, now)
+        .unwrap();
+    assert!(!exact.needs_review());
+    assert_eq!(exact.idp.unwrap().selected.matched, 1);
+    let changed = idp.replace("77777777-", "55555555-");
+    assert!(
+        batch
+            .compare_with_idp(files, changed.as_bytes(), pin, now)
+            .is_err()
+    );
+    let conflict = batch
+        .compare_with_idp(
+            files,
+            changed.as_bytes(),
+            "9d56fb26e5cce1493c46759a2ac3d5674bf9a0945c79123755e3bd23e3e53cf3",
+            now,
+        )
+        .unwrap();
+    assert!(conflict.needs_review());
+    assert_eq!(conflict.selected.matched, 1);
+    assert_eq!(conflict.idp.unwrap().selected.differs, 1);
+}
+
 // Original signals-v1 import from 1763e40. Keep the stored join independent
 // of the current importer, including the unknown premium activity on record 3.
 const JOINED: &[u8] = b"email,license,assigned_on,protected,account,user_id,seatwise_collector,seatwise_app,seatwise_workspace,seatwise_as_of,seatwise_period,last_use,last_login,last_export\n\

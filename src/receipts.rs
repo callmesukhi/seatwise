@@ -2,7 +2,9 @@
 //! A completed receipt records past observations, not current access or
 //! permission to retry a write. For mapped worklists use [`crate::apps::verification::Replay`].
 
+mod idp;
 mod observations;
+pub use idp::IdpSummary;
 pub use observations::{
     CapturedObservations, Continuity, ObservationSummary, Observations, Population,
 };
@@ -110,6 +112,7 @@ struct Review {
     export_date: Date,
     csv_sha256: String,
     proposals: Vec<(String, Change)>,
+    idp: Option<IdpPlan>,
 }
 
 impl ReviewedBatch {
@@ -332,12 +335,25 @@ fn bind(ids: &mut BTreeMap<&'static str, String>, seat: Seat, id: &str) -> Optio
     Some(())
 }
 
-fn selection(bytes: &[u8], provider: &str) -> Option<Vec<(String, Change)>> {
-    let mut people = BTreeSet::new();
+struct IdpPlan {
+    directory: String,
+    application_id: String,
+    people: BTreeMap<usize, String>,
+    groups: BTreeMap<&'static str, String>,
+    roles: BTreeMap<&'static str, String>,
+}
+
+struct Selection {
+    rows: Vec<(String, Change)>,
+    idp: Option<IdpPlan>,
+}
+
+fn selection(bytes: &[u8], provider: &str) -> Option<Selection> {
+    let mut people = BTreeMap::new();
     let mut groups = BTreeMap::new();
     let mut roles = BTreeMap::new();
     let mut changes = Vec::new();
-    match provider {
+    let scope = match provider {
         "figma_direct" => {
             let data: DirectSnapshot = decode(bytes)?;
             if !valid_figma_id(&data.tenant_id) {
@@ -349,6 +365,7 @@ fn selection(bytes: &[u8], provider: &str) -> Option<Vec<(String, Change)>> {
                     Change::new(row.record, row.previous_seat, row.target_seat),
                 ));
             }
+            None
         }
         "okta" => {
             let data: OktaSnapshot = decode(bytes)?;
@@ -359,7 +376,9 @@ fn selection(bytes: &[u8], provider: &str) -> Option<Vec<(String, Change)>> {
                 return None;
             }
             for row in data.changes {
-                if !valid_okta_id(&row.okta_user_id, "00u") || !people.insert(row.okta_user_id) {
+                if !valid_okta_id(&row.okta_user_id, "00u")
+                    || people.insert(row.record, row.okta_user_id).is_some()
+                {
                     return None;
                 }
                 for (seat, id) in [
@@ -376,6 +395,7 @@ fn selection(bytes: &[u8], provider: &str) -> Option<Vec<(String, Change)>> {
                     Change::new(row.record, row.previous_seat, row.target_seat),
                 ));
             }
+            Some((data.domain, data.app_id))
         }
         "entra" => {
             let data: EntraSnapshot = decode(bytes)?;
@@ -385,7 +405,7 @@ fn selection(bytes: &[u8], provider: &str) -> Option<Vec<(String, Change)>> {
             }
             for row in data.changes {
                 let a = row.assignment;
-                if !people.insert(a.user_id.to_string()) {
+                if people.insert(row.record, a.user_id.to_string()).is_some() {
                     return None;
                 }
                 for grant in [&a.source, &a.destination] {
@@ -402,10 +422,26 @@ fn selection(bytes: &[u8], provider: &str) -> Option<Vec<(String, Change)>> {
                     Change::new(row.record, a.source.seat, a.destination.seat),
                 ));
             }
+            Some((
+                data.tenant_id.to_string(),
+                data.service_principal_id.to_string(),
+            ))
         }
         _ => return None,
+    };
+    if people.values().collect::<BTreeSet<_>>().len() != people.len() {
+        return None;
     }
-    Some(changes)
+    Some(Selection {
+        rows: changes,
+        idp: scope.map(|(directory, application_id)| IdpPlan {
+            directory,
+            application_id,
+            people,
+            groups,
+            roles,
+        }),
+    })
 }
 
 fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<Review> {
@@ -447,7 +483,7 @@ fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<Review> {
     }
     // Validate *all* identities and mappings together, even if the snapshot
     // contains only one row. No batch cap applies to a full preview.
-    let rows = selection(&serde_json::to_vec(preview).ok()?, &batch.provider)?;
+    let Selection { rows, idp } = selection(&serde_json::to_vec(preview).ok()?, &batch.provider)?;
     if !valid_records(rows.iter().map(|(id, c)| (c.record, id.as_str())))
         || rows.iter().any(|(_, c)| c.from == c.to)
     {
@@ -472,6 +508,7 @@ fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<Review> {
         export_date: saved["export_date"].as_str()?.parse().ok()?,
         csv_sha256,
         proposals: rows,
+        idp,
     })
 }
 
@@ -485,7 +522,7 @@ pub(crate) fn parse(bytes: &[u8], log: &[u8]) -> Option<Batch> {
     }
     let data: Header = serde_json::from_slice(bytes).ok()?;
     let digest = hex_digest(Sha256::digest(bytes));
-    let selected = selection(bytes, &data.provider)?;
+    let selected = selection(bytes, &data.provider)?.rows;
     if !valid_batch(
         data.version,
         &data.created_at,

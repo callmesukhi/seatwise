@@ -178,6 +178,64 @@ Seatwise checks the original seat, record, verified Figma ID and provisioned mem
 
 Counts, tenant and times are operator attestations. The two exports can't establish uninterrupted membership, sign-in, upstream group state, who caused a change or actual savings. Check those separately. Never retry based on this comparison.
 
+### Check independent Okta or Entra assignments
+
+Figma might already show View while the original paid group still grants access. For a plan-backed Okta or Entra batch, collect the assignment evidence separately from the execution log and the Figma exports. Include **every person in the full preview**, even proposals that weren't approved. Don't use the plan's expected values as observations.
+
+Choose **34**, then **5**, or add the last pair of options to the Figma comparison:
+
+```sh
+seatwise check-receipt --snapshot snapshots/before.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt snapshots/before.receipt.jsonl --receipt-sha256 RECEIPT_PIN \
+  --plan plans/review.plan.json --plan-sha256 PLAN_PIN \
+  --observed evidence --observed-sha256 MANIFEST_PIN \
+  --idp-observed assignments.json --idp-sha256 IDP_PIN --json
+```
+
+`assignments.json` is a **private Seatwise projection**, not a raw API response. Have a trusted collector produce a regular JSON file up to 16 MiB. Retain its SHA-256 separately at collection. Use the actual observation time in canonical UTC, after the last recorded event and on the same UTC day as the second Figma export. The two lowercase digests inside the file bind the final receipt and the exact `observations.json`, respectively.
+
+```json
+{
+  "version": 1,
+  "provider": "okta",
+  "directory": "sample.okta.com",
+  "application_id": "0oaDesign",
+  "figma_tenant_id": "731",
+  "receipt_sha256": "RECEIPT_PIN",
+  "observations_sha256": "MANIFEST_PIN",
+  "observed_at": "2026-01-31T12:00:02Z",
+  "subjects": [
+    {
+      "figma_user_id": "3751",
+      "directory_user_id": "00uChosen",
+      "account_active": true,
+      "app_active": true,
+      "dedicated": true,
+      "group_ids": ["00gDev"],
+      "grants": [{"seat": "Dev", "group_id": "00gDev", "role_id": null}]
+    },
+    {
+      "figma_user_id": "3750",
+      "directory_user_id": "00uExcluded",
+      "account_active": true,
+      "app_active": true,
+      "dedicated": true,
+      "group_ids": ["00gFull"],
+      "grants": [{"seat": "Full", "group_id": "00gFull", "role_id": null}]
+    }
+  ]
+}
+```
+
+- For [Okta](okta.md), use the org domain, Figma app instance ID and immutable Okta user ID. Verify the app user's link to the Figma ID and synchronized seat profile. Include `role_id: null` in each grant.
+- For [Entra](entra.md), use `provider: "entra"`, the directory tenant GUID, Figma **service principal** object ID (not client ID), user object ID and group object IDs. Each grant needs the actual `role_id` for that resource. Use lowercase, nonzero GUIDs. Confirm the downstream identity binding independently.
+- `account_active` and `app_active` attest that the directory account and the application assignment are active. `dedicated` requires direct, static, exclusive group control, with no indirect, shared, competing or individually assigned access. If that isn't established, don't report `true`.
+- `group_ids` lists **all** direct memberships in the application's assignment groups. `grants` separately lists all effective application grants and the groups they came from. Don't derive one list from the other, omit overlaps or filter to the winning seat. Use `[]` for confirmed absence. If you can't collect trustworthy evidence for someone, omit their entire row so they count as missing.
+
+`native_receipt_replay` v4 adds `observations.idp`. `selected` compares approved targets and `excluded` compares original grants for proposals not approved. A match requires both immutable IDs, all three confirmations, exactly one expected membership and one corresponding grant, including the Entra role. A missing subject, different principal, extra group, absent grant or other discrepancy exits 3, even if the Figma comparison matches. An incomplete execution still exits 3. Duplicate identities, unreviewed subjects, malformed data, wrong scope, wrong day or mismatched pins stop replay without a summary. Figma Direct has no upstream assignment to check.
+
+This is historical, offline corroboration only. Seatwise can't prove collector completeness, concurrent state, access outside the preview or uninterrupted sign-in. For current state, use the read-only checks below.
+
 ## Recheck a snapshot
 
 Keep dry run on. Choose **only the matching command** with the original pre-change JSON snapshot, not the plan or receipt:

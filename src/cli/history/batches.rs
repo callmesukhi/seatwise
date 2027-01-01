@@ -53,6 +53,12 @@ pub struct CheckReceipt {
     /// Independently retained SHA-256 of observations.json in that directory.
     #[arg(long, requires = "observed")]
     observed_sha256: Option<String>,
+    /// Also check independent Okta or Entra groups and effective grants for the full preview.
+    #[arg(long, requires_all = ["observed", "idp_sha256"], value_name = "JSON")]
+    idp_observed: Option<PathBuf>,
+    /// Independently retained SHA-256 of the IdP observations.
+    #[arg(long, requires = "idp_observed")]
+    idp_sha256: Option<String>,
     /// Print only the UTC day, provider, terminal state and aggregate counts as JSON.
     #[arg(long)]
     json: bool,
@@ -210,7 +216,23 @@ impl CheckReceipt {
             after: &after,
             after_directory: &after_directory,
         };
-        Ok(Some(batch.compare(files, jiff::Timestamp::now())?))
+        let now = jiff::Timestamp::now();
+        let summary = match (&self.idp_observed, &self.idp_sha256) {
+            (None, None) => batch.compare(files, now)?,
+            (Some(path), Some(pin)) => {
+                if !path.symlink_metadata()?.is_file() {
+                    return Err("expected regular IdP observations, not a link".into());
+                }
+                batch.compare_with_idp(
+                    files,
+                    &read_artifact(path, "IdP observations", receipts::PLAN_MIB)?,
+                    pin,
+                    now,
+                )?
+            }
+            _ => return Err("provide both --idp-observed and --idp-sha256".into()),
+        };
+        Ok(Some(summary))
     }
 
     pub(in crate::cli) fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
@@ -257,7 +279,7 @@ fn display(
         let mut report = serde_json::to_value(summary)?;
         report["version"] = if let Some(results) = observations {
             report["observations"] = serde_json::to_value(results)?;
-            3
+            if results.idp.is_some() { 4 } else { 3 }
         } else if summary.reviewed_proposals.is_some() {
             2
         } else {
@@ -296,15 +318,18 @@ fn display(
                 "Observed {} UTC | {} additional identities",
                 results.observed_date, results.added
             )?;
-            for (label, group) in [
-                ("Selected vs targets", &results.selected),
-                ("Others vs original seats", &results.unselected),
-            ] {
+            let mut counts = |label: &str, group: &receipts::Continuity| {
                 writeln!(
                     ui.out,
                     "  {label}: {} matched, {} differ, {} missing",
                     group.matched, group.differs, group.missing
-                )?;
+                )
+            };
+            counts("Selected vs targets", &results.selected)?;
+            counts("Others vs original seats", &results.unselected)?;
+            if let Some(idp) = &results.idp {
+                counts("IdP selected vs targets", &idp.selected)?;
+                counts("IdP excluded vs original grants", &idp.excluded)?;
             }
         }
         writeln!(

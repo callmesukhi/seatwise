@@ -227,6 +227,8 @@ Use the provider guide for exact permissions. Store short-lived credentials thro
 
 Record the build revision, integration, expected and observed outcomes, blocked cases and any pending synchronization in an authorized private location. Retain separate digests at review, execution and observation. Use [`check-receipt --observed`](approvals.md#compare-independent-figma-exports) with independently collected People exports and dated directory bindings to check the approved move and everyone outside the selection. Investigate missing IDs, unexpected joins or changed roles even if the batch completed. Still verify sign-in and upstream grants separately. Mark unobserved cases as untested. Don't attach logs or employee data to public reports. Forget each local credential, including separate `--figma` entries, and revoke temporary grants at the issuer. Keep only the artifacts required by your retention policy.
 
+For Okta and Entra pilots, archive [independent assignment observations](approvals.md#check-independent-okta-or-entra-assignments) for every previewed user, including exclusions. Rehearse an overlap or wrong role with synthetic files. Expect exit 3 even if the observed Figma seats all match.
+
 ## Optional automation and sharing
 
 Run a [scheduled audit](reports.md#schedule-an-offline-audit) on a private, completed delivery. Confirm the fresh summary matches the expected population. Seatwise can't detect a truncated export that ends on a complete row. The audit never sends a notification. Inspect `seatwise notify send --report reports/summary.json --preview` before authorizing any delivery to a test receiver. Use a dedicated webhook credential, not a Figma token. Review small-population counts for sensitivity.
