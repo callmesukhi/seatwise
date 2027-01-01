@@ -98,6 +98,9 @@ pub struct Capabilities {
     /// Standalone `app` subcommand for pooled usage, not named assignments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pool_report: Option<&'static str>,
+    /// Standalone `app capacity` requirements, only for recognized non-seat meters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<super::capacity::Meter>,
     /// Vendor SKU required on every assignment in the native import, if applicable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_sku: Option<&'static str>,
@@ -124,7 +127,7 @@ pub struct Capabilities {
     pub audit: Support,
     /// Optional rule set in the normalized entitlement vocabulary.
     pub preset: Option<&'static str>,
-    /// Plan-specific mapped rule constraints. Figma uses separate seat types.
+    /// Plan-specific mapped rules. Absent for Figma and aggregate-only meters.
     pub manual_policy: Option<ManualPolicy>,
     /// Assignment modification. Manual means worklist only.
     pub changes: Support,
@@ -165,6 +168,7 @@ impl Application {
             ManualOption::new(Action::Deactivate),
         ];
         let options: &[ManualOption] = match (self.id, plan) {
+            _ if self.collection == Collection::Capacity => return None,
             ("figma", _) => return None,
             _ if Membership::for_plan(self.id, plan).is_some() => &[
                 ManualOption {
@@ -416,7 +420,7 @@ impl Application {
     pub(crate) fn has_reader(&self) -> bool {
         !matches!(
             self.collection,
-            Collection::People | Collection::Mapped | Collection::Template
+            Collection::People | Collection::Mapped | Collection::Capacity
         )
     }
 
@@ -471,6 +475,9 @@ impl Application {
     pub(crate) fn plan_keys(&self) -> &'static [&'static str] {
         match self.id {
             "figma" => &["professional", "organization", "enterprise"],
+            "workday" => &["employee-count", "flex-credits"],
+            "crowdstrike" => &["falcon-go", "falcon-pro", "falcon-enterprise"],
+            "jamf" => &["jamf-for-mac", "jamf-for-mobile"],
             "gong" => &["foundation"],
             "slack" => &[
                 "free",
@@ -996,7 +1003,7 @@ impl Application {
                     "Cloud directory export: organization, unit, site or user access admin; include app access and role, no group pivot",
                 ),
             ),
-            Collection::Mapped | Collection::Template => (Unsupported, None),
+            Collection::Mapped | Collection::Capacity => (Unsupported, None),
         };
         let native_format = match self.id {
             "slack" if plan == "enterprise-plus" => Some(NativeReport::SlackActivity),
@@ -1058,6 +1065,7 @@ impl Application {
         });
         let manual_policy = self.manual_policy(plan);
         let changes = match &manual_policy {
+            None if self.collection == Collection::Capacity => Unsupported,
             None if plan == "enterprise" => Conditional,
             Some(policy)
                 if policy
@@ -1074,6 +1082,7 @@ impl Application {
             inventory_alternative: (native_format == Some(NativeReport::LeverActivity))
                 .then_some(NativeReport::LeverUsers),
             pool_report: (self.id == "jetbrains").then_some("jetbrains-usage"),
+            capacity: super::capacity::meter(self.id, plan),
             native_sku: match native_format {
                 Some(NativeReport::MicrosoftLicenses) => {
                     super::reports::microsoft_licenses::sku(plan).map(|(_, id)| id)
@@ -1084,9 +1093,14 @@ impl Application {
                 _ => None,
             },
             manual_policy,
-            collector_format: (self.collection != Collection::People)
-                .then_some(super::collector::FORMAT),
-            inventory: if self.collection == Collection::People
+            collector_format: (!matches!(
+                self.collection,
+                Collection::People | Collection::Capacity
+            ))
+            .then_some(super::collector::FORMAT),
+            inventory: if self.collection == Collection::Capacity {
+                Unsupported
+            } else if self.collection == Collection::People
                 || matches!(
                     native_format,
                     Some(
@@ -1103,7 +1117,8 @@ impl Application {
                             | NativeReport::Intercom
                             | NativeReport::JetbrainsLicenses
                     )
-                ) {
+                )
+            {
                 Supported
             } else {
                 Manual
@@ -1162,7 +1177,11 @@ impl Application {
             plan_keys,
             pricing_models: self.pricing_models(plan),
             fixed_signals,
-            audit: Supported,
+            audit: if self.collection == Collection::Capacity {
+                Unsupported
+            } else {
+                Supported
+            },
             preset: match self.id {
                 "microsoft-365" if membership.is_some() => Some(
                     "seat: one assigned member per SKU, including disabled accounts. Protect admins, services and integration owners. Review only; no pricing or changes.",

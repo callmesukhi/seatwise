@@ -4,7 +4,7 @@ Run `seatwise` in a terminal, or search `seatwise app catalog [text]`. Work in a
 
 ### Choose an application in the terminal
 
-Choose **0** to compare plans without creating a profile or **1** to connect. Search by name, key or category, or press Enter to browse eight results at a time. Use `n` and `p` to page, `/` to search again, or Enter at the selection prompt to cancel. Choose a displayed number or type a matching key. If nothing matches, `custom` starts with your own CSV and rules. An unverified template is not a vendor integration.
+Choose **0** to compare plans without creating a profile or **1** to connect. Search by name, key or category, or press Enter to browse eight results at a time. Use `n` and `p` to page, `/` to search again, or Enter at the selection prompt to cancel. Choose a displayed number or type a matching key. If nothing matches, `custom` starts with your own CSV and rules. For CrowdStrike, Jamf and Workday, **1** opens a [quantity comparison](#compare-contract-quantities) instead of creating a profile.
 
 When connecting, accept the suggested profile key, enter a new one for a separate subscription or type `-` to cancel. For mapped apps, choose a listed plan number, type an edition key, or choose `0` when unsure. `?` compares editions without changing the selection. Enter keeps the current plan (`unknown` on a new profile). Choose the actual authority for the license; leave `manual` if unsure. Figma uses its own setup.
 
@@ -16,7 +16,7 @@ If you skipped inventory during setup, use the **profile key** printed by `app a
 
 ### Map an existing CSV
 
-When connecting `custom` or an unverified template, type `:csv` at **Last-use date columns**. Choose a complete local [assignment inventory](#evidence-contract), not an activity log. The picker displays the first record as headers, so check that the file has a header and contains no personal information in it. Use a regular UTF-8 CSV up to 64 MiB with at most 256 distinct, nonempty headers of up to 128 bytes each. Avoid `@` and control characters.
+When connecting `custom`, type `:csv` at **Last-use date columns**. Choose a complete local [assignment inventory](#evidence-contract), not an activity log. The picker displays the first record as headers, so check that the file has a header and contains no personal information in it. Use a regular UTF-8 CSV up to 64 MiB with at most 256 distinct, nonempty headers of up to 128 bytes each. Avoid `@` and control characters.
 
 Try [the sample](../examples/licenses.sample.csv) with the export date `2026-12-20`:
 
@@ -1074,7 +1074,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v69 contains 60 named products and `custom`. **3 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v70 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -1097,6 +1097,65 @@ For explicit, suggested Seatwise policies use `seatwise app add zoom --recommend
 `app catalog` lists sources and suggested **normalized** columns. These are not raw-file parsers or vendor inactivity definitions. Choose a threshold and signals that your subscription actually covers. The plan is operator-declared; confirm APIs, role permissions and availability in your tenant. `seatwise app catalog slack --plan pro --json` returns versioned metadata. The provisioning status (`documented`, `conditional`, `unsupported` or `unknown`) applies only to the operation in the accompanying note. For example, a Pro workspace can have access logs without [Slack SCIM](https://docs.slack.dev/admins/scim-api/). [Atlassian Guard](https://support.atlassian.com/security-and-access-policies/docs/atlassian-guard-product-and-plan-availability/) is separate from the product edition. Unknown does not mean unsupported.
 
 `seatwise app check sales` validates the profile and, when an account is configured, checks reader and plan compatibility locally. It does not read credentials, verify upstream permissions or prove a subscription is safe to change. Use `audit` to validate the actual data.
+
+### Compare contract quantities
+
+An administrator who stops signing in does not free a device license or change employee headcount. Run `seatwise app plans KEY` to select the **contract unit** first. Check your actual order against the supported scopes below. These are Seatwise keys, not universal SKU names.
+
+| Application and plan | `unit` | What to report |
+|---|---|---|
+| [CrowdStrike](https://www.crowdstrike.com/en-us/pricing/falcon-go/) `falcon-go`, `falcon-pro`, `falcon-enterprise` | `device` | Complete device snapshot for one per-device bundle. Go purchases stop at 100; a higher observation still needs review. |
+| [Jamf](https://www.jamf.com/pricing/) `jamf-for-mac`, `jamf-for-mobile` | `macos_device`, `mobile_device` respectively | Separate snapshots for each annual business bundle, at least 25 purchased per bundle. Don't count the component products again. |
+| [Workday](https://blog.workday.com/en-us/usage-based-ai-pricing.html) `employee-count` | `employee` | Only a simple unweighted employee snapshot explicitly covered by the order. Not logins, self-service users or weighted equivalents. |
+| Workday `flex-credits` | `flex_credit` | Whole credits consumed across the complete annual pool from term start through the statement day (`cumulative: true`). Use the Platform Consumption Console, not requests or remaining balance. |
+
+Choose **1** and select the product. Type `:new` to choose a listed meter and save a private contract. On subsequent runs, enter its path instead. Type `:template` at the statement prompt to create a blank statement for a specific date. Each save needs confirmation and a new filename. Neither file is a named profile.
+
+For example, save the following synthetic `capacity.toml` outside `seatwise.d/`. Reuse it for one subscription term. Use a unique non-secret `account` label (1-100 ASCII letters, digits or hyphens) tied to that particular subscription. Dates are UTC and `ends_before` is exclusive. For an annual term, use the same date next year (February 28 after a February 29 start). Use positive whole purchases. Both counts must fit in 32 unsigned bits (at most 4,294,967,295).
+
+```toml
+version = 1
+application = "jamf"
+account = "fleet42"
+plan = "jamf-for-mac"
+unit = "macos_device"
+starts_on = "2026-01-01"
+ends_before = "2027-01-01"
+purchased = 40
+```
+
+Prepare a private `statement.json` from the contract:
+
+```sh
+seatwise app capacity jamf --contract capacity.toml --template statement.json --as-of 2026-12-20
+```
+
+The template includes the account label but not the purchase count. Check every prefilled field against the actual subscription report, including the scope, counting method and dates. Resolve shared devices or overlapping allocations. Replace `observed: null` with the measured quantity and set `complete: true` only after checking the full population or period. Zero is a measured count, not a substitute for missing data. Do not include device details, employee records or credentials. Both inputs are local Seatwise formats, not vendor exports, limited to 1 MiB each. A completed synthetic statement looks like this:
+
+```json
+{
+  "kind": "capacity_statement",
+  "version": 1,
+  "application": "jamf",
+  "account": "fleet42",
+  "plan": "jamf-for-mac",
+  "unit": "macos_device",
+  "starts_on": "2026-01-01",
+  "ends_before": "2027-01-01",
+  "as_of": "2026-12-20",
+  "cumulative": false,
+  "complete": true,
+  "observed": 43
+}
+```
+
+```sh
+seatwise app capacity jamf --contract capacity.toml --statement statement.json --as-of 2026-12-20 --json
+```
+
+The `capacity_comparison` v1 reports 43 observed against 40 purchased, three above purchase and zero below. Check the difference with the subscription owner. Neither difference proves an amount owed, spare licenses, savings or compliance. Never remove protection or device management based on these counts. The result contains no account label and is separate from portfolio totals, schedules, proposals and approvals.
+
+`app plans KEY --json` exposes `capabilities.capacity` only for covered plans. `collection: "capacity"` has no named inventory, activity collector or manual policy, even on an unknown plan. **Migrating from a template:** privately archive earlier CrowdStrike, Jamf and Workday profiles outside `seatwise.d/` before loading the workspace. Don't reuse their login-based proposals or prices. Review the changed portfolio scope before replacing trusted summaries or pins.
 
 ### Choose a source for a saved profile
 

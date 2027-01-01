@@ -9,6 +9,10 @@
 *.activity.json
 *.inventory.json
 *.billing.json
+*.capacity.toml
+*.capacity.json
+/capacity.toml
+/statement.json
 *.decisions.json
 *.assignments.json
 seatwise-route.json

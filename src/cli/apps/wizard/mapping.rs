@@ -547,13 +547,9 @@ mod tests {
         ]
         .join("\n");
         let custom = crate::apps::find("custom").unwrap();
-        let template = crate::apps::CATALOG
-            .iter()
-            .find(|a| a.collection == crate::apps::Collection::Template)
-            .unwrap_or(custom);
-        for (app, confirm) in [(custom, "y"), (template, "")] {
+        for confirm in ["y", ""] {
             let mut screen = Vec::new();
-            let mut profile = apps::new_profile(app, "trial".into(), None);
+            let mut profile = apps::new_profile(custom, "trial".into(), None);
             let input = format!("{answers}\n{confirm}\n");
             let kept = super::super::configure(
                 &mut Terminal {
@@ -561,7 +557,7 @@ mod tests {
                     out: &mut screen,
                     color: false,
                 },
-                app,
+                custom,
                 &mut profile,
             )
             .unwrap();

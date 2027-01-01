@@ -376,7 +376,7 @@ fn source_label(app: &Application) -> &'static str {
     match app.collection {
         Collection::People => "Figma People CSV",
         Collection::Mapped if app.id == "jetbrains" => "Named licenses / Vault usage",
-        Collection::Template => "Unverified template",
+        Collection::Capacity => "Aggregate quantities only",
         Collection::Mapped if app.id == "custom" => "Your CSV and rules",
         Collection::Mapped if app.plans().any(|p| p.capabilities.native_format.is_some()) => {
             "CSV / report import"
@@ -487,10 +487,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_search_and_templates_do_not_implicitly_select_a_product() {
+    fn empty_search_and_capacity_results_do_not_implicitly_select_a_product() {
         let (id, screen) = pick("absent application\n1\n/\nJamf\n\n");
         assert_eq!(id, None);
-        assert!(screen.contains("No matches") && screen.contains("Unverified template"));
+        assert!(screen.contains("No matches") && screen.contains("Aggregate quantities only"));
         assert_eq!(pick("absent application\ncustom\n").0, Some("custom"));
     }
 

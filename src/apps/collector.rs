@@ -276,6 +276,9 @@ impl Scope<'_> {
 
     pub(super) fn validate(&self) -> Result<&'static super::Application> {
         let app = find(self.application).ok_or("expected a catalog application")?;
+        if app.collection == super::Collection::Capacity {
+            return Err(super::capacity::NO_ASSIGNMENTS);
+        }
         if !valid_key(self.workspace) {
             return Err("expected a catalog application and a lowercase workspace key");
         }

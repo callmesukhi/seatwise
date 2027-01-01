@@ -34,7 +34,7 @@ use crate::cli::export_source;
 use crate::cli::managed::{hex_digest, read_artifact};
 use crate::people::{fresh_export, today};
 
-fn prompt_artifacts<const N: usize>(
+pub(super) fn prompt_artifacts<const N: usize>(
     ui: &mut Terminal<'_>,
     prompts: [&str; N],
 ) -> Result<Option<[String; N]>> {

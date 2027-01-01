@@ -194,6 +194,8 @@ For a [shared forecast](docs/applications.md#shared-commercial-agreements), call
 
 ### Extend the application catalog
 
+For `Collection::Capacity`, use `seatwise::apps::capacity::contract` to prepare reusable private terms and `capacity::template` for an unfilled statement. Call `capacity::reconcile` with separate [contract and statement bytes](docs/applications.md#compare-contract-quantities), the expected application and statement day, and today's UTC date. Keep `capabilities.capacity` aligned with the allowed units, term and purchase limits. Never convert these counts to people or feed them into named-seat projections.
+
 `Application::plans()` yields a `PlanAssessment` for each listed edition and the `unknown` fallback. Keep the [plan comparison](docs/applications.md#compare-plans-before-setup), `Application::capabilities(plan)` and profile validation consistent. An edition key is not sufficient to enable a reader, a commercial model or a proposal. Test the unknown plan as well as each supported path.
 
 Compare `Capabilities::native_activity` with the configured source's `supplied` and `roster_activity` before adding tier-specific rules. Base reports fill a prefix of the catalog signals; inventory-only formats supply none. Keep optional dates separate. `api_signal` normally names the first plan signal; Zoom uses a reporting interval instead. Check each live path against `Scope::sources` without credentials.

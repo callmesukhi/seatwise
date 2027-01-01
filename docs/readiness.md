@@ -2,6 +2,10 @@
 
 Start offline. A valid configuration, successful login or matching group name doesn't establish that a seat change is safe. The live clients are experimental. Synthetic tests exercise the request and response paths, not a real tenant's entitlements, identity links, assignment priority or synchronization.
 
+## Aggregate subscriptions
+
+Rehearse the [quantity comparison](applications.md#compare-contract-quantities) with no profiles. Swap the account, mix Jamf platforms, substitute a partial period for Workday Flex Credits and try buying 101 Falcon Go devices. Each should fail without a report. A complete count above the purchased amount is valid evidence, not authorization to change access.
+
 ## Mapped applications
 
 Skip the inventory during setup and follow the dated audit hint for the saved profile. Compare `app import --audit` with `--out` followed by `audit --app` for the same roster and report. Remove required grant evidence: `--check-only` can still validate the join, but `--audit` must not show a forecast. Cancel a guided reader `:audit` at the default-no confirmation. No credential should be read, vendor contacted or file written on cancellation.

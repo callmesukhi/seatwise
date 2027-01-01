@@ -2839,8 +2839,8 @@ fn jetbrains_usage_separates_pool_statistics_from_named_seat_management() {
 }
 
 #[test]
-fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
-    let dir = Workspace::new("templates");
+fn capacity_applications_are_searchable_but_never_offer_named_assignments() {
+    let dir = Workspace::new("capacity-catalog");
     let result = run_in(
         &dir.0,
         &["app", "catalog", "--plan", "enterprise", "--json"],
@@ -2851,7 +2851,8 @@ fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
         let id = app["id"].as_str().unwrap();
         assert!(keys.insert(id));
         let policy = &app["capabilities"]["manual_policy"];
-        assert_eq!(policy.is_null(), id == "figma");
+        let aggregate = matches!(id, "crowdstrike" | "jamf" | "workday");
+        assert_eq!(policy.is_null(), id == "figma" || aggregate);
         if id == "notion" {
             let access = &policy["options"][1];
             assert_eq!(access["action"], "remove_access");
@@ -2860,15 +2861,18 @@ fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
         }
         assert_eq!(
             app["capabilities"]["collector_format"].as_str(),
-            (id != "figma").then_some("signals-v1")
+            (id != "figma" && !aggregate).then_some("signals-v1")
         );
-        if app["collection"] == "template" {
-            assert_eq!(policy["operator_defined"], true);
+        if aggregate {
+            assert_eq!(app["collection"], "capacity");
             assert_eq!(app["provisioning"]["status"], "unknown");
             assert_eq!(app["capabilities"]["activity_api"], "unsupported");
-            assert_eq!(app["capabilities"]["changes"], "manual");
-            assert!(app["capabilities"]["preset"].is_null());
-            assert!(run_in(&dir.0, &["app", "add", id]).status.success(), "{id}");
+            assert_eq!(app["capabilities"]["changes"], "unsupported");
+            assert!(app["capabilities"]["capacity"].is_null());
+            let result = run_in(&dir.0, &["app", "add", id]);
+            assert_eq!(result.status.code(), Some(1));
+            assert!(text(&result.stderr).contains("app capacity"));
+            assert!(!dir.0.join("seatwise.d").exists());
         }
     }
     assert!(keys.remove("custom") && keys.len() == 60);
@@ -2889,6 +2893,112 @@ fn catalog_templates_are_searchable_but_never_offer_vendor_permissions() {
         .status
         .success()
     );
+}
+
+#[test]
+fn capacity_template_is_private_and_needs_independent_measurement() {
+    use jiff::civil::date;
+    use seatwise::apps::capacity;
+    let dir = Workspace::new("capacity-template");
+    let contract = capacity::contract(
+        "workday",
+        "flex-credits",
+        "pool42",
+        date(2023, 3, 1),
+        date(2024, 3, 1),
+        950,
+    )
+    .unwrap();
+    fs::write(dir.0.join("credits.toml"), contract).unwrap();
+    let file = dir.0.join("credits.json");
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "app",
+            "capacity",
+            "workday",
+            "--contract",
+            "credits.toml",
+            "--as-of",
+            "2024-02-29",
+        ];
+        args.extend_from_slice(extra);
+        run_in(&dir.0, &args)
+    };
+    let create = ["--template", "credits.json"];
+    let check = ["--statement", "credits.json", "--json"];
+    for extra in [
+        &[][..],
+        &["--json"],
+        &["--template", "credits.json", "--json"],
+        &["--template", "credits.json", "--statement", "source.json"],
+    ] {
+        assert!(!run(extra).status.success() && !file.exists());
+    }
+    let output = run(&create);
+    assert!(output.status.success() && !text(&output.stdout).contains("pool42"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    let mut statement: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(statement["account"], "pool42");
+    assert_eq!(statement["cumulative"], true);
+    assert!(statement.get("purchased").is_none() && statement["observed"].is_null());
+    assert_eq!(statement["complete"], false);
+    assert!(!run(&check).status.success());
+    statement["complete"] = true.into();
+    fs::write(&file, statement.to_string()).unwrap();
+    assert!(!run(&check).status.success());
+    statement["observed"] = 0.into();
+    fs::write(&file, statement.to_string()).unwrap();
+    assert!(!run(&create).status.success());
+    let output = run(&check);
+    assert!(output.status.success() && !text(&output.stdout).contains("pool42"));
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["comparison"]["below_purchase"], 950);
+    assert_eq!(summary["comparison"]["observed"], 0);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
+
+#[test]
+fn old_operator_logins_cannot_generate_device_or_workforce_savings() {
+    let dir = Workspace::new("capacity-legacy");
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    fs::write(dir.0.join("operators.csv"),
+        "email,license,assigned_on,protected,last_active\noperator@example.com,seat,2025-01-01,false,2026-01-01\n").unwrap();
+    for app in ["crowdstrike", "jamf", "workday"] {
+        fs::write(
+            dir.0.join("seatwise.d/ops.toml"),
+            format!(
+                "version=1\napplication='{app}'\nworkspace='ops'\npolicy.coverage_days=120\n\
+             policy.licenses.seat.inactive='unassign'\n[contract]\ncurrency='USD'\n\
+             model='per_assignment'\ntiers.seat.monthly_cents=1000\n"
+            ),
+        )
+        .unwrap();
+        let output = run_in(
+            &dir.0,
+            &[
+                "audit",
+                "--app",
+                "ops",
+                "operators.csv",
+                "--as-of",
+                "2026-12-20",
+                "--export",
+                "result.json",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty() && !dir.0.join("result.json").exists());
+        assert!(
+            text(&output.stderr).contains("app capacity"),
+            "{}",
+            text(&output.stderr)
+        );
+    }
 }
 
 #[test]

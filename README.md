@@ -11,7 +11,7 @@ Seatwise audits application licenses locally from the command line. It explains 
 
 Run `seatwise` in a private working directory. Choose **0** to compare plans offline or **1** to connect an application. Search by name, key or category and pick a number. Press **?** at home to show all tasks. With inventories configured, type `:refresh` to update the overview from local files or `:list` to see saved profile keys. For scripts, use `seatwise app catalog` for capability notes.
 
-**Already have a CSV?** Choose `custom` or an unverified template and type `:csv` at the last-use prompt. [Pick columns by number](docs/applications.md#map-an-existing-csv), distinguish premium features from included services, and preview how your inactivity windows and contract affect the audit before saving.
+**Already have a named-seat CSV?** Choose `custom` and type `:csv` at the last-use prompt. [Pick columns by number](docs/applications.md#map-an-existing-csv), distinguish premium features from included services, and preview how your inactivity windows and contract affect the audit before saving.
 
 `seatwise app add figma --name design --config seatwise.toml` registers an existing policy. Run `seatwise audit --app design people.csv --as-of YYYY-MM-DD` with your People CSV and its UTC export date. Each profile in `seatwise.d/` uses paths relative to the working directory. Supply `--csv FILE --as-of YYYY-MM-DD` or `--inbox DIR` when adding a profile to save a default source. Override both the CSV and its date together. Existing Figma commands continue to work without profiles.
 
@@ -78,7 +78,8 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | Claude |
-| Operator-supplied named-seat evidence and rules | 3 CSV templates and custom applications |
+| [Compare aggregate contract quantities](docs/applications.md#compare-contract-quantities) without user profiles or savings estimates | CrowdStrike Falcon and Jamf devices, Workday employee counts and Flex Credits |
+| Operator-supplied named-seat evidence and rules | Custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

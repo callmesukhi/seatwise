@@ -8,6 +8,7 @@ mod capabilities;
 pub use capabilities::{
     Capabilities, ManualOption, ManualPolicy, NativeActivity, PlanAssessment, Support,
 };
+pub mod capacity;
 pub mod collector;
 mod comparison;
 pub use comparison::{ConnectorComparison, ConnectorInput};
@@ -58,8 +59,8 @@ pub enum Collection {
     People,
     /// Operator-normalized data, optionally joined to a local usage report.
     Mapped,
-    /// Named starting point for a customer-defined CSV, with no verified vendor policy.
-    Template,
+    /// Standalone contract quantity reconciliation, never a named assignment.
+    Capacity,
     /// Mapped inventory plus optional Google Directory data.
     Directory,
     /// Mapped inventory plus Slack workspace access logs or Enterprise+ member analytics.
@@ -83,7 +84,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 69;
+pub const CATALOG_VERSION: u32 = 70;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -201,26 +202,6 @@ const SECURITY: &str = "Security and IT";
 const MARKETING: &str = "Marketing";
 const OPERATIONS: &str = "Finance and operations";
 
-// A vendor landing page identifies a product, not an entitlement to an API.
-const fn template(
-    category: &'static str,
-    id: &'static str,
-    name: &'static str,
-    source: &'static str,
-    actions: &'static str,
-) -> Application {
-    Application {
-        id,
-        name,
-        category,
-        source,
-        actions,
-        collection: Collection::Template,
-        activity: "CSV template only. Vendor signals, plans and automation unverified. Map your own dated evidence.",
-        signals: &["last_active"],
-    }
-}
-
 impl Application {
     /// Evidence reference for the selected plan, where it differs from the default.
     pub fn evidence_source(&self, plan: &str) -> &'static str {
@@ -239,6 +220,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
+            _ if self.collection == Collection::Capacity => &[],
             "microsoft-365" if self.plan_keys().contains(&plan) => &[],
             "slack" if membership::Membership::for_plan(self.id, plan).is_some() => &[],
             "gong" if plan == "foundation" => &[],
@@ -1208,13 +1190,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://cursor.com/docs/account/teams/admin-api#get-daily-usage-data",
         signals: &["last_daily_activity", "last_paid_work"],
     },
-    template(
-        HR,
-        "workday",
-        "Workday",
-        "https://www.workday.com/",
-        "Distinguish HR administration from employee self-service.",
-    ),
+    Application {
+        category: HR,
+        id: "workday",
+        name: "Workday",
+        collection: Collection::Capacity,
+        activity: "Check a simple employee-count agreement or annual Flex Credits consumed since term start. Verify the order's metric, not administrator logins.",
+        actions: "Compare quantities only. Keep employee records and access out of the report. No weighted headcounts, rates or savings.",
+        source: "https://blog.workday.com/en-us/usage-based-ai-pricing.html",
+        signals: &[],
+    },
     Application {
         id: "greenhouse",
         category: HR,
@@ -1265,20 +1250,26 @@ pub const CATALOG: &[Application] = &[
         source: "https://support.lastpass.com/s/document-item?language=en_US&bundleId=lastpass&topicId=LastPass%2Fuac_dashboard_rate_charts.html",
         signals: &["last_login", "last_vault_use"],
     },
-    template(
-        SECURITY,
-        "crowdstrike",
-        "CrowdStrike",
-        "https://www.crowdstrike.com/",
-        "Do not infer endpoint coverage from console logins.",
-    ),
-    template(
-        SECURITY,
-        "jamf",
-        "Jamf",
-        "https://www.jamf.com/",
-        "Do not infer device usage from administrator activity.",
-    ),
+    Application {
+        category: SECURITY,
+        id: "crowdstrike",
+        name: "CrowdStrike",
+        collection: Collection::Capacity,
+        activity: "Compare the complete device count for one per-device Falcon bundle to purchases, not console logins. Falcon Go purchases are limited to 100 devices.",
+        actions: "Compare quantities only. Do not remove protection, infer endpoint health or estimate savings.",
+        source: "https://www.crowdstrike.com/en-us/pricing/falcon-go/",
+        signals: &[],
+    },
+    Application {
+        category: SECURITY,
+        id: "jamf",
+        name: "Jamf",
+        collection: Collection::Capacity,
+        activity: "Check annual Jamf for Mac and Jamf for Mobile business purchases separately. Count devices per platform bundle, not administrator accounts.",
+        actions: "Compare quantities only. Never unenroll a device or treat a missing check-in as savings.",
+        source: "https://www.jamf.com/pricing/",
+        signals: &[],
+    },
     Application {
         id: "hubspot",
         category: MARKETING,

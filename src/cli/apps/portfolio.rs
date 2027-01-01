@@ -1608,22 +1608,18 @@ mod tests {
         let mut files = Vec::new();
         for app in [
             "custom",
-            "crowdstrike",
+            "apollo",
             "linkedin-recruiter",
             "servicenow",
-            "jamf",
-            "workday",
+            "lastpass",
+            "datadog",
         ] {
-            let action = if matches!(app, "linkedin-recruiter" | "servicenow") {
-                "keep"
-            } else {
-                "unassign"
-            };
+            let action = if app == "custom" { "unassign" } else { "keep" };
             files.push((format!("seatwise.d/{app}.toml"), format!(
                 "version=1\napplication='{app}'\nworkspace='private'\ncsv='{app}.csv'\nas_of='{day}'\n\
                  policy.licenses.pro.inactive='{action}'\npolicy.coverage_days=120"
             )));
-            let activity = if app == "workday" { "" } else { "2026-12-11" };
+            let activity = if app == "custom" { "" } else { "2026-12-11" };
             files.push((format!("{app}.csv"), format!(
                 "email,license,protected,assigned_on,last_active\n{app}@example.com,pro,false,2025-01-01,{activity}\n"
             )));
@@ -1640,7 +1636,7 @@ mod tests {
         assert!(screen.contains("assigned: 6 | proposals: 0 | reviews: 1"));
         assert!(screen.contains("Subscriptions without estimates: 6 of 6"));
         assert!(screen.contains("33 for all 6"));
-        assert!(screen.find("workday").unwrap() < screen.find("crowdstrike").unwrap());
+        assert!(screen.find("custom").unwrap() < screen.find("apollo").unwrap());
         assert!(!screen.contains("servicenow") && !screen.contains("/mo"));
     }
 

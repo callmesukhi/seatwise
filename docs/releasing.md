@@ -36,6 +36,7 @@ Compare `app collector-formats --json` with both workshop CSV headers and the pr
 The LastPass example must separate seven enrolled users and two reservations from three available licenses. Reject an inconsistent reservation count and never suggest access changes or invoice savings.
 The LinkedIn Recruiter example must reject a Hiring Collaborator and distinguish one inactive Searcher from three other reviews without exposing activity dates, estimating savings or proposing changes.
 The ServiceNow ITSM example must report two excess allocations, four reviews and one inactive user. Reject an unrefreshed allocation and never suggest removing a role or group.
+The standalone Jamf example must reject a blank statement, compare 43 macOS devices with 40 purchased, omit the account label from the comparison and refuse a mismatched platform. Reject named-seat setup for aggregate subscriptions.
 The Zendesk example must flag stale work despite recent API activity, count suspended agents and propose no changes.
 The Intercom example must exclude the Lite teammate, retain four Full assignments and identify two reviews, only one inactive, without prices or changes.
 The Mailchimp Standard example must count five direct users, flag one inactive Author and send the Viewer with missing evidence to review without exposing individual dates or estimating savings.

@@ -28,6 +28,7 @@ use crate::people::ScheduledDay;
 
 pub(super) mod agreements;
 mod calendar;
+mod capacity;
 mod discovery;
 mod grants;
 pub(super) mod handoff;
@@ -93,6 +94,8 @@ pub enum AppCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Compare purchased devices, employees or credits with a complete aggregate statement offline.
+    Capacity(capacity::Options),
     /// Measure observed concurrent use in one standalone JetBrains License Vault Cloud CSV.
     JetbrainsUsage {
         /// Active users usage statistics, not the named license inventory or denials report.
@@ -1229,6 +1232,15 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
         return Ok(());
     }
     writeln!(ui.out, "{} / {}\n{}", app.name, app.id, app.activity)?;
+    if app.collection == apps::Collection::Capacity {
+        for row in app.plans() {
+            if let Some(meter) = row.capabilities.capacity {
+                writeln!(ui.out, "  {}: {}", row.plan, capacity::requirements(meter))?;
+            }
+        }
+        writeln!(ui.out, "{}", app.actions)?;
+        return capacity::hint(ui, app);
+    }
     if app.plan_keys().is_empty() {
         writeln!(
             ui.out,
@@ -1417,6 +1429,18 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
 
 fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Result<()> {
     let c = app.capabilities(plan);
+    if app.collection == apps::Collection::Capacity {
+        writeln!(ui.out, "  Known meters: {}", c.plan_keys.join(", "))?;
+        if let Some(meter) = c.capacity {
+            writeln!(ui.out, "  {}", capacity::requirements(meter))?;
+        } else {
+            writeln!(
+                ui.out,
+                "  Select a listed meter before comparing quantities."
+            )?;
+        }
+        return capacity::hint(ui, app);
+    }
     if app.collection == apps::Collection::People {
         writeln!(
             ui.out,
@@ -2226,6 +2250,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             json,
             by_application,
         }) => portfolio::history(ui, files, dashboard.as_deref(), *json, *by_application),
+        Some(AppCommand::Capacity(options)) => options.run(ui),
         Some(AppCommand::JetbrainsUsage {
             csv,
             license,
@@ -2483,6 +2508,9 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 return Err("--config is only for Figma".into());
             }
             let app = apps::find(application).ok_or("unknown application")?;
+            if app.collection == apps::Collection::Capacity {
+                return Err(apps::capacity::NO_ASSIGNMENTS.into());
+            }
             let mut policy = if *host_periods {
                 app.host_period_policy(plan.as_deref().unwrap_or("unknown"))?
             } else if *recommended {
@@ -3380,6 +3408,10 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
 }
 
 fn connect(ui: &mut Terminal<'_>, config: &Path, app: &apps::Application) -> Result<bool> {
+    if app.collection == apps::Collection::Capacity {
+        capacity::guided(ui, app)?;
+        return Ok(false);
+    }
     if app.id == "jetbrains"
         && ui.confirm(
             "Analyze a License Vault Cloud usage CSV instead of mapping named seats?",

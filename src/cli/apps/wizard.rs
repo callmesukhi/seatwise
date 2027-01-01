@@ -15,7 +15,11 @@ use crate::config::BillingModel;
 
 mod mapping;
 
-fn choose_plan(ui: &mut Terminal<'_>, app: &Application, current: &str) -> Result<String> {
+pub(super) fn choose_plan(
+    ui: &mut Terminal<'_>,
+    app: &Application,
+    current: &str,
+) -> Result<String> {
     let keys = app.plan_keys();
     if !keys.is_empty() {
         ui.step("Which subscription do you have?")?;
@@ -127,7 +131,7 @@ pub(super) fn configure(
         p.signals = columns.iter().map(|s| s.to_string()).collect();
         writeln!(ui.out, "Required activity dates: {}", columns.join(", "))?;
     } else {
-        let can_pick = app.id == "custom" || app.collection == crate::apps::Collection::Template;
+        let can_pick = app.id == "custom";
         if can_pick {
             writeln!(
                 ui.out,

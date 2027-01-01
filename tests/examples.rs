@@ -2582,7 +2582,7 @@ fn plan_dates_match_eligible_readers_and_native_rosters_before_setup() {
 
 #[test]
 fn plan_comparison_distinguishes_provisioning_from_local_evidence_and_proposals() {
-    use seatwise::apps::{Availability, CATALOG, Support, evidence::Action, find};
+    use seatwise::apps::{Availability, CATALOG, Collection, Support, evidence::Action, find};
     use seatwise::config::BillingModel;
 
     for app in CATALOG {
@@ -2607,6 +2607,10 @@ fn plan_comparison_distinguishes_provisioning_from_local_evidence_and_proposals(
                         Support::Unsupported
                     }
                 );
+            } else if app.collection == Collection::Capacity {
+                assert_eq!(c.capacity.is_some(), row.plan != "unknown");
+                assert_eq!(c.changes, Support::Unsupported);
+                assert!(c.pricing_models.is_empty() && c.collector_format.is_none());
             } else {
                 assert_eq!(app.id, "figma");
             }
@@ -6907,6 +6911,156 @@ fn marketo_inventory_checks_every_api_flag_and_identity_without_supplying_activi
         ),
     ] {
         assert!(import(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn capacity_uses_the_contract_unit_not_administrator_assignments() {
+    use seatwise::apps::{capacity::reconcile, collector::Scope, evidence::Policy};
+    let heading = "### Compare contract quantities";
+    let contract = documented_block(heading, "```toml");
+    let statement = documented_block(heading, "```json");
+    let day = jiff::civil::date(2026, 12, 20);
+    for (app, plan, unit, purchase, observed, cumulative) in [
+        (
+            "jamf",
+            "jamf-for-mac",
+            "macos_device",
+            40_u32,
+            43_u32,
+            false,
+        ),
+        ("jamf", "jamf-for-mobile", "mobile_device", 25, 0, false),
+        ("crowdstrike", "falcon-go", "device", 100, 101, false),
+        ("crowdstrike", "falcon-pro", "device", 200, 200, false),
+        (
+            "crowdstrike",
+            "falcon-enterprise",
+            "device",
+            300,
+            250,
+            false,
+        ),
+        ("workday", "employee-count", "employee", 800, 775, false),
+        ("workday", "flex-credits", "flex_credit", 1000, 1400, true),
+    ] {
+        let scope = |s: &str| {
+            s.replace("\"jamf\"", &format!("\"{app}\""))
+                .replace("jamf-for-mac", plan)
+                .replace("macos_device", unit)
+        };
+        let terms = scope(contract).replace("purchased = 40", &format!("purchased = {purchase}"));
+        let mut usage: serde_json::Value = serde_json::from_str(&scope(statement)).unwrap();
+        usage["observed"] = observed.into();
+        usage["cumulative"] = cumulative.into();
+        let check = |input: &str, report: &serde_json::Value| {
+            reconcile(
+                app,
+                input.as_bytes(),
+                &serde_json::to_vec(report).unwrap(),
+                day,
+                day,
+            )
+        };
+        let result = check(&terms, &usage).unwrap();
+        assert_eq!((result.unit, result.cumulative), (unit, cumulative));
+        assert_eq!((result.purchased, result.observed), (purchase, observed));
+        assert_eq!(result.above_purchase, observed.saturating_sub(purchase));
+        assert_eq!(result.below_purchase, purchase.saturating_sub(observed));
+        if app == "jamf" || plan == "falcon-go" {
+            let bad = if app == "jamf" { 24 } else { 101 };
+            let bad = terms.replace(
+                &format!("purchased = {purchase}"),
+                &format!("purchased = {bad}"),
+            );
+            assert!(check(&bad, &usage).is_err());
+        }
+        usage["cumulative"] = (!cumulative).into();
+        assert!(check(&terms, &usage).is_err());
+        let named = Scope {
+            application: app,
+            workspace: "sample",
+            account: Some("fleet42"),
+        };
+        let policy = Policy {
+            plan: plan.into(),
+            ..Policy::default()
+        };
+        assert!(named.sources(&policy).is_err());
+        assert!(named.collector_spec(&policy).is_err());
+    }
+}
+
+#[test]
+fn capacity_rejects_unverified_mixed_or_out_of_term_statements() {
+    use seatwise::apps::capacity::reconcile;
+    let heading = "### Compare contract quantities";
+    let terms = documented_block(heading, "```toml");
+    let report = documented_block(heading, "```json");
+    let day = jiff::civil::date(2026, 12, 20);
+    let check = |contract: &str, statement: &str, expected, today| {
+        reconcile(
+            "jamf",
+            contract.as_bytes(),
+            statement.as_bytes(),
+            expected,
+            today,
+        )
+    };
+    assert!(check(terms, report, day, day).is_ok());
+    let positional = r#"["capacity_statement",1,"jamf","fleet42","jamf-for-mac","macos_device","2026-01-01","2027-01-01","2026-12-20",false,true,43]"#;
+    assert!(check(terms, positional, day, day).is_err());
+    assert!(check(terms, report, day, day.yesterday().unwrap()).is_err());
+    assert!(check(terms, report, day.yesterday().unwrap(), day).is_err());
+    for (from, to) in [
+        ("capacity_statement", "capacity_comparison"),
+        ("\"version\": 1", "\"version\": 2"),
+        ("fleet42", "other"),
+        ("\"jamf\"", "\"workday\""),
+        ("jamf-for-mac", "jamf-for-mobile"),
+        ("macos_device", "device"),
+        ("2026-01-01", "2026-01-02"),
+        ("2027-01-01", "2026-12-31"),
+        ("true", "false"),
+        ("43", "-1"),
+        ("43", "1.2"),
+        ("43", "4294967296"),
+        ("43", "43, \"observed\": 0"),
+        ("43", "43, \"email\": \"operator@example.com\""),
+    ] {
+        assert!(
+            check(terms, &report.replace(from, to), day, day).is_err(),
+            "{from} -> {to}"
+        );
+    }
+    for (from, to) in [
+        ("version = 1", "version = 2"),
+        ("fleet42", ""),
+        ("jamf-for-mac", "unknown"),
+        ("macos_device", "employee"),
+        ("2027-01-01", "2027-02-01"),
+        ("purchased = 40", "purchased = 0"),
+        ("purchased = 40", "purchased = 40\nprice = 100"),
+    ] {
+        assert!(
+            check(
+                &terms.replace(from, to),
+                &report.replace(from, to),
+                day,
+                day
+            )
+            .is_err()
+        );
+    }
+    for (date, valid) in [
+        ("2025-12-31", false),
+        ("2026-01-01", true),
+        ("2026-12-31", true),
+        ("2027-01-01", false),
+    ] {
+        let dated = report.replace("2026-12-20", date);
+        let date = date.parse().unwrap();
+        assert_eq!(check(terms, &dated, date, date).is_ok(), valid);
     }
 }
 

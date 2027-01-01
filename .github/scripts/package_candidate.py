@@ -828,6 +828,28 @@ def check_evidence(directory, binary, run):
             if waiting.get("billing") is not None or "pending" not in waiting["limitation"]:
                 raise SystemExit("Pending Calendly invitations must block pricing")
 
+    example = guide.split("### Compare contract quantities\n", 1)[1].split("\n### ", 1)[0]
+    (directory / "capacity.toml").write_text(example.split("```toml\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    statement = example.split("```json\n", 1)[1].split("```", 1)[0]
+    capacity = ("app", "capacity", "jamf", "--contract", "capacity.toml", "--as-of", "2026-12-20")
+    run(*capacity, "--template", "statement.json")
+    blank = json.loads((directory / "statement.json").read_bytes())
+    if blank != dict(json.loads(statement), complete=False, observed=None):
+        raise SystemExit("Unexpected scope or prefilled observation in capacity template")
+    command = (*capacity, "--statement", "statement.json", "--json")
+    if run(*command, expected=1):
+        raise SystemExit("Blank statement treated as a measurement")
+    (directory / "statement.json").write_text(statement, encoding="ascii")
+    output = run(*command)
+    result = json.loads(output)
+    if ("fleet42" in output or result["kind"] != "capacity_comparison" or result["version"] != 1
+            or result["comparison"] != {"plan": "jamf-for-mac", "unit": "macos_device", "cumulative": False,
+                                        "purchased": 40, "observed": 43, "above_purchase": 3, "below_purchase": 0}):
+        raise SystemExit("Incorrect or identifying Jamf capacity comparison")
+    (directory / "statement.json").write_text(statement.replace("macos_device", "mobile_device"), encoding="ascii")
+    if run(*command, expected=1) or run("app", "add", "jamf", expected=1):
+        raise SystemExit("Mixed platforms or named-seat setup produced a result")
+
     example = guide.split("### ServiceNow ITSM Fulfiller Users\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "servicenow", "--name", "helpdesk", "--plan", "itsm-fulfiller",
         "--account", "desk42", "--recommended", "--coverage-days", "120")
