@@ -45,7 +45,7 @@ jobs:
         run: |
           cargo build --locked --manifest-path target/previous/Cargo.toml --target-dir target/previous/target
           cargo metadata --locked --format-version 1 --filter-platform ${{ matrix.target }} |
-            ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package_candidate.py ${{ matrix.target }} --upgrade-from target/previous
+            ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package_candidate.py ${{ matrix.target }} --upgrade-from target/previous ${{ runner.os == 'macOS' && '--test-homebrew' || '' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: seatwise-${{ matrix.target }}

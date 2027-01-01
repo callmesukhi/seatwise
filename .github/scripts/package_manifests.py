@@ -66,11 +66,21 @@ def generate(directory, version, revision, output, allowed_signers=None):
                                           pins[target] if pins else None)
         packages[target] = f"{REPO}/releases/download/v{version}/{filename}", digest, root
 
+    formula = homebrew_formula(version, packages)
+    output.mkdir()
+    write_winget(output, version, *packages[WINDOWS])
+    (output / "seatwise.rb").write_bytes(formula.encode("utf-8"))
+
+
+def homebrew_formula(version, packages):
+    """Render the same install and test blocks for drafts and a local native rehearsal."""
     def source(target):
+        if target not in packages:
+            return 'raise "No local archive for this architecture"'
         url, digest, _ = packages[target]
         return f'url "{url}"\n      sha256 "{digest}"'
 
-    formula = f'''class Seatwise < Formula
+    return f'''class Seatwise < Formula
   desc "Audit application licenses and estimate reusable capacity locally"
   homepage "{REPO}"
   version "{version}"
@@ -99,20 +109,23 @@ def generate(directory, version, revision, output, allowed_signers=None):
   end
 
   test do
-    cli = bin/"seatwise"
-    assert_equal "seatwise #{{version}}", shell_output([cli.to_s, "--version"].shelljoin).strip
+    require "open3"
+    cli = (bin/"seatwise").to_s
+    output, status = Open3.capture2e(cli, "--version")
+    raise "Unexpected Seatwise version" unless status.success? && output.strip == "seatwise #{{version}}"
+
     examples = pkgshare/"examples"
     args = [cli, "audit", examples/"people.sample.csv", "--config", examples/"seatwise.toml",
             "--as-of", "2026-12-20", "--show", "summary", "--export", "sample.json"]
-    refute_includes shell_output(args.map(&:to_s).shelljoin), "@"
+    output, status = Open3.capture2e(*args.map(&:to_s))
+    raise "Sample audit failed or exposed an identity" unless status.success? && !output.include?("@")
+
     report = JSON.parse((testpath/"sample.json").read)
-    assert_equal [12, 3, 4, 5, 0], report.values_at("audited", "changes", "reviews", "keeps", "quarantined")
+    counts = report.values_at("audited", "changes", "reviews", "keeps", "quarantined")
+    raise "Unexpected sample results" unless counts == [12, 3, 4, 5, 0]
   end
 end
 '''
-    output.mkdir()
-    write_winget(output, version, *packages[WINDOWS])
-    (output / "seatwise.rb").write_bytes(formula.encode("utf-8"))
 
 
 if __name__ == "__main__":

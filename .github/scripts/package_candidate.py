@@ -16,7 +16,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from check_install import rehearse
+from check_install import SAMPLE_COUNTS, check_file, rehearse
+from package_manifests import homebrew_formula
 from verify_archive import FILES, SOURCES, reviewed_files, verify
 from verify_download import archive_name
 
@@ -1799,7 +1800,28 @@ def write_archive(bundle, archive):
                 output.addfile(entry, source)
 
 
-def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_only=False):
+def check_homebrew(directory, archive, target, version, digest, binary_digest):
+    """Run the formula against a copy of the verified native payload, not a release URL."""
+    if sys.platform != "darwin":
+        raise ValueError("The native Homebrew rehearsal requires macOS")
+    script = Path(__file__).with_name("check_formula.rb").resolve()
+    with TemporaryDirectory(prefix="seatwise formula ") as temp:
+        root = Path(temp)
+        package = (archive.resolve().as_uri(), digest, directory.name)
+        (root / "seatwise.rb").write_text(homebrew_formula(version, {target: package}), encoding="utf-8")
+        shutil.copytree(directory, root / "source")
+        env = dict(PATH=os.environ["PATH"], HOME=temp, HOMEBREW_LOGS=str(root / "logs"),
+                   HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ANALYTICS="1", HOMEBREW_NO_INSTALL_FROM_API="1")
+        subprocess.run(["brew", "ruby", "--", script, "native"], cwd=root, env=env,
+                       stdin=subprocess.DEVNULL, check=True, timeout=90)
+        check_file(root / "native/bin/seatwise", binary_digest)
+        report = json.loads((root / "test home/sample.json").read_bytes())
+        if {k: report[k] for k in SAMPLE_COUNTS} != SAMPLE_COUNTS:
+            raise ValueError("Unexpected native Homebrew sample audit")
+        print(f"Homebrew formula installed and tested {version} for {target} in a temporary directory")
+
+
+def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_only=False, test_homebrew=False):
     windows = os.name == "nt"
     binary = "seatwise.exe" if windows else "seatwise"
     installed = bin_dir / binary
@@ -1841,6 +1863,8 @@ def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_on
         extracted = hashlib.sha256((directory / binary).read_bytes()).hexdigest()
         if (directory / "BINARY.sha256").read_bytes() != f"{extracted}  {binary}\n".encode("ascii"):
             raise SystemExit("Unexpected executable checksum in archive")
+        if test_homebrew:
+            check_homebrew(directory, archive, target, version, digest, binary_digest)
         smoke_test(directory, binary, version)
         with TemporaryDirectory(prefix="seatwise test ") as home:
             env = dict(os.environ, HOME=home, LOCALAPPDATA=home)
@@ -1879,6 +1903,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target")
     parser.add_argument("--smoke-only", action="store_true", help="test a debug build without retaining an archive")
+    parser.add_argument("--test-homebrew", action="store_true", help="run the Homebrew formula test on a native Mac")
     parser.add_argument("--upgrade-from", type=Path, help="trusted v0.2.0 source with a local debug build")
     args = parser.parse_args()
     if not args.smoke_only and args.upgrade_from is None:
@@ -1887,6 +1912,7 @@ if __name__ == "__main__":
     if args.smoke_only:
         with TemporaryDirectory() as scratch:
             package(args.target, metadata, Path("target/debug"), Path(scratch) / "smoke",
-                    args.upgrade_from, smoke_only=True)
+                    args.upgrade_from, smoke_only=True, test_homebrew=args.test_homebrew)
     else:
-        package(args.target, metadata, Path("target/install/bin"), Path("target/candidate"), args.upgrade_from)
+        package(args.target, metadata, Path("target/install/bin"), Path("target/candidate"),
+                args.upgrade_from, test_homebrew=args.test_homebrew)

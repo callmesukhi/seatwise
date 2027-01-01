@@ -436,6 +436,8 @@ In **24**, preview the completed sheet and enter `:middleware` at the worklist p
 
 Seatwise rechecks every subscription, including declined and pending cases. Use saved dated inventories or inboxes. The single-profile `records` file must match the current audit byte for byte, including unselected users. A proposal-only, edited or `emails` file won't work. All accepted changes must belong to one middleware authority on that profile and preserve access. Seatwise exports the same private request as an explicit selection, without reviewer references. Keep the review files for the [decision-bound snapshot](#check-a-simulation-against-external-decisions).
 
+An [offline Rust host](../CONTRIBUTING.md#use-the-audit-library) can use `Workspace::records_audit` and `Workspace::middleware_request` for the same files. Keep the individual activity report separate from the reviewer's sheet. The returned request contains private IDs and is for simulation, not execution.
+
 ### Compare a middleware dry run
 
 Before anyone acts, ask the workflow owner to simulate the exact request without making changes. Have them report **every effect**, including unexpected users or licenses, not just the intersection with your selection. Never populate effects by copying proposals. If the workflow affects other accounts, applications or identity-provider access, or cannot represent every effect, stop and mark the response incomplete.
