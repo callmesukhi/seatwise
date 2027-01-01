@@ -24,6 +24,7 @@ use crate::apps::portfolio::{
 use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
+use crate::people::ScheduledDay;
 
 pub(super) mod agreements;
 mod calendar;
@@ -736,6 +737,9 @@ pub struct AddProfile {
     /// Trusted directory of dated exports.
     #[arg(long)]
     inbox: Option<PathBuf>,
+    /// Require today or yesterday (UTC) for scheduled audits. By default either qualifies.
+    #[arg(long, value_parser = parse_scheduled_day, value_name = "today|yesterday")]
+    scheduled_day: Option<ScheduledDay>,
     /// Require a complete same-day CSV of verified Figma identities for every audit.
     #[arg(long, value_name = "CSV")]
     figma_directory: Option<PathBuf>,
@@ -796,6 +800,14 @@ pub struct AddProfile {
     /// Shortest verified coverage of all configured activity signals, in days.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     coverage_days: Option<u32>,
+}
+
+fn parse_scheduled_day(value: &str) -> std::result::Result<ScheduledDay, &'static str> {
+    match value {
+        "today" => Ok(ScheduledDay::Today),
+        "yesterday" => Ok(ScheduledDay::Yesterday),
+        _ => Err("choose today or yesterday (UTC)"),
+    }
 }
 
 fn path(key: &str) -> Result<PathBuf> {
@@ -951,6 +963,27 @@ fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
         f.sync_all()?;
         Ok(())
     })?;
+    if profile.inbox.is_some() {
+        writeln!(
+            ui.out,
+            "Added {} as {key}. Use a dedicated private inbox.",
+            app.name
+        )?;
+        writeln!(
+            ui.out,
+            "If no fresh export has arrived, prepare a complete {} outside the inbox and use `seatwise app deliver {key} --csv inventory.csv --as-of YYYY-MM-DD`.",
+            if profile.policy.is_some() {
+                "mapped inventory"
+            } else {
+                "Figma People CSV"
+            }
+        )?;
+        writeln!(
+            ui.out,
+            "After delivery, check scheduled inputs with `seatwise app check --all`. Run `seatwise audit --app {key}`."
+        )?;
+        return Ok(());
+    }
     if !needs_inventory {
         writeln!(
             ui.out,
@@ -1810,6 +1843,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if policy.is_some() {
             report["grant_inputs"] = grants::inputs(&profile);
         }
+        if let Some(day) = profile.scheduled_day {
+            report["scheduled_day"] = json!(day);
+        }
         if profile.figma_directory.is_some() {
             report["figma_directory"] = json!(true);
             report["figma_activity"] = json!(profile.figma_activity.is_some());
@@ -1833,6 +1869,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         }
         writeln!(ui.out, "{report}")?;
         return Ok(());
+    }
+    if let Some(day) = profile.scheduled_day {
+        writeln!(ui.out, "Scheduled inventory: {day:?} (UTC) only.")?;
     }
     if let (Some(p), Some(sources)) = (&profile.policy, sources) {
         if let Some(terms) = shared {
@@ -2340,6 +2379,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 csv,
                 as_of,
                 inbox,
+                scheduled_day,
                 figma_directory,
                 figma_activity,
                 plan,
@@ -2465,6 +2505,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     csv: csv.clone(),
                     as_of: as_of.map(|d| d.to_string()),
                     inbox: inbox.clone(),
+                    scheduled_day: *scheduled_day,
                     grants: match (assignments, memberships) {
                         (Some(assignments), Some(memberships)) => Some(GrantSource::Directory {
                             assignments: assignments.clone(),
@@ -3352,6 +3393,7 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
         csv: None,
         as_of: None,
         inbox: None,
+        scheduled_day: None,
         grants: None,
         access_checks: None,
         usage: None,

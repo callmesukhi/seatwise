@@ -408,8 +408,9 @@ impl<'a> Workspace<'a> {
     }
 
     /// Produce the CLI's aggregate scheduled report from a complete snapshot.
-    /// All inventories must be from today or yesterday UTC. Invalid inputs fail
-    /// the whole run; no partial report or manual worklist is returned.
+    /// All inventories must be from today or yesterday UTC and match any
+    /// `scheduled_day` set on the profile. Invalid inputs fail the whole run;
+    /// no partial report or manual worklist is returned.
     pub fn scheduled(&self, today: Date) -> Result<ScheduledAudit, String> {
         self.run_schedule(today, Schedule::default())
     }
@@ -575,9 +576,8 @@ impl<'a> Workspace<'a> {
         let expected = schedule.expected_date;
         let mut profiles = BTreeMap::new();
         let mut inventories = Inventories::new();
-        let window = InventoryWindow::Fresh { expected };
         for (key, (profile, _)) in &self.profiles {
-            let status = match self.inventory(profile, today, window) {
+            let status = match self.inventory(profile, today, profile.scheduled_window(expected)) {
                 Ok(input) => {
                     inventories.insert(key, input);
                     InputStatus::InputOnly
@@ -928,13 +928,16 @@ impl<'a> Workspace<'a> {
     }
 
     fn evaluate(&self, today: Date, run: Run<'_>) -> Result<Portfolio, String> {
-        let window = match run {
-            Run::Audit | Run::Review(_, None) => InventoryWindow::Historical,
-            Run::Scheduled(expected, _) => InventoryWindow::Fresh { expected },
-            Run::Preview(..) | Run::Review(_, Some(_)) => InventoryWindow::Fresh { expected: None },
-        };
         let mut inventories = Inventories::new();
         for (key, (p, _)) in &self.profiles {
+            let window = match run {
+                Run::Audit | Run::Review(_, None) => InventoryWindow::Historical,
+                Run::Scheduled(expected, _) => p.scheduled_window(expected),
+                Run::Preview(..) | Run::Review(_, Some(_)) => InventoryWindow::Fresh {
+                    expected: None,
+                    day: None,
+                },
+            };
             let input = self
                 .inventory(p, today, window)
                 .map_err(|(_, e)| format!("profile {key}: {e}"))?;

@@ -3739,6 +3739,23 @@ seatwise audit --all --scheduled --expect-date YYYY-MM-DD --export reports/new.j
 
 The date must still be today or yesterday UTC. The check reports `invalid_date` for a mismatch. The audit fails without writing a report, even if the check previously succeeded. Seatwise compares the saved date or newest delivery; it never relabels data or searches for an older match. Omit `--expect-date` if different subscriptions legitimately report on different days.
 
+#### Require a different day per profile
+
+Suppose your sales export arrives on the day it covers, but your meeting report covers the previous completed day. Accepting either day could hide a missed sales export. Create separate private inbox directories, then register the two profiles with different UTC day requirements:
+
+```sh
+seatwise app add custom --name sales --inbox sales-inbox --scheduled-day today
+seatwise app add custom --name meetings --inbox meetings-inbox --scheduled-day yesterday
+```
+
+For an existing profile, use `seatwise app edit PROFILE`, setting **17**, or set `scheduled_day = "today"` or `"yesterday"` at the top level of its TOML. Choose `either` in the editor or remove the field to restore the default. `app check PROFILE --json` includes `scheduled_day` only when set. Review changes before replacing a [settings pin](#check-scheduled-settings).
+
+`app check --all` and `audit --scheduled` compare each selected inventory with the UTC day of the run, including a named audit with a one-off CSV. If today's sales file is missing, yesterday's file fails. If the meetings inbox also contains today's file, it fails rather than falling back to yesterday. `--expect-date` adds another requirement; it never overrides a profile. After a UTC rollover, run the check again.
+
+This setting does not collect, date or filter incoming files. Ordinary audits still work as before. Keep evidence for linked subscriptions and shared invoices on the same day where required.
+
+#### Check subscription scope and counts
+
 To detect a **missing or unexpected subscription**, keep an independently reviewed full `audit --all` summary in a private, trusted location. Compare it with your application inventory before enabling the job. Pass the same reference to both commands:
 
 ```sh

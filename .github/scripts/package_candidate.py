@@ -2429,7 +2429,7 @@ def smoke_test(directory, binary, version):
     inbox = directory / "check-inbox"
     inbox.mkdir()
     run("app", "add", "figma", "--name", "trial", "--config", "examples/seatwise.toml",
-        "--inbox", inbox.name)
+        "--inbox", inbox.name, "--scheduled-day", "today")
     check = ("app", "check", "--all", "--json")
     blocked = json.loads(run(*check, expected=3))
     if (blocked["ready"] or blocked["profiles"] != {"trial": "inbox_unavailable"}
@@ -2443,6 +2443,27 @@ def smoke_test(directory, binary, version):
             or "@" in delivered or inbox.name in delivered):
         raise SystemExit("Unexpected delivered inventory or disclosure")
     wrong_day = str(day - timedelta(days=1))
+    previous = inbox / f"people-{wrong_day}.csv"
+    delivery.rename(previous)
+    stale = json.loads(run(*check, expected=3))
+    run("audit", "--app", "trial", "--scheduled", "--export", "missed.json", expected=1)
+    if stale["profiles"] != {"trial": "invalid_date"} or (directory / "missed.json").exists():
+        raise SystemExit("A missed daily refresh must not reuse yesterday's export")
+    previous.rename(delivery)
+    prior_inventory = directory / "previous-day.csv"
+    prior_inventory.write_text(
+        "email,license,assigned_on,protected,last_active\n"
+        "lee@example.com,paid,2020-01-01,true,\n", encoding="ascii")
+    run("app", "add", "custom", "--name", "meetings", "--csv", prior_inventory.name,
+        "--as-of", wrong_day, "--scheduled-day", "yesterday")
+    mixed = json.loads(run(*check))
+    run("audit", "--all", "--scheduled", "--export", "mixed-days.json", expected=3)
+    reports = json.loads((directory / "mixed-days.json").read_bytes())["reports"]
+    if (mixed["profiles"] != {"trial": "attention", "meetings": "checked"}
+            or reports["meetings"]["summary"]["as_of"] != wrong_day):
+        raise SystemExit("Mixed-day scheduling must retain the previous day's inventory date")
+    (directory / "seatwise.d/meetings.toml").unlink()
+    prior_inventory.unlink()
     mismatch = json.loads(run(*check, "--expect-date", wrong_day, expected=3))
     run("audit", "--all", "--scheduled", "--expect-date", wrong_day,
         "--export", "wrong-day.json", expected=1)

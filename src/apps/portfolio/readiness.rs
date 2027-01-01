@@ -13,10 +13,11 @@ use super::{
 use crate::apps::{CATALOG_VERSION, Profile};
 
 /// Additional requirements for [`super::Workspace::check_schedule`] and
-/// [`super::Workspace::run_schedule`]. The default requires fresh exports only.
+/// [`super::Workspace::run_schedule`]. The default requires fresh exports
+/// matching any per-profile `scheduled_day`.
 #[derive(Clone, Copy, Default)]
 pub struct Schedule<'a> {
-    /// Require this exact export date, still today or yesterday UTC.
+    /// Require this exact export date in addition to any per-profile day.
     pub expected_date: Option<Date>,
     /// Match the application/workspace pairs in this trusted history.
     pub reference: Option<&'a History>,

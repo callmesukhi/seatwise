@@ -1889,6 +1889,11 @@ fn first_inventory_guidance_keeps_the_selected_subscription_and_only_eligible_so
         "private-inbox",
     ]);
     assert!(text(&inbox.stdout).contains("Run `seatwise audit --app daily`."));
+    assert!(
+        text(&inbox.stdout)
+            .contains("seatwise app deliver daily --csv inventory.csv --as-of YYYY-MM-DD")
+    );
+    assert!(text(&inbox.stdout).contains("seatwise app check --all"));
     assert!(!text(&inbox.stdout).contains("private-inbox"));
 }
 
@@ -17960,6 +17965,8 @@ fn scheduled_settings_pin_blocks_policy_and_price_drift_on_the_same_roster() {
             );
         }
     };
+    fs::write(&training, format!("scheduled_day='today'\n{profile}")).unwrap();
+    changed();
     fs::write(&training, profile.replace("\ndays=180", "\ndays=90")).unwrap();
     changed();
     assert_eq!(
@@ -18207,6 +18214,107 @@ fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
         assert_eq!(run_in(&dir.0, args).status.code(), Some(2));
     }
     assert!(!dir.0.join("out.json").exists());
+}
+
+#[test]
+fn scheduled_days_guard_each_profile_without_relabeling_the_newest_file() {
+    use serde_json::Value;
+    let dir = Workspace::new("scheduled-days");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let prior = today.yesterday().unwrap().to_string();
+    let day = today.to_string();
+    let csv =
+        "email,license,assigned_on,protected,last_active\nlee@example.com,pro,2020-01-01,true,\n";
+    assert_eq!(
+        run(&["app", "add", "custom", "--scheduled-day", "latest"])
+            .status
+            .code(),
+        Some(2)
+    );
+    for (key, rule, contents) in [
+        ("sales", "today", csv.to_owned()),
+        ("meetings", "yesterday", csv.replace("lee@", "sam@")),
+    ] {
+        let inbox = dir.0.join(key);
+        fs::create_dir(&inbox).unwrap();
+        fs::write(inbox.join(format!("people-{prior}.csv")), contents).unwrap();
+        let add = run(&[
+            "app",
+            "add",
+            "custom",
+            "--name",
+            key,
+            "--inbox",
+            key,
+            "--scheduled-day",
+            rule,
+        ]);
+        assert!(add.status.success(), "{}", text(&add.stderr));
+        let settings = run(&["app", "check", key, "--json"]);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&settings.stdout).unwrap()["scheduled_day"],
+            rule
+        );
+    }
+    let check = || run(&["app", "check", "--all", "--json"]);
+    let job = |selection: &[&str]| {
+        run(&[
+            &["audit", "--scheduled", "--export", "result.json"][..],
+            selection,
+        ]
+        .concat())
+    };
+    let blocked = |key: &str| {
+        let result = check();
+        assert_eq!(result.status.code(), Some(3));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout).unwrap()["profiles"][key],
+            "invalid_date"
+        );
+        for selection in [&["--all"][..], &["--all", "--only", key], &["--app", key]] {
+            let failed = job(selection);
+            assert_eq!(failed.status.code(), Some(1));
+            assert!(failed.stdout.is_empty() && !dir.0.join("result.json").exists());
+        }
+        assert!(run(&["audit", "--app", key]).status.success());
+    };
+    blocked("sales");
+    fs::write(dir.0.join(format!("sales/people-{today}.csv")), csv).unwrap();
+    assert!(check().status.success());
+    let previous = format!("sales/people-{prior}.csv");
+    let override_result = job(&[
+        "--app",
+        "sales",
+        &previous,
+        "--as-of",
+        &prior,
+        "--expect-date",
+        &prior,
+    ]);
+    assert_eq!(override_result.status.code(), Some(1));
+    assert!(text(&override_result.stderr).contains("requires today's UTC inventory"));
+    assert!(!dir.0.join("result.json").exists());
+    for date in [&day, &prior] {
+        assert_eq!(
+            job(&["--all", "--expect-date", date]).status.code(),
+            Some(1)
+        );
+    }
+    assert!(job(&["--all"]).status.success());
+    let file = dir.0.join("result.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["reports"]["sales"]["summary"]["as_of"], day);
+    assert_eq!(saved["reports"]["meetings"]["summary"]["as_of"], prior);
+    fs::remove_file(file).unwrap();
+    fs::write(
+        dir.0.join(format!("meetings/people-{today}.csv")),
+        csv.replace("lee@", "sam@"),
+    )
+    .unwrap();
+    blocked("meetings");
 }
 
 #[test]

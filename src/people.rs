@@ -31,10 +31,20 @@ pub(crate) fn fresh_export(exported: Date, today: Date) -> bool {
     (0..=1).contains(&(today - exported).get_days())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ScheduledDay {
+    Today,
+    Yesterday,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum InventoryWindow {
     Historical,
-    Fresh { expected: Option<Date> },
+    Fresh {
+        expected: Option<Date>,
+        day: Option<ScheduledDay>,
+    },
 }
 
 impl InventoryWindow {
@@ -46,7 +56,20 @@ impl InventoryWindow {
             }
             Self::Fresh {
                 expected: Some(day),
+                ..
             } if day != exported => Err("inventory does not match the expected UTC export date"),
+            Self::Fresh {
+                day: Some(ScheduledDay::Today),
+                ..
+            } if exported != today => {
+                Err("this profile requires today's UTC inventory for scheduled audits")
+            }
+            Self::Fresh {
+                day: Some(ScheduledDay::Yesterday),
+                ..
+            } if exported == today => {
+                Err("this profile requires yesterday's UTC inventory for scheduled audits")
+            }
             _ => Ok(()),
         }
     }

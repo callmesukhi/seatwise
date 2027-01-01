@@ -790,6 +790,75 @@ fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
 }
 
 #[test]
+fn scheduled_days_follow_the_utc_run_day_for_fixed_and_inbox_evidence() {
+    use seatwise::apps::portfolio::{Schedule, SchedulePins};
+
+    let day = jiff::civil::date(2027, 1, 1);
+    let design = "version=1\napplication='figma'\nworkspace='design'\nconfig='policy.toml'\n\
+        scheduled_day='yesterday'\ninbox='design'";
+    let sales = "version=1\napplication='custom'\nworkspace='sales'\nscheduled_day='today'\n\
+        csv='sales.csv'\nas_of='2027-01-01'\npolicy.licenses.pro.inactive='keep'";
+    let files = [
+        ("seatwise.d/design.toml", design),
+        ("policy.toml", EXAMPLE_CONFIG),
+        ("design/people-2026-12-31.csv", SAMPLE_PEOPLE),
+        ("seatwise.d/sales.toml", sales),
+        ("sales.csv", AGREEMENT_ROSTER),
+    ];
+    let saved = workspace(&files).unwrap();
+    assert!(saved.check_scheduled(day, None, None).unwrap().ready());
+    assert!(saved.scheduled(day).is_ok());
+    for required in [day, day.yesterday().unwrap()] {
+        assert!(
+            !saved
+                .check_scheduled(day, Some(required), None)
+                .unwrap()
+                .ready()
+        );
+        assert!(saved.scheduled_for(day, required).is_err());
+    }
+    let next = day.tomorrow().unwrap();
+    let options = Schedule::default();
+    let pin = saved
+        .check_schedule_with_pins(
+            day,
+            options,
+            SchedulePins {
+                settings: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .settings_pin
+        .unwrap();
+    let newer = [("design/people-2027-01-01.csv", SAMPLE_PEOPLE)];
+    let updated = workspace(&[&files[..], &newer].concat()).unwrap();
+    for (run, key) in [(day, "design"), (next, "sales")] {
+        assert_eq!(
+            updated.check_scheduled(run, None, None).unwrap().json()["profiles"][key],
+            "invalid_date"
+        );
+        assert!(updated.scheduled(run).is_err());
+        assert!(updated.audit(run).is_ok());
+    }
+    let current = sales.replace("2027-01-01", "2027-01-02");
+    let mut refreshed = [&files[..], &newer].concat();
+    refreshed[3].1 = &current;
+    let pins = SchedulePins {
+        settings: Some(pin.as_str()),
+        ..Default::default()
+    };
+    assert!(
+        workspace(&refreshed)
+            .unwrap()
+            .run_schedule_with_pins(next, options, pins)
+            .is_ok()
+    );
+    let invalid = sales.replace("'today'", "'latest'");
+    assert!(workspace(&[("seatwise.d/sales.toml", &invalid)]).is_err());
+}
+
+#[test]
 fn scheduled_summaries_require_fresh_inputs_and_include_the_notice_boundary() {
     use seatwise::apps::portfolio::History;
     let day = jiff::civil::date(2026, 12, 20);

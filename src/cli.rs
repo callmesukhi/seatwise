@@ -749,18 +749,13 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             expect_settings_pin,
         } => {
             use crate::apps::portfolio::{MappedPin, SchedulePins};
-            let window = if *scheduled {
+            if *scheduled {
                 ui.input = None;
                 ui.color = false;
                 if export.is_none() || show.is_some() || report_details.is_some() || *departments {
                     return Err("--scheduled requires --export and only supports totals".into());
                 }
-                InventoryWindow::Fresh {
-                    expected: *expect_date,
-                }
-            } else {
-                InventoryWindow::Historical
-            };
+            }
             if *all {
                 if cli.directory.is_some() || cli.activity.is_some() {
                     return Err("use a single Figma audit with --directory or --activity".into());
@@ -793,6 +788,14 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 );
             }
             let profile = app.as_deref().map(apps::load).transpose()?;
+            let window = if *scheduled {
+                InventoryWindow::Fresh {
+                    expected: *expect_date,
+                    day: profile.as_ref().and_then(|p| p.scheduled_day),
+                }
+            } else {
+                InventoryWindow::Historical
+            };
             let saved_directory = profile
                 .as_ref()
                 .is_some_and(|p| p.figma_directory.is_some());

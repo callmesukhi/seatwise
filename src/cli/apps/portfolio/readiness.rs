@@ -9,7 +9,7 @@ use super::{
 };
 use crate::apps::portfolio::{CheckBlocker, InputStatus as Status, ROOT, ScheduledCheck};
 use crate::cli::apps::profile_keys;
-use crate::people::{InventoryWindow, today};
+use crate::people::today;
 
 impl Status {
     fn message(&self, key: &str) -> String {
@@ -23,7 +23,7 @@ impl Status {
                 "Check inbox access and filenames. Deliver a fresh export with `seatwise app deliver {key} --csv FILE --as-of YYYY-MM-DD`."
             ),
             Self::InvalidDate => {
-                "Supply an export from today or yesterday UTC that matches any required date."
+                "Check the profile's scheduled day and any required date. Use today or yesterday UTC."
             }
             Self::Unreadable => "Check the saved inventory file and read permissions.",
             Self::InvalidEvidence => {
@@ -79,7 +79,7 @@ pub(in crate::cli::apps) fn check_all(
     let mut can_evaluate = checks.is_empty() && !changed;
     let mut summaries = Vec::new();
     for (key, profile) in profiles {
-        let inventory = match Inventory::read(&profile, date, InventoryWindow::Fresh { expected }) {
+        let inventory = match Inventory::read(&profile, date, profile.scheduled_window(expected)) {
             Ok(input) => input,
             Err((status, _)) => {
                 checks.insert(key, status);

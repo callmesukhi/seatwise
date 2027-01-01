@@ -848,6 +848,10 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             "  3  Configure verified directory and optional Activity Logs evidence"
         )?;
     }
+    writeln!(
+        ui.out,
+        " 17  Set the required UTC inventory day for scheduled audits"
+    )?;
     let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
     match setting.as_str() {
         "" => return Ok(()),
@@ -1070,6 +1074,20 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 }
                 policy.collector_spec_sha256 = Some(pin);
             }
+        }
+        "17" => {
+            let current = match profile.scheduled_day {
+                Some(super::ScheduledDay::Today) => "today",
+                Some(super::ScheduledDay::Yesterday) => "yesterday",
+                None => "either",
+            };
+            writeln!(ui.out, "Scheduled audits currently accept: {current} (UTC). The newest delivery must match. This does not change ordinary audits or collect data.")?;
+            let answer = ui.prompt("Required UTC day: today, yesterday or either (Enter to cancel):")?;
+            profile.scheduled_day = match answer.as_str() {
+                "" => return Ok(()),
+                "either" => None,
+                day => Some(super::parse_scheduled_day(day)?),
+            };
         }
         _ => return Err("choose an available subscription setting".into()),
     }
@@ -1913,11 +1931,20 @@ mod tests {
             .find(|p| p.extension().is_some_and(|ext| ext == "bak"))
             .unwrap();
         assert_eq!(fs::read_to_string(backup).unwrap(), original);
+        edit("17\nyesterday\n\n").unwrap();
+        assert!(read().scheduled_day.is_none());
+        edit("17\nyesterday\ny\n").unwrap();
         edit("1\nnew.csv\n2020-01-01\ny\n").unwrap();
         let updated = read();
         assert_eq!(updated.csv.as_deref(), Some(Path::new("new.csv")));
         assert_eq!(updated.as_of.as_deref(), Some("2020-01-01"));
         assert!(updated.inbox.is_none());
+        assert_eq!(
+            updated.scheduled_day,
+            Some(crate::people::ScheduledDay::Yesterday)
+        );
+        edit("17\neither\ny\n").unwrap();
+        assert!(read().scheduled_day.is_none());
         for file in fs::read_dir(&dir).unwrap() {
             fs::remove_file(file.unwrap().path()).unwrap();
         }

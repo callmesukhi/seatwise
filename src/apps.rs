@@ -1436,6 +1436,8 @@ pub(crate) struct Profile {
     pub csv: Option<PathBuf>,
     pub as_of: Option<String>,
     pub inbox: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_day: Option<crate::people::ScheduledDay>,
     pub grants: Option<grants::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_checks: Option<PathBuf>,
@@ -1451,6 +1453,16 @@ pub(crate) struct Profile {
 }
 
 impl Profile {
+    pub(crate) fn scheduled_window(
+        &self,
+        expected: Option<jiff::civil::Date>,
+    ) -> crate::people::InventoryWindow {
+        crate::people::InventoryWindow::Fresh {
+            expected,
+            day: self.scheduled_day,
+        }
+    }
+
     pub(crate) fn parse(key: &str, text: &str) -> Result<Self, String> {
         let profile: Self = toml::from_str(text)
             .map_err(|_| format!("invalid profile {key}: check TOML, keys and types"))?;

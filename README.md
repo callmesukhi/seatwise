@@ -110,6 +110,8 @@ Before returning a `signals-v2` report, the collector can [check it without your
 
 For recurring audits, type `:inbox` at the inventory prompt. [Deliver a completed CSV](docs/applications.md#deliver-an-inventory) with **29** or `seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD`. An authorized reader can use `app fetch --deliver` to put the result directly in the inbox. Each profile needs its own private folder. Stop on delivery failure, then check all inputs with **28** before scheduling. For stable rosters, [compare subscription counts](docs/applications.md#check-all-scheduled-audit-inputs) with a trusted summary before saving a forecast.
 
+If one vendor reports today and another reports yesterday, [set each profile's required UTC day](docs/applications.md#require-a-different-day-per-profile) with `app edit` setting **17**. Otherwise either day qualifies, so yesterday's file could hide a missed refresh.
+
 To catch changed inactivity rules or prices while allowing fresh activity, [pin the reviewed settings](docs/applications.md#check-scheduled-settings) with `seatwise app check --all --show-settings-pin`. Pass the saved digest to scheduled audits with `--expect-settings-pin SHA256`.
 
 To [review proposals](docs/applications.md#review-proposals-without-activity-dates) without emails or individual activity dates, choose **14** or use `--show proposals`. Save the same level of detail with `--report-details proposals`. To [investigate manual reviews](docs/applications.md#investigate-manual-reviews), choose **23** or use `--show follow-ups`. These findings are not selectable.

@@ -108,6 +108,8 @@ Supply the CSV and date together before the job starts. Never substitute the sch
 
 To prevent yesterday's file from standing in for a missed refresh, add `--expect-date YYYY-MM-DD` to `audit --scheduled` and [the portfolio check](applications.md#check-all-scheduled-audit-inputs). This compares the actual date of each selected inventory with the required batch date. It does not replace `--as-of`, change the freshness window or select an older inbox file. A mismatch exits 1 from the audit without saving a report.
 
+For a recurring job with different vendor reporting days, [require today or yesterday per profile](applications.md#require-a-different-day-per-profile) instead. The rule applies to named profiles, not a standalone People CSV.
+
 | Exit | Meaning for `audit --scheduled` |
 |---|---|
 | `0` | Summary saved. No findings need attention. |

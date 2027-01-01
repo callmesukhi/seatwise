@@ -844,12 +844,6 @@ fn collect_portfolio(
     if entries.is_empty() {
         return Err("no application profiles; run `seatwise app` first".into());
     }
-    let window = match &schedule {
-        Some(s) => InventoryWindow::Fresh {
-            expected: s.expected_date,
-        },
-        None => InventoryWindow::Historical,
-    };
     let guard = schedule
         .as_ref()
         .and_then(|s| s.reference)
@@ -864,7 +858,7 @@ fn collect_portfolio(
     let mut coverage = Coverage {
         checks: ScheduleChecks::new(
             schedule.as_ref().is_some_and(|s| s.require_ownership),
-            schedule.map(|s| s.pins).unwrap_or_default(),
+            schedule.as_ref().map(|s| s.pins).unwrap_or_default(),
         )?,
         ..Coverage::default()
     };
@@ -873,6 +867,9 @@ fn collect_portfolio(
         if let Some((screen, _)) = &mut display {
             writeln!(screen.out, "\n{key} / {}", p.application)?;
         }
+        let window = schedule.as_ref().map_or(InventoryWindow::Historical, |s| {
+            p.scheduled_window(s.expected_date)
+        });
         let inventory =
             Inventory::read(p, date, window).map_err(|(_, e)| format!("profile {key}: {e}"))?;
         let entry = collect(

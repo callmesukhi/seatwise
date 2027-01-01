@@ -16,6 +16,8 @@ Try [inventory delivery](applications.md#deliver-an-inventory) with an incorrect
 
 Run [the scheduled input check](applications.md#check-all-scheduled-audit-inputs) before writing a report. Leave one inbox empty and one saved inventory stale. Check that both are identified and no paths or assignments appear. Restore current evidence and compare `scheduled_attention` with `audit --all --scheduled --export NEW.json`. A finding should not block a ready audit.
 
+For mixed-day schedules, require `today` for one profile and `yesterday` for another. Deliver yesterday's files to both. Only the first should report `invalid_date`. Deliver its current export and check both pass. Deliver today's file to the second inbox and confirm the check now blocks it instead of selecting the older file.
+
 Use `app import --deliver` for a fresh native report and a collector file in separate test inboxes. Compare the results with `--out` using the same inputs. Try a missing assignment, a stale export and a second delivery for the same day. No failure should replace the first delivery. In guided setup cancel `:deliver` and verify that nothing is written.
 
 Save a verified summary. Drop one complete row from a synthetic export and add one to another subscription. With `--expect-scope SUMMARY --expect-counts`, the check should identify both profiles despite unchanged portfolio totals. The scheduled job must not save a report or print a forecast.
