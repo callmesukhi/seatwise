@@ -18,10 +18,9 @@ use super::{
 };
 use crate::cli::{load_audit_people, open_csv};
 use crate::people::{fresh_export, today};
+use crate::receipts::PLAN_MIB as MAX_MIB;
 use crate::seat_requirements::MAPPING_VERSION;
 use crate::{ChangeDirection, Config, People, UserEmail};
-
-const MAX_MIB: u64 = 16;
 
 // Hash exactly the bytes consumed by the importer, including quarantined rows.
 struct Csv {
@@ -76,6 +75,16 @@ pub(super) struct Plan<'a> {
     mode: Mode<'a>,
 }
 
+// Only a byte-for-byte comparison with the full live preview creates this
+// binding. Never reopen the path after the operator has narrowed the selection.
+pub(in crate::cli) struct Matched(String);
+
+impl Matched {
+    pub(super) fn sha256(&self) -> &str {
+        &self.0
+    }
+}
+
 pub(super) fn prepare<'a>(
     action: Action<'a>,
     config: &Config,
@@ -126,7 +135,7 @@ impl Plan<'_> {
         self,
         client: &P,
         preview: &Preview<P::Assignment>,
-    ) -> Result<()> {
+    ) -> Result<Option<Matched>> {
         let eligible: Vec<_> = preview.eligible.iter().collect();
         let mut data = client.snapshot(&eligible);
         for (index, candidate) in eligible.iter().enumerate() {
@@ -134,9 +143,11 @@ impl Plan<'_> {
             row["reason"] = json!(candidate.reason.as_str());
             row["confidence"] = json!(format!("{:?}", candidate.confidence));
         }
-        let expected = serde_json::to_vec_pretty(&json!({
+        let mut document = json!({
             "version": 1, "inputs": self.inputs, "preview": data,
-        }))?;
+        });
+        document.sort_all_objects();
+        let expected = serde_json::to_vec_pretty(&document)?;
         if expected.len() as u64 > MAX_MIB * 1024 * 1024 {
             return Err(format!("review plan exceeds {MAX_MIB} MiB").into());
         }
@@ -144,10 +155,12 @@ impl Plan<'_> {
             Mode::Save(path) => write_private_file(path, "review plan", |mut file| {
                 file.write_all(&expected)?;
                 file.sync_all()?;
-                Ok(())
+                Ok(None)
             }),
             // Compare original bytes too: parsing JSON can hide duplicate keys.
-            Mode::Compare(saved) if saved == expected => Ok(()),
+            Mode::Compare(saved) if saved == expected => {
+                Ok(Some(Matched(hex_digest(Sha256::digest(saved)))))
+            }
             Mode::Compare(_) => Err(
                 "review plan changed or no longer matches live proposals. Preview again.".into(),
             ),

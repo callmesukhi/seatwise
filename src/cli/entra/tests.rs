@@ -131,11 +131,12 @@ fn pending_sync_stops_the_batch_and_preserves_only_the_approved_selection_for_re
         out: &mut out,
         color: false,
     };
-    let limit = managed::confirm_and_apply(&mut ui, &writer, &plan, &[0, 1, 2], &path).unwrap_err();
+    let limit =
+        managed::confirm_and_apply(&mut ui, &writer, &plan, &[0, 1, 2], &path, None).unwrap_err();
     assert!(limit.to_string().contains("max_changes_per_run"));
-    managed::confirm_and_apply(&mut ui, &writer, &plan, &[0, 2], &path).unwrap();
+    managed::confirm_and_apply(&mut ui, &writer, &plan, &[0, 2], &path, None).unwrap();
     assert!(!path.exists() && requests.lock().unwrap().is_empty());
-    let error = managed::confirm_and_apply(&mut ui, &writer, &plan, &[0, 2], &path)
+    let error = managed::confirm_and_apply(&mut ui, &writer, &plan, &[0, 2], &path, None)
         .unwrap_err()
         .to_string();
     let saved = fs::read_to_string(&path).unwrap();

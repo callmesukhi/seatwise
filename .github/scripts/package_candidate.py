@@ -1600,15 +1600,36 @@ def check_native_receipt(directory, run):
     ]
     command = ("check-receipt", "--snapshot", "native.json", "--snapshot-sha256", pin,
                "--receipt", "native.receipt.jsonl", "--json", "--receipt-sha256")
-    for state, count, exit_code in [("completed", 4, 0), ("interrupted", 3, 3)]:
-        data = "".join(json.dumps(dict(row, at=at)) + "\n" for row in events[:count]).encode()
+    def save_log(rows):
+        data = "".join(json.dumps(dict(row, at=at)) + "\n" for row in rows).encode()
         (directory / "native.receipt.jsonl").write_bytes(data)
-        result = json.loads(run(*command, hashlib.sha256(data).hexdigest(), expected=exit_code))
+        return hashlib.sha256(data).hexdigest()
+
+    for state, count, exit_code in [("completed", 4, 0), ("interrupted", 3, 3)]:
+        result = json.loads(run(*command, save_log(events[:count]), expected=exit_code))
         if result != dict(kind="native_receipt_replay", version=1, state=state, stopped_step=None,
                           date="2026-01-31", provider="figma_direct", counts={"verified": 1}):
             raise SystemExit("Unexpected historical native execution summary")
     if run(*command, "0" * 64, expected=1):
         raise SystemExit("Reported native outcomes despite a mismatched receipt digest")
+
+    preview = json.loads(snapshot)
+    inputs = dict(csv_sha256="a" * 64, policy_sha256="b" * 64, mapping_version="2026-01-30.1",
+                  export_date=preview.pop("export_date"))
+    del preview["created_at"], preview["version"]
+    preview["changes"][0].update(reason="Example", confidence="High")
+    preview["changes"].insert(0, dict(preview["changes"][0], record=2, user_id="3750"))
+    plan = json.dumps(dict(version=1, preview=preview, inputs=inputs), sort_keys=True, indent=2).encode()
+    (directory / "native.plan.json").write_bytes(plan)
+    plan_pin = hashlib.sha256(plan).hexdigest()
+    events[0].update(version=2, plan_sha256=plan_pin)
+    bound = (*command, save_log(events))
+    if run(*bound, expected=1):
+        raise SystemExit("Accepted a plan-bound receipt without the original plan")
+    result = json.loads(run(*bound, "--plan", "native.plan.json", "--plan-sha256", plan_pin))
+    if result != dict(kind="native_receipt_replay", version=2, state="completed", stopped_step=None,
+                      date="2026-01-31", provider="figma_direct", reviewed_proposals=2, counts={"verified": 1}):
+        raise SystemExit("Unexpected plan-bound receipt summary")
 
 
 def smoke_test(directory, binary, version):

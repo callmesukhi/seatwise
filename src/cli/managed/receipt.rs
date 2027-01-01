@@ -9,7 +9,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Result, hex_digest, write_private_file};
+use super::{Result, hex_digest, plan::Matched, write_private_file};
 use crate::people::fresh_export;
 pub(in crate::cli) use crate::receipts::Status;
 
@@ -25,6 +25,7 @@ impl Receipt {
         as_of: Date,
         mut data: Value,
         records: &[usize],
+        matched: Option<&Matched>,
     ) -> Result<Self> {
         let created = Timestamp::now();
         if !fresh_export(as_of, TimeZone::UTC.to_datetime(created).date()) {
@@ -39,11 +40,16 @@ impl Receipt {
             file.sync_all()?;
             write_private_file(&path(snapshot), "receipt", |file| {
                 let mut receipt = Self(file);
-                receipt.write_event(json!({
+                let mut approval = json!({
                     "version": 1, "event": "approved", "provider": data["provider"],
                     "snapshot_sha256": hex_digest(Sha256::digest(&bytes)),
                     "records": records,
-                }))?;
+                });
+                if let Some(plan) = matched {
+                    approval["version"] = json!(2);
+                    approval["plan_sha256"] = json!(plan.sha256());
+                }
+                receipt.write_event(approval)?;
                 // Persist the new directory entries as well as both files.
                 #[cfg(unix)]
                 {
@@ -155,6 +161,7 @@ mod tests {
                 {"record":4,"user_id":"43","previous_seat":"Full","target_seat":"Dev"}
             ]}),
             &[2, 4],
+            None,
         )
         .unwrap();
         receipt.start(2).unwrap();

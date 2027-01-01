@@ -954,6 +954,13 @@ fn check_receipt_distinguishes_interruption_from_stops_and_rejects_inconsistent_
         assert!(result.stdout.is_empty() && !text(&result.stderr).contains("Private"));
     };
     for bad in [
+        stopped.replace("\"version\":1", "\"version\":2"),
+        stopped.replace(
+            "\"version\":1",
+            &format!("\"version\":1,\"plan_sha256\":\"{}\"", "a".repeat(64)),
+        ),
+        stopped.replace("\"version\":1", "\"version\":2,\"plan_sha256\":null"),
+        stopped.replace("\"version\":1", "\"version\":2,\"plan_sha256\":\"bad\""),
         stopped.replace("source_removal_failed", "patch_failed"),
         stopped.replace("[8]", "[]"),
         stopped.replace("\"unknown\"", "\"unknown\",\"outcome\":\"rejected\""),
@@ -976,6 +983,108 @@ fn check_receipt_distinguishes_interruption_from_stops_and_rejects_inconsistent_
         invalid(&edited, &start(&edited));
     }
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+}
+
+#[test]
+fn check_receipt_requires_the_whole_pinned_plan_and_an_exact_ordered_subset() {
+    use serde_json::{Value, json};
+
+    let dir = Workspace::new("check-plan");
+    let instant = "2026-01-31T12:00:00Z";
+    let row = |id: usize| {
+        json!({
+            "record":id, "user_id":(1000+id).to_string(), "previous_seat":"Full", "target_seat":"Dev",
+        })
+    };
+    let snapshot = json!({"version":1, "provider":"figma_direct", "tenant_id":"912",
+        "created_at":instant, "export_date":"2026-01-30", "changes":[row(2),row(4)]});
+    let snapshot_pin = sha256(snapshot.to_string().as_bytes());
+    fs::write(dir.0.join("before.json"), snapshot.to_string()).unwrap();
+    let mut preview = json!({"version":1, "inputs":{"csv_sha256":"a".repeat(64),
+        "policy_sha256":"b".repeat(64),"export_date":"2026-01-30","mapping_version":"2026-01-30.1"},
+        "preview":{"provider":"figma_direct","tenant_id":"912","changes":[row(2),row(3),row(4)]}});
+    for candidate in preview["preview"]["changes"].as_array_mut().unwrap() {
+        candidate["reason"] = json!("Private activity");
+        candidate["confidence"] = json!("Medium");
+    }
+    let run = |version: u8, plan: &Value, extra: &[&str]| {
+        let bytes = serde_json::to_vec_pretty(plan).unwrap();
+        let pin = sha256(&bytes);
+        fs::write(dir.0.join("full.json"), &bytes).unwrap();
+        let mut approval = json!({"event":"approved","version":version,"provider":"figma_direct",
+            "at":instant, "records":[2,4], "snapshot_sha256":snapshot_pin});
+        if version == 2 {
+            approval["plan_sha256"] = json!(pin);
+        }
+        let log = format!("{approval}\n");
+        fs::write(dir.0.join("run.jsonl"), &log).unwrap();
+        let log_pin = sha256(log.as_bytes());
+        let mut args = vec![
+            "check-receipt",
+            "--snapshot",
+            "before.json",
+            "--snapshot-sha256",
+            &snapshot_pin,
+            "--receipt",
+            "run.jsonl",
+            "--receipt-sha256",
+            &log_pin,
+            "--json",
+        ];
+        let upper = pin.to_uppercase();
+        if extra.is_empty() {
+            args.extend(["--plan", "full.json", "--plan-sha256", &upper]);
+        } else {
+            args.extend_from_slice(extra);
+        }
+        let result = run_in(&dir.0, &args);
+        assert!(!text(&result.stderr).contains("Private"));
+        if result.status.code() != Some(3) {
+            assert!(result.stdout.is_empty());
+        }
+        result
+    };
+    let result = run(2, &preview, &[]);
+    assert_eq!(result.status.code(), Some(3), "{}", text(&result.stderr));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+        json!({"kind":"native_receipt_replay","version":2,"date":"2026-01-31",
+        "provider":"figma_direct","state":"interrupted","stopped_step":null,
+        "reviewed_proposals":3,"counts":{"not attempted":2}})
+    );
+    assert_eq!(run(1, &preview, &[]).status.code(), Some(1));
+    assert_eq!(
+        run(2, &preview, &["--plan", "full.json"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(
+            2,
+            &preview,
+            &["--plan", "full.json", "--plan-sha256", &"0".repeat(64)]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    for (path, value) in [
+        ("/preview/tenant_id", json!("913")),
+        ("/preview/changes/0/target_seat", json!("View")),
+        ("/preview/changes/1/user_id", json!("1002")),
+        ("/preview/changes/1/confidence", json!(null)),
+        ("/preview/changes/2/user_id", json!("1009")),
+        ("/inputs/export_date", json!("2026-01-31")),
+        ("/inputs/policy_sha256", json!("invalid")),
+    ] {
+        let mut changed = preview.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert_eq!(run(2, &changed, &[]).status.code(), Some(1), "{path}");
+    }
+    preview["preview"]["changes"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 2);
+    assert_eq!(run(2, &preview, &[]).status.code(), Some(1));
 }
 
 #[test]

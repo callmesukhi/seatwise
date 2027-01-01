@@ -74,7 +74,7 @@ Choose one summary JSON per UTC month for the same population and comparable pro
 
 Use `--snapshot` repeatedly to include change batches, with or without reports. Keep the corresponding `.receipt.jsonl` beside each original pre-change JSON. Seatwise checks the snapshot digest, approval, attempt order and results. A missing terminal event means interruption, not success. The digest ties the files together but is not a signature. Use `--show-records` for record numbers and transitions **in the terminal only**. Use provider `verify` for live status.
 
-To check both files against independently retained digests, use [`check-receipt`](approvals.md#check-an-archived-execution-receipt). Unlike `history`, this distinguishes a completed batch from a stopped or interrupted batch by exit code.
+To check the original files against independently retained digests, use [`check-receipt`](approvals.md#check-an-archived-execution-receipt). Unlike `history`, this checks the full saved preview for a plan-linked approval and distinguishes completed batches from stopped or interrupted ones by exit code.
 
 `--dashboard` creates a new, standalone, read-only HTML file without scripts, external requests, department names or individual records. Expand a month for assignments, guest consumption and projections. Add `--financials` to include monthly cost and savings comparisons in both the terminal and dashboard (one currency, no conversion, negative savings are increases). Costs are omitted by default.
 

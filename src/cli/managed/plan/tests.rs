@@ -7,6 +7,7 @@ use crate::cli::{Terminal, managed};
 use crate::entra::mock as entra;
 use crate::figma::mock::{self, people_csv, user, users};
 use crate::okta::mock as okta;
+use crate::receipts::{State, replay, replay_with_plan};
 
 struct Files {
     csv: PathBuf,
@@ -143,6 +144,90 @@ fn dry_run_plan_binds_the_original_bytes_and_policy_but_does_not_authorize() {
 }
 
 #[test]
+fn approval_binds_the_compared_preview_before_exclusions_without_reopening_the_plan() {
+    let files = Files::new("bound-preview");
+    let date = today();
+    let config = Config::from_toml_str(mock::POLICY).unwrap();
+    let emails = ["ada@example.com", "bea@example.com", "cy@example.com"];
+    fs::write(&files.csv, people_csv(&emails, "Full", "2000-02-01")).unwrap();
+    let inventory = || {
+        users(&[
+            user("42", emails[0], "Full"),
+            user("43", emails[1], "Full"),
+            user("44", emails[2], "Full"),
+        ])
+    };
+    let (client, requests) = mock::client(
+        &config,
+        [
+            inventory(),
+            inventory(),
+            users(&[user("43", emails[1], "View")]),
+        ],
+    );
+    let (people, plan) = prepare(files.save(), &config, &files.csv, date).unwrap();
+    let preview = client.reconcile(&people, date).unwrap().0;
+    assert!(
+        plan.unwrap()
+            .check_or_save(&client, &preview)
+            .unwrap()
+            .is_none()
+    );
+    let saved = fs::read(&files.plan).unwrap();
+    let (people, plan) = prepare(files.compare(), &config, &files.csv, date).unwrap();
+    let mut preview = client.reconcile(&people, date).unwrap().0;
+    let matched = plan
+        .unwrap()
+        .check_or_save(&client, &preview)
+        .unwrap()
+        .unwrap();
+    fs::write(&files.plan, b"replaced after comparison").unwrap();
+    preview.eligible.remove(0);
+    let mut ui = Terminal {
+        input: Some(&mut &b"APPLY 1\n"[..]),
+        out: &mut Vec::new(),
+        color: false,
+    };
+    managed::confirm_and_apply(
+        &mut ui,
+        &client,
+        &preview,
+        &[0],
+        &files.snapshot,
+        Some(&matched),
+    )
+    .unwrap();
+    let snapshot = fs::read(&files.snapshot).unwrap();
+    let log = fs::read(managed::receipt::path(&files.snapshot)).unwrap();
+    let events = managed::take_receipt(&files.snapshot);
+    fs::remove_file(&files.snapshot).unwrap();
+    let pin = |bytes: &[u8]| hex_digest(Sha256::digest(bytes));
+    assert_eq!(events[0]["version"], 2);
+    assert_eq!(events[0]["records"], json!([3]));
+    assert_eq!(events[0]["plan_sha256"], pin(&saved));
+    assert!(requests.lock().unwrap().iter().all(|r| r.method() == "GET"));
+    assert!(replay(&snapshot, &pin(&snapshot), &log, &pin(&log), date).is_err());
+    let check = |plan: &[u8]| {
+        replay_with_plan(
+            &snapshot,
+            &pin(&snapshot),
+            &log,
+            &pin(&log),
+            plan,
+            &pin(plan),
+            date,
+        )
+    };
+    let summary = check(&saved).unwrap();
+    assert_eq!(summary.state, State::Completed);
+    assert_eq!(summary.reviewed_proposals, Some(3));
+    assert_eq!(summary.counts["already at target"], 1);
+    let mut changed: Value = serde_json::from_slice(&saved).unwrap();
+    changed["preview"]["changes"][0]["reason"] = json!("edited exclusion");
+    assert!(check(&serde_json::to_vec_pretty(&changed).unwrap()).is_err());
+}
+
+#[test]
 fn live_identity_or_seat_drift_and_edited_files_stop_before_selection() {
     let files = Files::new("drift");
     let saved = save_direct(&files);
@@ -195,6 +280,50 @@ fn plans_bind_identity_provider_groups_and_app_roles() {
         plan.unwrap().check_or_save(&client, &preview).unwrap();
         let saved = fs::read_to_string(&files.plan).unwrap();
         assert!(saved.contains(evidence) && !saved.contains('@'));
+        let (_, plan) = prepare(files.compare(), config, &files.csv, today()).unwrap();
+        let matched = plan
+            .unwrap()
+            .check_or_save(&client, &preview)
+            .unwrap()
+            .unwrap();
+        let candidate = &preview.eligible[0];
+        let batch = client.snapshot(&[candidate]);
+        let record = candidate.record;
+        drop(
+            managed::receipt::Receipt::begin(
+                &files.snapshot,
+                today(),
+                batch,
+                &[record],
+                Some(&matched),
+            )
+            .unwrap(),
+        );
+        let snapshot = fs::read(&files.snapshot).unwrap();
+        let log = fs::read_to_string(managed::receipt::path(&files.snapshot)).unwrap();
+        managed::take_receipt(&files.snapshot);
+        fs::remove_file(&files.snapshot).unwrap();
+        let check = |plan: &str| {
+            let pin = hex_digest(Sha256::digest(plan.as_bytes()));
+            let log = log.replace(matched.sha256(), &pin);
+            replay_with_plan(
+                &snapshot,
+                &hex_digest(Sha256::digest(&snapshot)),
+                log.as_bytes(),
+                &hex_digest(Sha256::digest(log.as_bytes())),
+                plan.as_bytes(),
+                &pin,
+                today(),
+            )
+        };
+        assert_eq!(check(&saved).unwrap().state, State::Interrupted);
+        // Even a syntactically valid reassignment with fresh pins is not this selection.
+        let other = if label == "okta-plan" {
+            "00gOther"
+        } else {
+            "b55555aa-0000-4444-9999-aaaaaaaaaaaa"
+        };
+        assert!(check(&saved.replace(evidence, other)).is_err());
         fs::write(&files.plan, saved.replace(evidence, "other")).unwrap();
         let (_, plan) = prepare(files.compare(), config, &files.csv, today()).unwrap();
         assert!(plan.unwrap().check_or_save(&client, &preview).is_err());

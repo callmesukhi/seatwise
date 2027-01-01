@@ -28,26 +28,49 @@ pub struct CheckReceipt {
     /// Independently retained SHA-256 of the execution log.
     #[arg(long)]
     receipt_sha256: String,
-    /// Print only the UTC day, provider, terminal state and aggregate outcomes as JSON.
+    /// Original full preview. Required for v2 approvals, not accepted for v1.
+    #[arg(long, requires = "plan_sha256", value_name = "JSON")]
+    plan: Option<PathBuf>,
+    /// Independently retained SHA-256 of the full preview.
+    #[arg(long, requires = "plan")]
+    plan_sha256: Option<String>,
+    /// Print only the UTC day, provider, terminal state and aggregate counts as JSON.
     #[arg(long)]
     json: bool,
 }
 
 impl CheckReceipt {
     pub(in crate::cli) fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
-        let summary = receipts::replay(
-            &read_snapshot(&self.snapshot)?,
-            &self.snapshot_sha256,
-            &read_artifact(&self.receipt, "receipt", 2)?,
-            &self.receipt_sha256,
-            today(),
-        )?;
+        let snapshot = read_snapshot(&self.snapshot)?;
+        let receipt = read_artifact(&self.receipt, "receipt", 2)?;
+        let summary = match (&self.plan, &self.plan_sha256) {
+            (None, None) => receipts::replay(
+                &snapshot,
+                &self.snapshot_sha256,
+                &receipt,
+                &self.receipt_sha256,
+                today(),
+            )?,
+            (Some(path), Some(pin)) => receipts::replay_with_plan(
+                &snapshot,
+                &self.snapshot_sha256,
+                &receipt,
+                &self.receipt_sha256,
+                &read_artifact(path, "review plan", receipts::PLAN_MIB)?,
+                pin,
+                today(),
+            )?,
+            _ => return Err("provide both --plan and --plan-sha256".into()),
+        };
         if self.json {
-            let report = serde_json::json!({
-                "version": 1, "kind": "native_receipt_replay",
-                "date": summary.date, "provider": summary.provider,
-                "state": summary.state, "stopped_step": summary.stopped_step, "counts": summary.counts,
-            });
+            let mut report = serde_json::to_value(&summary)?;
+            report["version"] = if summary.reviewed_proposals.is_some() {
+                2
+            } else {
+                1
+            }
+            .into();
+            report["kind"] = "native_receipt_replay".into();
             writeln!(ui.out, "{report}")?;
         } else {
             let state = match summary.state {
@@ -60,6 +83,13 @@ impl CheckReceipt {
                 "{} UTC | {} | {state}",
                 summary.date, summary.provider
             )?;
+            if let Some(count) = summary.reviewed_proposals {
+                writeln!(
+                    ui.out,
+                    "  Selected {} of {count} proposals from the checked plan",
+                    summary.counts.values().sum::<usize>()
+                )?;
+            }
             if let Some(step) = summary.stopped_step {
                 writeln!(ui.out, "  Stopped at: {}", step.replace('_', " "))?;
             }

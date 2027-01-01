@@ -6,12 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::config::{valid_figma_id, valid_okta_domain, valid_okta_id};
-use crate::snapshot::{DirectSnapshot, EntraSnapshot, OktaSnapshot, valid_batch};
-use crate::{Seat, hex_digest};
+use crate::snapshot::{DirectSnapshot, EntraSnapshot, OktaSnapshot, valid_batch, valid_records};
+use crate::{Seat, hex_digest, valid_pin};
 
+pub(crate) const PLAN_MIB: u64 = 16;
 pub(crate) const INVALID: &str =
     "invalid or mismatched snapshot and receipt; keep both originals and verify the batch";
 
@@ -39,6 +41,10 @@ pub struct ReplaySummary {
     /// For a recorded stop only: preflight, patch, destination_add,
     /// source_removal or verification. An interruption cannot establish this.
     pub stopped_step: Option<&'static str>,
+    /// Size of the full independently checked preview, before selection.
+    /// Absent for v1 approvals, which have no review plan binding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewed_proposals: Option<usize>,
     /// Number of selected records per recorded outcome, using the history labels.
     pub counts: BTreeMap<&'static str, usize>,
 }
@@ -46,11 +52,53 @@ pub struct ReplaySummary {
 /// Check two independently retained SHA-256 digests and replay the ordered v1
 /// JSONL events. Supply the current UTC day. No filesystem or provider access.
 /// A valid stopped or interrupted batch returns a summary, not an error.
+/// A v2 approval requires [`replay_with_plan`] instead.
 pub fn replay(
     snapshot: &[u8],
     snapshot_sha256: &str,
     receipt: &[u8],
     receipt_sha256: &str,
+    today: Date,
+) -> Result<ReplaySummary, &'static str> {
+    check(
+        snapshot,
+        snapshot_sha256,
+        receipt,
+        receipt_sha256,
+        None,
+        today,
+    )
+}
+
+/// Check a v2 approval against the full saved provider preview and all three
+/// independently retained SHA-256 digests. This checks the selected assignments,
+/// not the truth of the original activity, the policy or the current live state.
+/// Unbound v1 approvals cannot be linked retroactively.
+pub fn replay_with_plan(
+    snapshot: &[u8],
+    snapshot_sha256: &str,
+    receipt: &[u8],
+    receipt_sha256: &str,
+    plan: &[u8],
+    plan_sha256: &str,
+    today: Date,
+) -> Result<ReplaySummary, &'static str> {
+    check(
+        snapshot,
+        snapshot_sha256,
+        receipt,
+        receipt_sha256,
+        Some((plan, plan_sha256)),
+        today,
+    )
+}
+
+fn check(
+    snapshot: &[u8],
+    snapshot_sha256: &str,
+    receipt: &[u8],
+    receipt_sha256: &str,
+    plan: Option<(&[u8], &str)>,
     today: Date,
 ) -> Result<ReplaySummary, &'static str> {
     if snapshot.len() > 1024 * 1024 || receipt.len() > 2 * 1024 * 1024 {
@@ -66,11 +114,31 @@ pub fn replay(
     if TimeZone::UTC.to_datetime(batch.last).date() > today {
         return Err("future receipt event; check the UTC date");
     }
+    let reviewed_proposals = match (batch.plan_sha256.as_deref(), plan) {
+        (None, None) => None,
+        (None, Some(_)) => return Err("this approval has no saved plan binding"),
+        (Some(_), None) => {
+            return Err("this approval requires the original review plan and its SHA-256");
+        }
+        (Some(bound), Some((bytes, pin))) => {
+            if bytes.len() as u64 > PLAN_MIB * 1024 * 1024
+                || !bound.eq_ignore_ascii_case(pin)
+                || hex_digest(Sha256::digest(bytes)) != bound
+            {
+                return Err("expected the original review plan and matching SHA-256");
+            }
+            Some(
+                match_plan(bytes, snapshot, &batch)
+                    .ok_or("review plan does not match the selected assignments")?,
+            )
+        }
+    };
     Ok(ReplaySummary {
         date: TimeZone::UTC.to_datetime(batch.at).date().to_string(),
         counts: batch.counts(),
         state: batch.state,
         stopped_step: batch.stopped_step,
+        reviewed_proposals,
         provider: batch.provider,
     })
 }
@@ -112,6 +180,8 @@ enum Event {
         version: u8,
         provider: String,
         snapshot_sha256: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plan_sha256: Option<String>,
         records: Vec<usize>,
     },
     Started {
@@ -142,6 +212,7 @@ pub(crate) struct Batch {
     pub changes: Vec<Change>,
     state: State,
     stopped_step: Option<&'static str>,
+    plan_sha256: Option<String>,
     last: Timestamp,
 }
 
@@ -180,6 +251,9 @@ impl Batch {
             .join(", ");
         if self.state == State::Interrupted {
             text.push_str(" (interrupted; verify)");
+        }
+        if self.plan_sha256.is_some() {
+            text.push_str(" (plan linked; not checked)");
         }
         text
     }
@@ -293,6 +367,59 @@ fn selection(bytes: &[u8], provider: &str) -> Option<Vec<(String, Change)>> {
     Some(changes)
 }
 
+fn match_plan(bytes: &[u8], snapshot: &[u8], batch: &Batch) -> Option<usize> {
+    // The live writer compares canonical pretty JSON byte-for-byte, including
+    // the proposals later excluded by the operator. Reject duplicate keys too.
+    let mut plan: Value = serde_json::from_slice(bytes).ok()?;
+    plan.sort_all_objects();
+    let saved: Value = serde_json::from_slice(snapshot).ok()?;
+    let inputs = plan.get("inputs")?.as_object()?;
+    if plan.as_object()?.len() != 3
+        || plan.get("version")? != 1
+        || inputs.len() != 4
+        || inputs.get("export_date")? != &saved["export_date"]
+        || inputs.get("mapping_version")?.as_str()?.trim().is_empty()
+        || !valid_pin(inputs.get("csv_sha256")?.as_str()?)
+        || !valid_pin(inputs.get("policy_sha256")?.as_str()?)
+        || serde_json::to_vec_pretty(&plan).ok()? != bytes
+    {
+        return None;
+    }
+    let preview = plan.get_mut("preview")?;
+    let fields = preview.as_object_mut()?;
+    for key in ["version", "created_at", "export_date"] {
+        if fields.insert(key.into(), saved[key].clone()).is_some() {
+            return None;
+        }
+    }
+    for row in preview.get_mut("changes")?.as_array_mut()? {
+        let fields = row.as_object_mut()?;
+        if fields.remove("reason")?.as_str()?.trim().is_empty()
+            || !matches!(
+                fields.remove("confidence")?.as_str()?,
+                "High" | "Medium" | "Low"
+            )
+        {
+            return None;
+        }
+    }
+    // Validate *all* identities and mappings together, even if the snapshot
+    // contains only one row. No batch cap applies to a full preview.
+    let rows = selection(&serde_json::to_vec(preview).ok()?, &batch.provider)?;
+    if !valid_records(rows.iter().map(|(id, c)| (c.record, id.as_str())))
+        || rows.iter().any(|(_, c)| c.from == c.to)
+    {
+        return None;
+    }
+    let selected: BTreeSet<_> = batch.changes.iter().map(|c| c.record as u64).collect();
+    preview.get_mut("changes")?.as_array_mut()?.retain(|row| {
+        row["record"]
+            .as_u64()
+            .is_some_and(|n| selected.contains(&n))
+    });
+    (*preview == saved).then_some(rows.len())
+}
+
 pub(crate) fn parse(bytes: &[u8], log: &[u8]) -> Option<Batch> {
     #[derive(Deserialize)]
     struct Header {
@@ -322,6 +449,7 @@ pub(crate) fn parse(bytes: &[u8], log: &[u8]) -> Option<Batch> {
     let (mut approved, mut started) = (false, false);
     let mut state = State::Interrupted;
     let mut stopped_step = None;
+    let mut plan_sha256 = None;
     for line in std::str::from_utf8(log).ok()?.lines() {
         let line: Line = decode(line.as_bytes())?;
         let time: Timestamp = line.at.parse().ok()?;
@@ -332,16 +460,22 @@ pub(crate) fn parse(bytes: &[u8], log: &[u8]) -> Option<Batch> {
         let i = verified + unchanged;
         match line.event {
             Event::Approved {
-                version: 1,
+                version,
                 provider,
                 snapshot_sha256,
+                plan_sha256: binding,
                 records: ids,
             } if !approved
                 && provider == data.provider
                 && digest == snapshot_sha256
                 && ids == records =>
             {
-                approved = true
+                match (version, binding) {
+                    (1, None) => {}
+                    (2, Some(pin)) if valid_pin(&pin) => plan_sha256 = Some(pin),
+                    _ => return None,
+                }
+                approved = true;
             }
             Event::Started { record }
                 if approved && !started && records.get(i) == Some(&record) =>
@@ -411,6 +545,7 @@ pub(crate) fn parse(bytes: &[u8], log: &[u8]) -> Option<Batch> {
         changes,
         state,
         stopped_step,
+        plan_sha256,
         last,
     })
 }

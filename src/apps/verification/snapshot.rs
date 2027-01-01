@@ -13,8 +13,8 @@ use super::{Baseline, Coverage, Status};
 use crate::apps::{
     contracts::agreement::SubscriptionIndex, middleware, portfolio::PORTFOLIO_LIMIT, valid_key,
 };
-use crate::hex_digest;
 use crate::people::{fresh_export, parse_export_date};
+use crate::{hex_digest, valid_pin};
 
 const KIND: &str = "manual_assignment_snapshot";
 const MIDDLEWARE: &str = "middleware_assignment_snapshot";
@@ -113,13 +113,6 @@ pub(crate) fn verification_entries<'a>(
         .iter()
         .map(|(key, work)| (key.as_str(), work))
         .collect())
-}
-
-fn valid_pin(pin: &str) -> bool {
-    pin.len() == 64
-        && pin
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 impl Entry {

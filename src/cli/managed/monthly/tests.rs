@@ -151,7 +151,7 @@ fn review_reprices_each_subset_and_never_offers_excluded_or_blocked_changes() {
     assert_eq!(requests.lock().unwrap().len(), 1);
 
     let (result, _) = interact("APPLY 1\n", |ui| {
-        managed::confirm_and_apply(ui, &client, &preview, &[0], &snapshot)
+        managed::confirm_and_apply(ui, &client, &preview, &[0], &snapshot, None)
     });
     result.unwrap();
     let events = managed::take_receipt(&snapshot);

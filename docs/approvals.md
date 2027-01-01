@@ -75,12 +75,14 @@ seatwise --directory directory.csv figma apply people.csv --as-of YYYY-MM-DD --p
 
 ## Read an execution receipt
 
-For the command above, keep these two files together:
+For the command above, keep the **full original review plan** and these two files:
 
 | File | What it tells you |
 |---|---|
 | `before.json` | Who was selected, **including people never reached**. Records original and target seats, tenant and user IDs, group IDs for identity providers and app role IDs for Entra. |
 | `before.receipt.jsonl` | What Seatwise recorded, one timestamped JSON event per line. `approved` links the provider and ordered record numbers to the SHA-256 of the exact snapshot bytes. |
+
+When `apply` or `monthly` checks `--plan`, the v2 `approved` event also records the SHA-256 of the exact plan compared to the full live preview **before** any exclusions. The snapshot stays at v1 and contains only the selection. Without `--plan`, the approval stays at v1. Older receipts have no plan binding, even if the operator used a plan.
 
 Seatwise saves `started` before each attempt. A `result` of `verified` or `already_at_target` means it observed the target. A finished batch ends with `completed` and counts. `stopped` lists the remaining `not_attempted` records.
 
@@ -96,16 +98,19 @@ Plans, snapshots and receipts omit names, emails and tokens. IDs, record numbers
 
 ## Check an archived execution receipt
 
-When closing a batch, record the SHA-256 of **each** original file separately in a trusted, private change record. Hash the receipt only after the writer has stopped. Use those saved values later, not hashes calculated from the copies under review:
+Record the SHA-256 of the plan at review, then the snapshot and final receipt separately in a trusted, private change record. Hash the receipt only after the writer has stopped. Use those saved values later, not hashes calculated from the copies under review:
 
 ```sh
 seatwise check-receipt --snapshot snapshots/before.json --snapshot-sha256 SNAPSHOT_PIN \
-  --receipt snapshots/before.receipt.jsonl --receipt-sha256 RECEIPT_PIN --json
+  --receipt snapshots/before.receipt.jsonl --receipt-sha256 RECEIPT_PIN \
+  --plan plans/review.plan.json --plan-sha256 PLAN_PIN --json
 ```
 
-This is an offline check for Figma Direct, Okta and Entra v1 snapshots (up to 1 MiB) and execution logs (up to 2 MiB). It checks both pins, provider-specific identities and assignments, the approval's snapshot digest and selected records, then the ordered attempts, results and terminal counts. It doesn't need today's policy or credentials. For manual and middleware comparison JSON use [`app replay`](applications.md#replay-a-historical-receipt) instead.
+For a **v1 approval**, omit both plan arguments. Seatwise won't attach a plan retroactively. A **v2 approval** requires both. Seatwise checks the whole plan (up to 16 MiB), including consistent identities and grant mappings across excluded proposals. The snapshot must be an exact ordered subset for the same provider, tenant, application and export date, including original and target seats, users, groups and app roles. It doesn't recalculate the original policy or activity.
 
-`native_receipt_replay` v1 reports the original UTC day, provider, `state`, `stopped_step` and counts. It doesn't print identifiers or transitions. A rejected destination add is different from a rejected source removal: in the latter case both groups may still grant access.
+Both modes check the pinned Figma Direct, Okta or Entra snapshot (up to 1 MiB) and execution log (up to 2 MiB), the approval's snapshot digest and selected records, then the ordered attempts, results and terminal counts. No policy or credentials are needed. For manual and middleware comparison JSON use [`app replay`](applications.md#replay-a-historical-receipt) instead.
+
+`native_receipt_replay` v1 reports the original UTC day, provider, `state`, `stopped_step` and counts. Version 2 adds `reviewed_proposals`, the full preview count before selection. Neither prints identifiers or transitions. A rejected destination add is different from a rejected source removal: in the latter case both groups may still grant access.
 
 | Exit | Interpretation |
 |---|---|

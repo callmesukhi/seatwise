@@ -42,7 +42,7 @@ fn review(
         out: &mut out,
         color: false,
     };
-    let result = confirm_and_apply(&mut ui, client, preview, selected, path);
+    let result = confirm_and_apply(&mut ui, client, preview, selected, path, None);
     (result, String::from_utf8(out).unwrap())
 }
 

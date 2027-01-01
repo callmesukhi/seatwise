@@ -81,9 +81,10 @@ pub(super) fn run<P: Provider>(
         P::NAME
     ))?;
     let (preview, live) = client.reconcile(&people, as_of)?;
-    if let Some(plan) = plan {
-        plan.check_or_save(&client, &preview)?;
-    }
+    let matched = match plan {
+        Some(plan) => plan.check_or_save(&client, &preview)?,
+        None => None,
+    };
     summary(ui, P::NAME, &people, &preview, live)?;
     let review = Review {
         people: &people,
@@ -114,14 +115,14 @@ pub(super) fn run<P: Provider>(
             writeln!(ui.out, "Preview only. No seats changed.")?;
             Ok(())
         }
-        Action::Apply { snapshot, plan } => {
-            if plan.is_some() {
+        Action::Apply { snapshot, .. } => {
+            if matched.is_some() {
                 writeln!(
                     ui.out,
                     "Review plan matches the current inputs and live proposals."
                 )?;
             }
-            approve(ui, &review, &client, &preview, snapshot)
+            approve(ui, &review, &client, &preview, snapshot, matched.as_ref())
         }
     }
 }
@@ -327,6 +328,7 @@ fn approve<P: Provider>(
     client: &P,
     preview: &Preview<P::Assignment>,
     snapshot: &Path,
+    matched: Option<&plan::Matched>,
 ) -> Result<()> {
     if preview.eligible.is_empty() {
         writeln!(ui.out, "No eligible changes. No seats changed.")?;
@@ -342,7 +344,7 @@ fn approve<P: Provider>(
             .collect();
         review.scenario(ui, "Selected for review", &records)?;
     }
-    confirm_and_apply(ui, client, preview, &selected, snapshot)
+    confirm_and_apply(ui, client, preview, &selected, snapshot, matched)
 }
 
 fn explain<P: Provider>(
@@ -374,6 +376,7 @@ pub(super) fn confirm_and_apply<P: Provider>(
     preview: &Preview<P::Assignment>,
     selected: &[usize],
     snapshot: &Path,
+    matched: Option<&plan::Matched>,
 ) -> Result<()> {
     let count = selected.len();
     if count == 0 {
@@ -424,7 +427,7 @@ pub(super) fn confirm_and_apply<P: Provider>(
     }
     client.check_apply(as_of)?;
     let records: Vec<_> = batch.iter().map(|c| c.record).collect();
-    let mut receipt = Receipt::begin(snapshot, as_of, client.snapshot(&batch), &records)?;
+    let mut receipt = Receipt::begin(snapshot, as_of, client.snapshot(&batch), &records, matched)?;
     writeln!(
         ui.out,
         "Snapshot saved. Recording results and rechecking each seat before applying."

@@ -75,6 +75,13 @@ fn formula_like(value: &str) -> bool {
     ]) || value.starts_with(char::is_control)
 }
 
+fn valid_pin(pin: &str) -> bool {
+    pin.len() == 64
+        && pin
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 fn hex_digest(hash: sha2::digest::Output<sha2::Sha256>) -> String {
     use std::fmt::Write as _;
 
