@@ -4,7 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
-- [Directory group verification](docs/applications.md#verify-a-directory-group-downgrade) binds one accepted downgrade to dedicated groups, exports private single-person routing and compares independent directory and application evidence for everyone in scope. No directory writes.
+- [Directory group verification](docs/applications.md#verify-a-directory-group-downgrade) binds one accepted downgrade to dedicated groups and compares independent directory and application evidence for everyone in scope. Use `app group-review --before-app CSV --before-directory JSON` to recheck original assignments before exporting private single-person routing. No directory writes.
 - Catalog v60 replaces the Semrush template with [Semrush One seat review](docs/applications.md#semrush-one-seats). Reconcile the included owner and purchased slots separately from toolkit access. Replace legacy rules, remove pricing and regenerate detailed reviews.
 - `Workspace::preview_submission` lets an offline host check the reviewed portfolio, workflow simulation and receiver route. It returns the accepted-only forecast and expected submission digest without publishing anything.
 - [Preview a local workflow handoff](docs/applications.md#submit-a-request-to-local-middleware) with `app submit` or **35**. Queue one same-day request only after checking the receiver's route and typing confirmation. `app check-submission` checks the exact file offline, not approval. `app replay --route` (**27**, choice **8**) adds exact rule matching to historical replay JSON v3.

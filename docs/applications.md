@@ -937,6 +937,29 @@ seatwise app replay --worklist queue.json --snapshot groups.json --snapshot-sha2
 
 The private v7 receipt binds both original exports. Keep its SHA-256 separately. Inspect `application_records`, `directory_records` and the combined `records` under the selected profile. Missing people or bindings need review. If `person-1` still has both groups, record 2 differs even when the application shows Basic. An unexpected change for protected `person-2` also returns exit 3. Invalid scope, substituted identities or a changed file on replay stop the comparison. A match is not proof of execution or savings.
 
+#### Recheck both systems before sharing routing
+
+For a fresh comparison instead of snapshot-only routing, choose **27** then **13** on the capture day, **before** any change. Collect two new independent exports after taking the snapshot. Use a single CSV file here, not the observation directory used by `verify`.
+
+```sh
+seatwise app group-review --worklist queue.json --snapshot groups.json \
+  --snapshot-sha256 SNAPSHOT_PIN --before-app before.csv \
+  --before-directory before.json --export checked-routing.json
+```
+
+In this example, `before.csv` must explicitly show that Lea still has Pro **and does not have Basic**. Include everyone else at their original tier:
+
+```csv
+application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin
+custom,studio,team42,2026-12-20,app-1,lea@example.com,pro,true,true,false
+custom,studio,team42,2026-12-20,app-1,lea@example.com,basic,false,true,false
+custom,studio,team42,2026-12-20,app-2,ira@example.com,basic,true,true,false
+```
+
+Use the same `directory_group_observations` v1 schema for `before.json`. Collect the actual direct and effective group lists for every person. Here both lists for `person-1` should be `["group-pro"]`, and both for `person-2` should be `["group-basic"]`. Confirm that both groups are still dedicated and static. A missing destination binding, extra grant, changed identity, lost access or an already completed move stops the export. Reconcile the discrepancy instead of falling back to snapshot-only routing.
+
+The private v2 routing file adds `before_app_sha256` and `before_directory_sha256` to the v1 fields. Retain both original files privately and check these digests separately. Matching files do not prove collection time, current protections, activity, authorization or future synchronization. Verify those independently and collect **new** observations after any change.
+
 ### Compare the outcome of manual work
 
 If you didn't [save original assignments](#save-original-assignments), use `--before` with a private, immutable copy of the original roster with a dedicated **`user_id`** column of stable application IDs. Keep the original profile, commercial terms and all grant, linked roster and usage evidence unchanged. With either method, after separate approval, manual work and synchronization, obtain **independent, effective** assignment evidence from the application, not an IdP request log.

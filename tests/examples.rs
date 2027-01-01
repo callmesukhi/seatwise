@@ -7245,7 +7245,7 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 
 const GROUP_EXAMPLE: &str = "### Verify a directory group downgrade";
 
-fn group_csvs() -> [&'static str; 4] {
+fn group_csvs() -> [&'static str; 5] {
     let mut blocks = include_str!("../docs/applications.md")
         .split_once(GROUP_EXAMPLE)
         .unwrap()
@@ -7273,7 +7273,7 @@ fn group_snapshot_requires_a_closed_review_and_a_dedicated_populated_destination
     use seatwise::apps::portfolio::decisions::Decision;
     let day = jiff::civil::date(2026, 12, 20);
     let profile = documented_block(GROUP_EXAMPLE, "```toml");
-    let [people, roles, members, _] = group_csvs();
+    let [people, roles, members, ..] = group_csvs();
     let capture = |profile: &str, people: &str, roles: &str, members: &str| {
         let host = workspace(&[
             ("seatwise.d/studio.toml", profile),
@@ -7345,16 +7345,9 @@ fn group_snapshot_requires_a_closed_review_and_a_dedicated_populated_destination
     );
 }
 
-#[test]
-fn group_receipt_needs_both_exports_including_the_empty_source_and_protected_member() {
-    use seatwise::apps::{
-        portfolio::decisions::Decision,
-        verification::{Coverage, Replay, Snapshot},
-    };
-    use serde_json::{Value, json};
-    let day = jiff::civil::date(2026, 12, 20);
-    let later = jiff::civil::date(2027, 1, 10);
-    let [people, roles, members, effective] = group_csvs();
+fn group_decisions(day: jiff::civil::Date) -> (Workspace<'static>, Vec<u8>, Vec<u8>, String) {
+    use seatwise::apps::portfolio::decisions::Decision;
+    let [people, roles, members, ..] = group_csvs();
     let host = workspace(&[
         (
             "seatwise.d/studio.toml",
@@ -7371,15 +7364,110 @@ fn group_receipt_needs_both_exports_including_the_empty_source_and_protected_mem
         .record("studio", 2, Decision::Accepted, Some("case-42"))
         .unwrap();
     let (reply, pin) = review.sheet.export().unwrap();
-    let capture = |date, pin: &str, hold| {
-        host.archive_group_decisions(date, &review.audit_json, &reply, pin, hold)
+    (host, review.audit_json, reply, pin)
+}
+
+#[test]
+fn checked_group_routing_requires_the_original_state_on_both_sides() {
+    use seatwise::apps::verification::Snapshot;
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let (host, audit, reply, pin) = group_decisions(day);
+    let archive = host
+        .archive_group_decisions(day, &audit, &reply, &pin, false)
+        .unwrap();
+    let snapshot = Snapshot::parse_pinned(
+        &archive.snapshot_json,
+        &archive.snapshot_sha256,
+        &archive.worklist_json,
+        None,
+        day,
+        day,
+    )
+    .unwrap();
+    let [_, _, _, after, before] = group_csvs();
+    let post = documented_block(GROUP_EXAMPLE, "```json")
+        .replace("SNAPSHOT_PIN", &archive.snapshot_sha256);
+    let mut directory: Value = serde_json::from_str(&post).unwrap();
+    for field in ["direct_groups", "effective_groups"] {
+        directory["observations"][0][field] = json!(["group-pro"]);
+    }
+    let original = directory.to_string();
+    let check = |app: &str, groups: &str| {
+        snapshot.checked_group_review(day, app.as_bytes(), groups.as_bytes())
     };
+    let checked = check(before, &original).unwrap();
+    let mut expected = snapshot.group_review(day).unwrap();
+    expected["version"] = json!(2);
+    expected["before_app_sha256"] = json!(digest(before));
+    expected["before_directory_sha256"] = json!(digest(&original));
+    assert_eq!(checked, expected);
+    assert_eq!(
+        snapshot
+            .compare_groups(before.as_bytes(), original.as_bytes())
+            .unwrap()
+            .needs_review,
+        1
+    );
+    assert!(check(after, &original).is_err());
+    assert!(check(before, &post).is_err());
+    assert!(
+        snapshot
+            .checked_group_review(
+                day.tomorrow().unwrap(),
+                before.as_bytes(),
+                original.as_bytes()
+            )
+            .is_err()
+    );
+    for csv in [
+        before
+            .lines()
+            .filter(|s| !s.contains("lea@example.com,basic"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        before.replace("basic,false,true", "basic,true,true"),
+        before.replace(
+            "ira@example.com,basic,true,true,false",
+            "ira@example.com,basic,true,true,true",
+        ),
+        before.replace("2026-12-20", "2026-12-19"),
+    ] {
+        assert!(check(&csv, &original).is_err());
+    }
+    for (path, value) in [
+        (
+            "/observations/0/effective_groups",
+            json!(["group-pro", "group-basic"]),
+        ),
+        ("/observations/1/direct_groups", json!([])),
+        ("/bindings/1/dedicated_static", json!(false)),
+        ("/observations/1/group_only", json!(false)),
+    ] {
+        let mut changed = directory.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(check(before, &changed.to_string()).is_err(), "{path}");
+    }
+    directory["bindings"].as_array_mut().unwrap().pop();
+    assert!(check(before, &directory.to_string()).is_err());
+}
+
+#[test]
+fn group_receipt_needs_both_exports_including_the_empty_source_and_protected_member() {
+    use seatwise::apps::verification::{Coverage, Replay, Snapshot};
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let later = jiff::civil::date(2027, 1, 10);
+    let [_, _, _, effective, _] = group_csvs();
+    let (host, audit, reply, pin) = group_decisions(day);
+    let capture =
+        |date, pin: &str, hold| host.archive_group_decisions(date, &audit, &reply, pin, hold);
     assert!(capture(day, &"0".repeat(64), false).is_err());
     assert!(capture(day, &pin, true).is_err());
     assert!(capture(day.tomorrow().unwrap(), &pin, false).is_err());
     let archive = capture(day, &pin, false).unwrap();
     let ordinary = host
-        .archive_decisions(day, &review.audit_json, &reply, &pin, false)
+        .archive_decisions(day, &audit, &reply, &pin, false)
         .unwrap();
     assert_eq!(archive.worklist_json, ordinary.worklist_json);
     let parse = |bytes: &[u8], pin: &str| {

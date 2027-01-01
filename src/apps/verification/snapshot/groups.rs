@@ -2,12 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use super::{Baseline, Snapshot, Status};
+use super::{Baseline, Coverage, Phase, Snapshot, Status};
 use crate::apps::evidence::{Action, Finding, Owner};
 use crate::apps::grants::{GrantKind, Grants, schema::DIRECTORY_OWNERS, valid_user_id};
+use crate::apps::verification::compare_scenarios;
+use crate::hex_digest;
 
 const SCOPE: &str =
     "use one directory, one dedicated static group per tier and one seat per person";
@@ -139,6 +143,7 @@ impl Directory {
         baseline: &Baseline,
         snapshot: &Snapshot,
         bytes: &[u8],
+        phase: Phase,
     ) -> Result<BTreeMap<usize, Status>, &'static str> {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err("directory observations exceed 16 MiB");
@@ -199,7 +204,10 @@ impl Directory {
             let [assignment] = member.assignments.as_slice() else {
                 return Err(SCOPE);
             };
-            let tier = assignment.target.as_ref().unwrap_or(&assignment.license);
+            let tier = match phase {
+                Phase::Before => &assignment.license,
+                Phase::After => assignment.target.as_ref().unwrap_or(&assignment.license),
+            };
             let group = self.groups.get(tier).ok_or(SCOPE)?;
             let membership = match observed.get(user) {
                 None => Status::Incomplete,
@@ -243,7 +251,7 @@ impl Snapshot {
     /// Minimize today's pinned group snapshot to the one accepted assignment.
     /// Save privately for independent administrator review. This does not
     /// recheck current membership, confer approval or call the directory.
-    pub fn group_review(&self, today: jiff::civil::Date) -> Result<Value, &'static str> {
+    pub fn group_review(&self, today: Date) -> Result<Value, &'static str> {
         if self.archive.version != 3 || self.archive.captured_on != today.to_string() {
             return Err("use today's decision-bound directory group snapshot (v3)");
         }
@@ -277,6 +285,53 @@ impl Snapshot {
                 "After sync, independently verify directory grants and effective application seats for everyone."
             ]
         });
+        review.sort_all_objects();
+        Ok(review)
+    }
+
+    /// Return private v2 routing only if independent same-day exports still
+    /// match every original seat, group binding and membership. Includes both
+    /// file digests. The caller must verify provenance, ordering and approval.
+    pub fn checked_group_review(
+        &self,
+        today: Date,
+        application_csv: &[u8],
+        directory_json: &[u8],
+    ) -> Result<Value, &'static str> {
+        let mut review = self.group_review(today)?;
+        if self.as_of != today {
+            return Err("compare pre-change observations on the snapshot date");
+        }
+        if application_csv.len() > super::MAX_SIZE {
+            return Err("application observations exceed 64 MiB");
+        }
+        let entry = self.archive.profiles.values().next().ok_or(SELECTION)?;
+        let baseline = &entry.baseline;
+        let seats = compare_scenarios(
+            baseline.scenarios_at(Coverage::WholeInventory, Phase::Before)?,
+            application_csv,
+            baseline.scope(),
+            today,
+        )?;
+        if seats.values().any(|s| *s != Status::Matches) {
+            return Err(
+                "pre-change application evidence is incomplete or differs from the original assignments",
+            );
+        }
+        let groups = entry.directory.as_ref().ok_or(SELECTION)?.compare(
+            baseline,
+            self,
+            directory_json,
+            Phase::Before,
+        )?;
+        if groups.values().any(|s| *s != Status::Matches) {
+            return Err(
+                "pre-change directory evidence is incomplete or differs from the original group assignments",
+            );
+        }
+        review["version"] = json!(2);
+        review["before_app_sha256"] = json!(hex_digest(Sha256::digest(application_csv)));
+        review["before_directory_sha256"] = json!(hex_digest(Sha256::digest(directory_json)));
         review.sort_all_objects();
         Ok(review)
     }

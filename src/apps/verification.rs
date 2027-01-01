@@ -66,6 +66,12 @@ struct Scenario<'a> {
     access_loss: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Before,
+    After,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Assignment {
@@ -189,6 +195,14 @@ impl Baseline {
     }
 
     fn scenarios(&self, coverage: Coverage) -> Result<BTreeMap<&str, Scenario<'_>>, &'static str> {
+        self.scenarios_at(coverage, Phase::After)
+    }
+
+    fn scenarios_at(
+        &self,
+        coverage: Coverage,
+        phase: Phase,
+    ) -> Result<BTreeMap<&str, Scenario<'_>>, &'static str> {
         if self.scope().validate()?.id == "figma" {
             return Err("expected a mapped application and workspace");
         }
@@ -221,7 +235,10 @@ impl Baseline {
                 if row.record < 2
                     || !records.insert(row.record)
                     || !valid_key(&row.license)
-                    || scenario.expected.insert(&row.license, !selected).is_some()
+                    || scenario
+                        .expected
+                        .insert(&row.license, !selected || phase == Phase::Before)
+                        .is_some()
                 {
                     return Err("conflicting original assignments");
                 }
@@ -234,9 +251,15 @@ impl Baseline {
                     return Err("invalid proposed transition");
                 }
                 has_selection |= selected;
-                scenario.access_loss |= row.action.is_some_and(Action::access_risk);
+                scenario.access_loss |=
+                    phase == Phase::After && row.action.is_some_and(Action::access_risk);
                 if let Some(target) = &row.target {
-                    if !valid_key(target) || scenario.expected.insert(target, true).is_some() {
+                    if !valid_key(target)
+                        || scenario
+                            .expected
+                            .insert(target, phase == Phase::After)
+                            .is_some()
+                    {
                         return Err("conflicting destination assignments");
                     }
                 }

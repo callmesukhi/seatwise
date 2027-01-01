@@ -30,6 +30,12 @@ pub struct GroupReview {
     /// Separately recorded digest of that snapshot.
     #[arg(long)]
     snapshot_sha256: String,
+    /// Recheck every original seat against today's independent application CSV.
+    #[arg(long, requires = "before_directory", value_name = "CSV")]
+    before_app: Option<PathBuf>,
+    /// Recheck every original binding and membership against today's directory observations.
+    #[arg(long, requires = "before_app", value_name = "JSON")]
+    before_directory: Option<PathBuf>,
     /// New private .json file for the administrator.
     #[arg(long)]
     export: PathBuf,
@@ -46,22 +52,35 @@ impl GroupReview {
             day,
             day,
         )?;
-        let review = snapshot.group_review(day)?;
+        let (review, evidence) = match (&self.before_app, &self.before_directory) {
+            (Some(app), Some(directory)) => (
+                snapshot.checked_group_review(
+                    day,
+                    &read_artifact(app, "pre-change application observations", 64)?,
+                    &read_artifact(directory, "pre-change directory observations", 16)?,
+                )?,
+                "Both pre-change exports match the original assignments.",
+            ),
+            (None, None) => (
+                snapshot.group_review(day)?,
+                "Snapshot only. Current assignments were not checked.",
+            ),
+            _ => return Err("supply both --before-app and --before-directory".into()),
+        };
         let pin = hex_digest(Sha256::digest(serde_json::to_vec_pretty(&review)?));
         super::export_json(&self.export, &review)?;
         writeln!(
             ui.out,
-            "Private routing saved for one downgrade. Recheck live grants and obtain separate approval. No changes applied.\nGroup review SHA-256: {pin}"
+            "Private routing saved for one downgrade. {evidence} Recheck live grants and obtain separate approval. No changes applied.\nGroup review SHA-256: {pin}"
         )?;
         Ok(())
     }
 
-    pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+    pub(super) fn guided(ui: &mut Terminal<'_>, recheck: bool) -> Result<()> {
         let prompts = [
             "Accepted manual worklist bundle JSON:",
             "Today's private directory group snapshot JSON:",
             "Separately saved snapshot SHA-256:",
-            "New private group review file (.json):",
         ];
         let mut answers = prompts.map(|_| String::new());
         for (prompt, answer) in prompts.into_iter().zip(&mut answers) {
@@ -70,12 +89,33 @@ impl GroupReview {
                 return Ok(());
             }
         }
-        let [worklist, snapshot, snapshot_sha256, export] = answers;
+        let [worklist, snapshot, snapshot_sha256] = answers;
+        let (before_app, before_directory) = if recheck {
+            let app =
+                ui.prompt("Today's pre-change application observations CSV (Enter to cancel):")?;
+            if app.is_empty() {
+                return Ok(());
+            }
+            let directory =
+                ui.prompt("Today's pre-change directory observations JSON (Enter to cancel):")?;
+            if directory.is_empty() {
+                return Ok(());
+            }
+            (Some(app.into()), Some(directory.into()))
+        } else {
+            (None, None)
+        };
+        let export = ui.prompt("New private group review file (.json):")?;
+        if export.is_empty() {
+            return Ok(());
+        }
         if ui.confirm("Save the selected person's application, directory and group IDs for separate administrator review?", false)? {
             Self {
                 worklist: worklist.into(),
                 snapshot: snapshot.into(),
                 snapshot_sha256,
+                before_app,
+                before_directory,
                 export: export.into(),
             }.run(ui)?;
         }

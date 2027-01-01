@@ -837,7 +837,8 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
             ui.step("1 Save without a decision sheet, 2 Prepare blank observations, 3 Compare effective licenses")?;
             ui.step("4 Save manual bundle against pinned decisions, 5 Save middleware simulation against pinned decisions")?;
             ui.step("6 Replay a historical receipt, 7 Replay with independent middleware grants, 8 Replay with grants and the exact receiver route")?;
-            ui.step("Directory groups: 9 Save one downgrade against pinned decisions, 10 Export one person's routing, 11 Compare both exports, 12 Replay both exports")?;
+            ui.step("Directory groups: 9 Save one downgrade against pinned decisions, 10 Export snapshot-only routing, 11 Compare both exports, 12 Replay both exports")?;
+            ui.step("13 Recheck both systems before exporting one person's routing")?;
             match ui
                 .prompt("Choose a snapshot task (Enter to cancel):")?
                 .as_str()
@@ -848,7 +849,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                 "6" => return replay::guided(ui, replay::Evidence::Application),
                 "7" => return replay::guided(ui, replay::Evidence::Grants),
                 "8" => return replay::guided(ui, replay::Evidence::Route),
-                "10" => return snapshot::GroupReview::guided(ui),
+                choice @ ("10" | "13") => return snapshot::GroupReview::guided(ui, choice == "13"),
                 "11" => {
                     compare_groups = true;
                     (false, false)
@@ -861,7 +862,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1 through 12".into()),
+                _ => return Err("choose 1 through 13".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {

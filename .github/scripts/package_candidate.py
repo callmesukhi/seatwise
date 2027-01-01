@@ -208,7 +208,7 @@ def check_directory_groups(directory, run, guide):
     example = example.replace("2026-12-20", today)
     profile = directory / "seatwise.d/studio.toml"
     profile.write_text(example.split("```toml\n", 1)[1].split("```", 1)[0], encoding="ascii")
-    people, roles, members, actual = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    people, roles, members, actual, before = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     for name, content in (("studio.csv", people), ("studio-roles.csv", roles), ("studio-members.csv", members)):
         (directory / name).write_text(content, encoding="ascii")
     run("audit", "--all", "--only", "studio", "--report-details", "proposals", "--export", "studio-audit.json")
@@ -241,6 +241,25 @@ def check_directory_groups(directory, run, guide):
     (folder / "studio.csv").write_text(actual, encoding="ascii")
     report = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0].replace("SNAPSHOT_PIN", pin))
     upstream = directory / "studio-directory.json"
+    original = directory / "studio-before.csv"
+    original.write_text(before, encoding="ascii")
+    checked = directory / "studio-checked.json"
+    preflight = ("app", "group-review", *inputs, "--export", checked.name)
+    run(*preflight, "--before-app", original.name, expected=2)
+    run(*preflight, "--before-directory", upstream.name, expected=2)
+    preflight += ("--before-app", original.name, "--before-directory", upstream.name)
+    upstream.write_bytes(json.dumps(report).encode("ascii"))
+    run(*preflight, expected=1)
+    if checked.exists():
+        raise SystemExit("Directory drift allowed routing")
+    initial = json.loads(upstream.read_bytes())
+    initial["observations"][0].update(direct_groups=["group-pro"], effective_groups=["group-pro"])
+    upstream.write_bytes(json.dumps(initial).encode("ascii"))
+    output += run(*preflight)
+    expected = dict(routing, version=2, before_app_sha256=hashlib.sha256(original.read_bytes()).hexdigest(),
+                    before_directory_sha256=hashlib.sha256(upstream.read_bytes()).hexdigest())
+    if json.loads(checked.read_bytes()) != expected or hashlib.sha256(checked.read_bytes()).hexdigest() not in output:
+        raise SystemExit("Expected private routing pinned to both pre-change exports")
     observed = (*inputs, "--observed", folder.name, "--directory-observed", upstream.name)
     for code in (0, 3):
         if code:

@@ -76,6 +76,8 @@ Split one shared group between two configured exports of the same directory. Eve
 
 Rehearse [directory group verification](applications.md#verify-a-directory-group-downgrade) with a protected destination holder. A shared destination must block capture. Check that only the selected member appears in administrator routing. Restore the old group alongside a correct application downgrade, omit the empty source binding, then remove the protected member's access. None may pass. Replay must require both exact exports.
 
+For [pre-change routing](applications.md#recheck-both-systems-before-sharing-routing), give `app group-review` both fresh exports. Try an already assigned destination and a new effective group on the protected assignment. Neither may create a file. With unchanged assignments, compare the v2 routing digests to the original inputs. Confirm the same inputs cannot pass as a successful post-change comparison.
+
 Put a second authority's assignment for the selected workspace in another profile's export. The selected audit must stop, even if the selected profile has no grant source. Supply both authorities together. Check that competing assignments for one person and license stay in review while unrelated assignments can still be priced.
 
 For [mixed sources](applications.md#mixed-assignment-sources), check a directory grant against a competing middleware rule. Try the same authority in both files, a stale flat export, and a directory ID on a flat-only roster row. Change a flat grant ID after audit and confirm the old worklist cannot be exported.

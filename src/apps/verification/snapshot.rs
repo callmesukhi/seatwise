@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Baseline, Coverage, Status};
+use super::{Baseline, Coverage, Phase, Status};
 use crate::apps::evidence::{Finding, Policy};
 use crate::apps::grants::Grants;
 use crate::apps::{
@@ -544,7 +544,7 @@ impl<'a> Receipts<'a> {
             .map_err(|e| format!("profile {key}: {e}"))?;
         match (&entry.directory, directory, self.snapshot) {
             (Some(directory), Some(bytes), Some(snapshot)) if self.coverage == Coverage::WholeInventory => {
-                let upstream = directory.compare(&entry.baseline, snapshot, bytes)?;
+                let upstream = directory.compare(&entry.baseline, snapshot, bytes, Phase::After)?;
                 receipt["directory_sha256"] = json!(hex_digest(Sha256::digest(bytes)));
                 receipt["directory_records"] = json!(upstream);
                 receipt["application_records"] = json!(results);
