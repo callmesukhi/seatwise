@@ -2884,7 +2884,9 @@ fn connect(ui: &mut Terminal<'_>, config: &Path, app: &apps::Application) -> Res
     }
     let mut profile = new_profile(app, key.clone(), figma.then(|| config.to_owned()));
     if !figma {
-        wizard::configure(ui, app, &mut profile)?;
+        if !wizard::configure(ui, app, &mut profile)? {
+            return Ok(false);
+        }
     } else {
         wizard::source(ui, &mut profile)?;
         wizard::figma_sources(ui, &mut profile)?;
@@ -3384,18 +3386,44 @@ pub(super) fn audit(
     let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
     let evaluation = evaluate_bytes(profile, &bytes, date, &mut portfolio::Coverage::default())?;
     let summary = summarize(profile, date, &evaluation)?;
+    display_mapped_summary(ui, &summary, &evaluation)?;
+    if let Some(file) = export {
+        export_json(
+            file,
+            &mapped_report(&summary, &evaluation.id, &evaluation.rows, level),
+        )?;
+    }
+    let group = if ui.input.is_some()
+        && show.is_none()
+        && export.is_none()
+        && ui.confirm("Show individual emails and activity?", false)?
+    {
+        Show::All
+    } else {
+        show.unwrap_or(Show::Summary)
+    };
+    display_rows(ui, &evaluation.rows, group)?;
+    writeln!(ui.out, "No licenses changed.")?;
+    Ok(summary)
+}
+
+fn display_mapped_summary(
+    ui: &mut Terminal<'_>,
+    summary: &Summary,
+    evaluation: &Evaluation,
+) -> Result<()> {
     let Evaluation {
         rows,
         creative_cloud,
         microsoft_365,
-        id: review_id,
         ..
     } = evaluation;
     writeln!(
         ui.out,
-        "{} / {} | {date} UTC | manual only\nassignments: {} | {}",
+        "{} / {} | {} UTC | manual only\nassignments: {} | {}",
         summary.application,
         summary.workspace,
+        summary.as_of,
         summary.audited,
         decision_counts(summary.changes, summary.reviews, summary.keeps)
     )?;
@@ -3444,22 +3472,7 @@ pub(super) fn audit(
             o.overlicensed.map_or("unpriced".into(), |n| n.to_string())
         )?;
     }
-    display_estimate(ui, &summary)?;
-    if let Some(file) = export {
-        export_json(file, &mapped_report(&summary, &review_id, &rows, level))?;
-    }
-    let group = if ui.input.is_some()
-        && show.is_none()
-        && export.is_none()
-        && ui.confirm("Show individual emails and activity?", false)?
-    {
-        Show::All
-    } else {
-        show.unwrap_or(Show::Summary)
-    };
-    display_rows(ui, &rows, group)?;
-    writeln!(ui.out, "No licenses changed.")?;
-    Ok(summary)
+    display_estimate(ui, summary)
 }
 
 fn display_renewal_split(

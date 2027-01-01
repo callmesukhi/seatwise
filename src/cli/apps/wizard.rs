@@ -13,6 +13,8 @@ use crate::apps::evidence::{Action, Owner, Rule};
 use crate::apps::{Application, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
+mod mapping;
+
 fn choose_plan(ui: &mut Terminal<'_>, app: &Application, current: &str) -> Result<String> {
     let keys = app.plan_keys();
     if !keys.is_empty() {
@@ -71,7 +73,7 @@ pub(super) fn configure(
     ui: &mut Terminal<'_>,
     app: &Application,
     profile: &mut Profile,
-) -> Result<()> {
+) -> Result<bool> {
     ui.step(&format!("{}\n{}\n{}", app.name, app.activity, app.actions))?;
     let plan = choose_plan(ui, app, "unknown")?;
     let capabilities = app.capabilities(&plan);
@@ -102,6 +104,7 @@ pub(super) fn configure(
         }
     };
     p.owner = choose_owner(ui, p.owner)?;
+    let mut inventory = None;
     if recommended {
         writeln!(
             ui.out,
@@ -124,22 +127,36 @@ pub(super) fn configure(
         p.signals = columns.iter().map(|s| s.to_string()).collect();
         writeln!(ui.out, "Required activity dates: {}", columns.join(", "))?;
     } else {
+        let can_pick = app.id == "custom" || app.collection == crate::apps::Collection::Template;
+        if can_pick {
+            writeln!(
+                ui.out,
+                "Type :csv to choose columns by number from a complete assignment CSV and preview the audit before saving."
+            )?;
+        }
         let signals = ui.prompt(&format!(
             "Last-use date columns, comma separated [{}]:",
             app.signals.join(", ")
         ))?;
-        p.signals = if signals.is_empty() {
-            app.signals.iter().map(|s| s.to_string()).collect()
+        if can_pick && signals == ":csv" {
+            inventory = mapping::choose(ui, profile, &mut p)?;
+            if inventory.is_none() {
+                return Ok(false);
+            }
+        } else if signals.is_empty() {
+            p.signals = app.signals.iter().map(|s| s.to_string()).collect();
         } else {
-            signals.split(',').map(|v| v.trim().to_owned()).collect()
-        };
+            p.signals = signals.split(',').map(|v| v.trim().to_owned()).collect();
+        }
     }
     p.days = number(ui, "Inactivity days", Some(90), 30..=730)?;
     p.grace_days = number(ui, "Assignment grace days", Some(30), 0..=365)?;
-    if ui.confirm(
-        "Map different email, license, protection or assignment headers?",
-        false,
-    )? {
+    if inventory.is_none()
+        && ui.confirm(
+            "Map different email, license, protection or assignment headers?",
+            false,
+        )?
+    {
         map_roster(ui, &mut p)?;
     }
     if ui.confirm(
@@ -311,6 +328,9 @@ pub(super) fn configure(
     if profile.grants.as_ref().is_some_and(GrantSource::bound) && profile.account.is_none() {
         profile.account = Some(ui.prompt("Vendor account ID (required for bound-flat grants):")?);
     }
+    if let Some(inventory) = &inventory {
+        inventory.show_tiers(ui, profile, &p)?;
+    }
     ui.step("Manual recommendations only. Unmapped licenses require review.")?;
     if !recommended {
         rules(ui, &mut p, app)?;
@@ -336,9 +356,12 @@ pub(super) fn configure(
         profile.contract = Some(terms);
     }
     renewal(ui, profile)?;
-    source(ui, profile)?;
     profile.policy = Some(p);
-    Ok(())
+    if let Some(inventory) = inventory {
+        return inventory.preview(ui, profile);
+    }
+    source(ui, profile)?;
+    Ok(true)
 }
 
 fn choose_owner(ui: &mut Terminal<'_>, current: Owner) -> Result<Owner> {
@@ -561,7 +584,9 @@ fn rebind(
         return Err("choose a new lowercase workspace key, distinct from the original".into());
     }
     let mut replacement = super::new_profile(app, workspace, None);
-    configure(ui, app, &mut replacement)?;
+    if !configure(ui, app, &mut replacement)? {
+        return Ok(());
+    }
     replacement.validate()?;
     let same_account = |p: &Profile| {
         p.account

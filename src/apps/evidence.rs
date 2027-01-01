@@ -197,6 +197,19 @@ impl Default for Policy {
     }
 }
 
+pub(crate) const RESERVED_HEADERS: [&str; 10] = [
+    "owner",
+    "user_id",
+    "account",
+    "directory_user_id",
+    "authority_id",
+    "seatwise_app",
+    "seatwise_as_of",
+    "seatwise_workspace",
+    "seatwise_period",
+    "seatwise_collector",
+];
+
 impl Policy {
     /// Effective inactivity window for a date column, including the inventory day.
     pub fn window_for(&self, column: &str) -> u32 {
@@ -244,18 +257,7 @@ impl Policy {
         if !(30..=730).contains(&self.days) || self.grace_days > 365 || self.signals.is_empty() {
             return Err("expected activity signals, 30-730 inactivity days and 0-365 grace days");
         }
-        let mut headers = BTreeSet::from([
-            "owner",
-            "user_id",
-            "account",
-            "directory_user_id",
-            "authority_id",
-            "seatwise_app",
-            "seatwise_as_of",
-            "seatwise_workspace",
-            "seatwise_period",
-            "seatwise_collector",
-        ]);
+        let mut headers = BTreeSet::from(RESERVED_HEADERS);
         for h in [&self.email, &self.license, &self.protected, &self.assigned]
             .into_iter()
             .chain(&self.signals)
@@ -600,6 +602,24 @@ enum Input {
     CollectorRoster,
 }
 
+pub(crate) fn inventory_reader<R: Read>(reader: R) -> csv::Reader<R> {
+    csv::ReaderBuilder::new()
+        .trim(csv::Trim::Headers)
+        .from_reader(reader)
+}
+
+pub(crate) fn header_index(
+    headers: &csv::StringRecord,
+) -> Result<BTreeMap<String, usize>, &'static str> {
+    let mut index = BTreeMap::new();
+    for (i, h) in headers.iter().enumerate() {
+        if h.is_empty() || index.insert(h.to_owned(), i).is_some() {
+            return Err("empty or duplicate CSV header");
+        }
+    }
+    Ok(index)
+}
+
 // The roster is not the audit input: it must be inspected *before* adding
 // the bound activity. Only the collector join uses this intermediate result.
 pub(super) fn collector_roster(
@@ -639,20 +659,8 @@ fn inspect_csv(
         return Err("assignment authority export date does not match inventory");
     }
     let bound = dependencies.is_some_and(Grants::requires_subjects);
-    let mut csv = csv::ReaderBuilder::new()
-        .trim(csv::Trim::Headers)
-        .from_reader(reader);
-    let mut headers = BTreeMap::new();
-    for (i, h) in csv
-        .headers()
-        .map_err(|_| "cannot read CSV headers")?
-        .iter()
-        .enumerate()
-    {
-        if h.is_empty() || headers.insert(h.to_owned(), i).is_some() {
-            return Err("empty or duplicate CSV header");
-        }
-    }
+    let mut csv = inventory_reader(reader);
+    let headers = header_index(csv.headers().map_err(|_| "cannot read CSV headers")?)?;
     if !headers.contains_key(&policy.email) || !headers.contains_key(&policy.license) {
         return Err("missing mapped identity or license column");
     }
