@@ -385,6 +385,22 @@ impl<'a> Workspace<'a> {
         super::Notices::from_profiles(&self.profiles, today, within)
     }
 
+    /// Recheck the original audit and full response as in [`Self::preview_decisions`],
+    /// retaining notice dates for [`super::DecisionForecast::renewal_outlook`].
+    /// Verify the response bytes independently. No access or billing changes are made.
+    pub fn decision_forecast(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        sheet: &super::decisions::DecisionSheet,
+        include_access_loss: bool,
+    ) -> Result<super::DecisionForecast, String> {
+        let portfolio = self.preview_decisions(today, audit_json, sheet, include_access_loss)?;
+        Ok(super::DecisionForecast(
+            self.summary_document(portfolio, today)?,
+        ))
+    }
+
     /// Audit every saved subscription. Fixed exports may be historical; inboxes
     /// require a delivery on the supplied UTC day or the preceding day.
     pub fn audit(&self, today: Date) -> Result<Portfolio, String> {

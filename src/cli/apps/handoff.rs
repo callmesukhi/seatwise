@@ -90,6 +90,10 @@ pub struct Handoff {
     /// Group forecast costs and selected changes without subscription or agreement names.
     #[arg(long, requires_all = ["all", "preview"], conflicts_with_all = ["app", "export", "middleware_records"])]
     by_application: bool,
+    /// Group accepted-only forecasts by notice deadline, from today through DAYS inclusive.
+    #[arg(long, value_name = "DAYS", requires_all = ["all", "decisions", "preview"],
+          conflicts_with_all = ["app", "select", "export", "by_application", "decision_template", "collect_decisions", "middleware_records"])]
+    notice_within: Option<u16>,
     /// Include emails in the new handoff. Requires a records or emails audit.
     #[arg(long, requires = "export", conflicts_with = "preview")]
     emails: bool,

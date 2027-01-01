@@ -316,6 +316,8 @@ seatwise review --all --from proposals.json --decisions reviewed.decisions.json 
 
 `application_selection_preview` v1 uses the same currency and prepaid fields as the application overview. `scope` is `reviewed_portfolio` for decisions (including both file digests and counts) or `selected_subscriptions` for `--select` (only the selections and any explicit `--unchanged` members). A shared invoice still needs every member. `access_loss` counts affected assignments by application, and `figma_non_scim_changes` counts selected Figma moves without confirmed provisioning. Keep the normal preview for tier details. Neither a forecast nor a digest authorizes access changes.
 
+To [plan renewals after review](#plan-renewals-after-review), use `--notice-within 90` instead of `--by-application`. This groups the repriced invoices by notice deadline relative to today UTC.
+
 If a single workflow manages all accepted changes, you can [prepare its private request from the sheet](#prepare-a-workflow-request-from-decisions) instead of a manual bundle. This requires a separate records audit and a trusted response digest.
 
 The exported [manual bundle](#review-proposals-without-activity-dates) contains only accepted proposals, without review references. Keep the sheet and preview separately. Before acting, [check the bundle against the pinned decisions](#bind-a-snapshot-to-external-decisions). After independently approved manual work, [verify the actual result](#compare-the-outcome-of-manual-work) against the original rosters and independent observations.
@@ -3743,6 +3745,23 @@ The four groups partition the saved report. `in_window` includes both the UTC ru
 Each group shows the first deadline if known, oldest inventory date, catalog keys, subscription and contract counts, unpriced subscriptions and forecasts per currency. A shared agreement counts as one contract. An incomplete or unpriced agreement contributes no cost, even if some members have rates. A filtered input covers only the subscriptions saved in it.
 
 Use `--json` or `--export new.json` for private `renewal_outlook` v1 JSON without local names, agreement IDs or personal records. Only ordinary `audit --all` or `report --all` summary JSON (v1-v5, up to 16 MiB) is accepted. Older summaries without a renewal breakdown don't acquire one. This is not a check of today's terms. Use [`renewals`](#contracts-and-deadlines) to identify individual contracts and confirm current deadlines.
+
+### Plan renewals after review
+
+Use a fresh [proposal audit and returned decision sheet](#record-external-review-decisions) to see which opportunities are still available for notice **today**. Replace `RESPONSE_SHA256` with the independently confirmed digest of the complete reply.
+
+```sh
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json \
+  --sheet-sha256 RESPONSE_SHA256 --preview --notice-within 90 --json
+```
+
+For screen output, omit `--json`. In **24**, enter the proposal audit, `:outlook` at the sheet prompt, the complete reply and the window (Enter for 90). Use the command for an explicit digest check. The window includes today UTC through day 90. `0` includes today only. A notice due yesterday is overdue even if the audit ran yesterday.
+
+Seatwise rechecks the full reviewed scope, including unchanged subscriptions. An accepted proposal changes the estimate, not the assignment. Pending and declined proposals stay on the bill. Use `--hold-figma` for a mixed review and `--include-access-loss` only after separate review. This preview cannot export a worklist or be combined with `--select` or `--by-application`.
+
+For example, the demo's prepaid subscription has USD 270 of potential annual savings from unused capacity alone. Accepting only the inactive user's downgrade raises that to USD 432. Accepting both brings it down to USD 378 because another Basic seat is needed while the Pro minimum still applies. None of these amounts is confirmed savings.
+
+`decision_renewal_preview` v1 includes the original `audit_date`, the same `decisions` counts and file digests as the normal preview, and `access_loss` as a subset of acceptances. Its `outlook` (`accepted_renewal_outlook` v1) uses the four groups above, with `run_date` set to the recheck date. A shared invoice is counted once. Unpriced subscriptions remain visible without a currency estimate. Neither local identifiers nor individual decisions appear in the report.
 
 ## Contracts and deadlines
 

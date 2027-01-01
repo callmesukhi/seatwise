@@ -324,6 +324,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let selected = workspace.preview_decisions(today, &request.audit_json, &reply, false)?;
     assert_eq!((selected.totals.audited, selected.totals.changes), (17, 1));
     assert_eq!(selected.totals.currencies["USD"], *usd);
+    let forecast = workspace.decision_forecast(today, &request.audit_json, &reply, false)?;
+    let accepted = forecast.renewal_outlook(90)?;
+    assert_eq!(accepted.undated.without_estimate, 1);
+    assert_eq!(
+        accepted.later.currencies["USD"].renewal_annual_savings_cents,
+        43200
+    );
 
     let dates = workspace.renewals(today, None)?;
     assert_eq!(dates.missing, ["design"]);

@@ -25,7 +25,8 @@ use crate::apps::{
     evidence::{Action, Finding, Outcome},
     portfolio::{
         ApplicationHistory, ApplicationOverview, CostChange, Costs, History, InputStatus,
-        PortfolioOwnership, Prepaid, Proposal, ScheduleChecks, ScheduleGuard, Totals, Trend,
+        PortfolioOwnership, Prepaid, Proposal, RenewalOutlook, ScheduleChecks, ScheduleGuard,
+        Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -1045,6 +1046,89 @@ fn render_home<Level>(p: &Document<Level>, date: Date) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+pub(super) fn notice_window(ui: &mut Terminal<'_>, anchor: &str) -> Result<u16> {
+    let days = ui.prompt(&format!(
+        "Days after {anchor} (Enter for {}):",
+        super::NOTICE_WINDOW
+    ))?;
+    if days.is_empty() {
+        return Ok(super::NOTICE_WINDOW);
+    }
+    Ok(days
+        .parse()
+        .map_err(|_| "enter a whole number of days from 0 to 65535")?)
+}
+
+pub(super) fn decision_outlook(
+    ui: &mut Terminal<'_>,
+    (audit, review_day): (&Portfolio, Date),
+    scenarios: &BTreeMap<&str, Scenario>,
+    decisions: &super::handoff::decisions::Summary,
+    access_loss: usize,
+    within: u16,
+    json: bool,
+) -> Result<()> {
+    #[derive(Serialize)]
+    struct Preview<'a> {
+        kind: &'static str,
+        version: u8,
+        audit_date: &'a str,
+        decisions: &'a super::handoff::decisions::Summary,
+        access_loss: usize,
+        outlook: RenewalOutlook<'a>,
+    }
+    if !scenarios
+        .keys()
+        .copied()
+        .eq(audit.reports.keys().map(String::as_str))
+    {
+        return Err("expected every reviewed subscription in the renewal forecast".into());
+    }
+    let date = review_day.to_string();
+    let report = RenewalOutlook::accepted(
+        &date,
+        within,
+        scenarios
+            .values()
+            .zip(audit.reports.values())
+            .map(|(scenario, entry)| (&scenario.summary, entry.notice_deadline.as_deref())),
+    )?;
+    if json {
+        let preview = Preview {
+            kind: "decision_renewal_preview",
+            version: 1,
+            audit_date: &audit.run_date,
+            decisions,
+            access_loss,
+            outlook: report,
+        };
+        writeln!(ui.out, "{}", serde_json::to_string(&preview)?)?;
+        return Ok(());
+    }
+    decisions.display(ui)?;
+    if access_loss > 0 {
+        writeln!(
+            ui.out,
+            "{access_loss} with potential access loss. Separate review required."
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Accepted changes only. All subscriptions from the {} UTC audit included.",
+        audit.run_date
+    )?;
+    writeln!(
+        ui.out,
+        "Rechecked: {date} UTC | notice window: 0 to {within} days from recheck"
+    )?;
+    display_bands(ui, report, "Overdue at recheck")?;
+    writeln!(
+        ui.out,
+        "Preview only, not realized savings. No worklist saved or changes authorized."
+    )?;
+    Ok(())
+}
+
 pub(in crate::cli) fn outlook(
     ui: &mut Terminal<'_>,
     from: &Path,
@@ -1071,9 +1155,18 @@ pub(in crate::cli) fn outlook(
         ui.out,
         "Saved audit: {date} UTC | notice window: 0 to {within} days from audit"
     )?;
+    display_bands(ui, report, "Overdue at audit")?;
+    writeln!(
+        ui.out,
+        "Historical estimates, not realized savings. Check current terms before giving notice."
+    )?;
+    Ok(())
+}
+
+fn display_bands(ui: &mut Terminal<'_>, report: RenewalOutlook<'_>, overdue: &str) -> Result<()> {
     for (label, band) in [
         ("In window", report.in_window),
-        ("Overdue at audit", report.overdue),
+        (overdue, report.overdue),
         ("Later", report.later),
         ("No deadline", report.undated),
     ] {
@@ -1092,10 +1185,6 @@ pub(in crate::cli) fn outlook(
             display_currencies(ui, &band.currencies)?;
         }
     }
-    writeln!(
-        ui.out,
-        "Historical estimates, not realized savings. Check current terms before giving notice."
-    )?;
     Ok(())
 }
 

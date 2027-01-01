@@ -1,11 +1,11 @@
-//! Current calendar deadlines and separate, historical notice-window estimates.
+//! Current calendar deadlines, historical estimates and reviewed renewal forecasts.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
 use serde::Serialize;
 
-use super::{Costs, History, document::Entry, totals, workspace::Bindings};
+use super::{Costs, History, Summary, document::Document, totals, workspace::Bindings};
 use crate::people::parse_export_date;
 
 /// One contractual notice date, not evidence of a renewal or cancellation.
@@ -42,18 +42,18 @@ pub struct Notices {
     pub missing: Vec<String>,
 }
 
-/// Non-overlapping estimates at the time of a saved audit, not confirmed savings.
+/// Non-overlapping estimates for a saved audit or accepted-only forecast, not confirmed savings.
 #[derive(Debug, Serialize)]
 pub struct RenewalOutlook<'a> {
     kind: &'static str,
     version: u8,
-    /// UTC run date, not the date the report was opened.
+    /// UTC date of the original audit for history, or the recheck for accepted decisions.
     pub run_date: &'a str,
     /// Inclusive number of calendar days after the run date.
     pub within_days: u16,
     /// Notice due on the run date through the last day of the window.
     pub in_window: NoticeBand<'a>,
-    /// Notice already past at audit time. Renewal is not inferred.
+    /// Notice already past on the run date. Renewal is not inferred.
     pub overdue: NoticeBand<'a>,
     /// Notice due beyond the window.
     pub later: NoticeBand<'a>,
@@ -80,21 +80,18 @@ pub struct NoticeBand<'a> {
     pub currencies: BTreeMap<String, Costs>,
 }
 
+type Forecast<'a> = (&'a Summary, Option<&'a str>);
+
 impl<'a> NoticeBand<'a> {
-    fn from_entries(entries: &[&'a Entry<String>], version: u8) -> Result<Self, &'static str> {
-        // History::add checks every member against the same agreement deadline,
-        // so partitioning cannot split a shared invoice across bands.
-        let summaries = entries.iter().map(|e| &e.summary);
+    fn from_entries(entries: &[Forecast<'a>], version: u8) -> Result<Self, &'static str> {
+        let summaries = entries.iter().map(|&(s, _)| s);
         let totals = totals(summaries.clone(), version)?;
         Ok(Self {
             contracts: summaries.clone().filter(|s| s.agreement.is_none()).count()
                 + totals.agreements.len(),
             subscriptions: entries.len(),
             applications: summaries.clone().map(|s| s.application.as_str()).collect(),
-            first_deadline: entries
-                .iter()
-                .filter_map(|e| e.notice_deadline.as_deref())
-                .min(),
+            first_deadline: entries.iter().filter_map(|&(_, deadline)| deadline).min(),
             oldest_inventory: summaries.map(|s| s.as_of.as_str()).min(),
             without_estimate: totals.without_estimate,
             currencies: totals.currencies,
@@ -114,12 +111,69 @@ impl History {
             .series
             .get(&date)
             .ok_or("no portfolio for that run date")?;
+        RenewalOutlook::group(
+            "renewal_outlook",
+            &p.run_date,
+            within_days,
+            p.version,
+            p.reports
+                .values()
+                .map(|e| (&e.summary, e.notice_deadline.as_deref())),
+        )
+    }
+}
+
+/// Fresh, accepted-only estimates for every subscription in a rechecked decision sheet.
+/// The underlying subscription and agreement identifiers are private.
+pub struct DecisionForecast(pub(super) Document<&'static str>);
+
+impl DecisionForecast {
+    /// Group repriced invoices relative to the UTC recheck date, not the proposal date.
+    pub fn renewal_outlook(&self, within_days: u16) -> Result<RenewalOutlook<'_>, &'static str> {
+        RenewalOutlook::accepted(
+            &self.0.run_date,
+            within_days,
+            self.0
+                .reports
+                .values()
+                .map(|e| (&e.summary, e.notice_deadline.as_deref())),
+        )
+    }
+}
+
+impl<'a> RenewalOutlook<'a> {
+    pub(crate) fn accepted(
+        run_date: &'a str,
+        within_days: u16,
+        entries: impl Iterator<Item = Forecast<'a>> + Clone,
+    ) -> Result<Self, &'static str> {
+        let (version, _) = super::report_versions(entries.clone().map(|(s, _)| s));
+        // Check the complete invoice scope before grouping, including unchanged members.
+        totals(entries.clone().map(|(s, _)| s), version)?;
+        Self::group(
+            "accepted_renewal_outlook",
+            run_date,
+            within_days,
+            version,
+            entries,
+        )
+    }
+
+    fn group(
+        kind: &'static str,
+        run_date: &'a str,
+        within_days: u16,
+        version: u8,
+        entries: impl Iterator<Item = Forecast<'a>>,
+    ) -> Result<Self, &'static str> {
+        let date = parse_export_date(run_date)?;
         let mut in_window = Vec::new();
         let mut overdue = Vec::new();
         let mut later = Vec::new();
         let mut undated = Vec::new();
-        for entry in p.reports.values() {
-            let Some(deadline) = &entry.notice_deadline else {
+        // History and decision rechecks verify the same deadline for every shared member.
+        for entry in entries {
+            let Some(deadline) = entry.1 else {
                 undated.push(entry);
                 continue;
             };
@@ -133,14 +187,14 @@ impl History {
             }
         }
         Ok(RenewalOutlook {
-            kind: "renewal_outlook",
+            kind,
             version: 1,
-            run_date: &p.run_date,
+            run_date,
             within_days,
-            in_window: NoticeBand::from_entries(&in_window, p.version)?,
-            overdue: NoticeBand::from_entries(&overdue, p.version)?,
-            later: NoticeBand::from_entries(&later, p.version)?,
-            undated: NoticeBand::from_entries(&undated, p.version)?,
+            in_window: NoticeBand::from_entries(&in_window, version)?,
+            overdue: NoticeBand::from_entries(&overdue, version)?,
+            later: NoticeBand::from_entries(&later, version)?,
+            undated: NoticeBand::from_entries(&undated, version)?,
         })
     }
 }

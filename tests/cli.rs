@@ -10497,6 +10497,12 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     let result = review_all(&[&allowed[..], &["--json"]].concat());
     let risk: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(risk["access_loss"], serde_json::json!({"custom":1}));
+    let notices = [&reviewed[..], &["--preview", "--notice-within", "30"]].concat();
+    let refused = review_all(&notices);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    let allowed = review_all(&[&notices[..], &["--include-access-loss", "--json"]].concat());
+    let risk: serde_json::Value = serde_json::from_slice(&allowed.stdout).unwrap();
+    assert_eq!(risk["access_loss"], 1);
     assert!(
         review_all(
             &[
@@ -12930,6 +12936,18 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     let baseline: Value = serde_json::from_slice(&pending.stdout).unwrap();
     assert_eq!(baseline["decisions"]["pending"], 2);
     assert_eq!(baseline["totals"]["changes"], 0);
+    let notices = ["--preview", "--notice-within", "90", "--json"];
+    let pending: Value = serde_json::from_slice(&check(&sheet, &notices).stdout).unwrap();
+    assert_eq!(pending["decisions"], baseline["decisions"]);
+    let band = match (jiff::civil::date(2027, 11, 2) - day).get_days() {
+        ..0 => "overdue",
+        0..=90 => "in_window",
+        _ => "later",
+    };
+    assert_eq!(
+        pending["outlook"][band]["currencies"],
+        baseline["totals"]["currencies"]
+    );
     assert!(!check(&sheet, &export).status.success());
     sheet["items"][0]["decision"] = json!("accepted");
     assert!(!check(&sheet, &export).status.success());
@@ -12960,6 +12978,58 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
         sha256(sheet.to_string().as_bytes())
     );
     let pin = forecast["decisions"]["sheet_sha256"].as_str().unwrap();
+    let pinned_notices = [&notices[..], &["--sheet-sha256", pin]].concat();
+    let result_json = check(&sheet, &pinned_notices);
+    let result_text = check(&sheet, &notices[..3]);
+    assert!(
+        result_json.status.success(),
+        "{}",
+        text(&result_json.stderr)
+    );
+    assert!(text(&result_text.stdout).contains("Accepted changes only"));
+    assert!(text(&result_text.stdout).contains("contracts: 1 | subscriptions: 2"));
+    let checked: Value = serde_json::from_slice(&result_json.stdout).unwrap();
+    assert_eq!(checked["kind"], "decision_renewal_preview");
+    assert_eq!(checked["decisions"], forecast["decisions"]);
+    assert_eq!(checked["audit_date"], day.to_string());
+    let due = &checked["outlook"][band];
+    assert_eq!(due["contracts"], 1);
+    assert_eq!(due["applications"], json!(["custom", "gong"]));
+    assert_eq!(due["currencies"], forecast["totals"]["currencies"]);
+    assert_eq!(due["currencies"]["USD"]["next_month_savings_cents"], -500);
+    let offline_notice = saved
+        .decision_forecast(day, &audit, &external, false)
+        .unwrap();
+    assert_eq!(
+        checked["outlook"],
+        serde_json::to_value(offline_notice.renewal_outlook(90).unwrap()).unwrap()
+    );
+    for private in [
+        "suite",
+        "east",
+        "west",
+        "review-12",
+        "review-21",
+        "@",
+        "last_active",
+    ] {
+        assert!(!text(&result_json.stdout).contains(private));
+        assert!(!text(&result_text.stdout).contains(private));
+    }
+    for bad in [
+        &["--notice-within", "30", "--export", "no.json"][..],
+        &["--notice-within", "30", "--preview", "--by-application"],
+        &["--notice-within", "65536", "--preview"],
+    ] {
+        assert_eq!(check(&sheet, bad).status.code(), Some(2));
+    }
+    assert_eq!(
+        review(&["--select", "east:2", "--preview", "--notice-within", "0"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(!dir.0.join("no.json").exists());
     let grouped = ["--preview", "--by-application", "--sheet-sha256", pin];
     let screen = check(&sheet, &grouped);
     assert!(screen.status.success(), "{}", text(&screen.stderr));
@@ -13037,6 +13107,8 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     let pinned = ["--sheet-sha256", pin, "--export", "bundle.json"];
     let mut replaced = sheet.clone();
     replaced["items"][1]["decision"] = json!("accepted");
+    let refused = check(&replaced, &pinned_notices);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
     let refused = check(&replaced, &pinned);
     assert!(!refused.status.success() && refused.stdout.is_empty());
     assert!(text(&refused.stderr).contains("expected SHA-256"));
@@ -13104,6 +13176,8 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     let drift = check(&sheet, &preview);
     assert!(!drift.status.success() && drift.stdout.is_empty());
     let drift = check(&sheet, &grouped);
+    assert!(!drift.status.success() && drift.stdout.is_empty());
+    let drift = check(&sheet, &pinned_notices);
     assert!(!drift.status.success() && drift.stdout.is_empty());
     assert!(!check(&sheet, &export).status.success());
     assert!(!dir.0.join("bundle.json").exists());
@@ -15846,6 +15920,27 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
     assert_eq!(apps["currencies"], output["totals"]["currencies"]);
     assert_eq!(apps["figma_non_scim_changes"], 0);
     assert!(!text(&grouped.stdout).contains("training"));
+    let notices = [
+        "--decisions",
+        "combined.json",
+        "--preview",
+        "--notice-within",
+        "0",
+        "--json",
+    ];
+    let outlook: Value = serde_json::from_slice(&review(&notices).stdout).unwrap();
+    assert_eq!(outlook["decisions"], output["decisions"]);
+    assert_eq!(
+        outlook["outlook"]["undated"]["applications"],
+        json!(["figma"])
+    );
+    let offline = saved
+        .decision_forecast(day, &request.audit_json, &reply, false)
+        .unwrap();
+    assert_eq!(
+        outlook["outlook"],
+        serde_json::to_value(offline.renewal_outlook(0).unwrap()).unwrap()
+    );
     assert_eq!(output["totals"]["audited"], 17);
     assert_eq!(output["totals"]["changes"], 1);
     let usd = &output["totals"]["currencies"]["USD"];
@@ -15894,6 +15989,8 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
         let original = read(file);
         fs::write(dir.0.join(file), &replacement).unwrap();
         denied(&["--decisions", "combined.json"]);
+        let blocked = review(&notices);
+        assert!(!blocked.status.success() && blocked.stdout.is_empty());
         let drift =
             seatwise::apps::portfolio::Workspace::from_files(files.iter().map(|(name, bytes)| {
                 (

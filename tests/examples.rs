@@ -1541,6 +1541,8 @@ fn settings_guard_allows_new_deliveries_but_not_a_revised_shared_agreement() {
 
 #[test]
 fn renewal_outlook_uses_the_saved_day_and_keeps_past_and_missing_terms_out_of_scope() {
+    use seatwise::apps::portfolio::decisions::Decision;
+
     let day = jiff::civil::date(2026, 12, 20);
     let mut history = seatwise::apps::portfolio::History::new(jiff::civil::date(2028, 1, 1));
     let mut files = Vec::new();
@@ -1589,6 +1591,47 @@ fn renewal_outlook_uses_the_saved_day_and_keeps_past_and_missing_terms_out_of_sc
     assert!(
         history
             .renewal_outlook(day.tomorrow().unwrap(), 90)
+            .is_err()
+    );
+
+    let mut request = saved.decision_template(day).unwrap();
+    request
+        .sheet
+        .record("last", 2, Decision::Accepted, Some("checked"))
+        .unwrap();
+    let forecast = saved
+        .decision_forecast(day, &request.audit_json, &request.sheet, false)
+        .unwrap();
+    let checked = forecast.renewal_outlook(90).unwrap();
+    assert_eq!(checked.in_window.contracts, 2);
+    assert_eq!(
+        checked.in_window.currencies["USD"].renewal_annual_savings_cents,
+        0
+    );
+    assert_eq!(
+        checked.in_window.currencies["CAD"].renewal_annual_savings_cents,
+        3600
+    );
+    assert_eq!(forecast.renewal_outlook(0).unwrap().in_window.contracts, 1);
+
+    let next = day.tomorrow().unwrap();
+    let rechecked = saved
+        .decision_forecast(next, &request.audit_json, &request.sheet, false)
+        .unwrap();
+    let tomorrow = rechecked.renewal_outlook(90).unwrap();
+    assert_eq!(tomorrow.run_date, "2026-12-21");
+    assert_eq!(tomorrow.overdue.contracts, 2);
+    assert_eq!(tomorrow.in_window.first_deadline, Some("2027-03-20"));
+    assert_eq!(tomorrow.later.contracts, 0);
+    assert_eq!(tomorrow.undated.subscriptions, 1);
+    assert!(
+        saved
+            .decision_forecast(
+                next.tomorrow().unwrap(),
+                &request.audit_json,
+                &request.sheet,
+                false
+            )
             .is_err()
     );
 }
@@ -1646,10 +1689,17 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
         ("east.csv", roster),
         ("west.csv", &other),
     ])
-    .unwrap()
-    .scheduled(next)
     .unwrap();
-    history.add(&mismatched.summary_json).unwrap();
+    history
+        .add(&mismatched.scheduled(next).unwrap().summary_json)
+        .unwrap();
+    let request = mismatched.decision_template(next).unwrap();
+    let forecast = mismatched
+        .decision_forecast(next, &request.audit_json, &request.sheet, false)
+        .unwrap();
+    let overdue = forecast.renewal_outlook(90).unwrap().overdue;
+    assert_eq!((overdue.contracts, overdue.without_estimate), (1, 2));
+    assert!(overdue.currencies.is_empty());
     let change = history.trends().next().unwrap();
     assert_eq!(change.unchanged_dates, 1);
     assert!(change.currencies["USD"].is_none());

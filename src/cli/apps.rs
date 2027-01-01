@@ -2534,13 +2534,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 if path == ":outlook" {
                     let from = ui.prompt("Portfolio summary JSON path (Enter to cancel):")?;
                     if !from.is_empty() {
-                        let days = ui.prompt("Days after the saved run date (Enter for 90):")?;
-                        let within = if days.is_empty() {
-                            NOTICE_WINDOW
-                        } else {
-                            days.parse()
-                                .map_err(|_| "enter a whole number of days from 0 to 65535")?
-                        };
+                        let within = portfolio::notice_window(ui, "the saved run date")?;
                         portfolio::outlook(ui, Path::new(&from), within, None, false)?;
                     }
                     continue;

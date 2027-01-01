@@ -228,6 +228,10 @@ enum Output<'a> {
         json: bool,
         by_application: bool,
     },
+    Outlook {
+        json: bool,
+        within: u16,
+    },
     Export(&'a Path),
     Guided,
 }
@@ -259,9 +263,15 @@ pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Resu
             replies: Replies::parse(&options.collect_decisions)?,
         },
         (false, Some(path)) => Output::Export(path),
-        (false, None) if options.preview => Output::Preview {
-            json: options.json,
-            by_application: options.by_application,
+        (false, None) if options.preview => match options.notice_within {
+            Some(within) => Output::Outlook {
+                json: options.json,
+                within,
+            },
+            None => Output::Preview {
+                json: options.json,
+                by_application: options.by_application,
+            },
         },
         _ => return Err("choose a decision template, preview or worklist".into()),
     };
@@ -289,6 +299,7 @@ fn process(
     figma: FigmaScope,
     output: Output<'_>,
 ) -> Result<()> {
+    let review_day = super::today();
     let bytes = read_artifact(from, "proposal audit", 64)?;
     let audit = portfolio::Portfolio::proposals(&bytes)?;
     match (audit.has_figma(), &figma) {
@@ -389,6 +400,27 @@ fn process(
             by_application,
         } => {
             return portfolio::preview(ui, &scenarios, json, by_application, Some(&summary));
+        }
+        Output::Outlook { json, within } => {
+            if super::today() != review_day {
+                return Err(
+                    "UTC day changed during review; recheck the audit and inventories".into(),
+                );
+            }
+            let access_loss = sheet
+                .as_ref()
+                .ok_or(MISMATCH)?
+                .counts()
+                .accepted_access_loss;
+            return portfolio::decision_outlook(
+                ui,
+                (&audit, review_day),
+                &scenarios,
+                &summary,
+                access_loss,
+                within,
+                json,
+            );
         }
         Output::Export(path) => path,
         Output::Guided => {
@@ -675,20 +707,25 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
         }
     } else {
         let response = ui.prompt(
-            "External decision sheet JSON, :apps to preview by application, or Enter to prepare a pending sheet:",
+            "External decision sheet JSON, :apps by application, :outlook by notice deadline, or Enter for a pending sheet:",
         )?;
-        let (response, output) = if response == ":apps" {
+        let (response, output) = if matches!(response.as_str(), ":apps" | ":outlook") {
             let path = ui.prompt("Complete returned decision sheet JSON (Enter to cancel):")?;
             if path.is_empty() {
                 return Ok(());
             }
-            (
-                path,
+            let output = if response == ":outlook" {
+                Output::Outlook {
+                    json: false,
+                    within: portfolio::notice_window(ui, "today UTC")?,
+                }
+            } else {
                 Output::Preview {
                     json: false,
                     by_application: true,
-                },
-            )
+                }
+            };
+            (path, output)
         } else {
             (response, Output::Guided)
         };

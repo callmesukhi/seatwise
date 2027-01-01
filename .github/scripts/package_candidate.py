@@ -1545,6 +1545,18 @@ def check_manual_bundle(directory, run):
             or selected["without_estimate"] != 1 or selected["currencies"] != forecast["totals"]["currencies"]
             or any(s in products for s in ('"east"', '"west"', '"design"', "case-42", "@", "review_id"))):
         raise SystemExit("Incorrect grouped decision forecast or private scope disclosed")
+    window = run(*checked, "--sheet-sha256", forecast["decisions"]["sheet_sha256"],
+                 "--preview", "--notice-within", "90", "--json")
+    preview = json.loads(window)
+    outlook = preview["outlook"]
+    days = (datetime(2027, 11, 2) - datetime.fromisoformat(outlook["run_date"])).days
+    band = outlook["overdue" if days < 0 else "in_window" if days <= 90 else "later"]
+    if (preview["kind"] != "decision_renewal_preview" or preview["decisions"] != forecast["decisions"]
+            or band["currencies"] != forecast["totals"]["currencies"] or band["contracts"] != 2
+            or outlook["undated"]["applications"] != ["figma"] or outlook["undated"]["without_estimate"] != 1
+            or outlook["undated"]["currencies"]
+            or any(s in window for s in ('"east"', '"west"', '"design"', "case-42", "@", "review_id"))):
+        raise SystemExit("Incorrect reviewed notice forecast, Figma hold or disclosure")
     run(*checked, "--export", "mixed-bundle.json")
     if (directory / "mixed-bundle.json").read_text(encoding="utf-8") != queue:
         raise SystemExit("Holding Figma changed the mapped worklists")
@@ -1802,6 +1814,19 @@ def check_agreement(directory, run):
     if (outlook["within_days"] != 90 or band["contracts"] != 1 or band["subscriptions"] != 2
             or band["currencies"] != {"USD": usd} or "suite" in json.dumps(outlook)):
         raise SystemExit("Renewal outlook must count the shared invoice once at its notice deadline")
+    run("audit", "--all", "--only", "east,west", "--report-details", "proposals", "--export", "joint-proposals.json")
+    decisions = ("review", "--all", "--from", "joint-proposals.json")
+    run(*decisions, "--decision-template", "--export", "joint-sheet.json")
+    response = json.loads((directory / "joint-sheet.json").read_bytes())
+    response["items"][0].update(decision="accepted", reference="ticket-1")
+    reply = directory / "joint-reply.json"
+    reply.write_text(json.dumps(response), encoding="ascii")
+    reviewed = json.loads(run(*decisions, "--decisions", reply.name, "--preview", "--notice-within", "90",
+                              "--sheet-sha256", hashlib.sha256(reply.read_bytes()).hexdigest(), "--json"))
+    accepted = reviewed["outlook"]["overdue" if days < 0 else "in_window" if days <= 90 else "later"]
+    if (reviewed["decisions"]["pending"] != 1 or accepted["contracts"] != 1 or accepted["subscriptions"] != 2
+            or accepted["currencies"] != held["currencies"] or "suite" in json.dumps(reviewed)):
+        raise SystemExit("Reviewed outlook must reprice only East but keep both members on one invoice")
     with (directory / "paid.csv").open("a", encoding="ascii") as invoices:
         invoices.write("agreement,suite,2025-02,USD,19000,16000,true\n")
     run("contracts", "reconcile", "--invoices", "paid.csv", "--export", "joint-invoices.json")
