@@ -200,6 +200,7 @@ impl Application {
                 | "lucidchart"
                 | "salesloft"
                 | "apollo"
+                | "servicenow"
                 | "linkedin-recruiter"
                 | "linkedin-sales-navigator",
                 _,
@@ -495,6 +496,7 @@ impl Application {
             "semrush" => super::membership::SEMRUSH_ONE,
             "salesloft" => super::membership::SALESLOFT,
             "apollo" => &["organization"],
+            "servicenow" => &["itsm-fulfiller"],
             "linkedin-recruiter" => &["recruiter"],
             "linkedin-sales-navigator" => super::membership::NAVIGATOR,
             "docusign" => super::membership::DOCUSIGN,
@@ -770,6 +772,12 @@ impl Application {
                 Unsupported,
                 Some(
                     "Offline Lever v1 users:read:admin for active roles. Only lever-activity also needs the Audit Events add-on and audit_events:read:admin for successful logins.",
+                ),
+            ),
+            Collection::Mapped if membership == Some(Membership::Itsm) => (
+                Unsupported,
+                Some(
+                    "Subscription Management: verify the Fulfiller User meter, subscribed users, measured roles and purchased count. Supply human dates separately, never ticket contents.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::Recruiter) => (
@@ -1200,6 +1208,9 @@ impl Application {
                 ),
                 "lever" if membership.is_some() => Some(
                     "seat: active users, not priced units. Protect Super Admins, Admins, custom roles, services, integration owners, approvers and active hiring responsibilities. No pricing or changes.",
+                ),
+                "servicenow" if membership.is_some() => Some(
+                    "seat: one group-allocated ITSM Fulfiller User subscription. Protect administrators, integration owners and ongoing service responsibilities. No pricing or changes.",
                 ),
                 "linkedin-recruiter" if membership.is_some() => Some(
                     "seat: activated Hiring Project Creators with Recruiter Searcher on one standard contract without Hiring Assistant. Protect admins, billing and integration owners and active hiring responsibilities. No pricing or changes.",

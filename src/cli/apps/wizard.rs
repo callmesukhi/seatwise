@@ -271,6 +271,8 @@ pub(super) fn configure(
             "Verified Salesloft team ID (required, not a buyer account or CRM ID):"
         } else if app.id == "apollo" && capabilities.preset.is_some() {
             "Verified Apollo team_id (required, 24 lowercase hex digits, not a sales team name):"
+        } else if app.id == "servicenow" && capabilities.preset.is_some() {
+            "Verified label for one ServiceNow instance and ITSM Fulfiller subscription (required):"
         } else if app.id == "linkedin-recruiter" && capabilities.preset.is_some() {
             "Verified Recruiter contract label (required, not a project or person ID):"
         } else if app.id == "linkedin-sales-navigator" && capabilities.preset.is_some() {

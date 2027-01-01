@@ -7,7 +7,9 @@ use jiff::civil::Date;
 use super::{
     Application,
     contracts::Contract,
-    evidence::{CreativeCloud, IncidentResponse, LastPass, Marketo, Microsoft365, Observation},
+    evidence::{
+        CreativeCloud, IncidentResponse, Itsm, LastPass, Marketo, Microsoft365, Observation,
+    },
     reports::microsoft_licenses,
 };
 use crate::audit::recent;
@@ -67,6 +69,7 @@ pub(super) enum Membership {
     Gong,
     Greenhouse,
     Intercom,
+    Itsm,
     Jetbrains,
     LastPass,
     Lever,
@@ -124,6 +127,7 @@ impl Membership {
             ("marketo", _) if MARKETO.contains(&plan) => Some(Self::Marketo),
             ("salesloft", _) if SALESLOFT.contains(&plan) => Some(Self::Salesloft),
             ("semrush", _) if SEMRUSH_ONE.contains(&plan) => Some(Self::Semrush),
+            ("servicenow", "itsm-fulfiller") => Some(Self::Itsm),
             ("linkedin-recruiter", "recruiter") => Some(Self::Recruiter),
             ("linkedin-sales-navigator", _) if NAVIGATOR.contains(&plan) => Some(Self::Navigator),
             (_, "free") => None,
@@ -208,6 +212,22 @@ impl Membership {
                 "purchased_seats",
                 "collaborators",
                 "team_members",
+                "activity_through",
+            ],
+            Self::Itsm => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "allocation",
+                "allocation_current",
+                "has_user_id",
+                "web_service_only",
+                "measured_roles_checked",
+                "integration_owner",
+                "active_responsibilities",
+                "active_seats",
+                "purchased_seats",
                 "activity_through",
             ],
             Self::Recruiter => &[
@@ -552,6 +572,10 @@ impl Membership {
                 "last_recruiting_work",
                 "recent Lever login alone does not establish recruiting work",
             ),
+            Self::Itsm => (
+                "last_fulfiller_work",
+                "recent instance login alone does not establish ITSM fulfillment work",
+            ),
             Self::Recruiter => (
                 "last_searcher_work",
                 "recent Recruiter visits alone do not establish a need for Recruiter Searcher",
@@ -629,8 +653,12 @@ impl Membership {
 }
 
 pub(super) fn apollo_id(id: &str) -> bool {
-    id.len() == 24
-        && id != "000000000000000000000000"
+    nonzero_hex_id(id, 24)
+}
+
+fn nonzero_hex_id(id: &str, length: usize) -> bool {
+    id.len() == length
+        && id.bytes().any(|b| b != b'0')
         && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -688,6 +716,7 @@ pub(super) struct Population {
     apollo_profiles: BTreeMap<String, String>,
     pub(super) creative_cloud: Option<CreativeCloud>,
     pub(super) incident_response: Option<IncidentResponse>,
+    pub(super) itsm: Option<Itsm>,
     pub(super) lastpass: Option<LastPass>,
     pub(super) marketo: Option<Marketo>,
     pub(super) microsoft_365: Option<Microsoft365>,
@@ -851,6 +880,7 @@ impl Population {
                 | Membership::Mailchimp
                 | Membership::Greenhouse
                 | Membership::Lever
+                | Membership::Itsm
                 | Membership::Recruiter
                 | Membership::LastPass
                 | Membership::Datadog
@@ -1116,6 +1146,50 @@ impl Population {
                     "false" => None,
                     _ => return Err("confirm whether each Gong user holds any application seat"),
                 };
+                purchased
+            }
+            Membership::Itsm => {
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || get("allocation") != "group"
+                    || get("allocation_current") != "true"
+                    || get("measured_roles_checked") != "true"
+                {
+                    return Err(
+                        "verify current ITSM Fulfiller group allocations and measured roles after the daily refresh",
+                    );
+                }
+                if !nonzero_hex_id(get("user_id"), 32)
+                    || get("has_user_id") != "true"
+                    || get("web_service_only") != "false"
+                {
+                    return Err(
+                        "use the lowercase ServiceNow sys_id for each named subscribed user; exclude web-service-only users",
+                    );
+                }
+                if !matches!(
+                    (get("active_responsibilities"), protected),
+                    ("false", _) | ("true", "true")
+                ) {
+                    return Err("confirm and protect all ongoing ITSM service responsibilities");
+                }
+                if super::evidence::date(get("activity_through"), as_of) != Some(as_of) {
+                    review = Some("verify ITSM activity coverage through the inventory date");
+                } else if super::evidence::date(get("last_login"), as_of)
+                    .is_some_and(|day| !recent(day, as_of, 365))
+                {
+                    review =
+                        Some("recheck the ITSM active subscriber list and 365-day login window");
+                }
+                let purchased = get("purchased_seats")
+                    .parse::<std::num::NonZeroUsize>()
+                    .map_err(|_| "confirm the purchased ITSM Fulfiller User count")?
+                    .get();
+                self.itsm = Some(Itsm {
+                    allocated: total,
+                    purchased,
+                    over_allocated: total.saturating_sub(purchased),
+                });
                 purchased
             }
             Membership::Recruiter => {
@@ -1668,6 +1742,11 @@ impl Population {
             (Membership::Marketo, _) => {
                 return Err("map Marketo roles to user, admin, service or api-only");
             }
+            (Membership::Itsm, "fulfiller") => false,
+            (Membership::Itsm, "fulfiller-admin") => true,
+            (Membership::Itsm, _) => {
+                return Err("include only ITSM Fulfillers; map admins to fulfiller-admin");
+            }
             (Membership::Recruiter, "creator") => false,
             (Membership::Recruiter, "creator-admin") => true,
             (Membership::Recruiter, _) => {
@@ -1878,6 +1957,7 @@ impl Population {
             | Membership::Gong
             | Membership::Microsoft365
             | Membership::Intercom
+            | Membership::Itsm
             | Membership::Navigator
             | Membership::Recruiter
             | Membership::Canva

@@ -1352,6 +1352,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             ui.out,
             "Import checks user identities and API-only status, not activity. Supply successful human sign-ins and work dates separately."
         )?;
+    } else if app.id == "servicenow" {
+        writeln!(
+            ui.out,
+            "itsm-fulfiller identifies a meter, not an edition. Use active subscribed users after the daily refresh, not group totals or the full user table."
+        )?;
     } else if app.id == "linkedin-recruiter" {
         writeln!(
             ui.out,
@@ -3688,6 +3693,7 @@ struct Evaluation {
     rows: Vec<Finding>,
     creative_cloud: Option<evidence::CreativeCloud>,
     incident_response: Option<evidence::IncidentResponse>,
+    itsm: Option<evidence::Itsm>,
     lastpass: Option<evidence::LastPass>,
     marketo: Option<evidence::Marketo>,
     microsoft_365: Option<evidence::Microsoft365>,
@@ -3872,6 +3878,7 @@ fn evaluate_bytes(
         mut rows,
         creative_cloud,
         incident_response,
+        itsm,
         lastpass,
         marketo,
         microsoft_365,
@@ -3912,6 +3919,7 @@ fn evaluate_bytes(
         rows,
         creative_cloud,
         incident_response,
+        itsm,
         lastpass,
         marketo,
         microsoft_365,
@@ -3985,6 +3993,7 @@ fn display_mapped_summary(
         rows,
         creative_cloud,
         incident_response,
+        itsm,
         lastpass,
         marketo,
         microsoft_365,
@@ -4015,6 +4024,13 @@ fn display_mapped_summary(
             ui.out,
             "Datadog Incident Response: {} assigned | {} committed | {} above commitment now | billing peak unknown",
             counts.assigned, counts.committed, counts.above_commitment
+        )?;
+    }
+    if let Some(counts) = itsm {
+        writeln!(
+            ui.out,
+            "ITSM Fulfiller Users: {} allocated | {} purchased | {} over-allocated | not an invoice estimate",
+            counts.allocated, counts.purchased, counts.over_allocated
         )?;
     }
     if let Some(counts) = lastpass {

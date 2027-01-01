@@ -6911,6 +6911,172 @@ fn marketo_inventory_checks_every_api_flag_and_identity_without_supplying_activi
 }
 
 #[test]
+fn itsm_compares_subscriptions_not_login_counts_and_never_proposes_removal() {
+    use seatwise::apps::{
+        Support,
+        collector::Scope,
+        evidence::{Action, Classification, Itsm, Outcome},
+        find,
+    };
+    let app = find("servicenow").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "helpdesk",
+        account: Some("desk42"),
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let csv = documented_block("### ServiceNow ITSM Fulfiller Users", "```csv");
+    let audit =
+        |data: &str, policy: &_| scope.evaluate_inventory(data.as_bytes(), policy, day, None);
+    let mut policy = app.recommended_policy_for("itsm-fulfiller").unwrap();
+    assert_eq!(
+        audit(csv, &policy).unwrap().rows[3].classification,
+        Classification::InsufficientEvidence
+    );
+    policy.coverage_days = Some(120);
+    let inventory = audit(csv, &policy).unwrap();
+    assert_eq!(
+        inventory.itsm.unwrap(),
+        Itsm {
+            allocated: 7,
+            purchased: 5,
+            over_allocated: 2
+        }
+    );
+    let rows = inventory.rows;
+    assert!(rows[..3].iter().all(|row| row.outcome == Outcome::Keep));
+    assert!(rows[3..].iter().all(|row| row.outcome == Outcome::Review));
+    assert_eq!(rows[3].classification, Classification::Inactive);
+    assert!(rows[3].reason.contains("measured role"));
+    assert!(rows[4].reason.contains("login alone"));
+    assert!(rows[5].reason.contains("coverage"));
+    assert!(
+        rows[4..]
+            .iter()
+            .all(|row| row.classification == Classification::InsufficientEvidence)
+    );
+    let spare = csv.replace(",7,5,", ",7,8,");
+    assert_eq!(
+        audit(&spare, &policy).unwrap().itsm.unwrap().over_allocated,
+        0
+    );
+    for (login, conflict) in [("2025-12-20", true), ("2025-12-21", false)] {
+        let dated = csv.replace("2026-09-02", login);
+        let result = audit(&dated, &policy).unwrap();
+        assert_eq!(result.rows[3].reason.contains("365-day"), conflict);
+        assert_eq!(
+            result.rows[3].classification == Classification::Inactive,
+            !conflict
+        );
+    }
+    policy.signal_days.insert("last_fulfiller_work".into(), 120);
+    assert_eq!(audit(csv, &policy).unwrap().rows[3].outcome, Outcome::Keep);
+    let caps = app.capabilities("itsm-fulfiller");
+    assert!(caps.pricing_models.is_empty() && caps.native_format.is_none());
+    assert_eq!(caps.activity_api, Support::Unsupported);
+    assert_eq!(caps.changes, Support::Unsupported);
+    for plan in ["unknown", "stakeholder", "enterprise"] {
+        assert!(app.recommended_policy_for(plan).is_err());
+    }
+    for action in [Action::Unassign, Action::RemoveAccess, Action::Deactivate] {
+        policy.licenses.get_mut("seat").unwrap().inactive = action;
+        assert!(scope.validate_policy(&policy).is_err());
+    }
+    let path = "seatwise.d/helpdesk.toml";
+    let legacy = "version=1\napplication='servicenow'\nworkspace='support'\n\
+                  policy.licenses.seat.inactive='unassign'";
+    assert!(workspace(&[(path, legacy)]).is_err());
+    let profile = "version=1\napplication='servicenow'\nworkspace='support'\naccount='desk42'\n\
+                   policy.plan='itsm-fulfiller'\npolicy.signals=['last_login','last_fulfiller_work']\n\
+                   policy.licenses.seat.inactive='review'\n";
+    assert!(workspace(&[(path, profile)]).is_ok());
+    for terms in [
+        "model='per_assignment'",
+        "model='prepaid'\ntiers.seat.purchased=7",
+    ] {
+        let priced =
+            format!("{profile}[contract]\ncurrency='USD'\n{terms}\ntiers.seat.monthly_cents=1000");
+        assert!(workspace(&[(path, &priced)]).is_err_and(|e| e.contains("ServiceNow Fulfiller")));
+    }
+}
+
+#[test]
+fn itsm_requires_one_refreshed_population_with_verified_rights_and_duties() {
+    use seatwise::apps::{collector::Scope, find};
+    let scope = Scope {
+        application: "servicenow",
+        workspace: "helpdesk",
+        account: Some("desk42"),
+    };
+    let day = jiff::civil::date(2026, 12, 20);
+    let csv = documented_block("### ServiceNow ITSM Fulfiller Users", "```csv");
+    let mut policy = find(scope.application)
+        .unwrap()
+        .recommended_policy_for("itsm-fulfiller")
+        .unwrap();
+    let audit = |s: &str| scope.evaluate(s.as_bytes(), &policy, day, None);
+    assert!(audit(&csv.replace("fulfiller-admin,", "fulfiller,")).is_ok());
+    for (from, to) in [
+        ("desk42", "other"),
+        ("2025-01-01", ""),
+        ("aaaaaaa1,", "aaaaaaa2,"),
+        ("aaaaaaa1,", "aaaaaaA1,"),
+        (
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+            "00000000000000000000000000000000",
+        ),
+        ("2026-12-20,itsm", "2026-12-19,itsm"),
+        (",itsm-fulfiller,", ",business-stakeholder,"),
+        (",active,", ",disabled,"),
+        (",fulfiller,", ",requester,"),
+        (",group,", ",other,"),
+        (",group,true,", ",group,false,"),
+        (",group,true,true,", ",group,true,false,"),
+        (",group,true,true,false,", ",group,true,true,true,"),
+        (
+            ",group,true,true,false,true,",
+            ",group,true,true,false,false,",
+        ),
+        ("true,desk42,", "false,desk42,"),
+        (
+            "true,desk42,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+            "false,desk42,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+        ),
+        ("false,false,7,5,", "true,false,7,5,"),
+        (",7,5,", ",7,6,"),
+        ("last_fulfiller_work", "ticket_contents"),
+    ] {
+        assert!(audit(&csv.replacen(from, to, 1)).is_err(), "{from} -> {to}");
+    }
+    assert!(audit(&csv.replace(",7,5,", ",6,5,")).is_err());
+    assert!(audit(&csv.replace(",7,5,", ",7,0,")).is_err());
+    let roster = csv
+        .lines()
+        .map(|line| line.rsplitn(3, ',').last().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pending = roster.replacen(",group,true,", ",group,false,", 1);
+    for (template, import) in [Scope::template, Scope::bound_template]
+        .into_iter()
+        .zip([Scope::import, Scope::import_bound])
+    {
+        let blank = template(&scope, &policy, roster.as_bytes(), day, 120).unwrap();
+        assert!(import(&scope, &policy, roster.as_bytes(), &blank, day, 120).is_ok());
+        assert!(import(&scope, &policy, pending.as_bytes(), &blank, day, 120).is_err());
+    }
+    assert!(
+        Scope {
+            account: None,
+            ..scope
+        }
+        .validate_policy(&policy)
+        .is_err()
+    );
+    policy.signals.pop();
+    assert!(scope.validate_policy(&policy).is_err());
+}
+
+#[test]
 fn recruiter_reviews_searcher_work_not_visits_or_unsettled_reports() {
     use seatwise::apps::{
         Support,

@@ -49,6 +49,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | Offline [Show Many Users JSON](docs/applications.md#zendesk-agent-seats) plus independent agent work | Zendesk Suite and Support (paid agent review only) |
 | [Accepted Full seats](docs/applications.md#intercom-full-seats), independent work and optional offline teammate and login JSON | Intercom Essential, Advanced and Expert (review only; Lite counted separately) |
 | Mapped [full-time support agents](docs/applications.md#freshdesk-full-time-agents), replies, notes and other work | Freshdesk Growth, Pro and Enterprise (review only, no day passes) |
+| [Group allocations and fulfillment work](docs/applications.md#servicenow-itsm-fulfiller-users) compared with purchased subscriptions | ServiceNow ITSM Fulfiller Users (review only) |
 | Mapped [paid workspace members](docs/applications.md#linear-workspace-members), including paid guests | Linear Basic, Business and Enterprise (review only) |
 | [Accepted organization members](docs/applications.md#asana-organization-seats), successful logins and independent work | Asana paid organizations (optional redacted audit log import for qualifying Enterprise plans, review only) |
 | [Workspace member activity](docs/applications.md#clickup-workspace-members), independent work and seat counts | ClickUp Enterprise (offline JSON or mapped) and Max (mapped only), no pricing or changes |
@@ -77,7 +78,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
 | Mapped CSV with product-specific guidance | Claude |
-| Operator-supplied named-seat evidence and rules | 4 CSV templates and custom applications |
+| Operator-supplied named-seat evidence and rules | 3 CSV templates and custom applications |
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 

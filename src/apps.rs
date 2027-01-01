@@ -83,7 +83,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 68;
+pub const CATALOG_VERSION: u32 = 69;
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -268,6 +268,7 @@ impl Application {
             | "lucidchart"
             | "salesloft"
             | "apollo"
+            | "servicenow"
             | "linkedin-recruiter"
             | "linkedin-sales-navigator" => &[],
             "linear" | "calendly" if membership::Membership::for_plan(self.id, plan).is_none() => {
@@ -319,6 +320,9 @@ impl Application {
                 Err("reconcile Salesloft package commitments and available invitations separately")
             }
             "apollo" => Err("Apollo user status does not establish subscription or credit savings"),
+            "servicenow" => {
+                Err("ServiceNow Fulfiller allocations do not establish contract or invoice savings")
+            }
             "linkedin-recruiter" => {
                 Err("Recruiter Searcher assignments do not establish contract or invoice savings")
             }
@@ -494,6 +498,11 @@ impl Application {
                 Conditional,
                 "Check SAML SSO and provisioning with Okta or Entra. SCIM changes active status, not permission profiles. Apollo does not support SCIM Groups.",
                 "https://knowledge.apollo.io/hc/en-us/articles/15570877535757-Configure-SCIM-User-Provisioning-for-SSO",
+            ),
+            "servicenow" if plan == "itsm-fulfiller" => (
+                Unknown,
+                "Subscription groups allocate access; measured roles determine rights. Check inherited and direct roles and upstream control separately.",
+                "https://www.servicenow.com/docs/r/platform-administration/managing-user-subscriptions-v2.html",
             ),
             "linkedin-recruiter" if plan == "recruiter" => (
                 Unknown,
@@ -1149,13 +1158,16 @@ pub const CATALOG: &[Application] = &[
         source: "https://support.freshdesk.com/support/solutions/articles/37602-understand-full-time-vs-occasional-agents",
         signals: &["last_reply_or_note", "last_other_work"],
     },
-    template(
-        SUPPORT,
-        "servicenow",
-        "ServiceNow",
-        "https://www.servicenow.com/",
-        "Review inherited roles and service ownership.",
-    ),
+    Application {
+        category: SUPPORT,
+        id: "servicenow",
+        name: "ServiceNow",
+        collection: Collection::Mapped,
+        activity: "Reconcile active ITSM Fulfiller User allocations after the daily refresh. Separate instance sign-ins from verified human fulfillment work.",
+        actions: "Review only. Protect admins, integration owners and service duties. Do not change groups or roles, disable users or infer savings from allocation counts.",
+        source: "https://www.servicenow.com/docs/r/australia/platform-administration/subscription-details-v2.html",
+        signals: &["last_login", "last_fulfiller_work"],
+    },
     Application {
         category: AI,
         id: "chatgpt-enterprise",

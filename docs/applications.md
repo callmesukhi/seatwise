@@ -1074,7 +1074,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v68 contains 60 named products and `custom`. **4 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v69 contains 60 named products and `custom`. **3 named-seat workflows are CSV templates**, not verified integrations. Their prompts are review questions, not vendor policy. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -1130,6 +1130,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `datadog` | [Incident Response bundle](#datadog-incident-response) assignments, not organization logins. Verify on-call duties and qualifying incident actions separately. |
 | `greenhouse`, `lever` | [Greenhouse Recruiting](#greenhouse-recruiting-users) and [Lever](#lever-users-and-sign-ins) access reviews. Verify recruiting work independently of sign-ins. |
 | `linkedin-recruiter` | [Activated Recruiter Searchers](#linkedin-recruiter-searchers). A visit alone does not establish paid search use. |
+| `servicenow` | [ITSM Fulfiller Users](#servicenow-itsm-fulfiller-users). Reconcile group allocations and measured roles separately from instance logins and fulfillment work. |
 | `marketo` | [Marketing Users](#marketo-engage-users) include API-only identities, not contacts. Verify human activity independently of automation. |
 | `miro` | [Enterprise organization activity](#miro-enterprise) with independent `last_active`. A last login is not a board edit. |
 | `monday` | [Work Management](#monday-work-management) account day and independent board work. Confirm the single-product scope and reconcile guest groups separately. |
@@ -2422,6 +2423,34 @@ tiers.seat = { monthly_cents = 1500, purchased = 4 }
 ```
 
 Run `seatwise audit --app calendly active.csv --as-of 2026-12-20`. Two reviews, one inactive, no changes. Only the unused fourth paid seat contributes to the USD 180 annual renewal opportunity. **Any pending invitation blocks the estimate**: a direct invitation can require a purchase, but [Enterprise SCIM](https://calendly.com/help/scim-user-provisioning-overview) describes taking a seat on acceptance. Check the IdP, SSO and billing records. [Removing a user does not cancel a seat](https://calendly.com/help/how-to-add-or-remove-users-and-seats). A separate free account is not a free organization tier. Managed contracts may require an account manager to change quantities.
+
+### ServiceNow ITSM Fulfiller Users
+
+Use `itsm-fulfiller` only for one instance and one group-allocated [per-user ITSM subscription](https://www.servicenow.com/docs/r/platform-administration/managing-user-subscriptions-v2.html) with the **Fulfiller User** meter. This is a meter, not an edition. Don't combine it with Requesters, Business Stakeholders, other products or [other meter types](https://www.servicenow.com/docs/r/platform-administration/types-subscription-v2.html). Automatic allocation and mixed populations are outside this mapping. Use `keep` only for an unknown plan.
+
+```sh
+seatwise app add servicenow --name helpdesk --plan itsm-fulfiller --account desk42 --recommended --coverage-days 120
+seatwise app roster helpdesk --out fulfillers.csv
+```
+
+Use a non-secret label for this instance and subscription. In [Subscription Management](https://www.servicenow.com/docs/r/australia/platform-administration/subscription-details-v2.html), reconcile the complete **Subscribed users** list against the measured roles, including direct, inherited and custom roles. Wait for the [daily allocation refresh](https://www.servicenow.com/docs/r/platform-administration/allocate-subscriptions-v2.html) after any changes. Only confirm `allocation_current` and `measured_roles_checked` if the lists agree. If any grant or allocation is unresolved, stop rather than omitting the user.
+
+Supply one row per active named human Fulfiller, even if several groups grant access. Repeat the independently verified distinct subscriber count (`active_seats`) and positive subscription purchase count (`purchased_seats`), not the sum of group sizes. Map `user_id` to the user's [sys_id](https://www.servicenow.com/docs/r/platform-administration/c_UniqueRecordIdentifier.html) as 32 lowercase hex digits, not a login name or group ID. Separately confirm a nonempty ServiceNow User ID and no Web service access only flag. Supply the current allocation date and UTC snapshot date even on protected rows. Map administrators to `fulfiller-admin`. Protect them, integration owners and anyone responsible for a queue, service, on-call rotation or other active duty.
+
+Verify the last successful human instance login and the last independent human action requiring ITSM Fulfiller rights, such as resolving another user's incident. Exclude self-service requests, automated updates and activity in other products from `last_fulfiller_work`. Use the shorter verified continuous coverage of the two signals. Leave unknown dates blank. A login at least 365 days old calls for rechecking the active subscriber list, not a longer inactivity estimate. This is separate from the configurable Seatwise policy. Use a mapped CSV or [external collector](#external-activity-collectors), not raw user records or ticket contents.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,allocation,allocation_current,has_user_id,web_service_only,measured_roles_checked,integration_owner,active_responsibilities,active_seats,purchased_seats,activity_through,last_login,last_fulfiller_work
+admin@example.com,seat,2025-01-01,true,desk42,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1,2026-12-20,itsm-fulfiller,active,fulfiller-admin,group,true,true,false,true,true,false,7,5,2026-12-20,2026-12-11,
+duty@example.com,seat,2025-01-01,true,desk42,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2,2026-12-20,itsm-fulfiller,active,fulfiller,group,true,true,false,true,false,true,7,5,2026-12-20,2026-09-04,2026-09-03
+support@example.com,seat,2025-01-01,false,desk42,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3,2026-12-20,itsm-fulfiller,active,fulfiller,group,true,true,false,true,false,false,7,5,2026-12-20,2026-12-18,2026-12-17
+quiet@example.com,seat,2025-01-01,false,desk42,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4,2026-12-20,itsm-fulfiller,active,fulfiller,group,true,true,false,true,false,false,7,5,2026-12-20,2026-09-02,2026-09-01
+signin@example.com,seat,2025-01-01,false,desk42,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5,2026-12-20,itsm-fulfiller,active,fulfiller,group,true,true,false,true,false,false,7,5,2026-12-20,2026-12-15,2026-09-01
+partial@example.com,seat,2025-01-01,false,desk42,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa6,2026-12-20,itsm-fulfiller,active,fulfiller,group,true,true,false,true,false,false,7,5,2026-12-19,2026-09-05,2026-09-03
+unknown@example.com,seat,2025-01-01,false,desk42,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa7,2026-12-20,itsm-fulfiller,active,fulfiller,group,true,true,false,true,false,false,7,5,2026-12-20,2026-12-16,
+```
+
+Run `seatwise audit --app helpdesk fulfillers.csv --as-of 2026-12-20 --show follow-ups`. Seven allocated against five purchased means two over-allocated at capture. Of four reviews only one is inactive by policy. This is not a compliance ruling, a bill or evidence that removing a group would free a license. Seatwise does not price this subscription, propose changes or modify access.
 
 ### Freshdesk full-time agents
 

@@ -559,6 +559,17 @@ pub struct IncidentResponse {
     pub above_commitment: usize,
 }
 
+/// One ITSM Fulfiller User subscription, not a bill or a compliance finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Itsm {
+    /// Distinct active subscribed users, including protected users.
+    pub allocated: usize,
+    /// Independently confirmed purchased subscriptions for this meter.
+    pub purchased: usize,
+    /// Allocations exceeding purchases at capture, or zero.
+    pub over_allocated: usize,
+}
+
 /// LastPass company capacity at capture. Neither reservations nor spare
 /// licenses are estimates of invoice savings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -609,6 +620,8 @@ pub struct Evaluated {
     pub creative_cloud: Option<CreativeCloud>,
     /// Present only for a reconciled Datadog Incident Response bundle.
     pub incident_response: Option<IncidentResponse>,
+    /// Present only for a reconciled ITSM Fulfiller User subscription.
+    pub itsm: Option<Itsm>,
     /// Present only for a reconciled LastPass company roster.
     pub lastpass: Option<LastPass>,
     /// Present only for a reconciled standard Marketo Engage instance.
@@ -876,6 +889,8 @@ fn inspect_csv(
                     "unexpected LastPass column; use only the starter roster, never vault contents or raw events"
                 } else if membership == Some(super::membership::Membership::Recruiter) {
                     "unexpected Recruiter column; use only the starter roster, never candidate data or messages"
+                } else if membership == Some(super::membership::Membership::Itsm) {
+                    "unexpected ServiceNow column; use only the starter roster, never ticket contents"
                 } else if membership.is_some() {
                     "unexpected workspace column; use only the starter roster, never issue or meeting contents"
                 } else if docker {
@@ -1147,6 +1162,9 @@ fn inspect_csv(
         }
         if membership == Some(super::membership::Membership::Recruiter) && assigned.is_none() {
             return Err("confirm every current Recruiter Searcher permission assignment date");
+        }
+        if membership == Some(super::membership::Membership::Itsm) && assigned.is_none() {
+            return Err("confirm the current ITSM Fulfiller allocation date for every user");
         }
         if slack_enterprise && assigned.is_none() {
             return Err("confirm the current assignment date of every Slack Enterprise+ member");
@@ -1595,6 +1613,8 @@ fn inspect_csv(
                     item.reason = "inactive by policy; check Greenhouse interviews, referrals and upcoming hiring responsibilities";
                 } else if membership == Some(super::membership::Membership::Lever) {
                     item.reason = "inactive by policy; check Lever approval chains, opportunity ownership and upcoming interviews";
+                } else if membership == Some(super::membership::Membership::Itsm) {
+                    item.reason = "inactive by policy; check ITSM service duties and all measured role paths before reviewing allocation";
                 } else if membership == Some(super::membership::Membership::Recruiter) {
                     item.reason = "inactive by policy; check Recruiter projects, jobs and conversations before considering any transfer";
                 } else if membership == Some(super::membership::Membership::LastPass) {
@@ -1669,6 +1689,7 @@ fn inspect_csv(
             rows: result,
             creative_cloud: population.creative_cloud,
             incident_response: population.incident_response,
+            itsm: population.itsm,
             lastpass: population.lastpass,
             marketo: population.marketo,
             microsoft_365: population.microsoft_365,

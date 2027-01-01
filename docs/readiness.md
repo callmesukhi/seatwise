@@ -134,6 +134,8 @@ For [Docusign eSignature](applications.md#docusign-esignature-senders), verify t
 
 For [Freshdesk](applications.md#freshdesk-full-time-agents), reconcile active full-time support agents separately from occasional agents, purchased stock and service accounts. Try an unprotected administrator, a paid integration, a recent email reply and a missing date. Verify that unused purchased capacity is the only source of renewal savings.
 
+For [ServiceNow ITSM](applications.md#servicenow-itsm-fulfiller-users), check the distinct subscribers after the daily refresh against measured roles and purchased Fulfiller Users. Try a Requester, an unresolved allocation and an unprotected service owner. Reject all three. Check that login-only activity and incomplete evidence need review and that over-allocation never becomes a proposed change or invoice amount.
+
 For [Linear](applications.md#linear-workspace-members), verify that paid guests count once, protected roles remain and omitting a guest stops the audit. For [Calendly](applications.md#calendly-organization-seats), confirm owner, admin and team privileges separately. Test recent bookings with stale host work and a pending invitation. The booking alone must not establish inactivity and the invitation must suppress estimates.
 
 For [Airtable](applications.md#airtable-paid-collaborators), compare interface-only Commenters across self-serve plans. Check a missing workspace owner and an organization with restricted Viewers and Portal Editors. Try an org unit, an omitted batch, a changed admin flag and an agent account. Require separately confirmed paid work. No pricing or changes.

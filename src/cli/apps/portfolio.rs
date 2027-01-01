@@ -1614,7 +1614,7 @@ mod tests {
             "jamf",
             "workday",
         ] {
-            let action = if app == "linkedin-recruiter" {
+            let action = if matches!(app, "linkedin-recruiter" | "servicenow") {
                 "keep"
             } else {
                 "unassign"
