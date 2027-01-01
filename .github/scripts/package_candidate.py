@@ -240,6 +240,19 @@ def check_directory_groups(directory, run, guide):
     folder.mkdir()
     (folder / "studio.csv").write_text(actual, encoding="ascii")
     report = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0].replace("SNAPSHOT_PIN", pin))
+    blank = directory / "studio-blank.json"
+    output += run("verify", "--all", "--whole-inventory", *inputs, "--as-of", today,
+                  "--directory-template", "--export", blank.name)
+    expected = dict(report, complete=False)
+    for field, key in (("bindings", "license"), ("observations", "user_id")):
+        expected[field] = [{k: row[k] if k == key else None for k in row}
+                           for row in sorted(report[field], key=lambda row: row[key])]
+    if (json.loads(blank.read_bytes()) != expected or (os.name != "nt" and blank.stat().st_mode & 0o077)):
+        raise SystemExit("Directory template must be private and leave all observed states blank")
+    run("verify", "--all", "--whole-inventory", *inputs, "--as-of", today, "--observed", folder.name,
+        "--directory-observed", blank.name, "--export", "studio-invalid.json", expected=1)
+    if (directory / "studio-invalid.json").exists():
+        raise SystemExit("Blank directory template produced a receipt")
     upstream = directory / "studio-directory.json"
     original = directory / "studio-before.csv"
     original.write_text(before, encoding="ascii")

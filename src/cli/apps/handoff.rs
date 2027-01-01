@@ -114,7 +114,7 @@ pub struct Handoff {
 /// Offline comparison of a manual selection, not approval or execution.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("scope").required(true).args(["app", "all"])))]
-#[command(group(clap::ArgGroup::new("mode").required(true).args(["observed", "template", "dry_run"])))]
+#[command(group(clap::ArgGroup::new("mode").required(true).args(["observed", "template", "directory_template", "dry_run"])))]
 #[command(group(clap::ArgGroup::new("original").required(true).args(["before", "snapshot"])))]
 pub struct Verify {
     /// Original mapped profile key, including for a portfolio worklist.
@@ -145,16 +145,20 @@ pub struct Verify {
     /// Compare a workflow owner's complete simulation JSON, not observed access.
     #[arg(long, requires = "app", conflicts_with = "all")]
     dry_run: Option<PathBuf>,
-    /// Prepare blank observations for selected users instead of comparing evidence.
+    /// Prepare blank application observations instead of comparing evidence.
     #[arg(long)]
     template: bool,
+    /// Prepare blank directory observations for every user and tier in a v3 group snapshot.
+    #[arg(long, requires_all = ["all", "snapshot", "whole_inventory"],
+        conflicts_with_all = ["app", "before", "directory_observed"])]
+    directory_template: bool,
     /// Include every original user's assignments, not just users selected for review.
     #[arg(long, conflicts_with = "dry_run")]
     whole_inventory: bool,
     /// UTC date of the observations or middleware dry run.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
-    /// New private JSON receipt, or with --template a new .csv file (new directory for --all).
+    /// New private JSON receipt or directory template. With --template, a new CSV (directory for --all).
     #[arg(long)]
     export: PathBuf,
 }
@@ -831,6 +835,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     let mut linked_workflow = false;
     let mut directory_groups = false;
     let mut compare_groups = false;
+    let mut directory_template = false;
     let (capture, template) = match mode {
         Check::Snapshot => {
             ui.step("Private assignment snapshots. Use only your own snapshot and a separately retained digest.")?;
@@ -839,6 +844,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
             ui.step("6 Replay a historical receipt, 7 Replay with independent middleware grants, 8 Replay with grants and the exact receiver route")?;
             ui.step("Directory groups: 9 Save one downgrade against pinned decisions, 10 Export snapshot-only routing, 11 Compare both exports, 12 Replay both exports")?;
             ui.step("13 Recheck both systems before exporting one person's routing, 14 Replay checked routing and both outcomes")?;
+            ui.step("15 Prepare blank directory observations for everyone in a group snapshot")?;
             match ui
                 .prompt("Choose a snapshot task (Enter to cancel):")?
                 .as_str()
@@ -856,6 +862,10 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                 }
                 "12" => return replay::guided(ui, replay::Evidence::Directory),
                 "14" => return replay::guided(ui, replay::Evidence::CheckedDirectory),
+                "15" => {
+                    directory_template = true;
+                    (false, false)
+                }
                 choice @ ("4" | "5" | "9") => {
                     linked = true;
                     linked_workflow = choice == "5";
@@ -863,7 +873,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1 through 14".into()),
+                _ => return Err("choose 1 through 15".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {
@@ -873,6 +883,8 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     let dry_run = matches!(mode, Check::DryRun);
     ui.step(if capture {
         "Save stable IDs, email digests and assignments for all users in each selected profile. No changes will be made."
+    } else if directory_template {
+        "Prepare private directory JSON. Collect principal IDs, group bindings and actual access independently."
     } else if template {
         "Prepare private templates with stable user IDs. No observed states will be filled in."
     } else if dry_run {
@@ -882,7 +894,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     })?;
     let app = if linked_workflow || dry_run {
         ui.prompt("Middleware profile key (Enter to cancel):")?
-    } else if linked || compare_groups {
+    } else if linked || compare_groups || directory_template {
         "*".to_owned()
     } else {
         ui.prompt("Mapped profile key or * for an entire manual bundle (Enter to cancel):")?
@@ -979,13 +991,22 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
     } else {
         None
     };
+    if directory_template
+        && !ui.confirm(
+            "Include all original application user IDs and tiers, including protected users?",
+            false,
+        )?
+    {
+        return Ok(());
+    }
     let options = Verify {
         app,
         all,
         snapshot,
         snapshot_sha256,
         directory_observed,
-        whole_inventory: compare_groups || !dry_run && ui.confirm(if template {
+        directory_template,
+        whole_inventory: compare_groups || directory_template || !dry_run && ui.confirm(if template {
             "Include private IDs and licenses of all original users in the template?"
         } else {
             "Require effective evidence for all original users, including unselected people?"
@@ -997,7 +1018,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
             "Original roster CSV with stable user_id values:"
         })?.into()) },
         template,
-        observed: if template || dry_run {
+        observed: if template || directory_template || dry_run {
             None
         } else {
             Some(ui.prompt(if all {
@@ -1013,6 +1034,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
         },
         as_of: parse_date(&ui.prompt(if dry_run { "UTC dry-run date YYYY-MM-DD:" } else { "UTC observation date YYYY-MM-DD:" })?)?,
         export: ui.prompt(match (template, all) {
+            _ if directory_template => "New private directory observation template (.json, Enter to cancel):",
             (true, true) => "New private template directory (Enter to cancel):",
             (true, false) => "New private template (.csv, Enter to cancel):",
             (false, _) => "New private comparison receipt (.json, Enter to cancel):",
@@ -1056,6 +1078,13 @@ pub(in crate::cli) fn check_directory(dir: &Path, expected: &BTreeSet<String>) -
 }
 
 pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<ExitCode> {
+    if options.directory_template
+        && (!options.all || !options.whole_inventory || options.snapshot.is_none())
+    {
+        return Err(
+            "directory templates require --all, --whole-inventory and a group snapshot".into(),
+        );
+    }
     if options.directory_observed.is_some()
         && (!options.all
             || !options.whole_inventory
@@ -1083,6 +1112,15 @@ pub(in crate::cli) fn verify(ui: &mut Terminal<'_>, options: &Verify) -> Result<
             options.as_of,
             now,
         )?;
+        if options.directory_template {
+            let template = snapshot.directory_template()?;
+            super::write_json(&options.export, &template, Some(16))?;
+            writeln!(
+                ui.out,
+                "Private directory template saved. Replace every null from independent evidence and set complete only after checking everyone. No comparison performed."
+            )?;
+            return Ok(ExitCode::SUCCESS);
+        }
         if options.all {
             options.check_observations(
                 &snapshot

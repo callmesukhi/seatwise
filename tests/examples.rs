@@ -7740,6 +7740,64 @@ fn group_decisions(day: jiff::civil::Date) -> (Workspace<'static>, Vec<u8>, Vec<
 }
 
 #[test]
+fn directory_template_requires_independent_bindings_and_people_even_after_sync() {
+    use seatwise::apps::verification::Snapshot;
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let sync = day.tomorrow().unwrap();
+    let (host, audit, reply, pin) = group_decisions(day);
+    let archive = host
+        .archive_group_decisions(day, &audit, &reply, &pin, false)
+        .unwrap();
+    let snapshot = Snapshot::parse_pinned(
+        &archive.snapshot_json,
+        &archive.snapshot_sha256,
+        &archive.worklist_json,
+        None,
+        sync,
+        sync,
+    )
+    .unwrap();
+    let mut template = snapshot.directory_template().unwrap();
+    let [_, _, _, after, _] = group_csvs();
+    let app = after.replace("2026-12-20", "2026-12-21");
+    let compare =
+        |file: &Value| snapshot.compare_groups(app.as_bytes(), file.to_string().as_bytes());
+    assert_eq!(template["as_of"], "2026-12-21");
+    assert_eq!(template["complete"], false);
+    assert!(compare(&template).is_err());
+    let mut evidence: Value = serde_json::from_str(
+        &documented_block(GROUP_EXAMPLE, "```json")
+            .replace("SNAPSHOT_PIN", &archive.snapshot_sha256)
+            .replace("2026-12-20", "2026-12-21"),
+    )
+    .unwrap();
+    for (list, key) in [("bindings", "license"), ("observations", "user_id")] {
+        let records = evidence[list].as_array_mut().unwrap();
+        records.sort_by_key(|row| row[key].as_str().unwrap().to_owned());
+        let blanks = template[list].as_array_mut().unwrap();
+        assert_eq!(blanks.len(), records.len());
+        for (blank, row) in blanks.iter_mut().zip(records) {
+            assert_eq!(blank[key], row[key]);
+            for (field, value) in blank.as_object_mut().unwrap() {
+                if field != key {
+                    assert_eq!(*value, json!(null));
+                    *value = row[field.as_str()].clone();
+                }
+            }
+        }
+    }
+    assert!(compare(&template).is_err());
+    template["complete"] = json!(true);
+    assert_eq!(template, evidence);
+    assert_eq!(compare(&template).unwrap().matched, 2);
+    template["observations"][1]["direct_groups"] = json!([]);
+    assert_eq!(compare(&template).unwrap().needs_review, 1);
+    template["observations"][1]["direct_groups"] = json!(null);
+    assert!(compare(&template).is_err());
+}
+
+#[test]
 fn checked_group_routing_requires_the_original_state_on_both_sides() {
     use seatwise::apps::verification::Snapshot;
     use serde_json::{Value, json};
@@ -7768,6 +7826,7 @@ fn checked_group_routing_requires_the_original_state_on_both_sides() {
     let check = |app: &str, groups: &str| {
         snapshot.checked_group_review(day, app.as_bytes(), groups.as_bytes())
     };
+    assert!(check(before, &snapshot.directory_template().unwrap().to_string()).is_err());
     let checked = check(before, &original).unwrap();
     let mut expected = snapshot.group_review(day).unwrap();
     expected["version"] = json!(2);
@@ -7946,6 +8005,7 @@ fn group_receipt_needs_both_exports_including_the_empty_source_and_protected_mem
     let snapshot = parse(&archive.snapshot_json, &archive.snapshot_sha256);
     let manual = parse(&ordinary.snapshot_json, &ordinary.snapshot_sha256);
     assert!(manual.group_review(day).is_err());
+    assert!(manual.directory_template().is_err());
     assert!(snapshot.group_review(later).is_err());
     let route = snapshot.group_review(day).unwrap();
     assert_eq!(route["user_id"], "app-1");

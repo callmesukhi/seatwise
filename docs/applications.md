@@ -893,6 +893,17 @@ Keep the printed snapshot SHA-256 separately. **Do not send the snapshot to the 
 
 Obtain separate approval and recheck both identities, protected status, role precedence, group dependencies, costs and recovery. Stop if access cannot be preserved. Confirm the destination before removing any source grant. Never disable a directory account or change administrator rights.
 
+To prepare both files without the original workspace, choose **27** then **2** for the application CSV (all profiles, whole inventory) and **27** then **15** for the directory JSON. Use the actual observation date and keep the JSON outside the CSV directory:
+
+```sh
+seatwise verify --all --whole-inventory --worklist queue.json --snapshot groups.json \
+  --snapshot-sha256 SNAPSHOT_PIN --as-of YYYY-MM-DD --template --export observed
+seatwise verify --all --whole-inventory --worklist queue.json --snapshot groups.json \
+  --snapshot-sha256 SNAPSHOT_PIN --as-of YYYY-MM-DD --directory-template --export directory.json
+```
+
+The private directory template identifies the scope, every original application user ID and every tier, **not** their expected assignments. Fill every `null` from independent directory evidence, including principal and group IDs. `null` is not an empty group list. Set `complete` to `true` only after verifying coverage. An unfinished template cannot produce checked routing or a receipt. Use separate, newly collected files for the [pre-change check](#recheck-both-systems-before-sharing-routing) and the post-sync comparison.
+
 After synchronization, independently collect effective application evidence in `observed/studio.csv`:
 
 ```csv

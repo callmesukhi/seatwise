@@ -156,7 +156,7 @@ pub enum Command {
     },
     /// Recheck a mapped worklist and save private pre-change assignments for later verification.
     Snapshot(Snapshot),
-    /// Prepare a blank observation CSV, compare effective access or check a middleware dry run.
+    /// Prepare blank observations, compare effective access or check a middleware dry run.
     Verify(Verify),
     /// Manage contracts, save billing scopes, estimate overages or reconcile invoices.
     Contracts {

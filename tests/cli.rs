@@ -14168,6 +14168,71 @@ fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_accepta
     assert!(!text(&saved.stdout).contains("principal-"));
     assert_eq!(export(&archive.snapshot_sha256).status.code(), Some(1));
     assert_eq!(fs::read(routing).unwrap(), bytes);
+
+    let date = day.to_string();
+    let template = |digest: &str, flags: &[&str]| {
+        let mut args = vec![
+            "verify",
+            "--directory-template",
+            "--worklist",
+            "queue.json",
+            "--snapshot",
+            "group.json",
+            "--snapshot-sha256",
+            digest,
+            "--as-of",
+            &date,
+            "--export",
+            "blank.json",
+        ];
+        args.extend_from_slice(flags);
+        run(&args)
+    };
+    let whole = ["--all", "--whole-inventory"];
+    let path = dir.0.join("blank.json");
+    for flags in [
+        &["--all"][..],
+        &["--app", "studio", "--whole-inventory"],
+        &["--all", "--whole-inventory", "--template"],
+        &["--all", "--whole-inventory", "--observed", "here"],
+        &[
+            "--all",
+            "--whole-inventory",
+            "--directory-observed",
+            "here.json",
+        ],
+    ] {
+        assert_eq!(
+            template(&archive.snapshot_sha256, flags).status.code(),
+            Some(2)
+        );
+    }
+    assert_eq!(template(&pin, &whole).status.code(), Some(1));
+    assert!(!path.exists());
+    let prepared = template(&archive.snapshot_sha256, &whole);
+    assert!(prepared.status.success(), "{}", text(&prepared.stderr));
+    let data = fs::read(&path).unwrap();
+    let blank: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(blank["observations"][2]["user_id"], "u3");
+    assert_eq!(blank["snapshot_sha256"], archive.snapshot_sha256);
+    assert_eq!(blank["owner"], "entra");
+    assert!(text(&prepared.stdout).contains("No comparison performed"));
+    assert!(!text(&prepared.stdout).contains("u3"));
+    for private in [
+        "principal-",
+        "target-id",
+        "source-id",
+        "review-2",
+        "email",
+        "@",
+    ] {
+        assert!(!text(&data).contains(private));
+    }
+    assert_eq!(
+        template(&archive.snapshot_sha256, &whole).status.code(),
+        Some(1)
+    );
+    assert_eq!(fs::read(path).unwrap(), data);
 }
 
 #[test]

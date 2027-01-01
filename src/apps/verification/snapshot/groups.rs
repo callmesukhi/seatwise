@@ -252,6 +252,38 @@ pub(super) fn combine(left: &Status, right: &Status) -> Status {
 }
 
 impl Snapshot {
+    /// Prepare private v1 directory observations for every original user and tier.
+    /// Only the scope and lookup keys come from the pinned v3 snapshot. Collect
+    /// principal IDs, bindings and access independently before marking complete.
+    pub fn directory_template(&self) -> Result<Value, &'static str> {
+        let entry = self.archive.profiles.values().next().ok_or(SELECTION)?;
+        let directory = entry
+            .directory
+            .as_ref()
+            .ok_or("use a decision-bound directory group snapshot (v3)")?;
+        let scope = entry.baseline.scope();
+        let bindings = directory
+            .groups
+            .keys()
+            .map(|license| json!({"license": license, "group_id": null, "dedicated_static": null}));
+        let observations = directory.subjects.keys().map(|user| {
+            json!({
+                "user_id": user, "directory_user_id": null,
+                "identity_active": null, "app_assigned": null, "group_only": null,
+                "direct_groups": null, "effective_groups": null,
+            })
+        });
+        let mut template = json!({
+            "kind": "directory_group_observations", "version": 1,
+            "snapshot_sha256": self.sha256, "as_of": self.as_of.to_string(),
+            "application": scope.application, "workspace": scope.workspace, "account": scope.account,
+            "owner": directory.owner, "authority_id": directory.authority_id, "complete": false,
+        });
+        template["bindings"] = Value::Array(bindings.collect());
+        template["observations"] = Value::Array(observations.collect());
+        Ok(template)
+    }
+
     /// Minimize today's pinned group snapshot to the one accepted assignment.
     /// Save privately for independent administrator review. This does not
     /// recheck current membership, confer approval or call the directory.
