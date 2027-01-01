@@ -9819,6 +9819,28 @@ fn middleware_submission_needs_closed_decisions_and_the_exact_dedicated_rule() {
         ];
         args.extend_from_slice(extra);
         let output = run_in(&dir.0, &args);
+        if extra.is_empty() {
+            let current = review_inputs(&dir, ["seatwise.d/ops.toml", "roster.csv", "rules.csv"]);
+            let host =
+                Offline::from_files(current.iter().map(|(key, data)| (*key, data.as_slice())))
+                    .unwrap();
+            let result = host.preview_submission(
+                today,
+                &seatwise::apps::middleware::SubmissionInputs {
+                    profile: "ops",
+                    audit_json: &read("all.json"),
+                    decisions: &read("sheet.json"),
+                    worklist: &read("request.json"),
+                    dry_run: &read("dry.json"),
+                    snapshot: &read("linked.json"),
+                    snapshot_sha256: pin,
+                    route: &bytes,
+                    route_sha256: &route_pin,
+                    hold_figma: false,
+                },
+            );
+            assert_eq!(result.is_ok(), output.status.success(), "{mapping}");
+        }
         assert_eq!(fs::read_dir(&outbox).unwrap().count(), 1);
         assert_eq!(read("queue/seatwise-route.json"), bytes);
         output

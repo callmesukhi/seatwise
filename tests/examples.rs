@@ -7176,6 +7176,121 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 }
 
 #[test]
+fn offline_submission_rechecks_held_inventories_and_prices_only_the_acceptance() {
+    use seatwise::apps::{
+        middleware::{Simulation, SubmissionInputs},
+        portfolio::decisions::Decision,
+    };
+    use serde_json::json;
+
+    let day = jiff::civil::date(2026, 12, 20);
+    let profile = "version=1\napplication='custom'\nworkspace='ops'\naccount='orgA'\n\
+        grants={bound='workflow.csv'}\ncsv='ops.csv'\nas_of='2026-12-20'\n\
+        [policy]\nowner='middleware'\ncoverage_days=180\nlicenses.pro.inactive='unassign'\n\
+        [contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.pro.monthly_cents=1500";
+    let roster = "email,license,assigned_on,protected,account,user_id,last_active\n\
+        lee@example.com,pro,2025-01-01,false,orgA,app-1,2025-03-01\n\
+        jo@example.com,pro,2025-01-01,false,orgA,app-2,2025-03-01\n";
+    let grants = "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        2026-12-20,custom,ops,orgA,app-1,lee@example.com,pro,middleware,middleware,workflow-A,rule-pro\n\
+        2026-12-20,custom,ops,orgA,app-2,jo@example.com,pro,middleware,middleware,workflow-A,rule-pro\n";
+    for held_date in ["2026-12-19", "2026-12-20"] {
+        let figma = format!(
+            "version=1\napplication='figma'\nworkspace='design'\n\
+             config='policy.toml'\ncsv='people.csv'\nas_of='{held_date}'"
+        );
+        let files = [
+            ("seatwise.d/ops.toml", profile),
+            ("ops.csv", roster),
+            ("workflow.csv", grants),
+            ("seatwise.d/design.toml", &figma),
+            ("policy.toml", EXAMPLE_CONFIG),
+            ("people.csv", SAMPLE_PEOPLE),
+        ];
+        let host = workspace(&files).unwrap();
+        let mut review = host.decision_template_holding_figma(day).unwrap();
+        review
+            .sheet
+            .record("ops", 2, Decision::Accepted, Some("yes-1"))
+            .unwrap();
+        review
+            .sheet
+            .record("ops", 3, Decision::Declined, Some("no-2"))
+            .unwrap();
+        let (reply, pin) = review.sheet.export().unwrap();
+        let (request, work_pin) = host
+            .middleware_request(
+                day,
+                &review.audit_json,
+                &reply,
+                &pin,
+                &host.records_audit(day, "ops").unwrap(),
+            )
+            .unwrap();
+        let effects = documented_block("### Compare a middleware dry run", "```json")
+            .replace("SHA256_OF_ORIGINAL_REQUEST", &work_pin);
+        let archive = host
+            .archive_middleware_decisions(
+                day,
+                &review.audit_json,
+                &reply,
+                &pin,
+                Simulation {
+                    worklist: &request,
+                    dry_run: effects.as_bytes(),
+                    dry_run_sha256: &digest(&effects),
+                },
+            )
+            .unwrap();
+        let route = documented_block("### Submit a request to local middleware", "```json")
+            .replace("SNAPSHOT_PIN", &archive.snapshot_sha256);
+        let mut inputs = SubmissionInputs {
+            profile: "ops",
+            audit_json: &review.audit_json,
+            decisions: &reply,
+            worklist: &request,
+            dry_run: effects.as_bytes(),
+            snapshot: &archive.snapshot_json,
+            snapshot_sha256: &archive.snapshot_sha256,
+            route: route.as_bytes(),
+            route_sha256: &digest(&route),
+            hold_figma: true,
+        };
+        let result = host.preview_submission(day, &inputs);
+        if held_date == "2026-12-19" {
+            assert!(result.err().unwrap().contains("inventories"));
+            continue;
+        }
+        let (forecast, pin) = result.unwrap();
+        assert_eq!(forecast.subscriptions.len(), 2);
+        assert_eq!(forecast.totals.changes, 1);
+        let usd = &forecast.totals.currencies["USD"];
+        assert_eq!(
+            (usd.current_monthly_cents, usd.next_month_savings_cents),
+            (3000, 1500)
+        );
+        let key = br#"["seatwise-middleware-v1","2026-12-20","custom","orgA","app-1","pro"]"#;
+        let expected = json!({
+            "kind":"middleware_submission", "version":1, "request_id":digest(key),
+            "as_of":"2026-12-20", "user_id":"app-1", "worklist_sha256":work_pin,
+            "route_sha256":digest(&route), "route":serde_json::from_str::<serde_json::Value>(&route).unwrap(),
+            "requires_receiver_approval":true
+        });
+        assert_eq!(pin, digest(serde_json::to_vec_pretty(&expected).unwrap()));
+        let mut changed = files;
+        changed[4].1 = "mode='audit_only'";
+        assert!(
+            workspace(&changed)
+                .unwrap()
+                .preview_submission(day, &inputs)
+                .is_err()
+        );
+        inputs.hold_figma = false;
+        assert!(host.preview_submission(day, &inputs).is_err());
+    }
+}
+
+#[test]
 fn middleware_simulations_compare_all_effects_against_the_exact_selection() {
     use seatwise::apps::{middleware::compare_dry_run, verification::Status};
     use serde_json::json;

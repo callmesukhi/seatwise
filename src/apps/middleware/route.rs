@@ -4,7 +4,99 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Review, hex_digest, valid_user_id};
+use super::{Review, Simulation, hex_digest, valid_user_id};
+use crate::apps::{
+    portfolio::decisions::{DecisionSheet, MAX_SIZE},
+    verification::{Snapshot, snapshot::DecisionBinding},
+};
+
+/// Private sender evidence for [`crate::apps::portfolio::Workspace::preview_submission`].
+/// Supply original bytes and two independently confirmed pins, never digests
+/// calculated from the files at the point of use.
+pub struct SubmissionInputs<'a> {
+    /// Selected local profile.
+    pub profile: &'a str,
+    /// Original proposal-only portfolio audit.
+    pub audit_json: &'a [u8],
+    /// Complete response, with no pending items.
+    pub decisions: &'a [u8],
+    /// Private simulation request, not the queued envelope.
+    pub worklist: &'a [u8],
+    /// Complete workflow simulation, not its comparison receipt.
+    pub dry_run: &'a [u8],
+    /// Today's decision-bound middleware snapshot v2.
+    pub snapshot: &'a [u8],
+    /// Independent SHA-256 of the snapshot.
+    pub snapshot_sha256: &'a str,
+    /// Receiver-supplied dedicated route v1.
+    pub route: &'a [u8],
+    /// Independent SHA-256 of the route.
+    pub route_sha256: &'a str,
+    /// Required exactly when the portfolio includes Figma. Never selects Figma.
+    pub hold_figma: bool,
+}
+
+// These bindings still require a complete current portfolio and grant check.
+pub(crate) struct Bindings {
+    pub(crate) sheet: DecisionSheet,
+    pub(crate) decisions: DecisionBinding,
+    pub(crate) worklist_sha256: String,
+    pub(crate) dry_run_sha256: String,
+    pub(crate) route: Route,
+    pub(crate) envelope: (String, Vec<u8>),
+}
+
+impl SubmissionInputs<'_> {
+    pub(crate) fn bindings(&self, today: Date) -> Result<Bindings, &'static str> {
+        let snapshot = Snapshot::parse_pinned(
+            self.snapshot,
+            self.snapshot_sha256,
+            self.worklist,
+            Some(self.profile),
+            today,
+            today,
+        )?;
+        let (sheet_pin, simulation_pin) = snapshot.submission_pins()?;
+        let review = Review::parse(self.worklist)?;
+        let route = review.route(
+            self.route,
+            self.route_sha256,
+            &self.snapshot_sha256.to_ascii_lowercase(),
+            &today.to_string(),
+        )?;
+        let dry_run_sha256 = Simulation {
+            worklist: self.worklist,
+            dry_run: self.dry_run,
+            dry_run_sha256: simulation_pin,
+        }
+        .check(today)?;
+        let sheet = DecisionSheet::parse_pinned(self.decisions, sheet_pin)?;
+        if self.audit_json.len() > MAX_SIZE
+            || sheet.audit_sha256() != hex_digest(Sha256::digest(self.audit_json))
+        {
+            return Err(
+                "expected the original proposal audit matching the decision sheet (up to 64 MiB)",
+            );
+        }
+        let counts = sheet.counts();
+        if counts.pending != 0 || counts.accepted != 1 || counts.accepted_access_loss != 0 {
+            return Err("finish all decisions and accept exactly one proposal without access loss");
+        }
+        let worklist_sha256 = hex_digest(Sha256::digest(self.worklist));
+        let envelope = review.submission(&route, self.route_sha256, &worklist_sha256)?;
+        Ok(Bindings {
+            decisions: DecisionBinding {
+                audit_sha256: sheet.audit_sha256().into(),
+                sheet_sha256: sheet_pin.into(),
+            },
+            sheet,
+            worklist_sha256,
+            dry_run_sha256,
+            route,
+            envelope,
+        })
+    }
+}
 
 /// Independently retained inputs for an offline receiver. The workflow owner
 /// should already have the simulation request and route, not the full roster.
@@ -37,7 +129,7 @@ impl SubmissionEvidence<'_> {
         {
             return Err("workflow submission exceeds 1 MiB or differs from the expected SHA-256");
         }
-        if self.worklist.len() > crate::apps::portfolio::decisions::MAX_SIZE
+        if self.worklist.len() > MAX_SIZE
             || !hex_digest(Sha256::digest(self.worklist)).eq_ignore_ascii_case(self.worklist_sha256)
         {
             return Err("workflow request exceeds 64 MiB or differs from the expected SHA-256");
@@ -130,7 +222,6 @@ impl Review {
     }
 }
 
-#[cfg(feature = "cli")]
 impl Route {
     pub(crate) fn check_grants(
         &self,

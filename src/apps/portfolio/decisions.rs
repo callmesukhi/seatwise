@@ -222,6 +222,7 @@ enum Handoff {
 
 pub(super) struct ArchiveBuilder {
     handoff: Handoff,
+    pub(super) submission: Option<(middleware::Route, bool)>,
     bindings: BTreeMap<(String, String), (String, String)>,
     profiles: BTreeMap<String, Entry>,
     worklists: BTreeMap<String, serde_json::Value>,
@@ -231,6 +232,7 @@ impl ArchiveBuilder {
     fn new(handoff: Handoff) -> Self {
         Self {
             handoff,
+            submission: None,
             bindings: BTreeMap::new(),
             profiles: BTreeMap::new(),
             worklists: BTreeMap::new(),
@@ -272,6 +274,9 @@ impl ArchiveBuilder {
                     return Err(
                         "middleware requests require all accepted decisions to be for one profile",
                     );
+                }
+                if let Some((route, _)) = &self.submission {
+                    route.check_grants(input.grants, rows)?;
                 }
                 middleware::Review::selected(
                     &key,
@@ -523,6 +528,37 @@ impl Workspace<'_> {
                 dry_run_sha256,
             },
         )
+    }
+
+    /// Preview one same-day local middleware submission using the complete
+    /// supplied workspace, including declined proposals and held subscriptions.
+    /// Returns the accepted-only forecast and expected SHA-256 of the private
+    /// envelope, never its contents or an approval. Supply the actual UTC day.
+    /// This cannot inspect a queue, detect prior delivery or authorize a send.
+    pub fn preview_submission(
+        &self,
+        today: Date,
+        inputs: &middleware::SubmissionInputs<'_>,
+    ) -> Result<(Portfolio, String), String> {
+        let checked = inputs.bindings(today)?;
+        let mut archive = ArchiveBuilder::new(Handoff::Middleware {
+            worklist_sha256: checked.worklist_sha256,
+            dry_run_sha256: checked.dry_run_sha256,
+        });
+        archive.submission = Some((checked.route, inputs.hold_figma));
+        let portfolio = self.decision_scenario(
+            today,
+            inputs.audit_json,
+            &checked.sheet,
+            false,
+            Some(Details::Archive(&mut archive)),
+        )?;
+        let rebuilt = archive.finish(portfolio, today, checked.decisions)?;
+        if rebuilt.snapshot_json != inputs.snapshot {
+            return Err("current assignments no longer reproduce the reviewed snapshot".into());
+        }
+        let (_, bytes) = checked.envelope;
+        Ok((rebuilt.portfolio, crate::hex_digest(Sha256::digest(bytes))))
     }
 
     fn archive(

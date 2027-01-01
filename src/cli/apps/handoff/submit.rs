@@ -9,10 +9,8 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{Result, Terminal, decisions, middleware, read_artifact, today, verification_entries};
-use crate::apps::verification::{
-    Snapshot,
-    snapshot::{DecisionBinding, encode, parse_worklist},
-};
+use crate::apps::verification::snapshot::{encode, parse_worklist};
+use crate::cli::apps::portfolio;
 use crate::cli::{activity::trusted_inbox, write_private_file_as};
 use crate::hex_digest;
 
@@ -183,7 +181,6 @@ struct Prepared {
 impl Options {
     fn prepare(&self) -> Result<Prepared> {
         let day = today();
-        let date = day.to_string();
         let dir = trusted_inbox(&self.outbox)?.canonicalize()?;
         #[cfg(unix)]
         {
@@ -196,47 +193,22 @@ impl Options {
         if !path.symlink_metadata()?.is_file() {
             return Err("use a regular seatwise-route.json, not a link".into());
         }
-        let route_bytes = read_artifact(&path, "workflow route", 1)?;
-        let worklist = read_artifact(&self.worklist, "workflow request", 64)?;
-        let original = read_artifact(&self.snapshot, "assignment snapshot", 64)?;
-        let snapshot = Snapshot::parse_pinned(
-            &original,
-            &self.snapshot_sha256,
-            &worklist,
-            Some(&self.app),
-            day,
-            day,
-        )?;
-        let (sheet_pin, simulation_pin) = snapshot.submission_pins()?;
-        let review = middleware::Review::parse(&worklist)?;
-        let route = review.route(
-            &route_bytes,
-            &self.route_sha256,
-            &self.snapshot_sha256.to_ascii_lowercase(),
-            &date,
-        )?;
-        let simulation = middleware::Simulation {
-            worklist: &worklist,
+        let inputs = middleware::SubmissionInputs {
+            profile: &self.app,
+            audit_json: &read_artifact(&self.from, "proposal audit", 64)?,
+            decisions: &read_artifact(&self.decisions, "decision sheet", 64)?,
+            worklist: &read_artifact(&self.worklist, "workflow request", 64)?,
             dry_run: &read_artifact(&self.dry_run, "workflow simulation", 16)?,
-            dry_run_sha256: simulation_pin,
-        }
-        .check(day)?;
-        let (audit, sheet) = decisions::pinned_review(&self.from, &self.decisions, sheet_pin)?;
-        if decisions::has_figma(&audit) != self.hold_figma {
-            return Err("use --hold-figma exactly when the proposal audit includes Figma".into());
-        }
-        if audit.run_date != date || audit.reports.values().any(|r| r.summary.as_of != date) {
-            return Err(
-                "submission needs today's audit and inventories for every reviewed profile".into(),
-            );
-        }
-        let counts = sheet.counts();
-        if counts.pending != 0 || counts.accepted != 1 || counts.accepted_access_loss != 0 {
-            return Err(
-                "finish all decisions and accept exactly one proposal without access loss".into(),
-            );
-        }
-        let saved = parse_worklist(&worklist)?;
+            snapshot: &read_artifact(&self.snapshot, "assignment snapshot", 64)?,
+            snapshot_sha256: &self.snapshot_sha256,
+            route: &read_artifact(&path, "workflow route", 1)?,
+            route_sha256: &self.route_sha256,
+            hold_figma: self.hold_figma,
+        };
+        let checked = inputs.bindings(day)?;
+        let audit = portfolio::Portfolio::proposals(inputs.audit_json)?;
+        audit.check_submission(day, self.hold_figma)?;
+        let saved = parse_worklist(inputs.worklist)?;
         let entries = verification_entries(Some(&self.app), &saved)?;
         let mut forecast = Vec::new();
         let profiles = decisions::capture_worklist(
@@ -246,29 +218,25 @@ impl Options {
                 color: false,
             },
             &audit,
-            &sheet,
+            &checked.sheet,
             false,
             &saved,
-            Some(&route),
+            Some(&checked.route),
         )?;
-        let digest = hex_digest(Sha256::digest(&worklist));
         let rebuilt = encode(
             &entries,
             profiles,
             day,
             false,
-            digest.clone(),
-            Some(simulation),
-            Some(DecisionBinding {
-                audit_sha256: sheet.audit_sha256().into(),
-                sheet_sha256: sheet_pin.into(),
-            }),
+            checked.worklist_sha256,
+            Some(checked.dry_run_sha256),
+            Some(checked.decisions),
         )?;
-        if rebuilt != original {
+        if rebuilt != inputs.snapshot {
             return Err("current assignments no longer reproduce the reviewed snapshot".into());
         }
-        let (id, bytes) = review.submission(&route, &self.route_sha256, &digest)?;
         let summary = String::from_utf8(forecast)?;
+        let (id, bytes) = checked.envelope;
         let prepared = Prepared {
             dir,
             day,

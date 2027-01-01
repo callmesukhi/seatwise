@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- `Workspace::preview_submission` lets an offline host check the reviewed portfolio, workflow simulation and receiver route. It returns the accepted-only forecast and expected submission digest without publishing anything.
 - [Preview a local workflow handoff](docs/applications.md#submit-a-request-to-local-middleware) with `app submit` or **35**. Queue one same-day request only after checking the receiver's route and typing confirmation. `app check-submission` checks the exact file offline, not approval. `app replay --route` (**27**, choice **8**) adds exact rule matching to historical replay JSON v3.
 - [Map a local inventory by number](docs/applications.md#map-an-existing-csv) with `:csv` during custom or template setup. Choose general, premium and bundled activity with separate windows. Preview activity gaps, assigned versus purchased seats and configured costs before saving a profile.
 - [Check independent workflow grants](docs/applications.md#check-independent-middleware-grants) alongside whole-inventory middleware receipts with `app replay --middleware-observed JSON --middleware-sha256 PIN` or **27**, choice **7**. Neither a correct application seat nor a clean simulation clears an upstream conflict. Ordinary replay output stays at v1.

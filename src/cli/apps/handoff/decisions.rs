@@ -177,13 +177,6 @@ fn export_request(
     Ok(())
 }
 
-pub(super) fn has_figma(audit: &portfolio::Portfolio) -> bool {
-    audit
-        .reports
-        .values()
-        .any(|e| e.summary.application == "figma")
-}
-
 #[derive(Default)]
 struct Replies(BTreeMap<String, (PathBuf, String)>);
 
@@ -243,7 +236,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Resu
             return Err("middleware export requires pinned decisions and a destination".into());
         };
         let (audit, sheet) = pinned_review(from, reply, pin)?;
-        if has_figma(&audit) != options.hold_figma {
+        if audit.has_figma() != options.hold_figma {
             return Err("use --hold-figma exactly when the proposal audit includes Figma".into());
         }
         return export_request(ui, &audit, &sheet, pin, records, dest);
@@ -288,7 +281,7 @@ fn process(
 ) -> Result<()> {
     let bytes = read_artifact(from, "proposal audit", 64)?;
     let audit = portfolio::Portfolio::proposals(&bytes)?;
-    match (has_figma(&audit), &figma) {
+    match (audit.has_figma(), &figma) {
         (true, FigmaScope::MappedOnly) => {
             return Err("Figma uses separate approvals; use --hold-figma to include its costs unchanged or audit only mapped profiles with --only".into());
         }

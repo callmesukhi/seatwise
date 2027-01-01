@@ -330,7 +330,6 @@ impl Snapshot {
         self.archive.profiles.keys().map(String::as_str)
     }
 
-    #[cfg(feature = "cli")]
     pub(crate) fn submission_pins(&self) -> Result<(&str, &str), &'static str> {
         match (&self.archive.decisions, &self.archive.dry_run_sha256) {
             (Some(binding), Some(simulation))

@@ -86,7 +86,7 @@ impl DecisionInputs {
         }
         let (audit, sheet) =
             decisions::pinned_review(Path::new(&from), Path::new(&response), &pin)?;
-        let hold_figma = decisions::has_figma(&audit);
+        let hold_figma = audit.has_figma();
         if hold_figma && !ui.confirm("Recheck Figma but hold all its seats unchanged?", false)? {
             return Ok(None);
         }
@@ -191,7 +191,7 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
                 return Err("middleware reviews cannot include access loss".into());
             }
             let (audit, sheet) = decisions::pinned_review(from, path, pin)?;
-            if decisions::has_figma(&audit) != review.hold_figma {
+            if audit.has_figma() != review.hold_figma {
                 return Err(
                     "use --hold-figma exactly when the proposal audit includes Figma".into(),
                 );

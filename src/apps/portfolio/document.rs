@@ -57,6 +57,29 @@ pub(crate) struct Document<Level> {
 }
 
 impl<Level> Document<Level> {
+    pub(crate) fn has_figma(&self) -> bool {
+        self.reports
+            .values()
+            .any(|e| e.summary.application == "figma")
+    }
+
+    pub(crate) fn check_submission(
+        &self,
+        today: Date,
+        hold_figma: bool,
+    ) -> Result<(), &'static str> {
+        let date = today.to_string();
+        if self.has_figma() != hold_figma {
+            return Err("use --hold-figma exactly when the proposal audit includes Figma");
+        }
+        if self.run_date != date || self.reports.values().any(|r| r.summary.as_of != date) {
+            return Err(
+                "submission needs today's audit and inventories for every reviewed profile",
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn needs_attention(&self, date: Date) -> Result<bool, &'static str> {
         for entry in self.reports.values() {
             if entry.needs_attention(date)? {
