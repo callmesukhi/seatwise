@@ -200,6 +200,8 @@ Before connecting:
 - Identify **one owner per person**. Check upstream automation and access dependencies with the administrator. For [hybrid](approvals.md#hybrid-ownership), all owners share one downstream tenant, assignments are explicit and disjoint, and unassigned people are report-only.
 - Review the [billing model](reports.md#estimate-billing-impact) against the contract. A released prepaid seat is reusable capacity, not an immediate refund.
 
+For [scheduled Figma continuity](applications.md#check-figma-assignment-continuity), verify the numeric tenant and directory independently. On synthetic inputs, substitute an excluded guest's native ID while keeping the same address, seat and export counts. The reviewed pin must block both preflight and scheduled reporting. Refresh just the activity and UTC day across all exports and confirm the original pin still matches.
+
 ## Choose a pilot
 
 Get explicit authorization for a separate test tenant, fictional identities, dedicated groups, the expected result and a recovery owner. Do not use production accounts, shared groups or production tokens. Keep all exports, settings, tokens and execution files out of CI and public issues. **Figma [GET Users](https://developers.figma.com/docs/rest-api/scim-endpoints/#get-users-endpoint) can bind accounts to SCIM even during a preview.** If this is unacceptable, stop at the offline checks.

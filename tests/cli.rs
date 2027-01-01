@@ -16194,26 +16194,7 @@ fn scheduled_ownership_pin_blocks_a_replacement_group_without_exposing_the_grant
     assert_eq!(report["blocked_at"], "ownership");
     assert!(report["ownership_pin"].is_null());
 
-    fs::write(
-        dir.0.join("seatwise.d/training.toml"),
-        format!(
-            "version=1\napplication='custom'\nworkspace='west'\ncsv='roster.csv'\nas_of='{day}'\n\
-        account='org'\ngrants={{bound='grants.csv'}}\n[policy]\nowner='okta'\ncoverage_days=120"
-        ),
-    )
-    .unwrap();
-    fs::write(
-        dir.0.join("roster.csv"),
-        "account,user_id,email,license,protected,assigned_on,last_active\n\
-        org,u1,lee@example.com,pro,true,2020-01-01,\n",
-    )
-    .unwrap();
-    let bind = |group: &str| {
-        fs::write(dir.0.join("grants.csv"), format!(
-        "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
-        {day},custom,west,org,u1,lee@example.com,pro,okta,group,demo-idp,{group}\n"
-    )).unwrap()
-    };
+    let bind = |group: &str| save_bound_assignment(&dir, &day, group);
     bind("reviewed-group");
     let capture = run(&show);
     assert!(capture.status.success(), "{}", text(&capture.stderr));
@@ -16274,6 +16255,155 @@ fn scheduled_ownership_pin_blocks_a_replacement_group_without_exposing_the_grant
     );
 }
 
+fn save_bound_assignment(dir: &Workspace, day: &str, group: &str) {
+    fs::write(
+        dir.0.join("seatwise.d/training.toml"),
+        format!(
+            "version=1\napplication='custom'\nworkspace='west'\ncsv='roster.csv'\nas_of='{day}'\n\
+             account='org'\ngrants={{bound='grants.csv'}}\n[policy]\nowner='okta'\ncoverage_days=120"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("roster.csv"),
+        "account,user_id,email,license,protected,assigned_on,last_active\n\
+         org,u1,lee@example.com,pro,true,2020-01-01,\n",
+    )
+    .unwrap();
+    fs::write(dir.0.join("grants.csv"), format!(
+        "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+         {day},custom,west,org,u1,lee@example.com,pro,okta,group,demo-idp,{group}\n"
+    )).unwrap();
+}
+
+#[test]
+fn scheduled_figma_pin_combines_with_grants_and_rejects_equal_count_identity_drift() {
+    use seatwise::apps::portfolio::{MappedPin, Schedule, Workspace as Saved};
+    use serde_json::Value;
+    let (dir, day) = mixed_workspace("figma-pin");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let check = ["app", "check", "--all", "--json"];
+    let show = ["--show-figma-pin", "--show-ownership-pin"];
+    let job = ["audit", "--all", "--scheduled", "--export"];
+    let profile = dir.0.join("seatwise.d/figma.toml");
+    let original = fs::read_to_string(&profile).unwrap();
+    let name = dir.0.join("directory.csv");
+    let sample = fs::read_to_string(dir.0.join("people.csv")).unwrap();
+    let mut directory = "as_of,email,figma_user_id,email_verified,department,groups\n".to_owned();
+    for (n, row) in sample.lines().skip(1).enumerate() {
+        let email = row.split(',').nth(1).unwrap();
+        directory.push_str(&format!("{day},{email},{},true,Design,-\n", n + 40));
+    }
+    fs::write(&name, &directory).unwrap();
+    save_bound_assignment(&dir, &day, "reviewed-group");
+    let capture = || run(&[&check[..], &show].concat());
+    let blocked: Value = serde_json::from_slice(&capture().stdout).unwrap();
+    assert_eq!(blocked["profiles"]["figma"], "incomplete_figma");
+    assert!(blocked["figma_pin"].is_null() && blocked["ownership_pin"].is_null());
+    fs::write(
+        &profile,
+        format!("{original}\naccount='123'\nfigma_directory='directory.csv'\n"),
+    )
+    .unwrap();
+    let ready = capture();
+    assert!(ready.status.success(), "{}", text(&ready.stderr));
+    let result: Value = serde_json::from_slice(&ready.stdout).unwrap();
+    let figma = result["figma_pin"].as_str().unwrap();
+    let grants = result["ownership_pin"].as_str().unwrap();
+    assert_eq!(result["version"], 7);
+    assert!(!text(&ready.stdout).contains('@'));
+    let flags = [
+        "--expect-figma-pin",
+        figma,
+        "--expect-ownership-pin",
+        grants,
+    ];
+    assert_eq!(
+        run(&[&job[..], &["approved.json"], &flags].concat())
+            .status
+            .code(),
+        Some(3)
+    );
+    let summary = fs::read(dir.0.join("approved.json")).unwrap();
+    assert!(!text(&summary).contains(figma) && !text(&summary).contains(grants));
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/figma.toml",
+            "seatwise.toml",
+            "people.csv",
+            "directory.csv",
+            "seatwise.d/training.toml",
+            "roster.csv",
+            "grants.csv",
+        ],
+    );
+    let saved = Saved::from_files(files.iter().map(|(key, data)| (*key, data.as_slice()))).unwrap();
+    let today = day.parse().unwrap();
+    let schedule = Schedule::default();
+    assert_eq!(
+        saved
+            .check_schedule_with_figma_pin(today, schedule, None, Some(MappedPin::Ownership(None)))
+            .unwrap()
+            .json(),
+        result
+    );
+    assert_eq!(
+        saved
+            .run_schedule_with_figma_pin(today, schedule, figma, Some(MappedPin::Ownership(grants)))
+            .unwrap()
+            .summary_json,
+        summary
+    );
+    assert!(
+        saved
+            .run_schedule_with_figma_pin(today, schedule, figma, Some(MappedPin::Ownership(figma)))
+            .is_err()
+    );
+    fs::write(&name, directory.replace(",40,true", ",940,true")).unwrap();
+    let counts = ["--expect-scope", "approved.json", "--expect-counts"];
+    assert!(
+        run(&[&check[..], &counts, &flags[2..]].concat())
+            .status
+            .success()
+    );
+    let changed = run(&[&check[..], &counts, &flags].concat());
+    let report: Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert_eq!(changed.status.code(), Some(3));
+    assert_eq!(report["blocked_at"], "figma_continuity");
+    assert_eq!(report["counts_match"], true);
+    assert_eq!(report["mapped_reconciled"], true);
+    assert!(report["figma_pin"].is_null() && report["scheduled_attention"].is_null());
+    let failed = run(&[&job[..], &["blocked.json"], &counts, &flags].concat());
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(failed.stdout.is_empty() && !dir.0.join("blocked.json").exists());
+    for private in [figma, grants, "@", "940", "Design"] {
+        assert!(
+            !text(&failed.stderr).contains(private) && !text(&changed.stdout).contains(private)
+        );
+    }
+    assert_eq!(
+        run(&[&check[..], &["--expect-figma-pin", "invalid"]].concat())
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        run(&[&check[..], &show, &flags[..2]].concat())
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&["app", "check", "figma", "--show-figma-pin"])
+            .status
+            .code(),
+        Some(2)
+    );
+    fs::remove_file(profile).unwrap();
+    assert_eq!(capture().status.code(), Some(3));
+}
+
 #[test]
 fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
     let dir = Workspace::new("scope-flags");
@@ -16330,6 +16460,7 @@ fn expected_scope_is_never_ignored_on_partial_or_interactive_audits() {
             &["--require-ownership"],
             &["--expect-mapped-pin", &"a".repeat(64)],
             &["--expect-ownership-pin", &"a".repeat(64)],
+            &["--expect-figma-pin", &"a".repeat(64)],
         ] {
             let result = run_in(&dir.0, &[args, flags].concat());
             assert_eq!(result.status.code(), Some(2), "{args:?} {flags:?}");

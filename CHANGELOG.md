@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Detect [Figma identity, seat and protection changes](docs/applications.md#check-figma-assignment-continuity) with `app check --all --show-figma-pin` and `--expect-figma-pin` on scheduled checks and audits. Combine it with either mapped guard. Only Figma pin requests use readiness JSON v7.
 - [Save a complete verified Figma directory and optional Activity Logs extract](docs/applications.md#save-figma-evidence) with `app add figma --figma-directory CSV [--figma-activity JSON]` or `app edit` setting **3**. Portfolio audits, scheduled runs, inbox delivery and offline reviews now honor these sources. Changes to either file invalidate the detailed review.
 - Catalog v56 adds optional [Workspace service events](docs/applications.md#add-google-workspace-service-events) to `--format google-workspace`. Recent Gmail replies, primary Drive edits or creations and Meet participation can corroborate use. Missing events never prove inactivity. Existing license-only files retain their layout. Regenerate detailed reviews.
 - [Bind external activity to a tier mapping](docs/applications.md#bind-activity-to-the-tier-mapping) with `app check PROFILE --collector-spec`, `--format signals-v2` or guided task **13**. Imports and later audits reject changed signal meanings even when headers match. Existing `signals-v1` files and the template default are unchanged.

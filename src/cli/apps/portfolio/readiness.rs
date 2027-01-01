@@ -33,6 +33,7 @@ impl Status {
             Self::UnresolvedOwnership => "Check independent grants with `seatwise app ownership --all`.",
             Self::UnidentifiedAssignments => "Bind the vendor account and verify stable user_id values for all assignments.",
             Self::UnboundGrant => "Use directory or bound-flat evidence for every assignment, not email-only grants.",
+            Self::IncompleteFigma => "Bind a numeric tenant, save a verified directory and check membership, paid assignment dates and protections.",
         }
         .to_owned()
     }
@@ -48,6 +49,7 @@ pub(in crate::cli::apps) fn check_all(
         reference,
         require_ownership,
         pin,
+        figma_pin,
     } = schedule;
     let date = today();
     let keys = profile_keys(Path::new(ROOT))?;
@@ -55,7 +57,7 @@ pub(in crate::cli::apps) fn check_all(
         return Err("no application profiles; run `seatwise app` first".into());
     }
     let mut coverage = Coverage {
-        mapped: super::MappedChecks::new(require_ownership, pin)?,
+        checks: super::ScheduleChecks::new(require_ownership, pin, figma_pin)?,
         ..Coverage::default()
     };
     let mut checks = BTreeMap::new();
@@ -100,7 +102,7 @@ pub(in crate::cli::apps) fn check_all(
             checks.insert(key, Status::InvalidEvidence);
             continue;
         };
-        let status = ScheduledCheck::status(&entry, date, guard.as_ref(), &coverage.mapped)?;
+        let status = ScheduledCheck::status(&entry, date, guard.as_ref(), &coverage.checks)?;
         checks.insert(key, status);
         summaries.push(entry.summary);
     }
@@ -112,14 +114,14 @@ pub(in crate::cli::apps) fn check_all(
     } else {
         consolidate(summaries.iter())
             .map_err(|_| CheckBlocker::Totals)
-            .and_then(|(_, total)| ScheduledCheck::attention(&checks, &total, &coverage.mapped))
+            .and_then(|(_, total)| ScheduledCheck::attention(&checks, &total, &coverage.checks))
     };
     let report = ScheduledCheck::new(
         date,
         checks,
         guard,
         reference.map(|(_, counts)| counts),
-        &coverage.mapped,
+        &coverage.checks,
         scheduled_attention,
     );
     if json {
@@ -148,6 +150,12 @@ pub(in crate::cli::apps) fn check_all(
                 "Private mapped assignment and grant SHA-256 (excludes Figma): {pin}"
             )?;
         }
+        if let Some(pin) = &report.figma_pin {
+            writeln!(
+                ui.out,
+                "Private Figma assignment and protection SHA-256: {pin}"
+            )?;
+        }
         let outcome = match scheduled_attention {
             Ok(true) => "Ready to audit. Expect findings, a due notice or withheld pricing.",
             Ok(false) => "Ready to audit.",
@@ -165,6 +173,9 @@ pub(in crate::cli::apps) fn check_all(
             }
             Err(CheckBlocker::GrantContinuity) => {
                 "Blocked. Verify mapped assignments, authorities, subjects and grant IDs against the reviewed sources."
+            }
+            Err(CheckBlocker::FigmaContinuity) => {
+                "Blocked. Verify every Figma tenant, People export, saved directory and protection policy against the reviewed sources."
             }
             Err(CheckBlocker::Totals) => "Blocked. Check combined totals and shared agreements.",
             Err(CheckBlocker::Inputs) => {

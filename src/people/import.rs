@@ -83,6 +83,20 @@ pub struct Person {
     pub gaps: Vec<EvidenceGap>,
 }
 
+impl Person {
+    pub(crate) fn membership(&self, date: Date) -> Result<(Date, Role, bool), &'static str> {
+        Ok((
+            self.date_added
+                .filter(|day| *day <= date)
+                .ok_or("missing, invalid or future organization join day in People evidence")?,
+            self.role
+                .ok_or("unknown organization role in People evidence")?,
+            self.scim_provisioned
+                .ok_or("unknown provisioning status in People evidence")?,
+        ))
+    }
+}
+
 /// A record excluded from evaluation, without its raw personal data.
 #[derive(Debug, PartialEq, Eq)]
 pub struct QuarantinedRow {

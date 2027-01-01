@@ -743,34 +743,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             }
             renewal(ui, &mut profile)?;
         }
-        "3" if profile.config.is_some() => {
-            writeln!(ui.out, "Every audit will require a verified Figma ID for each person on the People export date.")?;
-            let directory = ui.prompt("Directory CSV path (Enter to cancel, - to remove both requirements):")?;
-            if directory.is_empty() {
-                return Ok(());
-            }
-            if directory == "-" {
-                if !ui.confirm("Stop requiring saved Figma evidence, including for scheduled audits?", false)? {
-                    return Ok(());
-                }
-                profile.figma_directory = None;
-                profile.figma_activity = None;
-            } else {
-                profile.figma_directory = Some(directory.into());
-                let activity = ui.prompt("Activity Logs JSON path (Enter to keep current setting, - for directory only):")?;
-                match activity.as_str() {
-                    "" => {}
-                    "-" => {
-                        if profile.figma_activity.is_some() && !ui.confirm("Stop requiring file activity evidence?", false)? {
-                            return Ok(());
-                        }
-                        profile.figma_activity = None;
-                    }
-                    _ => profile.figma_activity = Some(activity.into()),
-                }
-            }
-            super::profile_config(&profile, profile.config.as_deref().ok_or("missing Figma policy")?)?;
-        }
+        "3" if profile.config.is_some() => figma_sources(ui, &mut profile)?,
         "3" if profile.policy.is_some() => {
             let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
             p.days = number(ui, "Inactivity days", Some(p.days), 30..=730)?;
@@ -1083,6 +1056,68 @@ pub(super) fn backup_and_save(
         }
         Ok(backup)
     })
+}
+
+pub(super) fn figma_sources(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
+    writeln!(
+        ui.out,
+        "A saved directory requires a verified Figma ID for every person on the People export date."
+    )?;
+    let directory = ui.prompt(if profile.figma_directory.is_some() {
+        "Directory CSV path (Enter to keep settings, - to remove both requirements):"
+    } else {
+        "Independent directory CSV path (Enter to skip):"
+    })?;
+    if directory.is_empty() {
+        return Ok(());
+    }
+    if directory == "-" {
+        if profile.figma_directory.is_some()
+            && ui.confirm(
+                "Stop requiring saved Figma evidence, including for scheduled audits?",
+                false,
+            )?
+        {
+            profile.figma_directory = None;
+            profile.figma_activity = None;
+        }
+        return Ok(());
+    }
+    let path = profile.config.as_deref().ok_or("missing Figma policy")?;
+    let config = super::figma_config(path, profile.account.as_deref())?;
+    if config.activity_org_id.is_some() || profile.figma_activity.is_some() {
+        let activity = ui.prompt(if profile.figma_activity.is_some() {
+            "Activity Logs JSON path (Enter to keep current setting, - for directory only):"
+        } else {
+            "Activity Logs JSON path (Enter for directory only):"
+        })?;
+        match activity.as_str() {
+            "" => {}
+            "-" => {
+                if profile.figma_activity.is_some()
+                    && !ui.confirm("Stop requiring file activity evidence?", false)?
+                {
+                    return Ok(());
+                }
+                profile.figma_activity = None;
+            }
+            _ => profile.figma_activity = Some(activity.into()),
+        }
+        if profile.figma_activity.is_some() && config.activity_org_id.is_none() {
+            return Err("restore the Enterprise activity_org_id or explicitly remove the saved extract requirement".into());
+        }
+    }
+    if super::figma_tenant(&config, profile.account.as_deref())?.is_none() {
+        let tenant = ui.prompt("Figma tenant ID for scheduled identity checks, not the Activity Logs org ID (Enter to skip):")?;
+        if !tenant.is_empty() {
+            if !crate::config::valid_figma_id(&tenant) {
+                return Err("use the numeric Figma tenant ID without leading zeros".into());
+            }
+            profile.account = Some(tenant);
+        }
+    }
+    profile.figma_directory = Some(directory.into());
+    Ok(())
 }
 
 pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {

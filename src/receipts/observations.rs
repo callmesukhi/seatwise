@@ -126,21 +126,15 @@ fn roster(input: Population<'_>, date: Date) -> Result<BTreeMap<String, Member>,
         let id = directory
             .verified_id(&row.email, date)
             .ok_or("expected a verified Figma ID on the exact export day for every person")?;
+        let (joined, role, provisioned) = row.membership(date)?;
         roster.insert(
             id.to_owned(),
             Member {
                 record: row.record,
                 email: row.email.clone(),
-                joined: row
-                    .date_added
-                    .filter(|day| *day <= date)
-                    .ok_or("missing, invalid or future organization join day in People evidence")?,
-                role: row
-                    .role
-                    .ok_or("unknown organization role in People evidence")?,
-                provisioned: row
-                    .scim_provisioned
-                    .ok_or("unknown provisioning status in People evidence")?,
+                joined,
+                role,
+                provisioned,
                 seat: row.seat,
             },
         );

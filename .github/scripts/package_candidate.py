@@ -1728,6 +1728,48 @@ def check_native_receipt(directory, run):
         raise SystemExit("A verified seat move must not hide a changed administrator role")
 
 
+def check_figma_continuity(directory, run, stamp):
+    with (directory / "examples/people.sample.csv").open(encoding="utf-8", newline="") as sample:
+        header = next(csv.reader(sample))
+    with (directory / "design.csv").open("w", encoding="utf-8", newline="") as people:
+        writer = csv.DictWriter(people, fieldnames=header)
+        writer.writeheader()
+        writer.writerow(dict(name="Casey Example", email="casey@example.com", role="member",
+                             date_added="2020-01-01", seat_type="Full", paid_seat_date_assigned="2020-01-01",
+                             scim_provisioned="true", last_seen_figma="2021-02-03", last_edit_figma="2021-02-03"))
+    (directory / "design.toml").write_text("figma_plan='enterprise'\nactivity_org_id='12'\n", encoding="ascii")
+    verified = directory / "verified.csv"
+    roster = ("as_of,email,figma_user_id,email_verified,department,groups\n"
+              f"{stamp},casey@example.com,42,true,Design,-\n")
+    verified.write_text(roster, encoding="ascii")
+    events = {"version": 1, "org_id": "12", "from": stamp, "through": stamp, "file_activity": [["42", stamp]]}
+    activity = directory / "design-activity.json"
+    activity.write_text(json.dumps(events), encoding="ascii")
+    run("app", "add", "figma", "--name", "design", "--account", "123", "--config", "design.toml",
+        "--csv", "design.csv", "--as-of", stamp, "--figma-directory", verified.name, "--figma-activity", activity.name)
+    single = run("audit", "--app", "design", "--export", "design-summary.json")
+    portfolio = run("audit", "--all")
+    check = ("app", "check", "--all", "--json")
+    capture = run(*check, "--show-figma-pin")
+    pin = json.loads(capture)["figma_pin"]
+    if (json.loads((directory / "design-summary.json").read_bytes())["reviews"] != 1
+            or "proposals: 0 | reviews: 1" not in portfolio or "@" in single + portfolio + capture or not pin):
+        raise SystemExit("Saved Figma file activity did not block the downgrade privately")
+    guard = ("--expect-figma-pin", pin)
+    events["file_activity"] = []
+    activity.write_text(json.dumps(events), encoding="ascii")
+    run(*check, *guard)
+    if "proposals: 1 | reviews: 0" not in run("audit", "--all"):
+        raise SystemExit("Expected a Figma proposal on dated, stale product evidence")
+    verified.write_text(roster.replace(",42,true", ",52,true"), encoding="ascii")
+    changed = json.loads(run(*check, *guard, expected=3))
+    refused = run("audit", "--all", "--scheduled", *guard, "--export", "drifted-figma.json", expected=1)
+    if (changed["blocked_at"] != "figma_continuity" or changed["figma_pin"] is not None
+            or refused or (directory / "drifted-figma.json").exists()):
+        raise SystemExit("Replacing a Figma subject must block the scheduled report")
+    (directory / "seatwise.d/design.toml").unlink()
+
+
 def smoke_test(directory, binary, version):
     def run(*args, expected=0):
         result = subprocess.run(
@@ -1826,6 +1868,7 @@ def smoke_test(directory, binary, version):
     (directory / "seatwise.d/unexpected.toml").unlink()
     (directory / "seatwise.d/trial.toml").unlink()
     delivery.unlink()
+    check_figma_continuity(directory, run, stamp)
     run("app", "add", "custom", "--name", "fresh", "--account", "demo-team", "--inbox", inbox.name)
     (directory / "fresh-roster.csv").write_text(
         "email,user_id,account,license,assigned_on,protected\nlee@example.com,u1,demo-team,seat,2020-01-01,false\n",

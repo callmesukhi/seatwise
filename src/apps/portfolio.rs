@@ -28,8 +28,8 @@ pub use notices::{Notice, Notices};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
 use readiness::EvaluationError;
-pub use readiness::{CheckBlocker, InputStatus, Schedule, ScheduledCheck};
-pub(crate) use readiness::{MappedChecks, Pin};
+pub use readiness::{CheckBlocker, InputStatus, MappedPin, Schedule, ScheduledCheck};
+pub(crate) use readiness::{Pin, ScheduleChecks};
 #[cfg(feature = "cli")]
 pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
 pub use workspace::{ScheduledAudit, Workspace};
@@ -178,7 +178,7 @@ fn evaluate(
     mapped: &[Mapped<'_>],
     people: &[Figma<'_>],
     mut details: Option<Details<'_>>,
-    mut checks: Option<&mut MappedChecks>,
+    mut checks: Option<&mut ScheduleChecks>,
 ) -> Result<Portfolio, EvaluationError> {
     if mapped.is_empty() && people.is_empty() {
         return Err("expected at least one subscription".into());
@@ -258,6 +258,9 @@ fn evaluate(
         f.config
             .check_profile_directory(&roster, f.as_of)
             .map_err(at)?;
+        if let Some(check) = &mut checks {
+            check.observe_figma(f.workspace, scope.account, f.as_of, f.config, &roster);
+        }
         let summary = match f.selected {
             Some(records) => report::Summary::for_selection(&roster, f.config, f.as_of, records)?,
             None => {

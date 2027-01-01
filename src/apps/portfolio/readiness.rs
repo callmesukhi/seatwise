@@ -39,40 +39,94 @@ impl Schedule<'_> {
     }
 }
 
-/// None inside a variant means explicit capture, never comparison.
-pub(crate) enum Pin<'a> {
-    Assignments(Option<&'a str>),
-    Ownership(Option<&'a str>),
+/// Mapped continuity to check alongside a Figma pin. Use `None` inside
+/// a variant only for explicit capture during a readiness check.
+#[derive(Clone, Copy)]
+pub enum MappedPin<T> {
+    /// Bind every mapped assignment.
+    Assignments(T),
+    /// Also require and bind every mapped upstream grant.
+    Ownership(T),
+}
+
+pub(crate) type Pin<'a> = MappedPin<Option<&'a str>>;
+
+struct PinSet {
+    domain: &'static [u8],
+    subscriptions: BTreeSet<[u8; 32]>,
+    expected: Option<String>,
+}
+
+impl PinSet {
+    fn new(domain: &'static [u8], expected: Option<&str>) -> Result<Self, &'static str> {
+        if expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err("provide the full reviewed SHA-256 for the selected pin");
+        }
+        Ok(Self {
+            domain,
+            subscriptions: BTreeSet::new(),
+            expected: expected.map(str::to_owned),
+        })
+    }
+
+    fn digest(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update(self.domain);
+        for pin in &self.subscriptions {
+            hash.update(pin);
+        }
+        crate::hex_digest(hash.finalize())
+    }
+
+    fn changed(&self) -> bool {
+        self.expected
+            .as_ref()
+            .is_some_and(|expected| !self.digest().eq_ignore_ascii_case(expected))
+    }
+
+    fn capture(&self) -> Option<String> {
+        self.expected.is_none().then(|| self.digest())
+    }
 }
 
 /// Observe the same rows used for pricing. Never reread inputs or retain findings.
 #[derive(Default)]
-pub(crate) struct MappedChecks {
+pub(crate) struct ScheduleChecks {
     require_ownership: bool,
     pin_ownership: bool,
     mapped: bool,
     unresolved: BTreeSet<(String, String)>,
     unidentified: BTreeSet<(String, String)>,
     unbound: BTreeSet<(String, String)>,
-    pins: Option<BTreeSet<[u8; 32]>>,
-    expected: Option<String>,
+    pins: Option<PinSet>,
+    figma: Option<PinSet>,
+    incomplete_figma: BTreeSet<String>,
 }
 
-impl MappedChecks {
-    pub(crate) fn new(require_ownership: bool, pin: Option<Pin<'_>>) -> Result<Self, &'static str> {
+impl ScheduleChecks {
+    // Outer None disables a guard. Inner None requests capture, never a match.
+    pub(crate) fn new(
+        require_ownership: bool,
+        pin: Option<Pin<'_>>,
+        figma: Option<Option<&str>>,
+    ) -> Result<Self, &'static str> {
         let pin_ownership = matches!(pin, Some(Pin::Ownership(_)));
-        let expected = match pin {
-            Some(Pin::Assignments(value) | Pin::Ownership(value)) => value,
+        let pins = match pin {
+            Some(Pin::Assignments(value)) => {
+                Some(PinSet::new(b"seatwise-mapped-assignments-v1\0", value)?)
+            }
+            Some(Pin::Ownership(value)) => {
+                Some(PinSet::new(b"seatwise-mapped-ownership-v1\0", value)?)
+            }
             None => None,
         };
-        if expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return Err("provide the full reviewed SHA-256 for the selected pin");
-        }
         Ok(Self {
             require_ownership: require_ownership || pin_ownership,
             pin_ownership,
-            pins: pin.map(|_| BTreeSet::new()),
-            expected: expected.map(str::to_owned),
+            pins,
+            figma: figma
+                .map(|value| PinSet::new(b"seatwise-figma-assignments-v1\0", value))
+                .transpose()?,
             ..Self::default()
         })
     }
@@ -102,7 +156,7 @@ impl MappedChecks {
                 self.unidentified
                     .insert((scope.application.to_owned(), scope.workspace.to_owned()));
             } else if let Some(pin) = assignment_pin(scope, plan, rows, bindings) {
-                pins.insert(pin);
+                pins.subscriptions.insert(pin);
             } else {
                 self.unbound
                     .insert((scope.application.to_owned(), scope.workspace.to_owned()));
@@ -110,17 +164,21 @@ impl MappedChecks {
         }
     }
 
-    fn digest(&self) -> Option<String> {
-        let mut hash = Sha256::new();
-        if self.pin_ownership {
-            hash.update(b"seatwise-mapped-ownership-v1\0");
-        } else {
-            hash.update(b"seatwise-mapped-assignments-v1\0");
+    pub(crate) fn observe_figma(
+        &mut self,
+        workspace: &str,
+        tenant: Option<&str>,
+        date: Date,
+        config: &crate::Config,
+        people: &crate::People,
+    ) {
+        if let Some(pins) = &mut self.figma {
+            if let Some(pin) = figma_pin(workspace, tenant, date, config, people) {
+                pins.subscriptions.insert(pin);
+            } else {
+                self.incomplete_figma.insert(workspace.to_owned());
+            }
         }
-        for pin in self.pins.as_ref()? {
-            hash.update(pin);
-        }
-        Some(crate::hex_digest(hash.finalize()))
     }
 
     pub(crate) fn validate(&self) -> Result<(), (CheckBlocker, &'static str)> {
@@ -148,25 +206,113 @@ impl MappedChecks {
                 "ownership pins require directory or bound-flat grants for every mapped assignment",
             ));
         }
-        if let Some(expected) = &self.expected {
-            if !self
-                .digest()
-                .is_some_and(|d| d.eq_ignore_ascii_case(expected))
-            {
-                if self.pin_ownership {
-                    return Err((
-                        CheckBlocker::GrantContinuity,
-                        "mapped assignments or grants changed; review rosters and assignment sources before replacing the ownership pin",
-                    ));
-                }
+        if self.pins.as_ref().is_some_and(PinSet::changed) {
+            if self.pin_ownership {
                 return Err((
-                    CheckBlocker::Assignments,
-                    "mapped assignments changed; review the complete rosters before replacing the pin",
+                    CheckBlocker::GrantContinuity,
+                    "mapped assignments or grants changed; review rosters and assignment sources before replacing the ownership pin",
+                ));
+            }
+            return Err((
+                CheckBlocker::Assignments,
+                "mapped assignments changed; review the complete rosters before replacing the pin",
+            ));
+        }
+        if let Some(pins) = &self.figma {
+            if pins.subscriptions.is_empty() || !self.incomplete_figma.is_empty() {
+                return Err((
+                    CheckBlocker::FigmaContinuity,
+                    "Figma pins require a bound tenant, verified directory and complete membership and seat evidence for every Figma profile",
+                ));
+            }
+            if pins.changed() {
+                return Err((
+                    CheckBlocker::FigmaContinuity,
+                    "Figma assignments or protections changed; review People, directory and policy before replacing the pin",
                 ));
             }
         }
         Ok(())
     }
+}
+
+fn figma_pin(
+    workspace: &str,
+    tenant: Option<&str>,
+    date: Date,
+    config: &crate::Config,
+    people: &crate::People,
+) -> Option<[u8; 32]> {
+    use crate::EvidenceGap;
+    use crate::people::{PAID_SEAT_DATE_ASSIGNED, Role};
+
+    let tenant = tenant.filter(|id| crate::config::valid_figma_id(id))?;
+    // The complete same-day join is checked before observing a saved profile.
+    config.profile_directory_sha256?;
+    let policies = config.policies();
+    let mut assignments: Vec<[u8; 32]> = Vec::with_capacity(people.rows().len());
+    for row in people.rows() {
+        let id = config.directory.verified_id(&row.email, date)?;
+        let entry = config.directory.entry(&row.email, date)?;
+        let (joined, role, provisioned) = row.membership(date).ok()?;
+        let paid = row.paid_seat_date_assigned;
+        let invalid_paid_date = row.gaps.iter().any(|gap| {
+            matches!(gap, EvidenceGap::ValueInvalid { column, .. } if column == PAID_SEAT_DATE_ASSIGNED)
+        });
+        if invalid_paid_date
+            || (row.seat.is_paid() && paid.is_none())
+            || paid.is_some_and(|day| day < joined || day > date)
+            || (!policies.protected_groups().is_empty() && entry.groups.is_none())
+            || (!policies.minimum_seat_by_department().is_empty() && entry.department.is_none())
+        {
+            return None;
+        }
+        let role = match role {
+            Role::Admin => "admin",
+            Role::Member => "member",
+            Role::Guest => "guest",
+        };
+        let binding = serde_json::to_vec(&(
+            id,
+            row.email.as_str(),
+            row.seat,
+            joined.to_string(),
+            paid.map(|day| day.to_string()),
+            role,
+            provisioned,
+            &entry.department,
+            &entry.groups,
+        ))
+        .ok()?;
+        assignments.push(Sha256::digest(binding).into());
+    }
+    assignments.sort_unstable();
+    let protected: BTreeSet<_> = policies
+        .protected_users()
+        .iter()
+        .map(|email| email.as_str())
+        .collect();
+    let scope = serde_json::to_vec(&(
+        workspace,
+        tenant,
+        config.figma_plan().map(|plan| plan.as_str()),
+        config
+            .activity
+            .as_ref()
+            .and(config.activity_org_id.as_deref()),
+        policies.guest_handling(),
+        policies.protect_admins(),
+        protected,
+        policies.protected_groups(),
+        policies.minimum_seat_by_department(),
+        policies.new_hire_grace_days(),
+        policies.new_paid_seat_grace_days(),
+    ))
+    .ok()?;
+    let mut hash = Sha256::new();
+    hash.update(scope);
+    hash.update(assignments.as_flattened());
+    Some(hash.finalize().into())
 }
 
 fn assignment_pin(
@@ -242,6 +388,8 @@ pub enum InputStatus {
     UnidentifiedAssignments,
     /// A matched route lacks a bound subject and grant ID for continuity.
     UnboundGrant,
+    /// A Figma profile lacks a tenant, saved directory or required membership evidence.
+    IncompleteFigma,
 }
 
 /// Why a scheduled check could not predict the outcome of a complete audit.
@@ -259,6 +407,8 @@ pub enum CheckBlocker {
     Assignments,
     /// Mapped assignments or grant bindings changed or lack stable grant evidence.
     GrantContinuity,
+    /// Figma assignments or protection evidence are incomplete or changed.
+    FigmaContinuity,
     /// An input or a cross-subscription check failed.
     Inputs,
     /// Combined pricing or aggregate validation failed.
@@ -281,11 +431,14 @@ pub struct ScheduledCheck {
     ownership_requested: bool,
     pin_requested: bool,
     ownership_pin_requested: bool,
+    figma_pin_requested: bool,
     /// Private whole-portfolio mapped assignment digest. Only present after an
     /// explicit capture on a ready check. Never returned during comparison.
     pub mapped_pin: Option<String>,
     /// Private mapped assignment and grant digest, only on successful explicit capture.
     pub ownership_pin: Option<String>,
+    /// Private Figma identity, assignment and protection digest, only on successful explicit capture.
+    pub figma_pin: Option<String>,
 }
 
 impl ScheduledCheck {
@@ -299,14 +452,15 @@ impl ScheduledCheck {
         profiles: BTreeMap<String, InputStatus>,
         guard: Option<ScheduleGuard>,
         reference_counts: Option<bool>,
-        checks: &MappedChecks,
+        checks: &ScheduleChecks,
         scheduled_attention: Result<bool, CheckBlocker>,
     ) -> Self {
-        let pin = if scheduled_attention.is_ok() && checks.expected.is_none() {
-            checks.digest()
-        } else {
-            None
+        let capture = |pins: &Option<PinSet>| {
+            pins.as_ref()
+                .filter(|_| scheduled_attention.is_ok())
+                .and_then(PinSet::capture)
         };
+        let pin = capture(&checks.pins);
         let (mapped_pin, ownership_pin) = if checks.pin_ownership {
             (None, pin)
         } else {
@@ -321,13 +475,15 @@ impl ScheduledCheck {
             ownership_requested: checks.require_ownership,
             pin_requested: checks.pins.is_some() && !checks.pin_ownership,
             ownership_pin_requested: checks.pin_ownership,
+            figma_pin_requested: checks.figma.is_some(),
+            figma_pin: capture(&checks.figma),
             mapped_pin,
             ownership_pin,
             scheduled_attention,
         }
     }
 
-    /// The `app check --all --json` format (v6 with an ownership pin, v5 with an assignment pin,
+    /// The `app check --all --json` format (v7 with a Figma pin, v6 with an ownership pin, v5 with an assignment pin,
     /// v4 with ownership, v3 with counts, v2 with scope alone, else v1).
     pub fn json(&self) -> Value {
         let mut report = json!({
@@ -346,7 +502,8 @@ impl ScheduledCheck {
                 | Err(
                     CheckBlocker::Ownership
                     | CheckBlocker::Assignments
-                    | CheckBlocker::GrantContinuity,
+                    | CheckBlocker::GrantContinuity
+                    | CheckBlocker::FigmaContinuity,
                 ) => json!(true),
                 Err(CheckBlocker::Counts) => json!(false),
                 Err(_) => Value::Null,
@@ -355,7 +512,12 @@ impl ScheduledCheck {
         if self.ownership_requested {
             report["version"] = json!(4);
             report["mapped_reconciled"] = match self.scheduled_attention {
-                Ok(_) | Err(CheckBlocker::Assignments | CheckBlocker::GrantContinuity) => {
+                Ok(_)
+                | Err(
+                    CheckBlocker::Assignments
+                    | CheckBlocker::GrantContinuity
+                    | CheckBlocker::FigmaContinuity,
+                ) => {
                     json!(true)
                 }
                 Err(CheckBlocker::Ownership) => json!(false),
@@ -370,6 +532,10 @@ impl ScheduledCheck {
             report["version"] = json!(6);
             report["ownership_pin"] = json!(self.ownership_pin);
         }
+        if self.figma_pin_requested {
+            report["version"] = json!(7);
+            report["figma_pin"] = json!(self.figma_pin);
+        }
         report
     }
 
@@ -377,7 +543,7 @@ impl ScheduledCheck {
         entry: &Entry<L>,
         today: Date,
         guard: Option<&ScheduleGuard>,
-        checks: &MappedChecks,
+        checks: &ScheduleChecks,
     ) -> Result<InputStatus, &'static str> {
         let scope = (
             entry.summary.application.clone(),
@@ -391,6 +557,8 @@ impl ScheduledCheck {
             InputStatus::UnidentifiedAssignments
         } else if checks.unbound.contains(&scope) {
             InputStatus::UnboundGrant
+        } else if scope.0 == "figma" && checks.incomplete_figma.contains(&scope.1) {
+            InputStatus::IncompleteFigma
         } else if entry.needs_attention(today)? {
             InputStatus::Attention
         } else {
@@ -401,7 +569,7 @@ impl ScheduledCheck {
     pub(crate) fn attention(
         profiles: &BTreeMap<String, InputStatus>,
         totals: &Totals,
-        checks: &MappedChecks,
+        checks: &ScheduleChecks,
     ) -> Result<bool, CheckBlocker> {
         if profiles.values().any(|s| *s == InputStatus::CountMismatch) {
             return Err(CheckBlocker::Counts);

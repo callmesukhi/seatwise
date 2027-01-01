@@ -25,7 +25,9 @@ seatwise audit --app design
 seatwise audit --all
 ```
 
-Omit `--figma-activity` for directory-only use. For existing profiles use `seatwise app edit design` setting **3**, or set top-level `figma_directory` and optional `figma_activity` paths in the profile. The editor keeps the activity setting on Enter. Use `-` and confirm to stop requiring a source. This doesn't delete any exports. A settings check reports requirements, not the contents or paths of the files.
+Omit `--figma-activity` for directory-only use. Guided setup offers a directory after the inventory prompt, then an extract if the policy supports it. When no tenant is bound, you can supply the numeric Figma tenant ID for [scheduled identity checks](#check-figma-assignment-continuity). It is **not** the Activity Logs organization ID.
+
+For existing profiles use `seatwise app edit design` setting **3**, or set top-level `figma_directory` and optional `figma_activity` paths in the profile. The editor keeps the activity setting on Enter. Use `-` and confirm to stop requiring a source. This doesn't delete any exports or remove the tenant binding. A settings check reports requirements, not the contents or paths of the files.
 
 Unlike an ad hoc `--directory`, the saved CSV (up to 64 MiB) must match **every** People row, including guests and administrators, with a unique native Figma ID and independently verified email on that exact UTC day. Extra identities, missing verification or quarantined records stop the audit. Unknown group or department information still needs review when required by policy.
 
@@ -3022,6 +3024,27 @@ Both ownership pin flags imply `--require-ownership`. Each mapped assignment, in
 
 This isn't a fingerprint of every row in an organization-wide export. Unrelated changes outside the mapped assignments don't rotate it. Normal checks for shared, nested and conflicting grants still apply. Figma, policy protections, activity and billing terms remain outside the pin. Investigate changes against both sources before replacing a trusted pin. Never use a pin as approval to modify access.
 
+#### Check Figma assignment continuity
+
+With at least one Figma profile, [save a verified directory](#save-figma-evidence) and bind the numeric Figma tenant on **every** Figma profile, using `--account` or the policy's configured provider. Independently check both sources, then capture a private `figma_pin` once:
+
+```sh
+seatwise app check --all --show-figma-pin --json
+```
+
+Retain the 64-character digest separately. Never recapture it automatically. Use the same reviewed value on the preflight and the job:
+
+```sh
+seatwise app check --all --expect-figma-pin SHA256 --json &&
+seatwise audit --all --scheduled --expect-figma-pin SHA256 --export reports/new.json
+```
+
+This checks every identity, even protected users and excluded guests. It binds native IDs to normalized emails, seats, membership dates, paid assignment dates, roles, SCIM status, departments and groups. Supply known roles, join dates and provisioning, valid assignment dates for paid seats, and any groups or departments the policy needs. It also checks workspace, tenant, plan, required activity organization and protection rules (guest handling, administrator protection, protected users and groups, department floors and grace periods).
+
+Changing a seat or replacing an ID stops the job even when headcounts match. New activity, the export day, row order, display names, inactivity windows and prices aren't pinned. A match doesn't establish authenticity, authority to make changes or access to the tenant. Reconcile any differences before adopting a new baseline. For a mixed portfolio add either mapped pin or ownership pin flags to the same commands; both requirements must pass before any requested digest is shown or any report is saved.
+
+#### Read scheduled check results
+
 **Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
 
 The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null`), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice.
@@ -3036,6 +3059,8 @@ Either mapped pin flag selects v5. `mapped_pin` is populated only for a ready `-
 
 Either ownership pin flag selects v6. `ownership_pin` is populated only for a ready `--show-ownership-pin` check. `blocked_at: "grant_continuity"` means the binding lacks a stable subject or the combined set differs, even if `mapped_reconciled` is `true`. Missing application identities block at `assignments`. Neither comparison returns a replacement pin or individual differences. An invalid SHA-256 fails with exit 1.
 
+Either Figma pin flag selects v7, retaining any requested mapped fields. `figma_pin` is populated only for a ready `--show-figma-pin` check. `blocked_at: "figma_continuity"` means the Figma set is missing, incomplete or different. Invalid saved files still block at `inputs` even without pinning.
+
 | Profile status | Meaning |
 |---|---|
 | `checked`, `attention` | Evidence evaluated, with `attention` indicating findings or a due notice. Neither guarantees the whole portfolio is ready. |
@@ -3046,6 +3071,7 @@ Either ownership pin flag selects v6. `ownership_pin` is populated only for a re
 | `unresolved_ownership` | No independent assignment source or at least one assignment without a single matching grant. |
 | `unidentified_assignments` | The mapped profile lacks a bound account or unambiguous user IDs for pinning. |
 | `unbound_grant` | At least one matched route lacks a directory or bound-flat subject for pinning. |
+| `incomplete_figma` | Supply a numeric tenant, saved directory, complete membership and assignment dates and any protection data required by policy. |
 | `input_only` | The file was fresh and readable, but invalid settings, changed scope or a prior reconciliation failure prevented checking its contents. |
 
 ## Contracts and deadlines

@@ -25,7 +25,7 @@ use crate::apps::{
     evidence::{Action, Finding, Outcome},
     portfolio::{
         ApplicationHistory, ApplicationOverview, CostChange, Costs, History, InputStatus,
-        MappedChecks, PortfolioOwnership, Prepaid, Proposal, ScheduleGuard, Totals, Trend,
+        PortfolioOwnership, Prepaid, Proposal, ScheduleChecks, ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -473,7 +473,7 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct Coverage {
     agreements: Option<super::Agreements>,
-    mapped: MappedChecks,
+    checks: ScheduleChecks,
     pub(super) grants: super::grants::Exports,
     pub(super) subscriptions: agreement::SubscriptionIndex,
     snapshots: BTreeMap<String, Snapshot>,
@@ -559,11 +559,14 @@ impl FigmaAudit {
             .ok_or("expected a Figma profile")?;
         let text = config_text(file)?;
         let config = parse_config(&text, &file.to_string_lossy())?;
+        let config = super::with_figma_evidence(profile, config, date)?;
         let account = figma_tenant(&config, profile.account.as_deref())?;
         coverage.check(key, profile, account, date, bytes)?;
-        let config = super::with_figma_evidence(profile, config, date)?;
         let people = load_audit_people(path, bytes)?;
         config.check_profile_directory(&people, date)?;
+        coverage
+            .checks
+            .observe_figma(&profile.workspace, account, date, &config, &people);
         let report = Report::audit(&people, &config, date, false);
         let review_id = crate::apps::portfolio::document::ReviewId::figma(
             key,
@@ -763,7 +766,7 @@ fn collect(
     coverage.check(key, p, p.account.as_deref(), as_of, bytes)?;
     let evaluation = evaluate_bytes(p, bytes, as_of, coverage)?;
     let policy = p.policy.as_ref().ok_or("expected a mapped policy")?;
-    coverage.mapped.observe(
+    coverage.checks.observe(
         p.scope(),
         &policy.plan,
         &evaluation.rows,
@@ -794,6 +797,7 @@ pub(in crate::cli) struct ScheduleFiles<'a> {
     pub reference: Option<(&'a Path, bool)>,
     pub require_ownership: bool,
     pub pin: Option<crate::apps::portfolio::Pin<'a>>,
+    pub figma_pin: Option<Option<&'a str>>,
 }
 
 fn schedule_guard(
@@ -852,9 +856,10 @@ fn collect_portfolio(
         ).into());
     }
     let mut coverage = Coverage {
-        mapped: MappedChecks::new(
+        checks: ScheduleChecks::new(
             schedule.as_ref().is_some_and(|s| s.require_ownership),
-            schedule.and_then(|s| s.pin),
+            schedule.as_ref().and_then(|s| s.pin),
+            schedule.and_then(|s| s.figma_pin),
         )?,
         ..Coverage::default()
     };
@@ -897,7 +902,7 @@ fn collect_portfolio(
         }
         reports.insert(key.clone(), entry);
     }
-    coverage.mapped.validate().map_err(|(_, message)| message)?;
+    coverage.checks.validate().map_err(|(_, message)| message)?;
     let (version, totals) = consolidate(reports.values().map(|entry| &entry.summary))?;
     Ok(Portfolio {
         version,
