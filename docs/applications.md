@@ -772,7 +772,7 @@ seatwise app replay --worklist bundle.json --snapshot before.assignments.json \
   --receipt-sha256 RECEIPT_PIN --observed observed --json
 ```
 
-Use the original directory of `PROFILE.csv` files for a portfolio, even if it has just one profile. For a single-profile manual or middleware comparison, pass one CSV instead. Each input file is limited to 64 MiB unless noted otherwise. Only snapshot comparisons (v3-v7) qualify, not a simulation, provider journal or comparison against a live roster. For [directory group receipts](#verify-a-directory-group-downgrade) (v7), also supply the original `--directory-observed` JSON. The pinned files determine the date, scope and coverage. There is no override.
+Use the original directory of `PROFILE.csv` files for a portfolio, even if it has just one profile. For a single-profile manual or middleware comparison, pass one CSV instead. Each input file is limited to 64 MiB unless noted otherwise. Only snapshot comparisons (v3-v8) qualify, not a simulation, provider journal or comparison against a live roster. For [directory group receipts](#verify-a-directory-group-downgrade) (v7) or [direct IdP receipts](#verify-a-direct-idp-downgrade) (v8), also supply the original `--directory-observed` JSON. The pinned files determine the date, scope and coverage. There is no override.
 
 Seatwise repeats the comparison and checks the **entire** receipt, including the original observation digests and any decision and simulation bindings. Even changing line endings can prevent replay. Exit 1 means the evidence couldn't reproduce the receipt. Exit 0 means the receipt reproduced and all counted records matched. Exit 3 means it reproduced with unresolved outcomes: for example, a selected downgrade matched but a protected assignment disappeared.
 
@@ -1013,6 +1013,79 @@ Use the single original CSV and directory JSON from **capture day** for `--befor
 The opt-in `historical_receipt_replay` v4 summary adds `checked_group_review: true` to the v1 counts. It means the checked routing was reproduced, not that someone received or approved it. Inspect `needs_review`: a stale effective group still returns exit 3. Without the three additional options, v1 replay checks the outcome only.
 
 If you also recorded an intermediate checkpoint, choose **27** then **17** or add `--overlap-app overlap.csv --overlap-directory overlap.json --overlap-sha256 CHECKPOINT_PIN` to the checked replay above. This reproduces the exact checkpoint on capture day before checking the v7 receipt on its own observation date. The v5 summary adds `checked_group_overlap: true` to the checked-routing result. This flag never overrides discrepancies in the final observations. Keep distinct files for all three stages and verify collection order independently.
+
+### Verify a direct IdP downgrade
+
+Use this offline check when the identity provider assigns the application **directly to a person** and can change the tier **in place** on that same grant. The application user ID, directory principal ID and personal grant ID must each remain stable. If the change requires removing or recreating an assignment, even briefly, **stop**. Do not substitute a role ID, user ID or group for the assignment ID. Seatwise does not discover these capabilities, contact a provider or authorize a change.
+
+For a synthetic example, start with the [studio profile and roster](#verify-a-directory-group-downgrade) but replace `studio-roles.csv` and `studio-members.csv` with these two files **before auditing**. The owner is illustrative, not a claim about a particular vendor's role APIs.
+
+```csv
+as_of,authority_id,grant_id,owner,kind,application,workspace,license
+2026-12-20,west,grant-a,okta,direct,custom,studio,pro
+2026-12-20,west,grant-b,okta,direct,custom,studio,basic
+```
+
+```csv
+as_of,authority_id,grant_id,user_id,email,inherited
+2026-12-20,west,grant-a,person-1,lea@example.com,false
+2026-12-20,west,grant-b,person-2,ira@example.com,false
+```
+
+Reconcile complete directory dependencies, including other applications. Every original person in this subscription must have one seat and one isolated direct assignment under one authority. The destination tier must already have another holder. Shared, mixed, inherited, dynamic and competing grants cannot qualify. Use a verified application account and confirmed activity coverage. Do not use this flow for Figma, access loss or ordinary in-app administration.
+
+[Resolve the full decision sheet](#record-external-review-decisions) against today's audit and inventories, accept only record 2, preview the cost and export the accepted bundle. Choose **27** then **18** to save the private `directory_direct_snapshot` v4. Keep its SHA-256 separately. Add `--hold-figma` exactly when the audit includes Figma.
+
+```sh
+seatwise snapshot --all --directory-direct --worklist queue.json --from proposals.json \
+  --decisions reviewed.decisions.json --sheet-sha256 RESPONSE_SHA256 --export direct.json
+seatwise verify --all --whole-inventory --worklist queue.json --snapshot direct.json \
+  --snapshot-sha256 SNAPSHOT_PIN --as-of YYYY-MM-DD --directory-template --export blank.json
+```
+
+Choose **27** then **15** for this blank directory template. It supplies scope and application lookup IDs only. Fill the nulls from independent evidence. Use a new file at each stage. This `before.json` example shows the original grants; use today's UTC date and the separately saved lowercase digest:
+
+```json
+{
+  "kind": "directory_direct_observations", "version": 1, "snapshot_sha256": "SNAPSHOT_PIN",
+  "as_of": "2026-12-20", "application": "custom", "workspace": "studio", "account": "team42",
+  "owner": "okta", "authority_id": "west", "complete": true, "supports_in_place": true,
+  "observations": [
+    {"user_id": "app-1", "directory_user_id": "person-1", "identity_active": true,
+     "app_assigned": true, "admin": false, "direct_only": true, "isolated": true,
+     "grant_ids": ["grant-a"], "direct_licenses": ["pro"], "effective_licenses": ["pro"]},
+    {"user_id": "app-2", "directory_user_id": "person-2", "identity_active": true,
+     "app_assigned": true, "admin": false, "direct_only": true, "isolated": true,
+     "grant_ids": ["grant-b"], "direct_licenses": ["basic"], "effective_licenses": ["basic"]}
+  ]
+}
+```
+
+Set `supports_in_place` only after confirming the specific transition preserves access and the personal grant. `direct_only` excludes other assignment paths, including group or attribute rules. `isolated` excludes effects on other products, roles or resources. Check directory administrator status independently of the application's `admin` flag. List **all** personal grant IDs, directly assigned tiers and effective tiers for this subscription, including unexpected ones. `[]` means checked and absent, never unknown. Confirm completeness, provenance and collection order separately. Each directory JSON is limited to 16 MiB.
+
+On capture day collect [before.csv](#recheck-both-systems-before-sharing-routing) independently from the app. Choose **27** then **19**. Both sources must match for everyone, including protected people. There is no snapshot-only direct routing.
+
+```sh
+seatwise app direct-review --worklist queue.json --snapshot direct.json \
+  --snapshot-sha256 SNAPSHOT_PIN --before-app before.csv --before-directory before.json \
+  --export direct-review.json
+```
+
+Keep the **Direct review SHA-256** separately. Share only `directory_direct_review_only` v1 with the administrator, not the snapshot. It identifies one person and grant and binds both pre-change files. Obtain separate approval and recheck live assignment, protections, dependencies, tier mapping, cost and recovery. Never disable the identity, remove access or change admin rights.
+
+After synchronization, collect a fresh [observed/studio.csv](#verify-a-directory-group-downgrade) and independent `after.json` on the same observation day. In this example the two tier lists for `app-1` should now each show only `["basic"]` on `grant-a`. Nothing should change for `app-2`. Do not copy the expected results into either export.
+
+```sh
+seatwise verify --all --whole-inventory --worklist queue.json --snapshot direct.json \
+  --snapshot-sha256 SNAPSHOT_PIN --as-of YYYY-MM-DD --observed observed \
+  --directory-observed after.json --export result.json
+seatwise app replay --worklist queue.json --snapshot direct.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt result.json --receipt-sha256 RECEIPT_PIN --observed observed \
+  --directory-observed after.json --direct-review-sha256 DIRECT_REVIEW_PIN \
+  --before-app before.csv --before-directory before.json --json
+```
+
+Choose **27** then **11** to compare, **12** to replay just the v8 receipt or **20** to reproduce checked routing as well. The latter adds `checked_direct_review: true` in historical replay v6. Keep all raw files and independent pins. Changed bytes stop replay. A stale Pro grant, replacement ID, access loss or missing protected person still returns exit 3 even if checked routing matches. A match proves neither uninterrupted access between exports nor execution or savings.
 
 ### Compare the outcome of manual work
 

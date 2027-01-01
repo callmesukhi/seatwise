@@ -202,30 +202,92 @@ def check_submission(directory, binary, run, guide, today, snapshot_pin, worklis
     return ("--route", path, "--route-sha256", route_pin)
 
 
-def check_directory_groups(directory, run, guide):
-    today = datetime.now(timezone.utc).date().isoformat()
+def capture_directory(directory, run, guide, today, *, direct):
     example = guide.split("### Verify a directory group downgrade\n", 1)[1].split("\n### ", 1)[0]
     example = example.replace("2026-12-20", today)
     profile = directory / "seatwise.d/studio.toml"
     profile.write_text(example.split("```toml\n", 1)[1].split("```", 1)[0], encoding="ascii")
     people, roles, members, actual, before = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    if direct:
+        example = guide.split("### Verify a direct IdP downgrade\n", 1)[1].split("\n### ", 1)[0]
+        example = example.replace("2026-12-20", today)
+        roles, members = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     for name, content in (("studio.csv", people), ("studio-roles.csv", roles), ("studio-members.csv", members)):
         (directory / name).write_text(content, encoding="ascii")
-    run("audit", "--all", "--only", "studio", "--report-details", "proposals", "--export", "studio-audit.json")
-    scope = ("--all", "--from", "studio-audit.json")
-    run("review", *scope, "--decision-template", "--export", "studio-sheet.json")
-    sheet = json.loads((directory / "studio-sheet.json").read_bytes())
+    prefix = "studio-direct" if direct else "studio"
+    run("audit", "--all", "--only", "studio", "--report-details", "proposals", "--export", f"{prefix}-audit.json")
+    scope = ("--all", "--from", f"{prefix}-audit.json")
+    run("review", *scope, "--decision-template", "--export", f"{prefix}-sheet.json")
+    sheet = json.loads((directory / f"{prefix}-sheet.json").read_bytes())
     item, = sheet["items"]
     item.update(decision="accepted", reference="studio-case")
-    reply = directory / "studio-reply.json"
+    reply = directory / f"{prefix}-reply.json"
     reply.write_bytes(json.dumps(sheet).encode("ascii"))
     decisions = (*scope, "--decisions", reply.name, "--sheet-sha256", hashlib.sha256(reply.read_bytes()).hexdigest())
-    run("review", *decisions, "--export", "studio-queue.json")
-    work = ("--worklist", "studio-queue.json")
-    snapshot = directory / "studio-snapshot.json"
-    output = run("snapshot", *decisions, *work, "--directory-groups", "--export", snapshot.name)
+    run("review", *decisions, "--export", f"{prefix}-queue.json")
+    work = ("--worklist", f"{prefix}-queue.json")
+    snapshot = directory / f"{prefix}-snapshot.json"
+    flag = "--directory-direct" if direct else "--directory-groups"
+    output = run("snapshot", *decisions, *work, flag, "--export", snapshot.name)
     pin = hashlib.sha256(snapshot.read_bytes()).hexdigest()
     inputs = (*work, "--snapshot", snapshot.name, "--snapshot-sha256", pin)
+    profile.unlink()
+    report = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0].replace("SNAPSHOT_PIN", pin))
+    return inputs, output, report, actual, before
+
+
+def check_directory_direct(directory, run, guide):
+    today = datetime.now(timezone.utc).date().isoformat()
+    inputs, output, report, actual, before = capture_directory(directory, run, guide, today, direct=True)
+    original = directory / "personal-before.json"
+    (directory / "personal-before.csv").write_text(before, encoding="ascii")
+    evidence = ("--before-app", "personal-before.csv", "--before-directory", original.name)
+    route = directory / "personal-routing.json"
+    check = ("app", "direct-review", *inputs, *evidence, "--export", route.name)
+    original.write_bytes(json.dumps(dict(report, supports_in_place=False)).encode("ascii"))
+    run(*check, expected=1)
+    if route.exists():
+        raise SystemExit("Cannot replace a direct assignment to change a tier")
+    original.write_bytes(json.dumps(report).encode("ascii"))
+    output += run(*check)
+    review = json.loads(route.read_bytes())
+    review_pin = hashlib.sha256(route.read_bytes()).hexdigest()
+    if (review["grant_id"] != "grant-a" or review_pin not in output
+            or any(s in str(review) for s in ("person-2", "app-2", "grant-b", "@", "studio-case"))
+            or (os.name != "nt" and route.stat().st_mode & 0o077)):
+        raise SystemExit("Expected one private personal assignment for review")
+    folder = directory / "personal-observed"
+    folder.mkdir()
+    (folder / "studio.csv").write_text(actual, encoding="ascii")
+    upstream = directory / "personal-after.json"
+    observed = (*inputs, "--observed", folder.name, "--directory-observed", upstream.name)
+    selected = report["observations"][0]
+    selected["direct_licenses"] = ["basic"]
+    for code in (3, 0):
+        selected["effective_licenses"] = ["basic", "pro"] if code else ["basic"]
+        upstream.write_bytes(json.dumps(report).encode("ascii"))
+        receipt = directory / f"personal-result-{code}.json"
+        output += run("verify", "--all", "--whole-inventory", *observed, "--as-of", today,
+                      "--export", receipt.name, expected=code)
+        replay = ("app", "replay", *observed, "--receipt", receipt.name, "--receipt-sha256",
+                  hashlib.sha256(receipt.read_bytes()).hexdigest(), "--json", *evidence,
+                  "--direct-review-sha256", review_pin)
+        summary = json.loads(run(*replay, expected=code))
+        if (summary["version"] != 6 or summary["receipt_version"] != 8 or not summary["checked_direct_review"]
+                or summary["needs_review"] != int(bool(code))
+                or any(s in output + str(summary) for s in ("@", "app-1", "person-1", "grant-a", "studio-case"))):
+            raise SystemExit("Direct replay must check the effective grant without exposing private IDs")
+    run(*replay, "--group-review-sha256", review_pin, expected=2)
+    original.write_bytes(original.read_bytes() + b"\n")
+    if run(*replay, expected=1):
+        raise SystemExit("Reformatted direct observations produced a checked replay")
+
+
+def check_directory_groups(directory, run, guide):
+    today = datetime.now(timezone.utc).date().isoformat()
+    inputs, output, report, actual, before = capture_directory(directory, run, guide, today, direct=False)
+    snapshot = directory / "studio-snapshot.json"
+    pin = inputs[-1]
     route = directory / "studio-routing.json"
     output += run("app", "group-review", *inputs, "--export", route.name)
     routing = json.loads(route.read_bytes())
@@ -235,11 +297,9 @@ def check_directory_groups(directory, run, guide):
             or hashlib.sha256(route.read_bytes()).hexdigest() not in output
             or (os.name != "nt" and any(f.stat().st_mode & 0o077 for f in (route, snapshot)))):
         raise SystemExit("Expected private single-person directory review")
-    profile.unlink()
     folder = directory / "studio-observed"
     folder.mkdir()
     (folder / "studio.csv").write_text(actual, encoding="ascii")
-    report = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0].replace("SNAPSHOT_PIN", pin))
     blank = directory / "studio-blank.json"
     output += run("verify", "--all", "--whole-inventory", *inputs, "--as-of", today,
                   "--directory-template", "--export", blank.name)
@@ -434,6 +494,7 @@ def check_evidence(directory, binary, run):
 
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
     check_directory_groups(directory, run, guide)
+    check_directory_direct(directory, run, guide)
     schema = json.loads(run("app", "grant-formats", "--json"))
     if schema["format"] != "grants-v1" or "attribute" not in schema["flat_routes"]["okta"]:
         raise SystemExit("Missing offline assignment connector contract")

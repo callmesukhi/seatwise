@@ -54,10 +54,7 @@ fn capacity_history_binds_both_credit_readings_to_the_same_pool() {
     }
 }
 
-#[test]
-fn joint_directory_receipt_replays_with_an_independently_encoded_stale_grant() {
-    use seatwise::apps::verification::{GroupOverlap, Replay};
-
+fn directory_fixture() -> (&'static [u8], &'static [u8], &'static [u8]) {
     // Minimal v2 bundle and v3 snapshot. The pins were calculated outside
     // Seatwise with compact snapshot JSON and sorted, two-space receipt JSON.
     let work = br#"{
@@ -104,12 +101,107 @@ fn joint_directory_receipt_replays_with_an_independently_encoded_stale_grant() {
         r#""directory":{"owner":"okta","authority_id":"west","groups":{"basic":"group-basic","pro":"group-pro"},"#,
         r#""subjects":{"app-1":"person-1","app-2":"person-2"}}}}}"#,
     ).as_bytes();
-    let pin = "e357dd090dcdad61dccd03f23288c9791195f877fb94ddf6a13dcc5b5f01c461";
     let app =
         b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
         custom,studio,team42,2026-12-20,app-1,lea@example.com,pro,false,true,false\n\
         custom,studio,team42,2026-12-20,app-1,lea@example.com,basic,true,true,false\n\
         custom,studio,team42,2026-12-20,app-2,ira@example.com,basic,true,true,false\n";
+    (work, before, app)
+}
+
+#[test]
+fn direct_directory_receipt_replays_a_stale_effective_tier_without_a_workspace() {
+    use seatwise::apps::verification::Replay;
+
+    // The same two seats, independently encoded as personal grants, not groups.
+    let (work, original, app) = directory_fixture();
+    let work = std::str::from_utf8(work)
+        .unwrap()
+        .replace("\"group\"", "\"direct\"");
+    let original = std::str::from_utf8(original)
+        .unwrap()
+        .replace(
+            r#""directory_group_snapshot","version":3"#,
+            r#""directory_direct_snapshot","version":4"#,
+        )
+        .replace(
+            "39aab3db08b41f4e580dd2c9dde674eb72d874ee49258ea44d837fd55414c280",
+            "5873be8be6d9aee1d6d6d6b39e0ffdc874073839d95fa1963f65ab8c2ba87c3a",
+        )
+        .replace(
+            r#""groups":{"basic":"group-basic","pro":"group-pro"}"#,
+            r#""direct_grants":{"app-1":"grant-a","app-2":"grant-b"}"#,
+        );
+    let pin = "014113fad7aaa15cf2c288132f0a1b66dfc815f9f2e42ec8608c9e35111840b9";
+    let before = concat!(
+        r#"{"kind":"directory_direct_observations","version":1,"#,
+        r#""snapshot_sha256":"014113fad7aaa15cf2c288132f0a1b66dfc815f9f2e42ec8608c9e35111840b9","#,
+        r#""as_of":"2026-12-20","application":"custom","workspace":"studio","account":"team42","#,
+        r#""owner":"okta","authority_id":"west","complete":true,"supports_in_place":true,"observations":["#,
+        r#"{"user_id":"app-1","directory_user_id":"person-1","identity_active":true,"app_assigned":true,"#,
+        r#""admin":false,"direct_only":true,"isolated":true,"grant_ids":["grant-a"],"#,
+        r#""direct_licenses":["pro"],"effective_licenses":["pro"]},"#,
+        r#"{"user_id":"app-2","directory_user_id":"person-2","identity_active":true,"app_assigned":true,"#,
+        r#""admin":false,"direct_only":true,"isolated":true,"grant_ids":["grant-b"],"#,
+        r#""direct_licenses":["basic"],"effective_licenses":["basic"]}]}"#,
+    );
+    let after = before.replace(
+        r#"["pro"],"effective_licenses":["pro"]"#,
+        r#"["basic"],"effective_licenses":["basic","pro"]"#,
+    );
+    let seats = std::str::from_utf8(app)
+        .unwrap()
+        .replace("pro,false", "pro,true")
+        .replacen("basic,true", "basic,false", 1);
+    let day = "2026-12-20".parse().unwrap();
+    let snapshot =
+        Snapshot::parse_pinned(original.as_bytes(), pin, work.as_bytes(), None, day, day).unwrap();
+    let (receipt, digest) = snapshot
+        .compare_direct(app, after.as_bytes())
+        .unwrap()
+        .export()
+        .unwrap();
+    // Independent sorted, two-space JSON digests for the v8 receipt and v1 review.
+    assert_eq!(
+        digest,
+        "25344b4c3e66c2f6d0316516853d9e3261b79f60123f5f1eccff7b9f0dd8f7b0"
+    );
+    let review = "055a8ca83c20106d369bc3d66650c7323a3b3179572a25084d63b297e33483f2";
+    let replay = Replay::parse_pinned(
+        original.as_bytes(),
+        pin,
+        work.as_bytes(),
+        &receipt,
+        &digest,
+        "2027-03-01".parse().unwrap(),
+    )
+    .unwrap();
+    let result = replay
+        .check_direct_with_review(
+            app,
+            after.as_bytes(),
+            seats.as_bytes(),
+            before.as_bytes(),
+            review,
+        )
+        .unwrap();
+    assert_eq!(result.applications["custom"].selected.differs, 1);
+    assert_eq!(
+        result.applications["custom"]
+            .unselected
+            .as_ref()
+            .unwrap()
+            .matched,
+        1
+    );
+}
+
+#[test]
+fn joint_directory_receipt_replays_with_an_independently_encoded_stale_grant() {
+    use seatwise::apps::verification::{GroupOverlap, Replay};
+
+    let (work, before, app) = directory_fixture();
+    let pin = "e357dd090dcdad61dccd03f23288c9791195f877fb94ddf6a13dcc5b5f01c461";
     let directory = concat!(
         r#"{"kind":"directory_group_observations","version":1,"#,
         r#""snapshot_sha256":"e357dd090dcdad61dccd03f23288c9791195f877fb94ddf6a13dcc5b5f01c461","#,

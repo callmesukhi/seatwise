@@ -51,9 +51,11 @@ pub struct AppMenu {
 #[command(defer = true)]
 pub enum AppCommand {
     /// Reproduce a historical verification receipt offline using the original evidence.
-    Replay(handoff::replay::Options),
+    Replay(Box<handoff::replay::Options>),
     /// Export only the accepted member and group IDs from today's private group snapshot.
     GroupReview(handoff::snapshot::GroupReview),
+    /// Recheck all seats and direct IdP grants before sharing one in-place downgrade for review.
+    DirectReview(handoff::snapshot::DirectReview),
     /// Check that the destination seat is effective while both directory groups are present.
     CheckGroupOverlap(handoff::snapshot::CheckGroupOverlap),
     /// Preview one middleware submission to a private local outbox. No API calls.
@@ -2241,6 +2243,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
     match &menu.command {
         Some(AppCommand::Replay(options)) => return options.run(ui),
         Some(AppCommand::GroupReview(options)) => options.run(ui),
+        Some(AppCommand::DirectReview(options)) => options.run(ui),
         Some(AppCommand::CheckGroupOverlap(options)) => options.run(ui),
         Some(AppCommand::Submit(options)) => options.run(ui),
         Some(AppCommand::CheckSubmission(options)) => options.run(ui),

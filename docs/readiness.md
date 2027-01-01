@@ -88,6 +88,8 @@ For [nested groups](applications.md#nested-directory-groups), follow one user th
 
 Split one shared group between two configured exports of the same directory. Even `app ownership` and a single-profile audit must reject the disagreement without exposing identities. Restore the complete snapshot in both profiles: both assignments should require review, not show projected savings.
 
+Rehearse [direct IdP verification](applications.md#verify-a-direct-idp-downgrade) with two personal grants. Refuse routing if the change requires replacement. Check an unchanged assignment ID after a downgrade, then a recreated grant, an extra effective tier and a protected person's lost access. Reproducing the original routing must not clear those differences.
+
 Rehearse [directory group verification](applications.md#verify-a-directory-group-downgrade) with a protected destination holder. A shared destination must block capture. Check that only the selected member appears in administrator routing. Restore the old group alongside a correct application downgrade, omit the empty source binding, then remove the protected member's access. None may pass. Replay must require both exact exports.
 
 For [pre-change routing](applications.md#recheck-both-systems-before-sharing-routing), give `app group-review` both fresh exports. Try an already assigned destination and a new effective group on the protected assignment. Neither may create a file. With unchanged assignments, compare the v2 routing digests to the original inputs. Confirm the same inputs cannot pass as a successful post-change comparison.

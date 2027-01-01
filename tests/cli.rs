@@ -14884,10 +14884,13 @@ fn invoice_coverage_includes_absent_currencies_and_distinguishes_zero_from_unkno
     assert_eq!(months["2025-03"]["CAD"]["realized_savings_cents"], 0);
 }
 
-#[test]
-fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_acceptance() {
+fn capture_directory_snapshot(direct: bool) -> (Workspace, jiff::civil::Date, String, String) {
     use seatwise::apps::portfolio::decisions::Decision;
-    let dir = Workspace::new("group-decisions");
+    let dir = Workspace::new(if direct {
+        "direct-decisions"
+    } else {
+        "group-decisions"
+    });
     let run = |args: &[&str]| run_in(&dir.0, args);
     let day = jiff::tz::TimeZone::UTC
         .to_datetime(jiff::Timestamp::now())
@@ -14913,6 +14916,19 @@ fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_accepta
         {day},west,source-id,principal-2,ira@example.com,false\n\
         {day},west,target-id,principal-3,jo@example.com,false\n"
     );
+    let (roles, members, flag) = if direct {
+        let mut roles = roles.replace(",group,", ",direct,");
+        roles.push_str(&format!(
+            "{day},west,second-id,entra,direct,custom,studio,pro\n"
+        ));
+        (
+            roles,
+            members.replace("source-id,principal-2", "second-id,principal-2"),
+            "--directory-direct",
+        )
+    } else {
+        (roles, members, "--directory-groups")
+    };
     let files = [
         ("seatwise.d/studio.toml", profile.as_bytes()),
         ("users.csv", users.as_bytes()),
@@ -14934,16 +14950,19 @@ fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_accepta
         .record("studio", 3, Decision::Accepted, Some("review-2"))
         .unwrap();
     let (reply, pin) = request.sheet.export().unwrap();
-    let archive = host
-        .archive_group_decisions(day, &request.audit_json, &reply, &pin, false)
-        .unwrap();
+    let archive = if direct {
+        host.archive_direct_decisions(day, &request.audit_json, &reply, &pin, false)
+    } else {
+        host.archive_group_decisions(day, &request.audit_json, &reply, &pin, false)
+    }
+    .unwrap();
     fs::write(dir.0.join("audit.json"), request.audit_json).unwrap();
     fs::write(dir.0.join("reply.json"), reply).unwrap();
     fs::write(dir.0.join("queue.json"), archive.worklist_json).unwrap();
     let capture = [
         "snapshot",
         "--all",
-        "--directory-groups",
+        flag,
         "--worklist",
         "queue.json",
         "--from",
@@ -14956,6 +14975,18 @@ fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_accepta
         "group.json",
     ];
     let snapshot = dir.0.join("group.json");
+    if direct {
+        assert_eq!(
+            run(&[&capture[..], &["--directory-groups"]].concat())
+                .status
+                .code(),
+            Some(2)
+        );
+        assert_eq!(
+            run(&[&capture[..5], &capture[11..]].concat()).status.code(),
+            Some(2)
+        );
+    }
     assert_eq!(
         run(&[&capture[..], &["--include-access-loss"]].concat())
             .status
@@ -14973,6 +15004,123 @@ fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_accepta
     let captured = run(&capture);
     assert!(captured.status.success(), "{}", text(&captured.stderr));
     assert_eq!(fs::read(snapshot).unwrap(), archive.snapshot_json);
+    (dir, day, pin, archive.snapshot_sha256)
+}
+
+#[test]
+fn direct_snapshot_matches_the_offline_host_and_requires_both_exports_for_routing() {
+    let (dir, day, _, digest) = capture_directory_snapshot(true);
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let inputs = [
+        "--worklist",
+        "queue.json",
+        "--snapshot",
+        "group.json",
+        "--snapshot-sha256",
+        &digest,
+    ];
+    let export = ["--export", "routing.json"];
+    let routing = dir.0.join("routing.json");
+    let review = [&["app", "direct-review"][..], &inputs, &export].concat();
+    for incomplete in [
+        &[][..],
+        &["--before-app", "before.csv"],
+        &["--before-directory", "before.json"],
+    ] {
+        assert_eq!(
+            run(&[&review[..], incomplete].concat()).status.code(),
+            Some(2)
+        );
+    }
+    assert_eq!(
+        run(&[&["app", "group-review"][..], &inputs, &export].concat())
+            .status
+            .code(),
+        Some(1)
+    );
+    assert!(!routing.exists());
+    let date = day.to_string();
+    let blank = run(&[
+        &[
+            "verify",
+            "--all",
+            "--whole-inventory",
+            "--directory-template",
+            "--as-of",
+            &date,
+            "--export",
+            "before.json",
+        ][..],
+        &inputs,
+    ]
+    .concat());
+    assert!(blank.status.success(), "{}", text(&blank.stderr));
+    let path = dir.0.join("before.json");
+    let mut report: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(report["kind"], "directory_direct_observations");
+    assert!(!report.to_string().contains("second-id"));
+    fs::write(dir.0.join("before.csv"), format!(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,studio,tenant,{day},u1,lea@example.com,pro,true,true,false\n\
+        custom,studio,tenant,{day},u2,ira@example.com,pro,true,true,false\n\
+        custom,studio,tenant,{day},u2,ira@example.com,basic,false,true,false\n\
+        custom,studio,tenant,{day},u3,jo@example.com,basic,true,true,false\n"
+    )).unwrap();
+    let check = || {
+        run(&[
+            &review[..],
+            &[
+                "--before-app",
+                "before.csv",
+                "--before-directory",
+                "before.json",
+            ],
+        ]
+        .concat())
+    };
+    assert_eq!(check().status.code(), Some(1));
+    assert!(!routing.exists());
+    report["complete"] = true.into();
+    report["supports_in_place"] = true.into();
+    for (i, (grant, tier)) in [
+        ("source-id", "pro"),
+        ("second-id", "pro"),
+        ("target-id", "basic"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        report["observations"][i] = serde_json::json!({
+            "user_id":format!("u{}", i+1), "directory_user_id":format!("principal-{}", i+1),
+            "identity_active":true, "app_assigned":true, "admin":false, "direct_only":true, "isolated":true,
+            "grant_ids":[grant], "direct_licenses":[tier], "effective_licenses":[tier],
+        });
+    }
+    fs::write(&path, report.to_string()).unwrap();
+    let saved = check();
+    assert!(saved.status.success(), "{}", text(&saved.stderr));
+    let bytes = fs::read(&routing).unwrap();
+    assert!(text(&saved.stdout).contains(&sha256(&bytes)));
+    assert!(!text(&saved.stdout).contains("principal-"));
+    assert!(text(&bytes).contains("second-id"));
+    for private in [
+        "principal-1",
+        "principal-3",
+        "source-id",
+        "target-id",
+        "review-2",
+        "@",
+    ] {
+        assert!(!text(&bytes).contains(private));
+    }
+    assert_eq!(check().status.code(), Some(1));
+    assert_eq!(fs::read(routing).unwrap(), bytes);
+}
+
+#[test]
+fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_acceptance() {
+    let (dir, day, pin, snapshot_pin) = capture_directory_snapshot(false);
+    let run = |args: &[&str]| run_in(&dir.0, args);
     let export = |digest: &str| {
         run(&[
             "app",
@@ -14990,7 +15138,7 @@ fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_accepta
     let routing = dir.0.join("route.json");
     assert_eq!(export(&pin).status.code(), Some(1));
     assert!(!routing.exists());
-    let saved = export(&archive.snapshot_sha256);
+    let saved = export(&snapshot_pin);
     assert!(saved.status.success(), "{}", text(&saved.stderr));
     let bytes = fs::read(&routing).unwrap();
     assert!(text(&saved.stdout).contains(&sha256(&bytes)));
@@ -14999,7 +15147,7 @@ fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_accepta
         assert!(!text(&bytes).contains(private));
     }
     assert!(!text(&saved.stdout).contains("principal-"));
-    assert_eq!(export(&archive.snapshot_sha256).status.code(), Some(1));
+    assert_eq!(export(&snapshot_pin).status.code(), Some(1));
     assert_eq!(fs::read(routing).unwrap(), bytes);
 
     let date = day.to_string();
@@ -15035,19 +15183,16 @@ fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_accepta
             "here.json",
         ],
     ] {
-        assert_eq!(
-            template(&archive.snapshot_sha256, flags).status.code(),
-            Some(2)
-        );
+        assert_eq!(template(&snapshot_pin, flags).status.code(), Some(2));
     }
     assert_eq!(template(&pin, &whole).status.code(), Some(1));
     assert!(!path.exists());
-    let prepared = template(&archive.snapshot_sha256, &whole);
+    let prepared = template(&snapshot_pin, &whole);
     assert!(prepared.status.success(), "{}", text(&prepared.stderr));
     let data = fs::read(&path).unwrap();
     let blank: serde_json::Value = serde_json::from_slice(&data).unwrap();
     assert_eq!(blank["observations"][2]["user_id"], "u3");
-    assert_eq!(blank["snapshot_sha256"], archive.snapshot_sha256);
+    assert_eq!(blank["snapshot_sha256"], snapshot_pin);
     assert_eq!(blank["owner"], "entra");
     assert!(text(&prepared.stdout).contains("No comparison performed"));
     assert!(!text(&prepared.stdout).contains("u3"));
@@ -15061,10 +15206,7 @@ fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_accepta
     ] {
         assert!(!text(&data).contains(private));
     }
-    assert_eq!(
-        template(&archive.snapshot_sha256, &whole).status.code(),
-        Some(1)
-    );
+    assert_eq!(template(&snapshot_pin, &whole).status.code(), Some(1));
     assert_eq!(fs::read(path).unwrap(), data);
 }
 

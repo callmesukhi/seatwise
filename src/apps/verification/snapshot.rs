@@ -1,9 +1,10 @@
 //! Replay the CLI's private pre-change snapshot without a current workspace.
 
-mod groups;
+mod directory;
 pub(super) mod replay;
 
-pub use groups::GroupOverlap;
+pub(crate) use directory::DirectoryMode;
+pub use directory::GroupOverlap;
 
 use std::collections::BTreeMap;
 
@@ -23,6 +24,7 @@ use crate::{hex_digest, valid_pin};
 
 const KIND: &str = "manual_assignment_snapshot";
 const GROUPS: &str = "directory_group_snapshot";
+const DIRECT: &str = "directory_direct_snapshot";
 const MIDDLEWARE: &str = "middleware_assignment_snapshot";
 const MISMATCH: &str = "snapshot does not match the original worklist, scope or dates";
 const MAX_SIZE: usize = 64 * 1024 * 1024;
@@ -56,7 +58,7 @@ pub(crate) struct Entry {
     pub(crate) inventory_date: String,
     pub(crate) baseline: Baseline,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) directory: Option<groups::Directory>,
+    pub(crate) directory: Option<directory::Directory>,
 }
 
 type Entries<'a> = BTreeMap<&'a str, &'a Value>;
@@ -124,16 +126,17 @@ pub(crate) fn verification_entries<'a>(
 }
 
 impl Entry {
-    pub(crate) fn bind_groups(
+    pub(crate) fn bind_directory(
         &mut self,
+        mode: DirectoryMode,
         policy: &Policy,
         grants: Option<&Grants>,
         rows: &[Finding],
     ) -> Result<(), &'static str> {
         if policy.coverage_days.is_none() {
-            return Err("confirm activity coverage before a directory group review");
+            return Err("confirm activity coverage before a directory review");
         }
-        self.directory = Some(groups::Directory::capture(grants, rows)?);
+        self.directory = Some(directory::Directory::capture(mode, grants, rows)?);
         Ok(())
     }
 
@@ -148,7 +151,7 @@ impl Entry {
         let items = work["items"].as_array().ok_or(MISMATCH)?;
         if let Some(directory) = &self.directory {
             if self.inventory_date != captured.to_string() {
-                return Err("directory group snapshots require today's inventory");
+                return Err("directory snapshots require today's inventory");
             }
             directory.check(&self.baseline, items)?;
         }
@@ -221,7 +224,7 @@ impl Archive {
         ) {
             (1, Some(pin), None) => middleware && !all && self.kind == MIDDLEWARE && valid_pin(pin),
             (1, None, None) => !middleware && self.kind == KIND,
-            (2 | 3, simulation, Some(review)) => {
+            (2..=4, simulation, Some(review)) => {
                 valid_pin(&review.audit_sha256)
                     && valid_pin(&review.sheet_sha256)
                     && match simulation {
@@ -232,10 +235,11 @@ impl Archive {
                         None => {
                             !middleware
                                 && all
-                                && (self.version == 2 && self.kind == KIND
-                                    || self.version == 3
-                                        && self.kind == GROUPS
-                                        && entries.len() == 1)
+                                && match (self.version, self.kind.as_str()) {
+                                    (2, KIND) => true,
+                                    (3, GROUPS) | (4, DIRECT) => entries.len() == 1,
+                                    _ => false,
+                                }
                                 && entries.values().all(|entry| entry["version"] == 2)
                         }
                     }
@@ -255,7 +259,9 @@ impl Archive {
         }
         let mut index = SubscriptionIndex::default();
         for (key, entry) in &self.profiles {
-            if (self.version == 3) != entry.directory.is_some() {
+            if entry.directory.as_ref().map(directory::Directory::version)
+                != (self.version >= 3).then_some(self.version)
+            {
                 return Err(MISMATCH);
             }
             index.include(entry.baseline.scope(), None)?;
@@ -274,23 +280,21 @@ pub(crate) fn encode(
     dry_run_sha256: Option<String>,
     decisions: Option<DecisionBinding>,
 ) -> Result<Vec<u8>, &'static str> {
-    let directory = profiles.values().any(|entry| entry.directory.is_some());
+    let (kind, version) = match profiles.values().find_map(|entry| entry.directory.as_ref()) {
+        Some(directory) if directory.version() == 4 => (DIRECT, 4),
+        Some(_) => (GROUPS, 3),
+        None => (
+            if dry_run_sha256.is_some() {
+                MIDDLEWARE
+            } else {
+                KIND
+            },
+            if decisions.is_some() { 2 } else { 1 },
+        ),
+    };
     let archive = Archive {
-        kind: if directory {
-            GROUPS
-        } else if dry_run_sha256.is_some() {
-            MIDDLEWARE
-        } else {
-            KIND
-        }
-        .into(),
-        version: if directory {
-            3
-        } else if decisions.is_some() {
-            2
-        } else {
-            1
-        },
+        kind: kind.into(),
+        version,
         captured_on: captured.to_string(),
         worklist_sha256,
         dry_run_sha256,
@@ -387,8 +391,8 @@ impl Snapshot {
     /// Blank private CSV templates keyed by profile. Never fill them from
     /// the intended changes: observe effective access independently.
     pub fn templates(&self, coverage: Coverage) -> Result<BTreeMap<&str, Vec<u8>>, String> {
-        if self.archive.version == 3 && coverage != Coverage::WholeInventory {
-            return Err("directory group templates require --whole-inventory".into());
+        if self.archive.version >= 3 && coverage != Coverage::WholeInventory {
+            return Err("directory templates require --whole-inventory".into());
         }
         self.archive
             .profiles
@@ -424,6 +428,24 @@ impl Snapshot {
         application_csv: &[u8],
         directory_json: &[u8],
     ) -> Result<Comparison, String> {
+        if self.archive.version != 3 {
+            return Err("expected a directory group snapshot (v3)".into());
+        }
+        self.compare_with(Coverage::WholeInventory, Some(directory_json), |_| {
+            Ok(application_csv)
+        })
+    }
+
+    /// Compare all effective seats and the independently observed in-place
+    /// direct assignments against a pinned directory snapshot v4.
+    pub fn compare_direct(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+    ) -> Result<Comparison, String> {
+        if self.archive.version != 4 {
+            return Err("expected a direct directory snapshot (v4)".into());
+        }
         self.compare_with(Coverage::WholeInventory, Some(directory_json), |_| {
             Ok(application_csv)
         })
@@ -509,6 +531,7 @@ impl<'a> Receipts<'a> {
                 receipt["dry_run_sha256"] = json!(pin);
             }
             match (decisions, simulation) {
+                _ if snapshot.archive.version == 4 => 8,
                 _ if snapshot.archive.version == 3 => 7,
                 (Some(_), Some(_)) => 6,
                 (Some(_), None) => 5,
@@ -546,16 +569,16 @@ impl<'a> Receipts<'a> {
             .map_err(|e| format!("profile {key}: {e}"))?;
         match (&entry.directory, directory, self.snapshot) {
             (Some(directory), Some(bytes), Some(snapshot)) if self.coverage == Coverage::WholeInventory => {
-                let upstream = directory.compare(&entry.baseline, snapshot, bytes, groups::Stage::After)?;
+                let upstream = directory.compare(&entry.baseline, snapshot, bytes, directory::Stage::After)?;
                 receipt["directory_sha256"] = json!(hex_digest(Sha256::digest(bytes)));
                 receipt["directory_records"] = json!(upstream);
                 receipt["application_records"] = json!(results);
                 for (record, status) in &mut results {
-                    *status = groups::combine(status, upstream.get(record).ok_or(MISMATCH)?);
+                    *status = directory::combine(status, upstream.get(record).ok_or(MISMATCH)?);
                 }
             }
             (None, None, _) => {}
-            _ => return Err("directory group snapshots require --whole-inventory and --directory-observed; omit directory observations for other snapshots".into()),
+            _ => return Err("directory snapshots require --whole-inventory and --directory-observed; omit directory observations for other snapshots".into()),
         }
         let pass = results.values().filter(|s| **s == Status::Matches).count();
         let review = results.len() - pass;

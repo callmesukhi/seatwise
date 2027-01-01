@@ -85,7 +85,9 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 
-For a [directory-managed downgrade](docs/applications.md#verify-a-directory-group-downgrade), use **27** then **9** to save the original groups, **13** to recheck both systems before sharing one person's routing, and **11-12** to verify and replay the outcome. If both groups may safely coexist, **16** [checks the destination seat during overlap](docs/applications.md#check-a-directory-group-overlap). A Basic seat still fails final verification if the directory grants Pro.
+For a [directory group downgrade](docs/applications.md#verify-a-directory-group-downgrade), use **27** then **9** to save the original groups, **13** to recheck both systems before sharing one person's routing, and **11-12** to verify and replay the outcome. If both groups may safely coexist, **16** [checks the destination seat during overlap](docs/applications.md#check-a-directory-group-overlap). A Basic seat still fails final verification if the directory grants Pro.
+
+For a [direct IdP assignment](docs/applications.md#verify-a-direct-idp-downgrade), **27** then **18-19** saves and rechecks the original personal grants before administrator review. Verify with **11** and replay with **20**. This requires the same grant ID before and after an in-place downgrade. Seatwise makes no directory changes.
 
 ```sh
 seatwise app plans slack

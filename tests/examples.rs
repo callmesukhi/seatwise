@@ -9354,10 +9354,15 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 }
 
 const GROUP_EXAMPLE: &str = "### Verify a directory group downgrade";
+const DIRECT_EXAMPLE: &str = "### Verify a direct IdP downgrade";
 
 fn group_csvs() -> [&'static str; 5] {
+    directory_csvs(GROUP_EXAMPLE)
+}
+
+fn directory_csvs<const N: usize>(heading: &str) -> [&'static str; N] {
     let mut blocks = include_str!("../docs/applications.md")
-        .split_once(GROUP_EXAMPLE)
+        .split_once(heading)
         .unwrap()
         .1
         .split_once("\n### ")
@@ -9376,6 +9381,237 @@ fn group_csvs() -> [&'static str; 5] {
             .unwrap()
             .0
     })
+}
+
+fn direct_archive(
+    people: &str,
+    roles: &str,
+    members: &str,
+) -> Result<seatwise::apps::portfolio::decisions::DecisionArchive, String> {
+    use seatwise::apps::portfolio::decisions::Decision;
+    let day = jiff::civil::date(2026, 12, 20);
+    let host = workspace(&[
+        (
+            "seatwise.d/studio.toml",
+            documented_block(GROUP_EXAMPLE, "```toml"),
+        ),
+        ("studio.csv", people),
+        ("studio-roles.csv", roles),
+        ("studio-members.csv", members),
+    ])?;
+    let mut review = host.decision_template(day)?;
+    review
+        .sheet
+        .record("studio", 2, Decision::Accepted, Some("direct-case"))?;
+    let (reply, pin) = review.sheet.export()?;
+    host.archive_direct_decisions(day, &review.audit_json, &reply, &pin, false)
+}
+
+#[test]
+fn direct_capture_binds_personal_grants_including_the_protected_destination_holder() {
+    let [people, groups, group_members, ..] = group_csvs();
+    let [roles, members] = directory_csvs(DIRECT_EXAMPLE);
+    let archive = direct_archive(people, roles, members).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&archive.snapshot_json).unwrap();
+    let directory = &data["profiles"]["studio"]["directory"];
+    assert_eq!(
+        directory["direct_grants"],
+        serde_json::json!({"app-1":"grant-a", "app-2":"grant-b"})
+    );
+    assert!(directory.get("groups").is_none());
+    assert!(direct_archive(people, groups, group_members).is_err());
+    for drift in [
+        roles.replace("grant-b,okta,direct", "grant-b,okta,group"),
+        roles.replace("grant-b,okta,direct", "grant-b,okta,dynamic"),
+        format!("{roles}2026-12-20,west,grant-b,okta,direct,gong,sales,paid\n"),
+    ] {
+        assert!(direct_archive(people, &drift, members).is_err());
+    }
+    assert!(
+        direct_archive(
+            people,
+            roles,
+            &members.replace("ira@example.com,false", "ira@example.com,true")
+        )
+        .is_err()
+    );
+    assert!(direct_archive(&people.replace("person-2", "another-id"), roles, members).is_err());
+    let first = |csv: &str| csv.lines().take(2).collect::<Vec<_>>().join("\n");
+    assert!(direct_archive(&first(people), &first(roles), &first(members)).is_err());
+    let extra = format!(
+        "{people}team42,app-3,ali@example.com,pro,2025-01-01,false,west,person-3,2025-02-01\n"
+    );
+    let more = format!("{roles}2026-12-20,west,grant-c,okta,direct,custom,studio,pro\n");
+    let expanded = format!("{members}2026-12-20,west,grant-c,person-3,ali@example.com,false\n");
+    assert!(matches!(direct_archive(&extra, &more, &expanded), Err(e) if e.contains("pending")));
+    let protected = extra.replace("false,west,person-3", "true,west,person-3");
+    assert!(direct_archive(&protected, &more, &expanded).is_ok());
+    assert!(direct_archive(&protected.replace("app-3", "APP-1"), &more, &expanded).is_err());
+}
+
+#[test]
+fn direct_review_needs_unchanged_personal_assignments_and_independent_effective_tiers() {
+    use seatwise::apps::verification::{Coverage, Replay, Snapshot};
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let next = day.tomorrow().unwrap();
+    let [people, _, _, after, before] = group_csvs();
+    let [roles, members] = directory_csvs(DIRECT_EXAMPLE);
+    let archive = direct_archive(people, roles, members).unwrap();
+    let parse = |date| {
+        Snapshot::parse_pinned(
+            &archive.snapshot_json,
+            &archive.snapshot_sha256,
+            &archive.worklist_json,
+            None,
+            date,
+            date,
+        )
+        .unwrap()
+    };
+    let snapshot = parse(day);
+    let raw = documented_block(DIRECT_EXAMPLE, "```json")
+        .replace("SNAPSHOT_PIN", &archive.snapshot_sha256);
+    let before = before.as_bytes();
+    let original: Value = serde_json::from_str(&raw).unwrap();
+    let check = |app: &[u8], report: &Value| {
+        snapshot.checked_direct_review(day, app, report.to_string().as_bytes())
+    };
+    let review = snapshot
+        .checked_direct_review(day, before, raw.as_bytes())
+        .unwrap();
+    let pin = digest(serde_json::to_vec_pretty(&review).unwrap());
+    assert_eq!(review["grant_id"], "grant-a");
+    assert_eq!(review["before_directory_sha256"], digest(&raw));
+    for private in ["app-2", "grant-b", "person-2", "direct-case", "@"] {
+        assert!(!review.to_string().contains(private));
+    }
+    let blank = snapshot.directory_template().unwrap();
+    assert_eq!(blank["observations"][1]["user_id"], "app-2");
+    assert!(!blank.to_string().contains("grant-a"));
+    assert!(blank["observations"][0]["direct_licenses"].is_null());
+    assert!(check(before, &blank).is_err());
+    assert!(check(after.as_bytes(), &original).is_err());
+    assert!(snapshot.templates(Coverage::Selection).is_err());
+    assert!(snapshot.group_review(day).is_err());
+    assert!(snapshot.compare_groups(before, raw.as_bytes()).is_err());
+    for (path, value) in [
+        ("/observations/0/directory_user_id", json!("person-2")),
+        ("/observations/1/user_id", json!("app-1")),
+        ("/observations/1/grant_ids", json!(["GRANT-A"])),
+        ("/observations/1/direct_licenses", json!(["basic", "basic"])),
+        (
+            "/observations/1",
+            json!([
+                "app-2",
+                "person-2",
+                true,
+                true,
+                false,
+                true,
+                true,
+                ["grant-b"],
+                ["basic"],
+                ["basic"]
+            ]),
+        ),
+        ("/supports_in_place", json!(false)),
+        ("/complete", json!(false)),
+        ("/authority_id", json!("east")),
+        ("/owner", json!("entra")),
+        ("/account", json!("other")),
+        ("/snapshot_sha256", json!(pin)),
+        ("/as_of", json!("2026-12-21")),
+    ] {
+        let mut invalid = original.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(check(before, &invalid).is_err(), "{path}");
+    }
+    let later = parse(next);
+    let app = after.replace("2026-12-20", "2026-12-21");
+    let mut post = original.clone();
+    post["as_of"] = json!("2026-12-21");
+    post["observations"][0]["direct_licenses"] = json!(["basic"]);
+    post["observations"][0]["effective_licenses"] = json!(["basic"]);
+    let compare = |data: &Value| {
+        later
+            .compare_direct(app.as_bytes(), data.to_string().as_bytes())
+            .unwrap()
+    };
+    assert_eq!(compare(&post).matched, 2);
+    assert!(
+        later
+            .checked_direct_review(next, before, raw.as_bytes())
+            .is_err()
+    );
+    for (path, value) in [
+        ("/observations/0/grant_ids", json!(["replacement"])),
+        ("/observations/0/grant_ids", json!(["grant-a", "other"])),
+        ("/observations/0/direct_licenses", json!([])),
+        (
+            "/observations/0/effective_licenses",
+            json!(["pro", "basic"]),
+        ),
+        ("/observations/0/direct_only", json!(false)),
+        ("/observations/0/isolated", json!(false)),
+        ("/observations/1/identity_active", json!(false)),
+        ("/observations/1/app_assigned", json!(false)),
+        ("/observations/1/admin", json!(true)),
+    ] {
+        let mut drift = original.clone();
+        *drift.pointer_mut(path).unwrap() = value.clone();
+        assert!(check(before, &drift).is_err(), "{path}");
+        let mut wrong = post.clone();
+        *wrong.pointer_mut(path).unwrap() = value;
+        assert_eq!(compare(&wrong).needs_review, 1, "{path}");
+    }
+    let promoted = app.replace(
+        "ira@example.com,basic,true,true,false",
+        "ira@example.com,basic,true,true,true",
+    );
+    let mismatch = later
+        .compare_direct(promoted.as_bytes(), post.to_string().as_bytes())
+        .unwrap();
+    let result = &mismatch.receipt["profiles"]["studio"];
+    assert_eq!(result["directory_records"]["3"], "matches");
+    assert_eq!(result["records"]["3"], "differs");
+    post["observations"].as_array_mut().unwrap().pop();
+    let (receipt, digest) = compare(&post).export().unwrap();
+    let replay = Replay::parse_pinned(
+        &archive.snapshot_json,
+        &archive.snapshot_sha256,
+        &archive.worklist_json,
+        &receipt,
+        &digest,
+        next.tomorrow().unwrap(),
+    )
+    .unwrap();
+    let bytes = post.to_string();
+    let reproduce = |text: &str, before_json: &str| {
+        replay.check_direct_with_review(
+            app.as_bytes(),
+            text.as_bytes(),
+            before,
+            before_json.as_bytes(),
+            &pin,
+        )
+    };
+    let summary = reproduce(&bytes, &raw).unwrap();
+    assert_eq!(
+        summary.applications["custom"]
+            .unselected
+            .as_ref()
+            .unwrap()
+            .incomplete,
+        1
+    );
+    assert!(reproduce(&bytes, &format!("{raw}\n")).is_err());
+    assert!(reproduce(&format!("{bytes}\n"), &raw).is_err());
+    assert!(
+        replay
+            .check_groups(app.as_bytes(), bytes.as_bytes())
+            .is_err()
+    );
 }
 
 #[test]

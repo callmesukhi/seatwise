@@ -11,6 +11,7 @@ use crate::apps::verification::{GroupOverlap, Outcomes, Replay, ReplaySummary};
 
 /// Historical, read-only comparison inputs. No date or scope overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[command(group(clap::ArgGroup::new("routing_pin").args(["group_review_sha256", "direct_review_sha256"])))]
 pub struct Options {
     /// Original manual worklist, bundle or private workflow request.
     #[arg(long)]
@@ -21,7 +22,7 @@ pub struct Options {
     /// SHA-256 recorded independently when the snapshot was saved.
     #[arg(long)]
     snapshot_sha256: String,
-    /// Original v3-v7 comparison JSON from verify --snapshot.
+    /// Original v3-v8 comparison JSON from verify --snapshot.
     #[arg(long)]
     receipt: PathBuf,
     /// SHA-256 recorded independently when the receipt was saved.
@@ -30,17 +31,21 @@ pub struct Options {
     /// Exact original CSV, or directory of PROFILE.csv files for a portfolio.
     #[arg(long)]
     observed: PathBuf,
-    /// Exact original independent group observations (required for v7 only).
+    /// Exact original independent directory observations (required for v7 and v8 only).
     #[arg(long, value_name = "JSON", conflicts_with_all = ["middleware_observed", "middleware_sha256", "route", "route_sha256"])]
     directory_observed: Option<PathBuf>,
     /// Reproduce checked v2 routing using the independently saved Group review SHA-256.
     #[arg(long, requires_all = ["directory_observed", "before_app", "before_directory"], value_name = "SHA256")]
     group_review_sha256: Option<String>,
+    /// Reproduce checked in-place routing using the saved Direct review SHA-256.
+    #[arg(long, requires_all = ["directory_observed", "before_app", "before_directory"],
+        conflicts_with_all = ["overlap_sha256", "overlap_app", "overlap_directory"], value_name = "SHA256")]
+    direct_review_sha256: Option<String>,
     /// Exact application CSV used when exporting checked routing.
-    #[arg(long, requires = "group_review_sha256", value_name = "CSV")]
+    #[arg(long, requires = "routing_pin", value_name = "CSV")]
     before_app: Option<PathBuf>,
     /// Exact directory JSON used when exporting checked routing.
-    #[arg(long, requires = "group_review_sha256", value_name = "JSON")]
+    #[arg(long, requires = "routing_pin", value_name = "JSON")]
     before_directory: Option<PathBuf>,
     /// Independently saved digest of the intermediate group checkpoint.
     #[arg(long, requires_all = ["group_review_sha256", "overlap_app", "overlap_directory"], value_name = "SHA256")]
@@ -69,7 +74,7 @@ pub struct Options {
 }
 
 impl Options {
-    fn check_group_evidence(&self, replay: &Replay) -> Result<()> {
+    fn check_directory_evidence(&self, replay: &Replay) -> Result<()> {
         let overlap = match (
             &self.overlap_sha256,
             &self.overlap_app,
@@ -81,15 +86,25 @@ impl Options {
         };
         let (pin, app, directory) = match (
             &self.group_review_sha256,
+            &self.direct_review_sha256,
             &self.before_app,
             &self.before_directory,
         ) {
-            (Some(pin), Some(app), Some(directory)) if self.directory_observed.is_some() => {
+            (None, Some(pin), Some(app), Some(directory))
+                if self.directory_observed.is_some() && overlap.is_none() =>
+            {
+                return Ok(replay.check_direct_pin(
+                    &read_artifact(app, "pre-change application observations", 64)?,
+                    &read_artifact(directory, "pre-change directory observations", 16)?,
+                    pin,
+                )?);
+            }
+            (Some(pin), None, Some(app), Some(directory)) if self.directory_observed.is_some() => {
                 (pin, app, directory)
             }
-            (None, None, None) if overlap.is_none() => return Ok(()),
+            (None, None, None, None) if overlap.is_none() => return Ok(()),
             _ => {
-                return Err("supply both pre-change exports, group review digest and post-change directory observations".into());
+                return Err("supply both pre-change exports, one review digest and post-change directory observations".into());
             }
         };
         let before_app = read_artifact(app, "pre-change application observations", 64)?;
@@ -120,8 +135,9 @@ impl Options {
             &self.receipt_sha256,
             today(),
         )?;
-        self.check_group_evidence(&replay)?;
+        self.check_directory_evidence(&replay)?;
         let checked = self.group_review_sha256.is_some();
+        let direct = self.direct_review_sha256.is_some();
         let overlap = self.overlap_sha256.is_some();
         let (summary, middleware, exact) =
             match (&self.middleware_observed, &self.middleware_sha256) {
@@ -151,7 +167,7 @@ impl Options {
                     let directory = self
                         .directory_observed
                         .as_ref()
-                        .map(|path| read_artifact(path, "directory group observations", 16))
+                        .map(|path| read_artifact(path, "directory observations", 16))
                         .transpose()?;
                     let result = replay.check_with(directory.as_deref(), |key| {
                         let path = if replay.is_portfolio() {
@@ -188,12 +204,16 @@ impl Options {
                     checked_group_review: Option<bool>,
                     #[serde(skip_serializing_if = "Option::is_none")]
                     checked_group_overlap: Option<bool>,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    checked_direct_review: Option<bool>,
                     #[serde(flatten)]
                     summary: &'a ReplaySummary,
                 }
                 let report = Report {
                     kind: "historical_receipt_replay",
-                    version: if overlap {
+                    version: if direct {
+                        6
+                    } else if overlap {
                         5
                     } else if checked {
                         4
@@ -202,6 +222,7 @@ impl Options {
                     },
                     checked_group_review: checked.then_some(true),
                     checked_group_overlap: overlap.then_some(true),
+                    checked_direct_review: direct.then_some(true),
                     summary: &summary,
                 };
                 writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
@@ -221,7 +242,7 @@ impl Options {
                     display(ui, app, "unselected", other)?;
                 }
             }
-            if checked {
+            if checked || direct {
                 writeln!(
                     ui.out,
                     "Reproduced checked routing from both pre-change exports."
@@ -236,7 +257,7 @@ impl Options {
             if self.directory_observed.is_some() {
                 writeln!(
                     ui.out,
-                    "Each match requires both application access and directory groups."
+                    "Each match requires both application access and directory grants."
                 )?;
             }
             if summary.coverage == crate::apps::verification::Coverage::Selection {
@@ -281,6 +302,7 @@ pub(super) enum Evidence {
     Application,
     Directory,
     CheckedDirectory,
+    CheckedDirect,
     Overlap,
     Grants,
     Route,
@@ -309,9 +331,12 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
     ] = answers;
     let directory_observed = if matches!(
         evidence,
-        Evidence::Directory | Evidence::CheckedDirectory | Evidence::Overlap
+        Evidence::Directory
+            | Evidence::CheckedDirectory
+            | Evidence::CheckedDirect
+            | Evidence::Overlap
     ) {
-        let path = ui.prompt("Original directory group observations JSON:")?;
+        let path = ui.prompt("Original directory observations JSON:")?;
         if path.is_empty() {
             return Ok(());
         }
@@ -319,23 +344,35 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
     } else {
         None
     };
-    let (group_review_sha256, before_app, before_directory) =
-        if matches!(evidence, Evidence::CheckedDirectory | Evidence::Overlap) {
-            let Some([pin, csv, json]) = prompt_artifacts(
-                ui,
-                [
-                    "Independent Group review SHA-256 from checked routing (v2):",
-                    "Original pre-change application CSV:",
-                    "Original pre-change directory JSON:",
-                ],
-            )?
-            else {
-                return Ok(());
-            };
-            (Some(pin), Some(csv.into()), Some(json.into()))
-        } else {
-            (None, None, None)
+    let (group_review_sha256, direct_review_sha256, before_app, before_directory) = if matches!(
+        evidence,
+        Evidence::CheckedDirectory | Evidence::CheckedDirect | Evidence::Overlap
+    ) {
+        let direct = matches!(evidence, Evidence::CheckedDirect);
+        let Some([pin, csv, json]) = prompt_artifacts(
+            ui,
+            [
+                if direct {
+                    "Independent Direct review SHA-256:"
+                } else {
+                    "Independent Group review SHA-256 from checked routing (v2):"
+                },
+                "Original pre-change application CSV:",
+                "Original pre-change directory JSON:",
+            ],
+        )?
+        else {
+            return Ok(());
         };
+        let (group, personal) = if direct {
+            (None, Some(pin))
+        } else {
+            (Some(pin), None)
+        };
+        (group, personal, Some(csv.into()), Some(json.into()))
+    } else {
+        (None, None, None, None)
+    };
     let (overlap_sha256, overlap_app, overlap_directory) = if matches!(evidence, Evidence::Overlap)
     {
         let Some([pin, csv, json]) = prompt_artifacts(
@@ -390,6 +427,7 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         observed: observed.into(),
         directory_observed,
         group_review_sha256,
+        direct_review_sha256,
         before_app,
         before_directory,
         overlap_sha256,

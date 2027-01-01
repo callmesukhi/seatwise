@@ -99,7 +99,7 @@ pub(super) fn pinned_review(
 #[derive(Clone, Copy)]
 pub(super) enum Capture<'a> {
     Standard,
-    Groups,
+    Directory(crate::apps::verification::snapshot::DirectoryMode),
     Submission(&'a crate::apps::middleware::Route),
 }
 
@@ -639,8 +639,9 @@ fn recheck<'a>(
             if let Mode::Snapshot { capture, .. } = mode {
                 let mut baseline = snapshot::Entry::capture(&profile, &evaluation, date)
                     .map_err(|e| format!("profile {key}: {e}"))?;
-                if matches!(capture, Capture::Groups) {
-                    baseline.bind_groups(
+                if let Capture::Directory(kind) = capture {
+                    baseline.bind_directory(
+                        kind,
                         profile.policy.as_ref().ok_or("expected a mapped profile")?,
                         evaluation.grants.as_ref(),
                         &evaluation.rows,

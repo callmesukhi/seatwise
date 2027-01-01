@@ -121,16 +121,19 @@ impl Replay {
         if date > today {
             return Err("future observation date; check the UTC date");
         }
-        if !(3..=7).contains(&header.version)
+        if !(3..=8).contains(&header.version)
             || !header.snapshot_sha256.eq_ignore_ascii_case(snapshot_sha256)
         {
             return Err("receipt does not reference the expected assignment snapshot");
         }
         let snapshot = Snapshot::load(snapshot, snapshot_sha256, worklist, profile, date)?;
         if (header.version == 7) != (snapshot.archive.version == 3)
-            || (header.version == 7 && header.coverage != Coverage::WholeInventory)
+            || (header.version == 8) != (snapshot.archive.version == 4)
+            || (header.version >= 7 && header.coverage != Coverage::WholeInventory)
         {
-            return Err("directory group snapshots require a whole-inventory v7 receipt");
+            return Err(
+                "directory snapshots require a whole-inventory receipt (v7 groups, v8 direct)",
+            );
         }
         let workflow = snapshot
             .archive
@@ -173,7 +176,59 @@ impl Replay {
         application_csv: &[u8],
         directory_json: &[u8],
     ) -> Result<ReplaySummary, String> {
+        if self.version != 7 {
+            return Err("group verification requires a joint v7 receipt".into());
+        }
         self.check_with(Some(directory_json), |_| Ok(application_csv))
+    }
+
+    /// Reproduce a joint v8 receipt for a direct in-place assignment.
+    pub fn check_direct(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+    ) -> Result<ReplaySummary, String> {
+        if self.version != 8 {
+            return Err("direct verification requires a joint v8 receipt".into());
+        }
+        self.check_with(Some(directory_json), |_| Ok(application_csv))
+    }
+
+    /// Also reconstruct the pinned direct routing on the original capture day.
+    /// No historical routing is returned. Inspect `needs_review` on success.
+    pub fn check_direct_with_review(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+        before_application_csv: &[u8],
+        before_directory_json: &[u8],
+        review_sha256: &str,
+    ) -> Result<ReplaySummary, String> {
+        self.check_direct_pin(before_application_csv, before_directory_json, review_sha256)?;
+        self.check_direct(application_csv, directory_json)
+    }
+
+    pub(crate) fn check_direct_pin(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+        pin: &str,
+    ) -> Result<(), &'static str> {
+        if self.version != 8 {
+            return Err("checked direct routing requires a joint v8 receipt");
+        }
+        let captured = parse_export_date(&self.snapshot.archive.captured_on)?;
+        let review =
+            self.snapshot
+                .reconstruct_direct_review(captured, application_csv, directory_json)?;
+        let bytes =
+            serde_json::to_vec_pretty(&review).map_err(|_| "cannot encode direct routing")?;
+        if !hex_digest(Sha256::digest(bytes)).eq_ignore_ascii_case(pin) {
+            return Err(
+                "original observations did not reproduce the checked direct review SHA-256",
+            );
+        }
+        Ok(())
     }
 
     /// Reconstruct the checked v2 routing against its independently saved digest,
@@ -311,9 +366,9 @@ impl Replay {
         directory: Option<&[u8]>,
         mut read: impl FnMut(&str) -> Result<T, String>,
     ) -> Result<ReplaySummary, String> {
-        if (self.version == 7) != directory.is_some() {
+        if (self.version >= 7) != directory.is_some() {
             return Err(
-                "supply --directory-observed exactly for directory group receipts (v7)".into(),
+                "supply --directory-observed exactly for directory receipts (v7 or v8)".into(),
             );
         }
         let archive = &self.snapshot.archive;

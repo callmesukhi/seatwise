@@ -1,4 +1,6 @@
-//! Dedicated group assignments for one decision-bound downgrade.
+//! Independent directory evidence for one decision-bound downgrade.
+
+mod direct;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,12 +12,23 @@ use sha2::{Digest, Sha256};
 use super::{Baseline, Coverage, Phase, Snapshot, Status};
 use crate::apps::evidence::{Action, Finding, Owner};
 use crate::apps::grants::{GrantKind, Grants, schema::DIRECTORY_OWNERS, valid_user_id};
-use crate::apps::verification::compare_scenarios;
+use crate::apps::verification::{Assignment, compare_scenarios};
 use crate::hex_digest;
 
 const SCOPE: &str =
-    "use one directory, one dedicated static group per tier and one seat per person";
-const SELECTION: &str = "select one directory group downgrade to an independently populated tier";
+    "use one directory and one dedicated assignment per person of the requested kind";
+const SELECTION: &str = "select one directory downgrade to an independently populated tier";
+
+fn distinct_ids<'a>(mut ids: impl Iterator<Item = &'a String>) -> bool {
+    let mut seen = BTreeSet::new();
+    ids.all(|id| valid_user_id(id) && seen.insert(id.to_ascii_lowercase()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirectoryMode {
+    Groups,
+    Direct,
+}
 
 pub(super) enum Stage {
     Before,
@@ -43,7 +56,11 @@ pub struct GroupOverlap<'a> {
 pub(crate) struct Directory {
     owner: Owner,
     authority_id: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     groups: BTreeMap<String, String>,
+    // A direct grant belongs to a single application user, not a tier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    direct_grants: BTreeMap<String, String>,
     // Application user ID -> directory principal. Neither is an email address.
     subjects: BTreeMap<String, String>,
 }
@@ -86,27 +103,42 @@ struct Observation {
 }
 
 impl Directory {
-    pub(super) fn capture(grants: Option<&Grants>, rows: &[Finding]) -> Result<Self, &'static str> {
+    pub(super) fn capture(
+        mode: DirectoryMode,
+        grants: Option<&Grants>,
+        rows: &[Finding],
+    ) -> Result<Self, &'static str> {
         let grants = grants.ok_or("supply complete directory assignments and memberships")?;
         let mut authority = None;
         let mut groups = BTreeMap::new();
+        let mut direct_grants = BTreeMap::new();
         let mut subjects = BTreeMap::new();
         for row in rows {
             let Some(("directory", subject)) = grants.bound_grant(row) else {
                 return Err("reconcile every directory assignment, including protected users");
             };
-            let Some((owner, GrantKind::Group)) = row.corroborated_route() else {
-                return Err(SCOPE);
-            };
+            let (owner, kind) = row.corroborated_route().ok_or(SCOPE)?;
+            let user = row.user_id.as_ref().ok_or(SCOPE)?;
+            match (mode, kind) {
+                (DirectoryMode::Groups, GrantKind::Group) => {
+                    if groups
+                        .insert(row.license.clone(), subject.grant_id.clone())
+                        .is_some_and(|prior| prior != subject.grant_id)
+                    {
+                        return Err("use one dedicated static group per tier");
+                    }
+                }
+                (DirectoryMode::Direct, GrantKind::Direct) => {
+                    direct_grants.insert(user.clone(), subject.grant_id.clone());
+                }
+                _ => return Err(SCOPE),
+            }
             let binding = (owner, &subject.authority_id);
             if authority
                 .replace(binding)
                 .is_some_and(|prior| prior != binding)
-                || groups
-                    .insert(row.license.clone(), subject.grant_id.clone())
-                    .is_some_and(|prior| prior != subject.grant_id)
                 || subjects
-                    .insert(row.user_id.clone().ok_or(SCOPE)?, subject.user_id.clone())
+                    .insert(user.clone(), subject.user_id.clone())
                     .is_some()
             {
                 return Err(SCOPE);
@@ -117,42 +149,58 @@ impl Directory {
             owner,
             authority_id: authority_id.clone(),
             groups,
+            direct_grants,
             subjects,
         })
     }
 
+    pub(super) fn version(&self) -> u8 {
+        if self.direct_grants.is_empty() { 3 } else { 4 }
+    }
+
     pub(super) fn check(&self, baseline: &Baseline, items: &[Value]) -> Result<(), &'static str> {
-        let unique = |ids: &BTreeMap<String, String>| {
-            let mut seen = BTreeSet::new();
-            ids.values()
-                .all(|id| valid_user_id(id) && seen.insert(id.to_ascii_lowercase()))
-        };
         if baseline.scope().account.is_none()
             || !DIRECTORY_OWNERS.contains(&self.owner)
             || !valid_user_id(&self.authority_id)
-            || !unique(&self.groups)
-            || !unique(&self.subjects)
+            || !distinct_ids(self.subjects.values())
             || !self.subjects.keys().eq(baseline.users.keys())
         {
-            return Err("bind the account and distinct opaque directory group and principal IDs");
+            return Err("bind the account and distinct opaque directory principal IDs");
         }
         let mut tiers = BTreeSet::new();
         for member in baseline.users.values() {
             let [row] = member.assignments.as_slice() else {
                 return Err(SCOPE);
             };
-            tiers.insert(&row.license);
+            tiers.insert(row.license.as_str());
         }
-        if !tiers.into_iter().eq(self.groups.keys()) {
-            return Err(SCOPE);
-        }
+        let kind = if self.direct_grants.is_empty() {
+            if !distinct_ids(self.groups.values())
+                || !tiers
+                    .iter()
+                    .copied()
+                    .eq(self.groups.keys().map(String::as_str))
+            {
+                return Err(SCOPE);
+            }
+            "group"
+        } else {
+            if !self.groups.is_empty()
+                || !distinct_ids(self.direct_grants.values())
+                || !self.direct_grants.keys().eq(self.subjects.keys())
+                || !distinct_ids(self.subjects.keys())
+            {
+                return Err(SCOPE);
+            }
+            "direct"
+        };
         let [item] = items else { return Err(SELECTION) };
         if item["owner"] != json!(self.owner)
-            || item["grant"] != "group"
+            || item["grant"] != kind
             || item["action"] != Action::Downgrade.key()
             || !item["target"]
                 .as_str()
-                .is_some_and(|tier| self.groups.contains_key(tier))
+                .is_some_and(|tier| tiers.contains(tier))
         {
             return Err(SELECTION);
         }
@@ -168,6 +216,9 @@ impl Directory {
     ) -> Result<BTreeMap<usize, Status>, &'static str> {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err("directory observations exceed 16 MiB");
+        }
+        if !self.direct_grants.is_empty() {
+            return self.compare_direct(baseline, snapshot, bytes, stage);
         }
         let report: Report = crate::apps::parse_named_report(
             bytes,
@@ -210,11 +261,7 @@ impl Directory {
         let mut observed = BTreeMap::new();
         for row in report.observations {
             for ids in [&row.direct_groups, &row.effective_groups] {
-                let mut seen = BTreeSet::new();
-                if ids
-                    .iter()
-                    .any(|id| !valid_user_id(id) || !seen.insert(id.to_ascii_lowercase()))
-                {
+                if !distinct_ids(ids.iter()) {
                     return Err("invalid or duplicate observed group ID");
                 }
             }
@@ -280,17 +327,34 @@ pub(super) fn combine(left: &Status, right: &Status) -> Status {
     }
 }
 
+impl Baseline {
+    fn directory_selection(&self) -> Result<(&str, &Assignment), &'static str> {
+        self.users
+            .iter()
+            .find_map(|(user, member)| {
+                let [row] = member.assignments.as_slice() else {
+                    return None;
+                };
+                row.action.is_some().then_some((user.as_str(), row))
+            })
+            .ok_or(SELECTION)
+    }
+}
+
 impl Snapshot {
-    /// Prepare private v1 directory observations for every original user and tier.
-    /// Only the scope and lookup keys come from the pinned v3 snapshot. Collect
+    /// Prepare private v1 directory observations for every original user.
+    /// Only scope and lookup keys come from the pinned v3 or v4 snapshot. Collect
     /// principal IDs, bindings and access independently before marking complete.
     pub fn directory_template(&self) -> Result<Value, &'static str> {
         let entry = self.archive.profiles.values().next().ok_or(SELECTION)?;
         let directory = entry
             .directory
             .as_ref()
-            .ok_or("use a decision-bound directory group snapshot (v3)")?;
+            .ok_or("use a decision-bound directory snapshot (v3 or v4)")?;
         let scope = entry.baseline.scope();
+        if !directory.direct_grants.is_empty() {
+            return Ok(directory.direct_template(self, scope));
+        }
         let bindings = directory
             .groups
             .keys()
@@ -323,18 +387,7 @@ impl Snapshot {
         let entry = self.archive.profiles.values().next().ok_or(SELECTION)?;
         let directory = entry.directory.as_ref().ok_or(SELECTION)?;
         let scope = entry.baseline.scope();
-        let (user, row) = entry
-            .baseline
-            .users
-            .iter()
-            .find_map(|(user, member)| {
-                member
-                    .assignments
-                    .iter()
-                    .find(|a| a.action.is_some())
-                    .map(|a| (user, a))
-            })
-            .ok_or(SELECTION)?;
+        let (user, row) = entry.baseline.directory_selection()?;
         let target = row.target.as_ref().ok_or(SELECTION)?;
         let mut review = json!({
             "kind": "directory_group_review_only", "version": 1,
@@ -376,6 +429,20 @@ impl Snapshot {
         directory_json: &[u8],
     ) -> Result<Value, &'static str> {
         let mut review = self.group_review(captured)?;
+        self.check_before(captured, application_csv, directory_json)?;
+        review["version"] = json!(2);
+        review["before_app_sha256"] = json!(hex_digest(Sha256::digest(application_csv)));
+        review["before_directory_sha256"] = json!(hex_digest(Sha256::digest(directory_json)));
+        review.sort_all_objects();
+        Ok(review)
+    }
+
+    fn check_before(
+        &self,
+        captured: Date,
+        application_csv: &[u8],
+        directory_json: &[u8],
+    ) -> Result<(), &'static str> {
         if application_csv.len() > super::MAX_SIZE {
             return Err("application observations exceed 64 MiB");
         }
@@ -392,22 +459,18 @@ impl Snapshot {
                 "pre-change application evidence is incomplete or differs from the original assignments",
             );
         }
-        let groups = entry.directory.as_ref().ok_or(SELECTION)?.compare(
+        let grants = entry.directory.as_ref().ok_or(SELECTION)?.compare(
             baseline,
             self,
             directory_json,
             Stage::Before,
         )?;
-        if groups.values().any(|s| *s != Status::Matches) {
+        if grants.values().any(|s| *s != Status::Matches) {
             return Err(
-                "pre-change directory evidence is incomplete or differs from the original group assignments",
+                "pre-change directory evidence is incomplete or differs from the original assignments",
             );
         }
-        review["version"] = json!(2);
-        review["before_app_sha256"] = json!(hex_digest(Sha256::digest(application_csv)));
-        review["before_directory_sha256"] = json!(hex_digest(Sha256::digest(directory_json)));
-        review.sort_all_objects();
-        Ok(review)
+        Ok(())
     }
 
     pub(super) fn reproduce_group_review(

@@ -16,15 +16,15 @@ use super::{
 };
 use crate::apps::middleware;
 pub(super) use crate::apps::verification::snapshot::Entry;
-use crate::apps::verification::snapshot::{DecisionBinding, encode, parse_worklist};
+use crate::apps::verification::snapshot::{DecisionBinding, DirectoryMode, encode, parse_worklist};
 use crate::apps::verification::{Baseline, GroupOverlap, Snapshot as PinnedSnapshot};
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct GroupInputs {
+struct DirectoryInputs {
     /// Original accepted manual bundle.
     #[arg(long)]
     worklist: PathBuf,
-    /// Today's private snapshot created with --directory-groups.
+    /// Today's private snapshot for this directory assignment type.
     #[arg(long)]
     snapshot: PathBuf,
     /// Separately recorded digest of that snapshot.
@@ -32,10 +32,10 @@ struct GroupInputs {
     snapshot_sha256: String,
 }
 
-impl GroupInputs {
+impl DirectoryInputs {
     fn load(&self, day: Date) -> Result<PinnedSnapshot> {
         Ok(PinnedSnapshot::parse_pinned(
-            &read_artifact(&self.snapshot, "directory group snapshot", 64)?,
+            &read_artifact(&self.snapshot, "directory snapshot", 64)?,
             &self.snapshot_sha256,
             &read_artifact(&self.worklist, "accepted bundle", 64)?,
             None,
@@ -47,7 +47,7 @@ impl GroupInputs {
     fn prompt(ui: &mut Terminal<'_>) -> Result<Option<Self>> {
         let prompts = [
             "Accepted manual worklist bundle JSON:",
-            "Today's private directory group snapshot JSON:",
+            "Today's private directory snapshot JSON:",
             "Separately saved snapshot SHA-256:",
         ];
         let Some([worklist, snapshot, snapshot_sha256]) = prompt_artifacts(ui, prompts)? else {
@@ -65,7 +65,7 @@ impl GroupInputs {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct GroupReview {
     #[command(flatten)]
-    inputs: GroupInputs,
+    inputs: DirectoryInputs,
     /// Recheck every original seat against today's independent application CSV.
     #[arg(long, requires = "before_directory", value_name = "CSV")]
     before_app: Option<PathBuf>,
@@ -96,17 +96,11 @@ impl GroupReview {
             ),
             _ => return Err("supply both --before-app and --before-directory".into()),
         };
-        let pin = hex_digest(Sha256::digest(serde_json::to_vec_pretty(&review)?));
-        super::export_json(&self.export, &review)?;
-        writeln!(
-            ui.out,
-            "Private routing saved for one downgrade. {evidence} Recheck live grants and obtain separate approval. No changes applied.\nGroup review SHA-256: {pin}"
-        )?;
-        Ok(())
+        save_review(ui, day, &self.export, &review, "Group", evidence)
     }
 
     pub(super) fn guided(ui: &mut Terminal<'_>, recheck: bool) -> Result<()> {
-        let Some(inputs) = GroupInputs::prompt(ui)? else {
+        let Some(inputs) = DirectoryInputs::prompt(ui)? else {
             return Ok(());
         };
         let (before_app, before_directory) = if recheck {
@@ -140,11 +134,92 @@ impl GroupReview {
     }
 }
 
+fn save_review(
+    ui: &mut Terminal<'_>,
+    day: Date,
+    export: &Path,
+    review: &Value,
+    kind: &str,
+    evidence: &str,
+) -> Result<()> {
+    let pin = hex_digest(Sha256::digest(serde_json::to_vec_pretty(review)?));
+    if today() != day {
+        return Err("UTC date changed during directory review; stop and reassess".into());
+    }
+    super::export_json(export, review)?;
+    writeln!(
+        ui.out,
+        "Private routing saved for one downgrade. {evidence} Recheck live grants and obtain separate approval. No changes applied.\n{kind} review SHA-256: {pin}"
+    )?;
+    Ok(())
+}
+
+/// Review an in-place tier change. Both independent exports are mandatory.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct DirectReview {
+    #[command(flatten)]
+    inputs: DirectoryInputs,
+    /// Today's whole-inventory effective application CSV.
+    #[arg(long, value_name = "CSV")]
+    before_app: PathBuf,
+    /// Today's independent direct assignment observations for everyone.
+    #[arg(long, value_name = "JSON")]
+    before_directory: PathBuf,
+    /// New private .json file for the administrator.
+    #[arg(long)]
+    export: PathBuf,
+}
+
+impl DirectReview {
+    pub(in crate::cli::apps) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        let day = today();
+        let review = self.inputs.load(day)?.checked_direct_review(
+            day,
+            &read_artifact(&self.before_app, "pre-change application observations", 64)?,
+            &read_artifact(
+                &self.before_directory,
+                "pre-change directory observations",
+                16,
+            )?,
+        )?;
+        save_review(
+            ui,
+            day,
+            &self.export,
+            &review,
+            "Direct",
+            "Both pre-change exports match. In-place changes only.",
+        )
+    }
+
+    pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+        ui.step("Direct IdP assignments only. Stop if the grant must be removed or replaced. Enter cancels.")?;
+        let Some(inputs) = DirectoryInputs::prompt(ui)? else {
+            return Ok(());
+        };
+        let Some([app, directory, export]) = prompt_artifacts(
+            ui,
+            [
+                "Today's pre-change application observations CSV:",
+                "Today's pre-change direct assignment observations JSON:",
+                "New private direct review file (.json):",
+            ],
+        )?
+        else {
+            return Ok(());
+        };
+        if ui.confirm("Recheck everyone and save only the selected person's private IDs for administrator review?", false)? {
+            Self { inputs, before_app: app.into(), before_directory: directory.into(), export: export.into() }.run(ui)?;
+        }
+        Ok(())
+    }
+}
+
 /// Offline intermediate check only. Never removes a group or authorizes a change.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct CheckGroupOverlap {
     #[command(flatten)]
-    inputs: GroupInputs,
+    inputs: DirectoryInputs,
     /// Independently saved digest of checked v2 routing, not snapshot-only routing.
     #[arg(long, value_name = "SHA256")]
     group_review_sha256: String,
@@ -215,7 +290,7 @@ impl CheckGroupOverlap {
 
     pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         ui.step("Check a separately approved transition on the capture day. Enter cancels. This does not authorize removal.")?;
-        let Some(inputs) = GroupInputs::prompt(ui)? else {
+        let Some(inputs) = DirectoryInputs::prompt(ui)? else {
             return Ok(());
         };
         let prompts = [
@@ -276,6 +351,10 @@ pub struct Snapshot {
     #[arg(long, requires_all = ["all", "from", "decisions", "sheet_sha256"],
           conflicts_with_all = ["app", "dry_run", "include_access_loss"])]
     pub(super) directory_groups: bool,
+    /// Bind every personal IdP grant for one accepted in-place tier downgrade.
+    #[arg(long, requires_all = ["all", "from", "decisions", "sheet_sha256"],
+          conflicts_with_all = ["directory_groups", "app", "dry_run", "include_access_loss"])]
+    pub(super) directory_direct: bool,
     /// For middleware only: replay today's complete simulation, not its receipt.
     #[arg(long, requires_all = ["app", "dry_run_sha256"], conflicts_with = "all")]
     pub(super) dry_run: Option<PathBuf>,
@@ -316,7 +395,7 @@ impl DecisionInputs {
     pub(super) fn prompt(
         ui: &mut Terminal<'_>,
         middleware: bool,
-        directory_groups: bool,
+        directory: bool,
     ) -> Result<Option<Self>> {
         let from = ui.prompt("Original proposal-only portfolio JSON (Enter to cancel):")?;
         if from.is_empty() {
@@ -332,8 +411,8 @@ impl DecisionInputs {
         }
         let (audit, sheet) =
             decisions::pinned_review(Path::new(&from), Path::new(&response), &pin)?;
-        if directory_groups {
-            sheet.check_group_selection()?;
+        if directory {
+            sheet.check_directory_selection()?;
         }
         let hold_figma = audit.has_figma();
         if hold_figma && !ui.confirm("Recheck Figma but hold all its seats unchanged?", false)? {
@@ -408,6 +487,12 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
     let now = today();
     let middleware = saved["kind"] == middleware::REVIEW;
     let review = &options.review;
+    let directory = match (options.directory_groups, options.directory_direct) {
+        (true, false) => Some(DirectoryMode::Groups),
+        (false, true) => Some(DirectoryMode::Direct),
+        (false, false) => None,
+        (true, true) => return Err("choose one directory assignment type".into()),
+    };
     let dry_run_sha256 = match (middleware, &options.dry_run, &options.dry_run_sha256) {
         (false, None, None) => None,
         (true, Some(path), Some(pin)) if !options.all => {
@@ -425,7 +510,7 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
     let mut profiles = BTreeMap::new();
     let decisions = match (&review.from, &review.decisions, &review.sheet_sha256) {
         (None, None, None)
-            if !review.hold_figma && !review.include_access_loss && !options.directory_groups =>
+            if !review.hold_figma && !review.include_access_loss && directory.is_none() =>
         {
             let mut coverage = Coverage::default();
             for (&key, &work) in &entries {
@@ -448,15 +533,15 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
                     "use --hold-figma exactly when the proposal audit includes Figma".into(),
                 );
             }
-            let capture = if options.directory_groups {
+            let capture = if let Some(mode) = directory {
                 if !options.all || middleware || review.include_access_loss {
                     return Err(
-                        "directory groups require a manual bundle without access loss".into(),
+                        "directory snapshots require a manual bundle without access loss".into(),
                     );
                 }
                 audit.check_same_day_handoff(now, review.hold_figma)?;
-                sheet.check_group_selection()?;
-                decisions::Capture::Groups
+                sheet.check_directory_selection()?;
+                decisions::Capture::Directory(mode)
             } else {
                 decisions::Capture::Standard
             };
@@ -489,6 +574,9 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
         dry_run_sha256,
         decisions,
     )?;
+    if directory.is_some() && today() != now {
+        return Err("UTC date changed during directory capture; stop and reassess".into());
+    }
     write_private_file(&options.export, "assignment snapshot", |mut file| {
         file.write_all(&output)?;
         file.sync_all()?;
@@ -501,7 +589,7 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
         worklist_sha256,
         hex_digest(Sha256::digest(output))
     )?;
-    if options.directory_groups {
+    if directory.is_some() {
         writeln!(
             ui.out,
             "Includes private directory IDs. Verify the whole inventory with independent application and directory observations."

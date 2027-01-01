@@ -15,7 +15,7 @@ use super::{
 use crate::apps::{
     evidence::{Action, Owner},
     middleware, valid_key,
-    verification::snapshot::{self, DecisionBinding, Entry},
+    verification::snapshot::{self, DecisionBinding, DirectoryMode, Entry},
 };
 use crate::people::{fresh_export, parse_export_date};
 
@@ -202,7 +202,7 @@ pub struct DecisionArchive {
     pub worklist_json: Vec<u8>,
     /// Lowercase SHA-256 of the exact worklist bytes, also bound into the snapshot.
     pub worklist_sha256: String,
-    /// Assignment snapshot v2 (v3 for directory groups), including stable IDs and linkable
+    /// Assignment snapshot v2 (v3 for groups, v4 for direct IdP grants), including stable IDs and linkable
     /// email digests for all assignments of the selected subscriptions.
     pub snapshot_json: Vec<u8>,
     /// Retain separately for [`crate::apps::verification::Snapshot::parse_pinned`].
@@ -213,7 +213,8 @@ enum Handoff {
     Manual {
         include_access_loss: bool,
     },
-    Groups {
+    Directory {
+        mode: DirectoryMode,
         hold_figma: bool,
     },
     Request,
@@ -234,7 +235,7 @@ pub(super) struct ArchiveBuilder {
 impl ArchiveBuilder {
     pub(super) fn strict_hold(&self) -> Option<bool> {
         match self.handoff {
-            Handoff::Groups { hold_figma } => Some(hold_figma),
+            Handoff::Directory { hold_figma, .. } => Some(hold_figma),
             _ => self.submission.as_ref().map(|(_, hold)| *hold),
         }
     }
@@ -268,7 +269,7 @@ impl ArchiveBuilder {
             .remove(&scope)
             .ok_or("missing review binding")?;
         let work = match self.handoff {
-            Handoff::Manual { .. } | Handoff::Groups { .. } => manual_worklist(
+            Handoff::Manual { .. } | Handoff::Directory { .. } => manual_worklist(
                 &key,
                 &review_id,
                 input.policy,
@@ -308,8 +309,8 @@ impl ArchiveBuilder {
                 baseline: Baseline::capture(rows, input.scope)?,
                 directory: None,
             };
-            if matches!(self.handoff, Handoff::Groups { .. }) {
-                entry.bind_groups(input.policy, input.grants, rows)?;
+            if let Handoff::Directory { mode, .. } = self.handoff {
+                entry.bind_directory(mode, input.policy, input.grants, rows)?;
             }
             self.profiles.insert(key.clone(), entry);
         }
@@ -336,7 +337,7 @@ impl ArchiveBuilder {
             return Err("no accepted proposals to capture");
         }
         let (profile, work, simulation) = match self.handoff {
-            Handoff::Manual { .. } | Handoff::Groups { .. } => {
+            Handoff::Manual { .. } | Handoff::Directory { .. } => {
                 (None, bundle(self.worklists, Disclosure::Proposals), None)
             }
             Handoff::Request => return Err("a middleware snapshot requires an exact simulation"),
@@ -501,7 +502,33 @@ impl Workspace<'_> {
             audit_json,
             response,
             expected_sha256,
-            Handoff::Groups { hold_figma },
+            Handoff::Directory {
+                mode: DirectoryMode::Groups,
+                hold_figma,
+            },
+        )
+    }
+
+    /// Like [`Self::archive_group_decisions`], but for one downgrade in place
+    /// on a personal direct IdP grant. Snapshot v4 binds every principal and
+    /// grant ID. Never use for removal, reassignment or shared access.
+    pub fn archive_direct_decisions(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        response: &[u8],
+        expected_sha256: &str,
+        hold_figma: bool,
+    ) -> Result<DecisionArchive, String> {
+        self.archive(
+            today,
+            audit_json,
+            response,
+            expected_sha256,
+            Handoff::Directory {
+                mode: DirectoryMode::Direct,
+                hold_figma,
+            },
         )
     }
 
@@ -608,8 +635,8 @@ impl Workspace<'_> {
         handoff: Handoff,
     ) -> Result<DecisionArchive, String> {
         let sheet = DecisionSheet::parse_pinned(response, expected_sha256)?;
-        if matches!(handoff, Handoff::Groups { .. }) {
-            sheet.check_group_selection()?;
+        if matches!(handoff, Handoff::Directory { .. }) {
+            sheet.check_directory_selection()?;
         }
         let include_access_loss = matches!(
             handoff,
@@ -688,11 +715,11 @@ impl Workspace<'_> {
 }
 
 impl DecisionSheet {
-    pub(crate) fn check_group_selection(&self) -> Result<(), &'static str> {
+    pub(crate) fn check_directory_selection(&self) -> Result<(), &'static str> {
         let counts = self.counts();
         if counts.pending != 0 || counts.accepted != 1 || counts.accepted_access_loss != 0 {
             return Err(
-                "directory group review requires one acceptance, no access loss and no pending decisions",
+                "directory review requires one acceptance, no access loss and no pending decisions",
             );
         }
         Ok(())
