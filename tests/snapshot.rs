@@ -6,6 +6,99 @@ use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
+fn joint_directory_receipt_replays_with_an_independently_encoded_stale_grant() {
+    use seatwise::apps::verification::Replay;
+
+    // Minimal v2 bundle and v3 snapshot. The pins were calculated outside
+    // Seatwise with compact snapshot JSON and sorted, two-space receipt JSON.
+    let work = br#"{
+  "kind": "manual_portfolio_review_only",
+  "version": 2,
+  "worklists": {
+    "studio": {
+      "items": [
+        {
+          "access_loss_review": false,
+          "action": "downgrade",
+          "grant": "group",
+          "license": "pro",
+          "owner": "okta",
+          "record": 2,
+          "target": "basic"
+        }
+      ],
+      "kind": "manual_review_only",
+      "profile": "studio",
+      "review_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "selected_scenario": {
+        "application": "custom",
+        "as_of": "2026-12-20",
+        "audited": 2,
+        "changes": 1,
+        "workspace": "studio"
+      },
+      "version": 2
+    }
+  }
+}"#;
+    let before = concat!(
+        r#"{"kind":"directory_group_snapshot","version":3,"captured_on":"2026-12-20","#,
+        r#""worklist_sha256":"39aab3db08b41f4e580dd2c9dde674eb72d874ee49258ea44d837fd55414c280","#,
+        r#""decisions":{"audit_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","#,
+        r#""sheet_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"all":true,"#,
+        r#""profiles":{"studio":{"review_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","#,
+        r#""inventory_date":"2026-12-20","baseline":{"application":"custom","workspace":"studio","account":"team42","#,
+        r#""users":{"app-1":{"email_sha256":"615518ce5083c189e230efa4bf79b6bdac365881892e99afd63161aee6a9bf8a","#,
+        r#""assignments":[{"record":2,"license":"pro","action":"downgrade","target":"basic"}]},"#,
+        r#""app-2":{"email_sha256":"b67a5fa00693b425e0b8a44c0d3ac57aa75e694dd4ca0120f3436bb75108e33b","#,
+        r#""assignments":[{"record":3,"license":"basic","action":null,"target":null}]}}},"#,
+        r#""directory":{"owner":"okta","authority_id":"west","groups":{"basic":"group-basic","pro":"group-pro"},"#,
+        r#""subjects":{"app-1":"person-1","app-2":"person-2"}}}}}"#,
+    ).as_bytes();
+    let pin = "e357dd090dcdad61dccd03f23288c9791195f877fb94ddf6a13dcc5b5f01c461";
+    let app =
+        b"application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,studio,team42,2026-12-20,app-1,lea@example.com,pro,false,true,false\n\
+        custom,studio,team42,2026-12-20,app-1,lea@example.com,basic,true,true,false\n\
+        custom,studio,team42,2026-12-20,app-2,ira@example.com,basic,true,true,false\n";
+    let directory = concat!(
+        r#"{"kind":"directory_group_observations","version":1,"#,
+        r#""snapshot_sha256":"e357dd090dcdad61dccd03f23288c9791195f877fb94ddf6a13dcc5b5f01c461","#,
+        r#""as_of":"2026-12-20","application":"custom","workspace":"studio","account":"team42","#,
+        r#""owner":"okta","authority_id":"west","complete":true,"bindings":["#,
+        r#"{"license":"pro","group_id":"group-pro","dedicated_static":true},"#,
+        r#"{"license":"basic","group_id":"group-basic","dedicated_static":true}],"observations":["#,
+        r#"{"user_id":"app-1","directory_user_id":"person-1","identity_active":true,"app_assigned":true,"#,
+        r#""group_only":true,"direct_groups":["group-basic"],"effective_groups":["group-basic","group-pro"]},"#,
+        r#"{"user_id":"app-2","directory_user_id":"person-2","identity_active":true,"app_assigned":true,"#,
+        r#""group_only":true,"direct_groups":["group-basic"],"effective_groups":["group-basic"]}]}"#,
+    ).as_bytes();
+    let date = "2026-12-20".parse().unwrap();
+    let snapshot = Snapshot::parse_pinned(before, pin, work, None, date, date).unwrap();
+    let (receipt, digest) = snapshot
+        .compare_groups(app, directory)
+        .unwrap()
+        .export()
+        .unwrap();
+    assert_eq!(
+        digest,
+        "2b81514e5260886c07b2bb983e6411f5dd3bbcc71de188e80434eceef15caf3c"
+    );
+    let later = "2027-03-01".parse().unwrap();
+    let replay = Replay::parse_pinned(before, pin, work, &receipt, &digest, later).unwrap();
+    let summary = replay.check_groups(app, directory).unwrap();
+    assert_eq!(summary.applications["custom"].selected.differs, 1);
+    assert_eq!(
+        summary.applications["custom"]
+            .unselected
+            .as_ref()
+            .unwrap()
+            .matched,
+        1
+    );
+}
+
+#[test]
 fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
     use seatwise::apps::{
         ConnectorComparison,

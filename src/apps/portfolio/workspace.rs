@@ -1051,8 +1051,8 @@ impl<'a> Workspace<'a> {
             mut proposals,
         } = self.review_with_ids(today, Some(&mut ids))?;
         let mut audit = self.summary_document(portfolio, run_date)?;
-        if let Some((_, hold_figma)) = archive.as_ref().and_then(|a| a.submission.as_ref()) {
-            audit.check_submission(today, *hold_figma)?;
+        if let Some(hold_figma) = archive.as_ref().and_then(|a| a.strict_hold()) {
+            audit.check_same_day_handoff(today, hold_figma)?;
         }
         audit.detail_level = "proposals";
         let mut pending = Vec::new();

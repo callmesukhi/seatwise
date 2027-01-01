@@ -119,12 +119,17 @@ impl Replay {
         if date > today {
             return Err("future observation date; check the UTC date");
         }
-        if !(3..=6).contains(&header.version)
+        if !(3..=7).contains(&header.version)
             || !header.snapshot_sha256.eq_ignore_ascii_case(snapshot_sha256)
         {
             return Err("receipt does not reference the expected assignment snapshot");
         }
         let snapshot = Snapshot::load(snapshot, snapshot_sha256, worklist, profile, date)?;
+        if (header.version == 7) != (snapshot.archive.version == 3)
+            || (header.version == 7 && header.coverage != Coverage::WholeInventory)
+        {
+            return Err("directory group snapshots require a whole-inventory v7 receipt");
+        }
         let workflow = snapshot
             .archive
             .dry_run_sha256
@@ -156,7 +161,17 @@ impl Replay {
         if !self.profiles().eq(observations.keys().copied()) {
             return Err("expected observations for exactly the snapshot profiles".into());
         }
-        self.check_with(|key| Ok(observations[key]))
+        self.check_with(None, |key| Ok(observations[key]))
+    }
+
+    /// Reproduce a joint v7 receipt using both original independent exports.
+    /// A matching application seat cannot clear a directory discrepancy.
+    pub fn check_groups(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+    ) -> Result<ReplaySummary, String> {
+        self.check_with(Some(directory_json), |_| Ok(application_csv))
     }
 
     /// Reproduce a whole-inventory middleware receipt (v4 or v6) from its
@@ -202,7 +217,7 @@ impl Replay {
             .as_ref()
             .filter(|_| matches!(self.version, 4 | 6) && self.coverage == Coverage::WholeInventory)
             .ok_or("use a whole-inventory middleware receipt (v4 or v6)")?;
-        let effective = self.check_with(|_| Ok(application_csv))?;
+        let effective = self.check_with(None, |_| Ok(application_csv))?;
         let route = match route {
             None => None,
             Some((bytes, pin)) if self.version == 6 => Some(review.route(
@@ -228,8 +243,14 @@ impl Replay {
 
     pub(crate) fn check_with<T: AsRef<[u8]>>(
         &self,
+        directory: Option<&[u8]>,
         mut read: impl FnMut(&str) -> Result<T, String>,
     ) -> Result<ReplaySummary, String> {
+        if (self.version == 7) != directory.is_some() {
+            return Err(
+                "supply --directory-observed exactly for directory group receipts (v7)".into(),
+            );
+        }
         let archive = &self.snapshot.archive;
         let mut receipts = Receipts::new(
             self.snapshot.as_of,
@@ -240,7 +261,7 @@ impl Replay {
         let mut applications = BTreeMap::<String, ApplicationOutcomes>::new();
         for (key, entry) in &archive.profiles {
             let results = receipts
-                .add(key, entry, read(key)?.as_ref())
+                .add(key, entry, read(key)?.as_ref(), directory)
                 .map_err(|_| "cannot compare the original observations; check scope, date, coverage and identity")?;
             let app = applications
                 .entry(entry.baseline.scope().application.to_owned())

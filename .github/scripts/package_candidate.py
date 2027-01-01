@@ -202,6 +202,61 @@ def check_submission(directory, binary, run, guide, today, snapshot_pin, worklis
     return ("--route", path, "--route-sha256", route_pin)
 
 
+def check_directory_groups(directory, run, guide):
+    today = datetime.now(timezone.utc).date().isoformat()
+    example = guide.split("### Verify a directory group downgrade\n", 1)[1].split("\n### ", 1)[0]
+    example = example.replace("2026-12-20", today)
+    profile = directory / "seatwise.d/studio.toml"
+    profile.write_text(example.split("```toml\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    people, roles, members, actual = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    for name, content in (("studio.csv", people), ("studio-roles.csv", roles), ("studio-members.csv", members)):
+        (directory / name).write_text(content, encoding="ascii")
+    run("audit", "--all", "--only", "studio", "--report-details", "proposals", "--export", "studio-audit.json")
+    scope = ("--all", "--from", "studio-audit.json")
+    run("review", *scope, "--decision-template", "--export", "studio-sheet.json")
+    sheet = json.loads((directory / "studio-sheet.json").read_bytes())
+    item, = sheet["items"]
+    item.update(decision="accepted", reference="studio-case")
+    reply = directory / "studio-reply.json"
+    reply.write_bytes(json.dumps(sheet).encode("ascii"))
+    decisions = (*scope, "--decisions", reply.name, "--sheet-sha256", hashlib.sha256(reply.read_bytes()).hexdigest())
+    run("review", *decisions, "--export", "studio-queue.json")
+    work = ("--worklist", "studio-queue.json")
+    snapshot = directory / "studio-snapshot.json"
+    output = run("snapshot", *decisions, *work, "--directory-groups", "--export", snapshot.name)
+    pin = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    inputs = (*work, "--snapshot", snapshot.name, "--snapshot-sha256", pin)
+    route = directory / "studio-routing.json"
+    output += run("app", "group-review", *inputs, "--export", route.name)
+    routing = json.loads(route.read_bytes())
+    if (routing["directory_user_id"] != "person-1" or routing["user_id"] != "app-1"
+            or routing["source_group_id"] != "group-pro" or routing["target_group_id"] != "group-basic"
+            or any(s in str(routing) for s in ("person-2", "app-2", "@", "studio-case"))
+            or hashlib.sha256(route.read_bytes()).hexdigest() not in output
+            or (os.name != "nt" and any(f.stat().st_mode & 0o077 for f in (route, snapshot)))):
+        raise SystemExit("Expected private single-person directory review")
+    profile.unlink()
+    folder = directory / "studio-observed"
+    folder.mkdir()
+    (folder / "studio.csv").write_text(actual, encoding="ascii")
+    report = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0].replace("SNAPSHOT_PIN", pin))
+    upstream = directory / "studio-directory.json"
+    observed = (*inputs, "--observed", folder.name, "--directory-observed", upstream.name)
+    for code in (0, 3):
+        if code:
+            report["observations"][0]["effective_groups"].append("group-pro")
+        upstream.write_bytes(json.dumps(report).encode("ascii"))
+        receipt = directory / f"studio-receipt-{code}.json"
+        output += run("verify", "--all", "--whole-inventory", *observed, "--as-of", today,
+                      "--export", receipt.name, expected=code)
+        replay = run("app", "replay", *observed, "--receipt", receipt.name, "--receipt-sha256",
+                     hashlib.sha256(receipt.read_bytes()).hexdigest(), "--json", expected=code)
+        summary = json.loads(replay)
+        if (summary["receipt_version"] != 7 or summary["needs_review"] != int(bool(code))
+                or any(s in output + replay for s in ("@", "app-1", "person-1", "group-pro", "studio-case"))):
+            raise SystemExit("Expected joint group and application results without private IDs")
+
+
 def check_evidence(directory, binary, run):
     def complete_roster(profile, source, name, inventory):
         run("app", "roster", profile, "--source", source, "--out", name)
@@ -290,6 +345,7 @@ def check_evidence(directory, binary, run):
         raise SystemExit("Unexpected GitHub Copilot evidence or disclosure")
 
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
+    check_directory_groups(directory, run, guide)
     schema = json.loads(run("app", "grant-formats", "--json"))
     if schema["format"] != "grants-v1" or "attribute" not in schema["flat_routes"]["okta"]:
         raise SystemExit("Missing offline assignment connector contract")

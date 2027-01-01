@@ -202,7 +202,7 @@ pub struct DecisionArchive {
     pub worklist_json: Vec<u8>,
     /// Lowercase SHA-256 of the exact worklist bytes, also bound into the snapshot.
     pub worklist_sha256: String,
-    /// Assignment snapshot v2 JSON, including stable IDs and linkable
+    /// Assignment snapshot v2 (v3 for directory groups), including stable IDs and linkable
     /// email digests for all assignments of the selected subscriptions.
     pub snapshot_json: Vec<u8>,
     /// Retain separately for [`crate::apps::verification::Snapshot::parse_pinned`].
@@ -212,6 +212,9 @@ pub struct DecisionArchive {
 enum Handoff {
     Manual {
         include_access_loss: bool,
+    },
+    Groups {
+        hold_figma: bool,
     },
     Request,
     Middleware {
@@ -229,6 +232,13 @@ pub(super) struct ArchiveBuilder {
 }
 
 impl ArchiveBuilder {
+    pub(super) fn strict_hold(&self) -> Option<bool> {
+        match self.handoff {
+            Handoff::Groups { hold_figma } => Some(hold_figma),
+            _ => self.submission.as_ref().map(|(_, hold)| *hold),
+        }
+    }
+
     fn new(handoff: Handoff) -> Self {
         Self {
             handoff,
@@ -258,16 +268,19 @@ impl ArchiveBuilder {
             .remove(&scope)
             .ok_or("missing review binding")?;
         let work = match self.handoff {
-            Handoff::Manual {
-                include_access_loss,
-            } => manual_worklist(
+            Handoff::Manual { .. } | Handoff::Groups { .. } => manual_worklist(
                 &key,
                 &review_id,
                 input.policy,
                 scenario,
                 rows,
                 Disclosure::Proposals,
-                include_access_loss,
+                matches!(
+                    self.handoff,
+                    Handoff::Manual {
+                        include_access_loss: true
+                    }
+                ),
             )?,
             Handoff::Request | Handoff::Middleware { .. } => {
                 if !self.worklists.is_empty() {
@@ -289,14 +302,16 @@ impl ArchiveBuilder {
             }
         };
         if !matches!(self.handoff, Handoff::Request) {
-            self.profiles.insert(
-                key.clone(),
-                Entry {
-                    review_id,
-                    inventory_date: input.as_of.to_string(),
-                    baseline: Baseline::capture(rows, input.scope)?,
-                },
-            );
+            let mut entry = Entry {
+                review_id,
+                inventory_date: input.as_of.to_string(),
+                baseline: Baseline::capture(rows, input.scope)?,
+                directory: None,
+            };
+            if matches!(self.handoff, Handoff::Groups { .. }) {
+                entry.bind_groups(input.policy, input.grants, rows)?;
+            }
+            self.profiles.insert(key.clone(), entry);
         }
         self.worklists.insert(key, work);
         Ok(())
@@ -321,7 +336,9 @@ impl ArchiveBuilder {
             return Err("no accepted proposals to capture");
         }
         let (profile, work, simulation) = match self.handoff {
-            Handoff::Manual { .. } => (None, bundle(self.worklists, Disclosure::Proposals), None),
+            Handoff::Manual { .. } | Handoff::Groups { .. } => {
+                (None, bundle(self.worklists, Disclosure::Proposals), None)
+            }
             Handoff::Request => return Err("a middleware snapshot requires an exact simulation"),
             Handoff::Middleware {
                 worklist_sha256,
@@ -467,6 +484,27 @@ impl Workspace<'_> {
         )
     }
 
+    /// Capture a private directory group snapshot v3 and manual bundle v2.
+    /// Requires today's complete audit, a closed pinned sheet and exactly one
+    /// accepted downgrade between dedicated populated groups. Set `hold_figma`
+    /// exactly when Figma is in scope. No group change is authorized or sent.
+    pub fn archive_group_decisions(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        response: &[u8],
+        expected_sha256: &str,
+        hold_figma: bool,
+    ) -> Result<DecisionArchive, String> {
+        self.archive(
+            today,
+            audit_json,
+            response,
+            expected_sha256,
+            Handoff::Groups { hold_figma },
+        )
+    }
+
     /// Prepare a private `middleware_review_only` v1 request and its SHA-256.
     /// Requires the full pinned response, the original proposal audit, and a
     /// separately reviewed [`Self::records_audit`] for the one accepted profile.
@@ -570,6 +608,9 @@ impl Workspace<'_> {
         handoff: Handoff,
     ) -> Result<DecisionArchive, String> {
         let sheet = DecisionSheet::parse_pinned(response, expected_sha256)?;
+        if matches!(handoff, Handoff::Groups { .. }) {
+            sheet.check_group_selection()?;
+        }
         let include_access_loss = matches!(
             handoff,
             Handoff::Manual {
@@ -647,6 +688,16 @@ impl Workspace<'_> {
 }
 
 impl DecisionSheet {
+    pub(crate) fn check_group_selection(&self) -> Result<(), &'static str> {
+        let counts = self.counts();
+        if counts.pending != 0 || counts.accepted != 1 || counts.accepted_access_loss != 0 {
+            return Err(
+                "directory group review requires one acceptance, no access loss and no pending decisions",
+            );
+        }
+        Ok(())
+    }
+
     /// Check the exact file bytes against a separately confirmed response or
     /// template SHA-256 before parsing. This is not the original audit digest.
     pub fn parse_pinned(bytes: &[u8], expected_sha256: &str) -> Result<Self, &'static str> {

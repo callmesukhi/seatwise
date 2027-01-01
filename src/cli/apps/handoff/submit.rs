@@ -207,7 +207,7 @@ impl Options {
         };
         let checked = inputs.bindings(day)?;
         let audit = portfolio::Portfolio::proposals(inputs.audit_json)?;
-        audit.check_submission(day, self.hold_figma)?;
+        audit.check_same_day_handoff(day, self.hold_figma)?;
         let saved = parse_worklist(inputs.worklist)?;
         let entries = verification_entries(Some(&self.app), &saved)?;
         let mut forecast = Vec::new();
@@ -221,7 +221,7 @@ impl Options {
             &checked.sheet,
             false,
             &saved,
-            Some(&checked.route),
+            decisions::Capture::Submission(&checked.route),
         )?;
         let rebuilt = encode(
             &entries,

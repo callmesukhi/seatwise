@@ -768,7 +768,7 @@ seatwise app replay --worklist bundle.json --snapshot before.assignments.json \
   --receipt-sha256 RECEIPT_PIN --observed observed --json
 ```
 
-Use the original directory of `PROFILE.csv` files for a portfolio, even if it has just one profile. For a single-profile manual or middleware comparison, pass one CSV instead. Each input file is limited to 64 MiB. Only snapshot comparisons (v3-v6) qualify, not a simulation, provider journal or comparison against a live roster. The pinned files determine the date, scope and coverage. There is no override.
+Use the original directory of `PROFILE.csv` files for a portfolio, even if it has just one profile. For a single-profile manual or middleware comparison, pass one CSV instead. Each input file is limited to 64 MiB unless noted otherwise. Only snapshot comparisons (v3-v7) qualify, not a simulation, provider journal or comparison against a live roster. For [directory group receipts](#verify-a-directory-group-downgrade) (v7), also supply the original `--directory-observed` JSON. The pinned files determine the date, scope and coverage. There is no override.
 
 Seatwise repeats the comparison and checks the **entire** receipt, including the original observation digests and any decision and simulation bindings. Even changing line endings can prevent replay. Exit 1 means the evidence couldn't reproduce the receipt. Exit 0 means the receipt reproduced and all counted records matched. Exit 3 means it reproduced with unresolved outcomes: for example, a selected downgrade matched but a protected assignment disappeared.
 
@@ -833,6 +833,109 @@ Use the combined sheet if teams replied separately. Add `--hold-figma` if the or
 Keep the printed snapshot digest separately. The `manual_assignment_snapshot` v2 contains only the selected profiles' baselines and adds `decisions.audit_sha256` and `decisions.sheet_sha256`, not reviewer references. Use `verify --all` as above with `queue.json`, `reviewed.assignments.json` and that snapshot digest. The v5 portfolio and profile receipts carry both review digests, even without the original workspace. Check them against your trusted records. They link the comparison to a selection, not to a reviewer's identity, permission to act or proof of execution.
 
 An [offline Rust application](../CONTRIBUTING.md#use-the-audit-library) can generate both files together with `Workspace::archive_decisions`. Use the exact returned bytes and the separately retained snapshot digest with `verify --all`. Never substitute a different export, even if the totals match.
+
+### Verify a directory group downgrade
+
+An application can show Basic while an upstream group still grants Pro. For **one** accepted downgrade, save both assignments before the change and compare both systems after synchronization. Seatwise does not contact the directory or change membership.
+
+Use a mapped subscription with a verified application account, confirmed activity coverage and complete [directory exports](#nested-directory-groups). Include other applications' dependencies and all group links where nesting exists. Every person in the selected subscription, including protected people, must have one seat and one direct static group in the same directory. Each tier needs a different dedicated group with at least one existing member. No shared, indirect, competing or unverified assignments. Do not use this workflow for Figma or access loss.
+
+Synthetic `seatwise.d/studio.toml` (use today's UTC date across the real inputs):
+
+```toml
+version = 1
+application = "custom"
+workspace = "studio"
+account = "team42"
+csv = "studio.csv"
+as_of = "2026-12-20"
+grants = { assignments = "studio-roles.csv", memberships = "studio-members.csv" }
+
+[policy]
+owner = "okta"
+coverage_days = 180
+licenses.pro = { inactive = "downgrade", target = "basic" }
+licenses.basic.inactive = "keep"
+```
+
+`studio.csv` links application users to independently verified directory principals:
+
+```csv
+account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active
+team42,app-1,lea@example.com,pro,2025-03-01,false,west,person-1,2025-05-01
+team42,app-2,ira@example.com,basic,2025-04-01,true,west,person-2,
+```
+
+`studio-roles.csv` and `studio-members.csv`, respectively:
+
+```csv
+as_of,authority_id,grant_id,owner,kind,application,workspace,license
+2026-12-20,west,group-pro,okta,group,custom,studio,pro
+2026-12-20,west,group-basic,okta,group,custom,studio,basic
+```
+
+```csv
+as_of,authority_id,grant_id,user_id,email,inherited
+2026-12-20,west,group-pro,person-1,lea@example.com,false
+2026-12-20,west,group-basic,person-2,ira@example.com,false
+```
+
+[Review today's proposal portfolio](#record-external-review-decisions), resolve every decision, preview the accepted cost and export the accepted bundle `queue.json`. In this example only record 2 is accepted. Use the same independent decision pin and add `--hold-figma` to capture if the portfolio includes Figma. Every reviewed inventory must be from today, even if its proposals were declined. Choose **27** then **9** to capture and **10** for optional administrator routing:
+
+```sh
+seatwise snapshot --all --directory-groups --worklist queue.json --from proposals.json \
+  --decisions reviewed.decisions.json --sheet-sha256 RESPONSE_SHA256 --export groups.json
+seatwise app group-review --worklist queue.json --snapshot groups.json \
+  --snapshot-sha256 SNAPSHOT_PIN --export routing.json
+```
+
+Keep the printed snapshot SHA-256 separately. **Do not send the snapshot to the administrator.** The private `directory_group_snapshot` v3 includes *everyone's* identifiers. The optional `directory_group_review_only` v1 file includes only the selected person's application and directory IDs, scope, source and destination tiers and group IDs, snapshot digest and checks. It is available on the capture day only. Confirm its digest separately. It describes the saved evidence, not current membership or authorization.
+
+Obtain separate approval and recheck both identities, protected status, role precedence, group dependencies, costs and recovery. Stop if access cannot be preserved. Confirm the destination before removing any source grant. Never disable a directory account or change administrator rights.
+
+After synchronization, independently collect effective application evidence in `observed/studio.csv`:
+
+```csv
+application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin
+custom,studio,team42,2026-12-20,app-1,lea@example.com,pro,false,true,false
+custom,studio,team42,2026-12-20,app-1,lea@example.com,basic,true,true,false
+custom,studio,team42,2026-12-20,app-2,ira@example.com,basic,true,true,false
+```
+
+Obtain a separate normalized `directory.json` (16 MiB maximum) on that same observation date. Do not derive observations from the snapshot, a request or the application CSV. Replace `SNAPSHOT_PIN` with the independently saved lowercase digest.
+
+```json
+{
+  "kind": "directory_group_observations", "version": 1, "snapshot_sha256": "SNAPSHOT_PIN",
+  "as_of": "2026-12-20", "application": "custom", "workspace": "studio", "account": "team42",
+  "owner": "okta", "authority_id": "west", "complete": true,
+  "bindings": [
+    {"license": "pro", "group_id": "group-pro", "dedicated_static": true},
+    {"license": "basic", "group_id": "group-basic", "dedicated_static": true}
+  ],
+  "observations": [
+    {"user_id": "app-1", "directory_user_id": "person-1", "identity_active": true,
+     "app_assigned": true, "group_only": true, "direct_groups": ["group-basic"], "effective_groups": ["group-basic"]},
+    {"user_id": "app-2", "directory_user_id": "person-2", "identity_active": true,
+     "app_assigned": true, "group_only": true, "direct_groups": ["group-basic"], "effective_groups": ["group-basic"]}
+  ]
+}
+```
+
+Recheck every group-to-tier binding **even if a group is now empty**. `dedicated_static` requires a static group with no other effects or nesting. For each original person verify the active directory identity, continuing app assignment and absence of non-group assignment paths (`group_only`). Include every direct membership and every effective group grant for this subscription, not just the expected destination. `[]` means explicitly checked and absent. Never mark incomplete collection as complete.
+
+Choose **27** then **11** to compare, **12** to replay. The observation date may be today or yesterday UTC, no earlier than capture. Verify same-day event order independently.
+
+```sh
+seatwise verify --all --whole-inventory --worklist queue.json --snapshot groups.json \
+  --snapshot-sha256 SNAPSHOT_PIN --as-of YYYY-MM-DD --observed observed \
+  --directory-observed directory.json --export result.json
+seatwise app replay --worklist queue.json --snapshot groups.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt result.json --receipt-sha256 RECEIPT_PIN --observed observed \
+  --directory-observed directory.json --json
+```
+
+The private v7 receipt binds both original exports. Keep its SHA-256 separately. Inspect `application_records`, `directory_records` and the combined `records` under the selected profile. Missing people or bindings need review. If `person-1` still has both groups, record 2 differs even when the application shows Basic. An unexpected change for protected `person-2` also returns exit 3. Invalid scope, substituted identities or a changed file on replay stop the comparison. A match is not proof of execution or savings.
 
 ### Compare the outcome of manual work
 

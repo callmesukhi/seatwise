@@ -68,7 +68,7 @@ impl Review {
         }
         let report: Report = parse(
             bytes,
-            "observations",
+            &["observations"],
             "expected named middleware observations with explicit grant lists",
         )?;
         if report.kind != "middleware_observations"

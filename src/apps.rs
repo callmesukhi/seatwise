@@ -27,6 +27,27 @@ pub use sources::{ActivityHistory, EvidenceDate, Source, SourceKind};
 pub(crate) mod usage;
 pub mod verification;
 
+fn parse_named_report<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    lists: &[&str],
+    error: &'static str,
+) -> Result<T, &'static str> {
+    // Keep the typed pass for duplicate fields. Serde also accepts positional
+    // structs and object-valued unit variants, which aren't part of v1.
+    let document = serde_json::from_slice(bytes).map_err(|_| error)?;
+    let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| error)?;
+    for &entries in lists {
+        if raw[entries].as_array().is_none_or(|items| {
+            items.iter().any(|item| {
+                !item.is_object() || item.get("action").is_some_and(|action| !action.is_string())
+            })
+        }) {
+            return Err(error);
+        }
+    }
+    Ok(document)
+}
+
 /// Supported application evidence paths, not vendor write permissions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

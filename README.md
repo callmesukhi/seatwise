@@ -75,6 +75,8 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 
 **Mapped applications never change access.** Choose what counts as use and who controls the assignment, then configure license rules, prices, minimums, caps and renewal dates. [Application workspaces](docs/applications.md) explains how to normalize exports, evaluate evidence and prepare a manual handoff. A catalog entry does not guarantee API access or mean Seatwise parses that vendor's raw export.
 
+For a [directory-managed downgrade](docs/applications.md#verify-a-directory-group-downgrade), use **27** then **9-12** to save the original groups, share only the selected person's routing and compare both systems. A Basic seat doesn't pass if the directory still grants Pro.
+
 ```sh
 seatwise app plans slack
 seatwise app catalog slack --plan business-plus

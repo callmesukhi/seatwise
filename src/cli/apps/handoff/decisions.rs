@@ -96,11 +96,18 @@ pub(super) fn pinned_review(
     Ok((portfolio::Portfolio::proposals(&bytes)?, sheet))
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Capture<'a> {
+    Standard,
+    Groups,
+    Submission(&'a crate::apps::middleware::Route),
+}
+
 enum Mode<'a> {
     Review,
     Snapshot {
         middleware: bool,
-        route: Option<&'a crate::apps::middleware::Route>,
+        capture: Capture<'a>,
     },
     Request {
         records: &'a [u8],
@@ -113,7 +120,7 @@ pub(super) fn capture_worklist(
     sheet: &DecisionSheet,
     include_access_loss: bool,
     saved: &Value,
-    route: Option<&crate::apps::middleware::Route>,
+    capture: Capture<'_>,
 ) -> Result<BTreeMap<String, snapshot::Entry>> {
     let middleware = saved["kind"] == crate::apps::middleware::REVIEW;
     let mut summary = Summary::default();
@@ -123,7 +130,10 @@ pub(super) fn capture_worklist(
         Some(sheet),
         include_access_loss,
         &mut summary,
-        Mode::Snapshot { middleware, route },
+        Mode::Snapshot {
+            middleware,
+            capture,
+        },
     )?;
     if middleware {
         if checked.worklists.len() != 1 || checked.worklists.values().next() != Some(saved) {
@@ -136,7 +146,7 @@ pub(super) fn capture_worklist(
     {
         return Err("bundle does not match the accepted decisions; repeat the review".into());
     }
-    if route.is_some() {
+    if matches!(capture, Capture::Submission(_)) {
         portfolio::preview(ui, &checked.scenarios, false, false, Some(&summary))?;
     }
     Ok(checked.profiles)
@@ -552,7 +562,8 @@ fn recheck<'a>(
             summarize(&profile, date, &evaluation)?
         } else {
             if let Mode::Snapshot {
-                route: Some(route), ..
+                capture: Capture::Submission(route),
+                ..
             } = mode
             {
                 route.check_grants(evaluation.grants.as_ref(), &evaluation.rows)?;
@@ -593,9 +604,16 @@ fn recheck<'a>(
                     ),
                 },
             )?;
-            if matches!(mode, Mode::Snapshot { .. }) {
-                let baseline = snapshot::Entry::capture(&profile, &evaluation, date)
+            if let Mode::Snapshot { capture, .. } = mode {
+                let mut baseline = snapshot::Entry::capture(&profile, &evaluation, date)
                     .map_err(|e| format!("profile {key}: {e}"))?;
+                if matches!(capture, Capture::Groups) {
+                    baseline.bind_groups(
+                        profile.policy.as_ref().ok_or("expected a mapped profile")?,
+                        evaluation.grants.as_ref(),
+                        &evaluation.rows,
+                    )?;
+                }
                 checked.profiles.insert(key.clone(), baseline);
             }
             checked.worklists.insert(key.as_str(), work);

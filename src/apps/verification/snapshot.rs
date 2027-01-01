@@ -1,5 +1,6 @@
 //! Replay the CLI's private pre-change snapshot without a current workspace.
 
+mod groups;
 pub(super) mod replay;
 
 use std::collections::BTreeMap;
@@ -10,6 +11,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{Baseline, Coverage, Status};
+use crate::apps::evidence::{Finding, Policy};
+use crate::apps::grants::Grants;
 use crate::apps::{
     contracts::agreement::SubscriptionIndex, middleware, portfolio::PORTFOLIO_LIMIT, valid_key,
 };
@@ -17,6 +20,7 @@ use crate::people::{fresh_export, parse_export_date};
 use crate::{hex_digest, valid_pin};
 
 const KIND: &str = "manual_assignment_snapshot";
+const GROUPS: &str = "directory_group_snapshot";
 const MIDDLEWARE: &str = "middleware_assignment_snapshot";
 const MISMATCH: &str = "snapshot does not match the original worklist, scope or dates";
 const MAX_SIZE: usize = 64 * 1024 * 1024;
@@ -49,6 +53,8 @@ pub(crate) struct Entry {
     pub(crate) review_id: String,
     pub(crate) inventory_date: String,
     pub(crate) baseline: Baseline,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) directory: Option<groups::Directory>,
 }
 
 type Entries<'a> = BTreeMap<&'a str, &'a Value>;
@@ -116,6 +122,19 @@ pub(crate) fn verification_entries<'a>(
 }
 
 impl Entry {
+    pub(crate) fn bind_groups(
+        &mut self,
+        policy: &Policy,
+        grants: Option<&Grants>,
+        rows: &[Finding],
+    ) -> Result<(), &'static str> {
+        if policy.coverage_days.is_none() {
+            return Err("confirm activity coverage before a directory group review");
+        }
+        self.directory = Some(groups::Directory::capture(grants, rows)?);
+        Ok(())
+    }
+
     fn check(&self, key: &str, work: &Value, captured: Date) -> Result<(), &'static str> {
         let scope = self.baseline.scope();
         let middleware = work["kind"] == middleware::REVIEW;
@@ -125,6 +144,12 @@ impl Entry {
             &work["selected_scenario"]
         };
         let items = work["items"].as_array().ok_or(MISMATCH)?;
+        if let Some(directory) = &self.directory {
+            if self.inventory_date != captured.to_string() {
+                return Err("directory group snapshots require today's inventory");
+            }
+            directory.check(&self.baseline, items)?;
+        }
         let selected = self.baseline.selection();
         if work["profile"] != key
             || !valid_pin(&self.review_id)
@@ -194,17 +219,21 @@ impl Archive {
         ) {
             (1, Some(pin), None) => middleware && !all && self.kind == MIDDLEWARE && valid_pin(pin),
             (1, None, None) => !middleware && self.kind == KIND,
-            (2, simulation, Some(review)) => {
+            (2 | 3, simulation, Some(review)) => {
                 valid_pin(&review.audit_sha256)
                     && valid_pin(&review.sheet_sha256)
                     && match simulation {
-                        Some(pin) => {
+                        Some(pin) if self.version == 2 => {
                             middleware && !all && self.kind == MIDDLEWARE && valid_pin(pin)
                         }
+                        Some(_) => false,
                         None => {
                             !middleware
                                 && all
-                                && self.kind == KIND
+                                && (self.version == 2 && self.kind == KIND
+                                    || self.version == 3
+                                        && self.kind == GROUPS
+                                        && entries.len() == 1)
                                 && entries.values().all(|entry| entry["version"] == 2)
                         }
                     }
@@ -224,6 +253,9 @@ impl Archive {
         }
         let mut index = SubscriptionIndex::default();
         for (key, entry) in &self.profiles {
+            if (self.version == 3) != entry.directory.is_some() {
+                return Err(MISMATCH);
+            }
             index.include(entry.baseline.scope(), None)?;
             entry.check(key, entries[key.as_str()], captured)?;
         }
@@ -240,14 +272,23 @@ pub(crate) fn encode(
     dry_run_sha256: Option<String>,
     decisions: Option<DecisionBinding>,
 ) -> Result<Vec<u8>, &'static str> {
+    let directory = profiles.values().any(|entry| entry.directory.is_some());
     let archive = Archive {
-        kind: if dry_run_sha256.is_some() {
+        kind: if directory {
+            GROUPS
+        } else if dry_run_sha256.is_some() {
             MIDDLEWARE
         } else {
             KIND
         }
         .into(),
-        version: if decisions.is_some() { 2 } else { 1 },
+        version: if directory {
+            3
+        } else if decisions.is_some() {
+            2
+        } else {
+            1
+        },
         captured_on: captured.to_string(),
         worklist_sha256,
         dry_run_sha256,
@@ -344,6 +385,9 @@ impl Snapshot {
     /// Blank private CSV templates keyed by profile. Never fill them from
     /// the intended changes: observe effective access independently.
     pub fn templates(&self, coverage: Coverage) -> Result<BTreeMap<&str, Vec<u8>>, String> {
+        if self.archive.version == 3 && coverage != Coverage::WholeInventory {
+            return Err("directory group templates require --whole-inventory".into());
+        }
         self.archive
             .profiles
             .iter()
@@ -367,12 +411,26 @@ impl Snapshot {
         if !self.profiles().eq(observations.keys().copied()) {
             return Err("expected observations for exactly the snapshot profiles".into());
         }
-        self.compare_with(coverage, |key| Ok(observations[key]))
+        self.compare_with(coverage, None, |key| Ok(observations[key]))
+    }
+
+    /// Check a directory group snapshot v3 against one complete application
+    /// CSV and an independent `directory_group_observations` v1 report.
+    /// Both sources must agree for a record to match.
+    pub fn compare_groups(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+    ) -> Result<Comparison, String> {
+        self.compare_with(Coverage::WholeInventory, Some(directory_json), |_| {
+            Ok(application_csv)
+        })
     }
 
     pub(crate) fn compare_with<T: AsRef<[u8]>>(
         &self,
         coverage: Coverage,
+        directory: Option<&[u8]>,
         mut read: impl FnMut(&str) -> Result<T, String>,
     ) -> Result<Comparison, String> {
         let mut receipts = Receipts::new(
@@ -382,7 +440,7 @@ impl Snapshot {
             Some(self),
         );
         for (key, entry) in &self.archive.profiles {
-            receipts.add(key, entry, read(key)?.as_ref())?;
+            receipts.add(key, entry, read(key)?.as_ref(), directory)?;
         }
         receipts.finish(self.archive.all)
     }
@@ -449,6 +507,7 @@ impl<'a> Receipts<'a> {
                 receipt["dry_run_sha256"] = json!(pin);
             }
             match (decisions, simulation) {
+                _ if snapshot.archive.version == 3 => 7,
                 (Some(_), Some(_)) => 6,
                 (Some(_), None) => 5,
                 (None, Some(_)) => 4,
@@ -472,21 +531,37 @@ impl<'a> Receipts<'a> {
         key: &str,
         entry: &Entry,
         observed: &[u8],
+        directory: Option<&[u8]>,
     ) -> Result<BTreeMap<usize, Status>, String> {
-        let results = entry
-            .baseline
-            .compare(observed, self.as_of, self.coverage)
-            .map_err(|e| format!("profile {key}: {e}"))?;
-        let pass = results.values().filter(|s| **s == Status::Matches).count();
-        let review = results.len() - pass;
-        self.matched += pass;
-        self.pending += review;
         let mut receipt = json!({
             "kind":"manual_evidence_comparison", "profile":key, "review_id":entry.review_id,
             "observations_sha256":hex_digest(Sha256::digest(observed)),
             "inventory_date":entry.inventory_date,
-            "matched":pass, "needs_review":review, "records":results
         });
+        let mut results = entry
+            .baseline
+            .compare(observed, self.as_of, self.coverage)
+            .map_err(|e| format!("profile {key}: {e}"))?;
+        match (&entry.directory, directory, self.snapshot) {
+            (Some(directory), Some(bytes), Some(snapshot)) if self.coverage == Coverage::WholeInventory => {
+                let upstream = directory.compare(&entry.baseline, snapshot, bytes)?;
+                receipt["directory_sha256"] = json!(hex_digest(Sha256::digest(bytes)));
+                receipt["directory_records"] = json!(upstream);
+                receipt["application_records"] = json!(results);
+                for (record, status) in &mut results {
+                    *status = groups::combine(status, upstream.get(record).ok_or(MISMATCH)?);
+                }
+            }
+            (None, None, _) => {}
+            _ => return Err("directory group snapshots require --whole-inventory and --directory-observed; omit directory observations for other snapshots".into()),
+        }
+        let pass = results.values().filter(|s| **s == Status::Matches).count();
+        let review = results.len() - pass;
+        self.matched += pass;
+        self.pending += review;
+        receipt["matched"] = json!(pass);
+        receipt["needs_review"] = json!(review);
+        receipt["records"] = json!(results);
         self.describe(&mut receipt);
         if self.coverage == Coverage::WholeInventory {
             receipt["selected_records"] =

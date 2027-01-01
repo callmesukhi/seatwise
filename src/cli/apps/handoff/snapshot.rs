@@ -18,6 +18,71 @@ use crate::apps::verification::Baseline;
 pub(super) use crate::apps::verification::snapshot::Entry;
 use crate::apps::verification::snapshot::{DecisionBinding, encode, parse_worklist};
 
+/// Private routing for an administrator, not a directory write request.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct GroupReview {
+    /// Original accepted manual bundle.
+    #[arg(long)]
+    worklist: PathBuf,
+    /// Today's private snapshot created with --directory-groups.
+    #[arg(long)]
+    snapshot: PathBuf,
+    /// Separately recorded digest of that snapshot.
+    #[arg(long)]
+    snapshot_sha256: String,
+    /// New private .json file for the administrator.
+    #[arg(long)]
+    export: PathBuf,
+}
+
+impl GroupReview {
+    pub(in crate::cli::apps) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
+        let day = today();
+        let snapshot = crate::apps::verification::Snapshot::parse_pinned(
+            &read_artifact(&self.snapshot, "directory group snapshot", 64)?,
+            &self.snapshot_sha256,
+            &read_artifact(&self.worklist, "accepted bundle", 64)?,
+            None,
+            day,
+            day,
+        )?;
+        let review = snapshot.group_review(day)?;
+        let pin = hex_digest(Sha256::digest(serde_json::to_vec_pretty(&review)?));
+        super::export_json(&self.export, &review)?;
+        writeln!(
+            ui.out,
+            "Private routing saved for one downgrade. Recheck live grants and obtain separate approval. No changes applied.\nGroup review SHA-256: {pin}"
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+        let prompts = [
+            "Accepted manual worklist bundle JSON:",
+            "Today's private directory group snapshot JSON:",
+            "Separately saved snapshot SHA-256:",
+            "New private group review file (.json):",
+        ];
+        let mut answers = prompts.map(|_| String::new());
+        for (prompt, answer) in prompts.into_iter().zip(&mut answers) {
+            *answer = ui.prompt(prompt)?;
+            if answer.is_empty() {
+                return Ok(());
+            }
+        }
+        let [worklist, snapshot, snapshot_sha256, export] = answers;
+        if ui.confirm("Save the selected person's application, directory and group IDs for separate administrator review?", false)? {
+            Self {
+                worklist: worklist.into(),
+                snapshot: snapshot.into(),
+                snapshot_sha256,
+                export: export.into(),
+            }.run(ui)?;
+        }
+        Ok(())
+    }
+}
+
 /// Capture a private comparison baseline before independently approved manual work.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("scope").required(true).args(["app", "all"])))]
@@ -34,6 +99,10 @@ pub struct Snapshot {
     pub(super) worklist: PathBuf,
     #[command(flatten)]
     pub(super) review: DecisionInputs,
+    /// Bind every directory principal and dedicated group for one accepted downgrade.
+    #[arg(long, requires_all = ["all", "from", "decisions", "sheet_sha256"],
+          conflicts_with_all = ["app", "dry_run", "include_access_loss"])]
+    pub(super) directory_groups: bool,
     /// For middleware only: replay today's complete simulation, not its receipt.
     #[arg(long, requires_all = ["app", "dry_run_sha256"], conflicts_with = "all")]
     pub(super) dry_run: Option<PathBuf>,
@@ -71,7 +140,11 @@ pub(super) struct DecisionInputs {
 }
 
 impl DecisionInputs {
-    pub(super) fn prompt(ui: &mut Terminal<'_>, middleware: bool) -> Result<Option<Self>> {
+    pub(super) fn prompt(
+        ui: &mut Terminal<'_>,
+        middleware: bool,
+        directory_groups: bool,
+    ) -> Result<Option<Self>> {
         let from = ui.prompt("Original proposal-only portfolio JSON (Enter to cancel):")?;
         if from.is_empty() {
             return Ok(None);
@@ -86,6 +159,9 @@ impl DecisionInputs {
         }
         let (audit, sheet) =
             decisions::pinned_review(Path::new(&from), Path::new(&response), &pin)?;
+        if directory_groups {
+            sheet.check_group_selection()?;
+        }
         let hold_figma = audit.has_figma();
         if hold_figma && !ui.confirm("Recheck Figma but hold all its seats unchanged?", false)? {
             return Ok(None);
@@ -131,6 +207,7 @@ impl Entry {
             review_id: evaluation.id.clone(),
             inventory_date: date.to_string(),
             baseline: Baseline::capture(&evaluation.rows, profile.scope())?,
+            directory: None,
         })
     }
 }
@@ -174,7 +251,9 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
     let entries = verification_entries(options.app.as_deref(), &saved)?;
     let mut profiles = BTreeMap::new();
     let decisions = match (&review.from, &review.decisions, &review.sheet_sha256) {
-        (None, None, None) if !review.hold_figma && !review.include_access_loss => {
+        (None, None, None)
+            if !review.hold_figma && !review.include_access_loss && !options.directory_groups =>
+        {
             let mut coverage = Coverage::default();
             for (&key, &work) in &entries {
                 if !middleware && work["kind"] != "manual_review_only" {
@@ -196,13 +275,25 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
                     "use --hold-figma exactly when the proposal audit includes Figma".into(),
                 );
             }
+            let capture = if options.directory_groups {
+                if !options.all || middleware || review.include_access_loss {
+                    return Err(
+                        "directory groups require a manual bundle without access loss".into(),
+                    );
+                }
+                audit.check_same_day_handoff(now, review.hold_figma)?;
+                sheet.check_group_selection()?;
+                decisions::Capture::Groups
+            } else {
+                decisions::Capture::Standard
+            };
             profiles = decisions::capture_worklist(
                 ui,
                 &audit,
                 &sheet,
                 review.include_access_loss,
                 &saved,
-                None,
+                capture,
             )?;
             Some(DecisionBinding {
                 audit_sha256: sheet.audit_sha256().into(),
@@ -237,5 +328,11 @@ pub(in crate::cli) fn capture(ui: &mut Terminal<'_>, options: &Snapshot) -> Resu
         worklist_sha256,
         hex_digest(Sha256::digest(output))
     )?;
+    if options.directory_groups {
+        writeln!(
+            ui.out,
+            "Includes private directory IDs. Verify the whole inventory with independent application and directory observations."
+        )?;
+    }
     Ok(())
 }

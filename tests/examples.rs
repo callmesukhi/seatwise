@@ -7243,6 +7243,290 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
     }
 }
 
+const GROUP_EXAMPLE: &str = "### Verify a directory group downgrade";
+
+fn group_csvs() -> [&'static str; 4] {
+    let mut blocks = include_str!("../docs/applications.md")
+        .split_once(GROUP_EXAMPLE)
+        .unwrap()
+        .1
+        .split_once("\n### ")
+        .unwrap()
+        .0
+        .split("```csv")
+        .skip(1);
+    std::array::from_fn(|_| {
+        blocks
+            .next()
+            .unwrap()
+            .split_once('\n')
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0
+    })
+}
+
+#[test]
+fn group_snapshot_requires_a_closed_review_and_a_dedicated_populated_destination() {
+    use seatwise::apps::portfolio::decisions::Decision;
+    let day = jiff::civil::date(2026, 12, 20);
+    let profile = documented_block(GROUP_EXAMPLE, "```toml");
+    let [people, roles, members, _] = group_csvs();
+    let capture = |profile: &str, people: &str, roles: &str, members: &str| {
+        let host = workspace(&[
+            ("seatwise.d/studio.toml", profile),
+            ("studio.csv", people),
+            ("studio-roles.csv", roles),
+            ("studio-members.csv", members),
+        ])
+        .unwrap();
+        let mut review = host.decision_template(day).unwrap();
+        review
+            .sheet
+            .record("studio", 2, Decision::Accepted, Some("case-42"))
+            .unwrap();
+        let (reply, pin) = review.sheet.export().unwrap();
+        host.archive_group_decisions(day, &review.audit_json, &reply, &pin, false)
+    };
+    let valid = capture(profile, people, roles, members).unwrap();
+    for alternate in [
+        format!("{roles}2026-12-20,west,group-basic,okta,group,gong,sales,paid\n"),
+        roles.replace("group-basic,okta,group", "group-basic,okta,direct"),
+        roles.replace("group-basic,okta,group", "group-basic,okta,dynamic"),
+    ] {
+        assert!(capture(profile, people, &alternate, members).is_err());
+    }
+    assert!(
+        capture(
+            profile,
+            people,
+            roles,
+            &members.replace("ira@example.com,false", "ira@example.com,true")
+        )
+        .is_err()
+    );
+    assert!(
+        capture(
+            profile,
+            &people.replace("person-2", "other"),
+            roles,
+            members
+        )
+        .is_err()
+    );
+    let extra = format!("{members}2026-12-20,west,group-pro,person-3,ali@example.com,false\n");
+    let more = format!(
+        "{people}team42,app-3,ali@example.com,pro,2025-01-01,false,west,person-3,2025-02-01\n"
+    );
+    assert!(matches!(capture(profile, &more, roles, &extra), Err(e) if e.contains("pending")));
+    let split = format!("{roles}2026-12-20,west,other,okta,group,custom,studio,basic\n");
+    assert!(
+        capture(
+            profile,
+            &more.replace(",pro,2025-01", ",basic,2025-01"),
+            &split,
+            &extra.replace("group-pro,person-3", "other,person-3")
+        )
+        .is_err()
+    );
+    let empty = |csv: &str| csv.lines().take(2).collect::<Vec<_>>().join("\n");
+    assert!(capture(profile, &empty(people), &empty(roles), &empty(members)).is_err());
+    let release = profile.replace(
+        "inactive = \"downgrade\", target = \"basic\"",
+        "inactive = \"unassign\"",
+    );
+    assert!(capture(&release, people, roles, members).is_err());
+    assert!(
+        !String::from_utf8(valid.worklist_json)
+            .unwrap()
+            .contains("person-1")
+    );
+}
+
+#[test]
+fn group_receipt_needs_both_exports_including_the_empty_source_and_protected_member() {
+    use seatwise::apps::{
+        portfolio::decisions::Decision,
+        verification::{Coverage, Replay, Snapshot},
+    };
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let later = jiff::civil::date(2027, 1, 10);
+    let [people, roles, members, effective] = group_csvs();
+    let host = workspace(&[
+        (
+            "seatwise.d/studio.toml",
+            documented_block(GROUP_EXAMPLE, "```toml"),
+        ),
+        ("studio.csv", people),
+        ("studio-roles.csv", roles),
+        ("studio-members.csv", members),
+    ])
+    .unwrap();
+    let mut review = host.decision_template(day).unwrap();
+    review
+        .sheet
+        .record("studio", 2, Decision::Accepted, Some("case-42"))
+        .unwrap();
+    let (reply, pin) = review.sheet.export().unwrap();
+    let capture = |date, pin: &str, hold| {
+        host.archive_group_decisions(date, &review.audit_json, &reply, pin, hold)
+    };
+    assert!(capture(day, &"0".repeat(64), false).is_err());
+    assert!(capture(day, &pin, true).is_err());
+    assert!(capture(day.tomorrow().unwrap(), &pin, false).is_err());
+    let archive = capture(day, &pin, false).unwrap();
+    let ordinary = host
+        .archive_decisions(day, &review.audit_json, &reply, &pin, false)
+        .unwrap();
+    assert_eq!(archive.worklist_json, ordinary.worklist_json);
+    let parse = |bytes: &[u8], pin: &str| {
+        Snapshot::parse_pinned(bytes, pin, &archive.worklist_json, None, day, day).unwrap()
+    };
+    let snapshot = parse(&archive.snapshot_json, &archive.snapshot_sha256);
+    let manual = parse(&ordinary.snapshot_json, &ordinary.snapshot_sha256);
+    assert!(manual.group_review(day).is_err());
+    assert!(snapshot.group_review(later).is_err());
+    let route = snapshot.group_review(day).unwrap();
+    assert_eq!(route["user_id"], "app-1");
+    assert_eq!(route["directory_user_id"], "person-1");
+    assert_eq!(route["source_group_id"], "group-pro");
+    assert_eq!(route["target_group_id"], "group-basic");
+    for field in [
+        "app-2",
+        "person-2",
+        "@",
+        "case-42",
+        "last_active",
+        "email_sha256",
+    ] {
+        assert!(!route.to_string().contains(field));
+    }
+    let actual = documented_block(GROUP_EXAMPLE, "```json")
+        .replace("SNAPSHOT_PIN", &archive.snapshot_sha256);
+    let app = effective.as_bytes();
+    let files = std::collections::BTreeMap::from([("studio", app)]);
+    assert!(snapshot.templates(Coverage::Selection).is_err());
+    assert!(snapshot.compare(&files, Coverage::WholeInventory).is_err());
+    assert!(manual.compare_groups(app, actual.as_bytes()).is_err());
+    let success = snapshot.compare_groups(app, actual.as_bytes()).unwrap();
+    assert_eq!((success.matched, success.needs_review), (2, 0));
+    assert_eq!(
+        success.receipt["profiles"]["studio"]["directory_sha256"],
+        digest(&actual)
+    );
+    let bad_app = effective.replace("pro,false,true,false", "pro,true,true,false");
+    let bad = snapshot
+        .compare_groups(bad_app.as_bytes(), actual.as_bytes())
+        .unwrap();
+    assert_eq!(
+        bad.receipt["profiles"]["studio"]["directory_records"]["2"],
+        "matches"
+    );
+    assert_eq!(bad.needs_review, 1);
+    let report: Value = serde_json::from_str(&actual).unwrap();
+    let check = |value: &Value| snapshot.compare_groups(app, value.to_string().as_bytes());
+    for (path, value) in [
+        (
+            "/observations/0/direct_groups",
+            json!(["group-pro", "group-basic"]),
+        ),
+        ("/observations/0/effective_groups", json!(["group-pro"])),
+        ("/observations/0/group_only", json!(false)),
+        ("/observations/0/identity_active", json!(false)),
+        ("/observations/0/app_assigned", json!(false)),
+        ("/bindings/0/group_id", json!("replacement")),
+        ("/bindings/0/dedicated_static", json!(false)),
+    ] {
+        let mut stale = report.clone();
+        *stale.pointer_mut(path).unwrap() = value;
+        let result = check(&stale).unwrap();
+        assert_eq!((result.matched, result.needs_review), (1, 1), "{path}");
+        assert_eq!(
+            result.receipt["profiles"]["studio"]["application_records"]["2"],
+            "matches"
+        );
+        assert_eq!(
+            result.receipt["profiles"]["studio"]["directory_records"]["2"],
+            "differs"
+        );
+    }
+    let mut missing = report.clone();
+    missing["bindings"].as_array_mut().unwrap().remove(0);
+    assert_eq!(
+        check(&missing).unwrap().receipt["profiles"]["studio"]["records"]["2"],
+        "incomplete"
+    );
+    let conflict = snapshot
+        .compare_groups(bad_app.as_bytes(), missing.to_string().as_bytes())
+        .unwrap();
+    assert_eq!(
+        conflict.receipt["profiles"]["studio"]["records"]["2"],
+        "differs"
+    );
+    let mut protected = report.clone();
+    protected["observations"][1]["app_assigned"] = json!(false);
+    assert_eq!(
+        check(&protected).unwrap().receipt["profiles"]["studio"]["records"]["3"],
+        "differs"
+    );
+    let mut shared = report.clone();
+    shared["bindings"][1]["dedicated_static"] = json!(false);
+    assert_eq!(check(&shared).unwrap().needs_review, 2);
+    let mut partial = report.clone();
+    partial["observations"].as_array_mut().unwrap().pop();
+    let comparison = check(&partial).unwrap();
+    let (receipt, receipt_pin) = comparison.export().unwrap();
+    let replay = Replay::parse_pinned(
+        &archive.snapshot_json,
+        &archive.snapshot_sha256,
+        &archive.worklist_json,
+        &receipt,
+        &receipt_pin,
+        later,
+    )
+    .unwrap();
+    let repeated = replay
+        .check_groups(app, partial.to_string().as_bytes())
+        .unwrap();
+    assert_eq!(repeated.receipt_version, 7);
+    assert_eq!(
+        repeated.applications["custom"]
+            .unselected
+            .as_ref()
+            .unwrap()
+            .incomplete,
+        1
+    );
+    assert!(replay.check(&files).is_err());
+    assert!(replay.check_groups(app, actual.as_bytes()).is_err());
+    assert!(
+        replay
+            .check_groups(app, format!("{partial}\n").as_bytes())
+            .is_err()
+    );
+    for (path, value) in [
+        ("/observations/0/directory_user_id", json!("person-2")),
+        ("/observations/1/user_id", json!("app-1")),
+        ("/observations/1/direct_groups", json!(["a", "A"])),
+        ("/bindings/0", json!(["pro", "group-pro", true])),
+        ("/bindings/0/group_id", json!("group-basic")),
+        ("/bindings/0/license", json!("basic")),
+        ("/account", json!("team43")),
+        ("/authority_id", json!("other")),
+        ("/owner", json!("entra")),
+        ("/as_of", json!("2026-12-19")),
+        ("/complete", json!(false)),
+        ("/snapshot_sha256", json!(ordinary.snapshot_sha256)),
+    ] {
+        let mut invalid = report.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(check(&invalid).is_err(), "{path}");
+    }
+}
+
 #[test]
 fn offline_submission_rechecks_held_inventories_and_prices_only_the_acceptance() {
     use seatwise::apps::{

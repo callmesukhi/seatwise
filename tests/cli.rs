@@ -13985,6 +13985,125 @@ fn invoice_coverage_includes_absent_currencies_and_distinguishes_zero_from_unkno
 }
 
 #[test]
+fn group_snapshot_matches_the_offline_host_and_detects_drift_outside_the_acceptance() {
+    use seatwise::apps::portfolio::decisions::Decision;
+    let dir = Workspace::new("group-decisions");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let profile = format!(
+        "version=1\napplication='custom'\nworkspace='studio'\naccount='tenant'\n\
+        csv='users.csv'\nas_of='{day}'\ngrants={{assignments='roles.csv',memberships='members.csv'}}\n\
+        [policy]\nowner='entra'\ncoverage_days=180\n\
+        licenses.pro={{inactive='downgrade',target='basic'}}\nlicenses.basic.inactive='keep'"
+    );
+    let users = "account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active\n\
+        tenant,u1,lea@example.com,pro,2020-01-01,false,west,principal-1,2020-02-01\n\
+        tenant,u2,ira@example.com,pro,2020-01-01,false,west,principal-2,2020-02-01\n\
+        tenant,u3,jo@example.com,basic,2020-01-01,true,west,principal-3,\n";
+    let roles = format!(
+        "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        {day},west,source-id,entra,group,custom,studio,pro\n\
+        {day},west,target-id,entra,group,custom,studio,basic\n"
+    );
+    let members = format!(
+        "as_of,authority_id,grant_id,user_id,email,inherited\n\
+        {day},west,source-id,principal-1,lea@example.com,false\n\
+        {day},west,source-id,principal-2,ira@example.com,false\n\
+        {day},west,target-id,principal-3,jo@example.com,false\n"
+    );
+    let files = [
+        ("seatwise.d/studio.toml", profile.as_bytes()),
+        ("users.csv", users.as_bytes()),
+        ("roles.csv", roles.as_bytes()),
+        ("members.csv", members.as_bytes()),
+    ];
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    for (path, bytes) in files {
+        fs::write(dir.0.join(path), bytes).unwrap();
+    }
+    let host = seatwise::apps::portfolio::Workspace::from_files(files).unwrap();
+    let mut request = host.decision_template(day).unwrap();
+    request
+        .sheet
+        .record("studio", 2, Decision::Declined, Some("hold-1"))
+        .unwrap();
+    request
+        .sheet
+        .record("studio", 3, Decision::Accepted, Some("review-2"))
+        .unwrap();
+    let (reply, pin) = request.sheet.export().unwrap();
+    let archive = host
+        .archive_group_decisions(day, &request.audit_json, &reply, &pin, false)
+        .unwrap();
+    fs::write(dir.0.join("audit.json"), request.audit_json).unwrap();
+    fs::write(dir.0.join("reply.json"), reply).unwrap();
+    fs::write(dir.0.join("queue.json"), archive.worklist_json).unwrap();
+    let capture = [
+        "snapshot",
+        "--all",
+        "--directory-groups",
+        "--worklist",
+        "queue.json",
+        "--from",
+        "audit.json",
+        "--decisions",
+        "reply.json",
+        "--sheet-sha256",
+        &pin,
+        "--export",
+        "group.json",
+    ];
+    let snapshot = dir.0.join("group.json");
+    assert_eq!(
+        run(&[&capture[..], &["--include-access-loss"]].concat())
+            .status
+            .code(),
+        Some(2)
+    );
+    for (name, source) in [("roles.csv", &roles), ("members.csv", &members)] {
+        fs::write(dir.0.join(name), source.replace("target-id", "other-id")).unwrap();
+    }
+    assert_eq!(run(&capture).status.code(), Some(1));
+    assert!(!snapshot.exists());
+    for (path, bytes) in files {
+        fs::write(dir.0.join(path), bytes).unwrap();
+    }
+    let captured = run(&capture);
+    assert!(captured.status.success(), "{}", text(&captured.stderr));
+    assert_eq!(fs::read(snapshot).unwrap(), archive.snapshot_json);
+    let export = |digest: &str| {
+        run(&[
+            "app",
+            "group-review",
+            "--worklist",
+            "queue.json",
+            "--snapshot",
+            "group.json",
+            "--snapshot-sha256",
+            digest,
+            "--export",
+            "route.json",
+        ])
+    };
+    let routing = dir.0.join("route.json");
+    assert_eq!(export(&pin).status.code(), Some(1));
+    assert!(!routing.exists());
+    let saved = export(&archive.snapshot_sha256);
+    assert!(saved.status.success(), "{}", text(&saved.stderr));
+    let bytes = fs::read(&routing).unwrap();
+    assert!(text(&saved.stdout).contains(&sha256(&bytes)));
+    assert!(text(&bytes).contains("principal-2"));
+    for private in ["principal-1", "principal-3", "review-2", "@"] {
+        assert!(!text(&bytes).contains(private));
+    }
+    assert!(!text(&saved.stdout).contains("principal-"));
+    assert_eq!(export(&archive.snapshot_sha256).status.code(), Some(1));
+    assert_eq!(fs::read(routing).unwrap(), bytes);
+}
+
+#[test]
 fn directory_snapshots_bind_the_member_and_all_group_dependencies_to_review() {
     let dir = Workspace::new("directory-routes");
     let run = |args: &[&str]| run_in(&dir.0, args);

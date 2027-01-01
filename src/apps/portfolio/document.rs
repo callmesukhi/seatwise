@@ -63,7 +63,7 @@ impl<Level> Document<Level> {
             .any(|e| e.summary.application == "figma")
     }
 
-    pub(crate) fn check_submission(
+    pub(crate) fn check_same_day_handoff(
         &self,
         today: Date,
         hold_figma: bool,
@@ -73,9 +73,7 @@ impl<Level> Document<Level> {
             return Err("use --hold-figma exactly when the proposal audit includes Figma");
         }
         if self.run_date != date || self.reports.values().any(|r| r.summary.as_of != date) {
-            return Err(
-                "submission needs today's audit and inventories for every reviewed profile",
-            );
+            return Err("use today's audit and inventories for every reviewed profile");
         }
         Ok(())
     }

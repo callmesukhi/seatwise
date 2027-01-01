@@ -21,7 +21,7 @@ pub struct Options {
     /// SHA-256 recorded independently when the snapshot was saved.
     #[arg(long)]
     snapshot_sha256: String,
-    /// Original v3-v6 comparison JSON from verify --snapshot.
+    /// Original v3-v7 comparison JSON from verify --snapshot.
     #[arg(long)]
     receipt: PathBuf,
     /// SHA-256 recorded independently when the receipt was saved.
@@ -30,6 +30,9 @@ pub struct Options {
     /// Exact original CSV, or directory of PROFILE.csv files for a portfolio.
     #[arg(long)]
     observed: PathBuf,
+    /// Exact original independent group observations (required for v7 only).
+    #[arg(long, value_name = "JSON", conflicts_with_all = ["middleware_observed", "middleware_sha256", "route", "route_sha256"])]
+    directory_observed: Option<PathBuf>,
     /// Independent workflow grant observations for a whole-inventory middleware receipt.
     #[arg(long, requires = "middleware_sha256", value_name = "JSON")]
     middleware_observed: Option<PathBuf>,
@@ -82,7 +85,12 @@ impl Options {
                         let expected = replay.profiles().map(|key| format!("{key}.csv")).collect();
                         check_directory(&self.observed, &expected)?;
                     }
-                    let result = replay.check_with(|key| {
+                    let directory = self
+                        .directory_observed
+                        .as_ref()
+                        .map(|path| read_artifact(path, "directory group observations", 16))
+                        .transpose()?;
+                    let result = replay.check_with(directory.as_deref(), |key| {
                         let path = if replay.is_portfolio() {
                             self.observed.join(format!("{key}.csv"))
                         } else {
@@ -138,6 +146,12 @@ impl Options {
                     display(ui, app, "unselected", other)?;
                 }
             }
+            if self.directory_observed.is_some() {
+                writeln!(
+                    ui.out,
+                    "Each match requires both application access and directory groups."
+                )?;
+            }
             if summary.coverage == crate::apps::verification::Coverage::Selection {
                 writeln!(
                     ui.out,
@@ -178,6 +192,7 @@ fn display(ui: &mut Terminal<'_>, app: &str, scope: &str, c: &Outcomes) -> Resul
 
 pub(super) enum Evidence {
     Application,
+    Directory,
     Grants,
     Route,
 }
@@ -207,19 +222,30 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         receipt_sha256,
         observed,
     ] = answers;
-    let (middleware_observed, middleware_sha256) = if !matches!(evidence, Evidence::Application) {
-        let path = ui.prompt("Independent middleware grant observations JSON (not a dry run):")?;
+    let directory_observed = if matches!(evidence, Evidence::Directory) {
+        let path = ui.prompt("Original directory group observations JSON:")?;
         if path.is_empty() {
             return Ok(());
         }
-        let pin = ui.prompt("Middleware observations SHA-256:")?;
-        if pin.is_empty() {
-            return Ok(());
-        }
-        (Some(path.into()), Some(pin))
+        Some(path.into())
     } else {
-        (None, None)
+        None
     };
+    let (middleware_observed, middleware_sha256) =
+        if matches!(evidence, Evidence::Grants | Evidence::Route) {
+            let path =
+                ui.prompt("Independent middleware grant observations JSON (not a dry run):")?;
+            if path.is_empty() {
+                return Ok(());
+            }
+            let pin = ui.prompt("Middleware observations SHA-256:")?;
+            if pin.is_empty() {
+                return Ok(());
+            }
+            (Some(path.into()), Some(pin))
+        } else {
+            (None, None)
+        };
     let (route, route_sha256) = if matches!(evidence, Evidence::Route) {
         let path = ui.prompt("Archived receiver route JSON:")?;
         if path.is_empty() {
@@ -240,6 +266,7 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         receipt: receipt.into(),
         receipt_sha256,
         observed: observed.into(),
+        directory_observed,
         middleware_observed,
         middleware_sha256,
         route,
