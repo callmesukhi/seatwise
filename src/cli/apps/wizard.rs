@@ -364,7 +364,7 @@ pub(super) fn configure(
         && app.can_price(&p.plan)
         && ui.confirm("Configure contract pricing?", false)?
     {
-        let (terms, usage) = contract_terms(ui, app, &p, None)?;
+        let (terms, usage) = contract_terms(ui, app, &p, None, inventory.as_ref())?;
         profile.usage = usage;
         profile.contract = Some(terms);
     }
@@ -704,8 +704,9 @@ fn contract_terms(
     app: &Application,
     policy: &Policy,
     shared_currency: Option<&str>,
+    inventory: Option<&mapping::Inventory>,
 ) -> Result<(Contract, Option<PathBuf>)> {
-    let mut contract = pricing(ui, app, policy, shared_currency)?;
+    let mut contract = pricing(ui, app, policy, shared_currency, inventory)?;
     let usage = if shared_currency.is_none()
         && !matches!(app.id, "freshdesk" | "linear" | "calendly" | "mural")
         && !crate::apps::zoom_workplace(app.id, &policy.plan)
@@ -875,7 +876,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 return Ok(());
             }
             let shared = super::Agreements::read()?.resolve(&profile)?;
-            let (terms, usage) = contract_terms(ui, app, policy, shared.as_ref().map(|a| a.currency.as_str()))?;
+            let (terms, usage) = contract_terms(ui, app, policy, shared.as_ref().map(|a| a.currency.as_str()), None)?;
             profile.contract = Some(terms);
             profile.usage = usage;
         }
@@ -1299,6 +1300,7 @@ fn pricing(
     app: &Application,
     policy: &Policy,
     shared_currency: Option<&str>,
+    inventory: Option<&mapping::Inventory>,
 ) -> Result<Contract> {
     let currency = if let Some(code) = shared_currency {
         ui.step(&format!(
@@ -1376,6 +1378,12 @@ fn pricing(
     let mut tiers = BTreeMap::new();
     for key in policy.licenses.keys() {
         ui.step(&format!("Terms / {key}"))?;
+        if let Some(count) = inventory.and_then(|source| source.assigned(key)) {
+            writeln!(
+                ui.out,
+                "  {count} assigned in the CSV. Use the contract for purchased quantities and limits."
+            )?;
+        }
         let view_only = hubspot && key == "view-only";
         let limited = mural && key == "limited";
         let basic = workplace && key == "basic";
@@ -2082,6 +2090,7 @@ mod tests {
             app,
             &policy,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(terms.model, BillingModel::Prepaid);
@@ -2105,6 +2114,7 @@ mod tests {
             app,
             &policy,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(contract.model, BillingModel::PerAssignment);
@@ -2127,6 +2137,7 @@ mod tests {
                 },
                 app,
                 &policy,
+                None,
                 None,
             )
         };
@@ -2158,6 +2169,7 @@ mod tests {
             app,
             &policy,
             None,
+            None,
         )
         .unwrap();
         assert!(usage.is_none());
@@ -2180,6 +2192,7 @@ mod tests {
             },
             app,
             &policy,
+            None,
             None,
         )
         .unwrap();
@@ -2204,6 +2217,7 @@ mod tests {
             },
             crate::apps::find("custom").unwrap(),
             &p,
+            None,
             None,
         )
         .unwrap();

@@ -9,6 +9,8 @@ use super::{Action, Policy, Profile, Result, Rule, Terminal};
 use crate::apps::evidence::{RESERVED_HEADERS, header_index, inventory_reader};
 use crate::cli::{apps, managed::read_artifact};
 
+const DISPLAY_TIERS: usize = 25;
+
 pub(super) struct Inventory {
     bytes: Vec<u8>,
     date: Date,
@@ -244,13 +246,28 @@ impl Inventory {
             "Inventory: {} license keys. No rules inferred. Assigned counts are not purchased quantities.",
             tiers.len()
         )?;
-        for (tier, count) in tiers.iter().take(25) {
+        for (tier, count) in tiers.iter().take(DISPLAY_TIERS) {
             writeln!(ui.out, "  {tier}: {count}")?;
         }
-        if tiers.len() > 25 {
-            writeln!(ui.out, "Showing the first 25 keys only.")?;
+        if tiers.len() > DISPLAY_TIERS {
+            writeln!(ui.out, "Showing the first {DISPLAY_TIERS} keys only.")?;
         }
         Ok(())
+    }
+
+    pub(super) fn assigned(&self, key: &str) -> Option<usize> {
+        if self.shown_counts.is_empty() {
+            return None;
+        }
+        if self.shown_counts.len() > DISPLAY_TIERS {
+            return self
+                .shown_counts
+                .iter()
+                .take(DISPLAY_TIERS)
+                .find_map(|(name, count)| (name == key).then_some(*count));
+        }
+        // A destination can have no current assignments but still need a purchase.
+        Some(self.shown_counts.get(key).copied().unwrap_or_default())
     }
 
     pub(super) fn preview(&self, ui: &mut Terminal<'_>, profile: &Profile) -> Result<bool> {
@@ -288,16 +305,34 @@ impl Inventory {
         }
         apps::display_mapped_summary(ui, &summary, &evaluation)?;
         if let Some(contract) = &profile.contract {
-            for (key, assigned) in self.shown_counts.iter().take(25) {
-                if let Some(tier) = contract.tiers.get(key) {
-                    if let Some(purchased) = tier.purchased {
-                        writeln!(
-                            ui.out,
-                            "  {key}: {assigned} assigned | {purchased} purchased | minimum {}",
-                            tier.minimum
-                        )?;
-                    }
+            for (key, tier) in &contract.tiers {
+                let Some(assigned) = self.assigned(key) else {
+                    continue;
+                };
+                write!(ui.out, "  {key}: {assigned} assigned")?;
+                if tier.unlimited {
+                    writeln!(ui.out, " | free and unlimited")?;
                 } else {
+                    if let Some(purchased) = tier.purchased {
+                        write!(ui.out, " | {purchased} purchased")?;
+                    } else {
+                        write!(ui.out, " | per assignment")?;
+                    }
+                    write!(ui.out, " | minimum {}", tier.minimum)?;
+                    if let Some(included) = tier.included {
+                        write!(ui.out, " | {included} included")?;
+                    }
+                    if let Some(maximum) = tier.maximum {
+                        write!(ui.out, " | allocation cap {maximum}")?;
+                    }
+                    writeln!(ui.out)?;
+                }
+                if let Some(stock) = summary.billing.as_ref().and_then(|b| b.inventory.get(key)) {
+                    apps::display_stock(ui, stock)?;
+                }
+            }
+            for (key, assigned) in self.shown_counts.iter().take(DISPLAY_TIERS) {
+                if !contract.tiers.contains_key(key) {
                     writeln!(ui.out, "  {key}: {assigned} assigned | no contract tier")?;
                 }
             }
@@ -423,6 +458,10 @@ mod tests {
         );
         assert!(screen.contains("Unknown activity in \"last_use\": 1"));
         assert!(screen.contains("pro: 4 assigned | 6 purchased | minimum 2"));
+        assert!(screen.contains("basic: 1 assigned | free and unlimited"));
+        assert!(screen.contains(
+            "3 assigned after proposals | 2 unused now | 3 reusable after | 0 extra needed"
+        ));
         assert!(screen.contains("current monthly 120.00"));
         assert!(!screen.contains('@'));
         // The same bundled use from April now protects the second assignment too.
@@ -434,6 +473,46 @@ mod tests {
         let (_, short) = configure("120", 179);
         assert!(short.contains("Coverage is shorter"));
         assert!(short.contains("proposals: 0 | reviews: 2 | keeps: 3"));
+    }
+
+    #[test]
+    fn prepaid_destination_shortfall_is_shown_only_with_counts_and_valid_pricing() {
+        let app = crate::apps::find("custom").unwrap();
+        let preview = |show: &str, cap: u32| {
+            let input = format!(
+                "team\n\n:csv\nexamples/licenses.sample.csv\n2026-12-20\n\
+                 1\n2\n4\n3\n5,6\ny\n\n\n\n\n{show}\n\
+                 pro\ndowngrade\nbasic\n7\nbasic\n\n\n\n\
+                 y\nUSD\nprepaid\n\n\n500\n2\n0\ny\n{cap}\n2000\n5\n3\n\n\n\n\n\n"
+            );
+            let mut screen = Vec::new();
+            let kept = super::super::configure(
+                &mut Terminal {
+                    input: Some(&mut input.as_bytes()),
+                    out: &mut screen,
+                    color: false,
+                },
+                app,
+                &mut apps::new_profile(app, "trial".into(), None),
+            )
+            .unwrap();
+            assert!(!kept);
+            String::from_utf8(screen).unwrap()
+        };
+        let text = preview("y", 3);
+        assert!(text.contains("Terms / basic\n  1 assigned in the CSV."));
+        assert!(text.contains("basic: 1 assigned | 2 purchased | minimum 0 | allocation cap 3"));
+        assert!(text.contains(
+            "3 assigned after proposals | 1 unused now | 0 reusable after | 1 extra needed"
+        ));
+        assert!(text.contains(
+            "2 assigned after proposals | 1 unused now | 3 reusable after | 0 extra needed"
+        ));
+        let blocked = preview("y", 2);
+        assert!(blocked.contains("exceeds allocation cap") && !blocked.contains("extra needed"));
+        let private = preview("", 3);
+        assert!(private.contains("current monthly") && !private.contains("assigned in the CSV"));
+        assert!(!private.contains("unused now") && !private.contains("basic: 1 assigned"));
     }
 
     #[test]

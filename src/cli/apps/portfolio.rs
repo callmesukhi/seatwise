@@ -265,7 +265,7 @@ pub(super) fn preview(
                 }
             }
         }
-        super::display_estimate(ui, s)?;
+        super::display_selection_estimate(ui, s)?;
     }
     if decisions.is_some() {
         writeln!(

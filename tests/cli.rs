@@ -15278,6 +15278,30 @@ fn selection_preview_reprices_only_selected_assignments_and_separates_currencies
     assert_eq!(usd["prepaid"]["reclaimable"], 3);
     assert_eq!(usd["prepaid"]["additional_needed"], 1);
     assert_eq!(usd["next_month_savings_cents"], -450);
+    let selected = run(&[
+        "review",
+        "--all",
+        "--from",
+        "detailed.json",
+        "--select",
+        "training:3,sales:2,sales:3",
+        "--preview",
+    ]);
+    assert!(selected.status.success(), "{}", text(&selected.stderr));
+    let screen = text(&selected.stdout);
+    let (sales, training) = screen.split_once("training / custom").unwrap();
+    assert!(sales.contains("basic: 1 assigned now"));
+    assert!(
+        sales.contains(
+            "3 assigned after proposals | 1 unused now | 0 reusable after | 1 extra needed"
+        )
+    );
+    assert!(
+        training.contains(
+            "2 assigned after proposals | 1 unused now | 0 reusable after | 0 extra needed"
+        )
+    );
+    assert!(!screen.contains('@') && !screen.contains("last_login"));
     assert_eq!(
         usd["renewal_split"],
         serde_json::json!({

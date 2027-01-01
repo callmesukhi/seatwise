@@ -519,7 +519,7 @@ pub(super) fn guided(
         "Selected proposals: {}. Manual review only.",
         records.len()
     )?;
-    super::display_estimate(ui, &scenario)?;
+    super::display_selection_estimate(ui, &scenario)?;
     if !include_access_loss
         && profile
             .grants

@@ -3496,6 +3496,36 @@ fn display_renewal_split(
     Ok(())
 }
 
+fn display_stock(ui: &mut Terminal<'_>, stock: &apps::contracts::Stock) -> Result<()> {
+    write!(ui.out, "    {} assigned after proposals", stock.projected)?;
+    if let (Some(unused), Some(reusable)) = (stock.unused_now, stock.reusable_after) {
+        write!(
+            ui.out,
+            " | {unused} unused now | {reusable} reusable after | {} extra needed",
+            stock.additional_needed
+        )?;
+    }
+    writeln!(ui.out)?;
+    Ok(())
+}
+
+fn display_selection_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
+    display_estimate(ui, summary)?;
+    let bill = summary
+        .billing
+        .as_ref()
+        .or_else(|| summary.agreement.as_ref()?.before_agreement.as_ref());
+    if let Some(bill) = bill {
+        for (tier, stock) in &bill.inventory {
+            if stock.purchased.is_some() && stock.assigned != stock.projected {
+                writeln!(ui.out, "  {tier}: {} assigned now", stock.assigned)?;
+                display_stock(ui, stock)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
     if let Some(share) = &summary.agreement {
         writeln!(

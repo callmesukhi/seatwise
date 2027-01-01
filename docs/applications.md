@@ -24,7 +24,9 @@ Try [the sample](../examples/licenses.sample.csv) with the export date `2026-12-
 
 **Try a different policy on the same data.** Choose only **5** as general activity, **7** as premium use and **6** as a bundled service lost in a Pro downgrade. Recent service use protects the assignment even when the premium date is old. Set `last_login` to 45 days, `last_premium` to 180 and `last_use` to 120, with 365 verified days in this example. Expect **1 proposal, 1 review and 3 keeps**. Increase just `last_use` to 300 days: now there are **0 proposals, 1 review and 4 keeps**. The blank date still needs review.
 
-Use original column numbers for bundled services, separated by commas. The premium prompt also accepts an exact nonnumeric header. You can reuse a column across tiers, but not for different purposes within a tier. Each column has one window across the subscription. Confirm coverage for **all** mapped dates, including services you added. If you opted to show assignment counts and set up prepaid pricing, the preview compares assigned seats with the purchased stock and minimum you entered. Always use the contract for those quantities, not the roster.
+Use original column numbers for bundled services, separated by commas. The premium prompt also accepts an exact nonnumeric header. You can reuse a column across tiers, but not for different purposes within a tier. Each column has one window across the subscription. Confirm coverage for **all** mapped dates, including services you added.
+
+If you opt to show assignment counts, each pricing prompt shows how many seats of that tier are in the CSV. Use the contract for purchased stock, minimums and allocation caps. The preview shows projected assignments and, for finite prepaid tiers, unused seats now, reusable seats after the proposals and extra purchases needed. If pricing is withheld, check the stated reason before relying on any forecast. Declining the counts still lets you preview the overall cost.
 
 Press Enter at a required column selection or decline either confirmation to cancel. Enter skips optional premium and bundled dates. Saving keeps the settings, CSV path and date, not a copy of the data. Setup rejects a file that changed during the preview. Future audits read the file again. Use the ordinary typed mapping instead to configure a subscription without a file or start with a scheduled inbox.
 
@@ -3364,7 +3366,7 @@ For a verified free, unlimited tier in a prepaid subscription, use `tiers.viewer
 
 For a limited number of included assignments, use `model = "per_assignment"` and, for example, `tiers.guest = { included = 20, monthly_cents = 500 }`. The first 20 assignments cost nothing extra. With 22 guests, two are chargeable and the monthly subtotal is 10.00. Volume bands count only chargeable units, while allocation caps count everyone. This allowance is neither purchased stock nor a minimum. Do not combine it with a tier minimum or shared commitment. Omit `included` when all assignments are charged.
 
-The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. Renewal is a separate forecast, not an immediate refund.
+The example buys five pro and two basic seats. The proposals free two pro assignments but require one extra basic purchase. The current monthly commitment is USD 109.00; the next full month **costs USD 4.50 more**. Renewal is a separate forecast, not an immediate refund. In a text `review --preview` by subscription, check each changed prepaid tier: selecting just one downgrade uses the spare basic seat, while selecting both shows `1 extra needed` under basic. Spare pro seats cannot cover that purchase.
 
 | Renewal scenario | Billable quantities | Monthly | Annual reduction vs. current |
 |---|---|---:|---:|
