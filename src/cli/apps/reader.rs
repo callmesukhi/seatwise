@@ -296,8 +296,9 @@ mod tests {
                      sample-org,42,kit@example.com,copilot,false,2025-01-01,2025-01-02\n";
         let requests = Requests::default();
         let mut screen = Vec::new();
+        let mut terminal_input = std::io::empty();
         let mut ui = Terminal {
-            input: Some(&mut &b""[..]),
+            input: Some(&mut terminal_input),
             out: &mut screen,
             color: false,
         };
