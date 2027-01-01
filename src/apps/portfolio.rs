@@ -28,8 +28,8 @@ pub use notices::{Notice, Notices};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
 use readiness::EvaluationError;
-pub use readiness::{CheckBlocker, InputStatus, MappedPin, Schedule, ScheduledCheck};
-pub(crate) use readiness::{Pin, ScheduleChecks};
+pub(crate) use readiness::ScheduleChecks;
+pub use readiness::{CheckBlocker, InputStatus, MappedPin, Schedule, SchedulePins, ScheduledCheck};
 #[cfg(feature = "cli")]
 pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
 pub use workspace::{ScheduledAudit, Workspace};

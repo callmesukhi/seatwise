@@ -566,6 +566,9 @@ impl FigmaAudit {
         config.check_profile_directory(&people, date)?;
         coverage
             .checks
+            .observe_settings(key, profile, None, Some(text.as_bytes()))?;
+        coverage
+            .checks
             .observe_figma(&profile.workspace, account, date, &config, &people);
         let report = Report::audit(&people, &config, date, false);
         let review_id = crate::apps::portfolio::document::ReviewId::figma(
@@ -766,6 +769,9 @@ fn collect(
     coverage.check(key, p, p.account.as_deref(), as_of, bytes)?;
     let evaluation = evaluate_bytes(p, bytes, as_of, coverage)?;
     let policy = p.policy.as_ref().ok_or("expected a mapped policy")?;
+    coverage
+        .checks
+        .observe_settings(key, p, evaluation.agreement.as_ref(), None)?;
     coverage.checks.observe(
         p.scope(),
         &policy.plan,
@@ -796,8 +802,7 @@ pub(in crate::cli) struct ScheduleFiles<'a> {
     pub expected_date: Option<Date>,
     pub reference: Option<(&'a Path, bool)>,
     pub require_ownership: bool,
-    pub pin: Option<crate::apps::portfolio::Pin<'a>>,
-    pub figma_pin: Option<Option<&'a str>>,
+    pub pins: crate::apps::portfolio::SchedulePins<Option<&'a str>>,
 }
 
 fn schedule_guard(
@@ -858,8 +863,7 @@ fn collect_portfolio(
     let mut coverage = Coverage {
         checks: ScheduleChecks::new(
             schedule.as_ref().is_some_and(|s| s.require_ownership),
-            schedule.as_ref().and_then(|s| s.pin),
-            schedule.and_then(|s| s.figma_pin),
+            schedule.map(|s| s.pins).unwrap_or_default(),
         )?,
         ..Coverage::default()
     };

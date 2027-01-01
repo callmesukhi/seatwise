@@ -16,7 +16,7 @@ use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
 use crate::apps::portfolio::{
-    Agreements, Bindings, FollowUp, Notices, Pin, Proposal, ROOT, Summary,
+    Agreements, Bindings, FollowUp, MappedPin, Notices, Proposal, ROOT, SchedulePins, Summary,
     document::NOTICE_WINDOW,
     figma_tenant,
     handoff::{audit_record, records_report},
@@ -154,6 +154,17 @@ pub enum AppCommand {
             value_name = "SHA256"
         )]
         expect_figma_pin: Option<String>,
+        /// Show a private SHA-256 for all profile settings, Figma policies and shared agreements.
+        #[arg(long, requires = "all", conflicts_with_all = ["profile", "expect_settings_pin"])]
+        show_settings_pin: bool,
+        /// Require reviewed settings without pinning daily evidence or inventory dates.
+        #[arg(
+            long,
+            requires = "all",
+            conflicts_with = "profile",
+            value_name = "SHA256"
+        )]
+        expect_settings_pin: Option<String>,
         /// Save a private signals-v2 specification with subscription IDs and tier-specific signals.
         #[arg(long, requires = "profile", conflicts_with_all = ["all", "json"], value_name = "JSON")]
         collector_spec: Option<PathBuf>,
@@ -1916,6 +1927,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             expect_ownership_pin,
             show_figma_pin,
             expect_figma_pin,
+            show_settings_pin,
+            expect_settings_pin,
             collector_spec,
             ..
         }) => match (profile, collector_spec) {
@@ -1933,14 +1946,18 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                         expected_date: *expect_date,
                         reference: expect_scope.as_deref().map(|path| (path, *expect_counts)),
                         require_ownership: *require_ownership,
-                        figma_pin: (*show_figma_pin || expect_figma_pin.is_some())
-                            .then_some(expect_figma_pin.as_deref()),
-                        pin: if *show_mapped_pin || expect_mapped_pin.is_some() {
-                            Some(Pin::Assignments(expect_mapped_pin.as_deref()))
-                        } else if *show_ownership_pin || expect_ownership_pin.is_some() {
-                            Some(Pin::Ownership(expect_ownership_pin.as_deref()))
-                        } else {
-                            None
+                        pins: SchedulePins {
+                            figma: (*show_figma_pin || expect_figma_pin.is_some())
+                                .then_some(expect_figma_pin.as_deref()),
+                            settings: (*show_settings_pin || expect_settings_pin.is_some())
+                                .then_some(expect_settings_pin.as_deref()),
+                            mapped: if *show_mapped_pin || expect_mapped_pin.is_some() {
+                                Some(MappedPin::Assignments(expect_mapped_pin.as_deref()))
+                            } else if *show_ownership_pin || expect_ownership_pin.is_some() {
+                                Some(MappedPin::Ownership(expect_ownership_pin.as_deref()))
+                            } else {
+                                None
+                            },
                         },
                     },
                 );
@@ -3045,6 +3062,7 @@ pub(super) fn audit_profile(
                 expect_mapped_pin: None,
                 expect_ownership_pin: None,
                 expect_figma_pin: None,
+                expect_settings_pin: None,
                 all: key.is_none(),
                 only: vec![],
                 app: key,

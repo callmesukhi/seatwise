@@ -3608,6 +3608,27 @@ This checks every identity, even protected users and excluded guests. It binds n
 
 Changing a seat or replacing an ID stops the job even when headcounts match. New activity, the export day, row order, display names, inactivity windows and prices aren't pinned. A match doesn't establish authenticity, authority to make changes or access to the tenant. Reconcile any differences before adopting a new baseline. For a mixed portfolio add either mapped pin or ownership pin flags to the same commands; both requirements must pass before any requested digest is shown or any report is saved.
 
+#### Check scheduled settings
+
+Use a settings pin when the rules and prices behind a recurring forecast need review. For example, someone last active 110 days ago can go from Keep to a proposed downgrade if the inactivity window changes from 180 to 90 days. Their assignment and grant haven't changed, so neither roster check catches it.
+
+Review the complete workspace and its commercial terms, then capture `settings_pin` once on a ready check:
+
+```sh
+seatwise app check --all --show-settings-pin --json
+```
+
+Keep that private SHA-256 separately from the deliveries. Substitute the reviewed value for `SHA256` in **both** commands. Never calculate a replacement in the scheduled job.
+
+```sh
+seatwise app check --all --expect-settings-pin SHA256 --json &&
+seatwise audit --all --scheduled --expect-settings-pin SHA256 --export reports/new.json
+```
+
+The pin covers every local profile key, its parsed settings (including source paths, mappings, management rules, limits, prices and renewal terms), and its resolved shared agreement. Profile and agreement comments don't matter; list order does. Figma policy files are pinned **byte for byte**, including comments and line endings. Changing the Seatwise package version, catalog revision or Figma seat mapping version also requires review. These versions don't identify an exact executable.
+
+The inventory `as_of` day and the contents of inventories, usage statements, grants, access checks, directories and activity reports can change. Keep source paths stable; use a configured inbox for dated deliveries. To check assignments as well, add the Figma pin, the mapped or ownership pin, or both Figma and one mapped guard. Settings alone don't require a directory or stable user IDs. A match doesn't authenticate the evidence, approve changes or confirm savings.
+
 #### Read scheduled check results
 
 **Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
@@ -3625,6 +3646,8 @@ Either mapped pin flag selects v5. `mapped_pin` is populated only for a ready `-
 Either ownership pin flag selects v6. `ownership_pin` is populated only for a ready `--show-ownership-pin` check. `blocked_at: "grant_continuity"` means the binding lacks a stable subject or the combined set differs, even if `mapped_reconciled` is `true`. Missing application identities block at `assignments`. Neither comparison returns a replacement pin or individual differences. An invalid SHA-256 fails with exit 1.
 
 Either Figma pin flag selects v7, retaining any requested mapped fields. `figma_pin` is populated only for a ready `--show-figma-pin` check. `blocked_at: "figma_continuity"` means the Figma set is missing, incomplete or different. Invalid saved files still block at `inputs` even without pinning.
+
+Either settings pin flag selects v8, retaining the other requested fields. `settings_pin` is populated only for a ready `--show-settings-pin` check. `blocked_at: "settings"` means the reviewed settings no longer match, even if `counts_match` and `mapped_reconciled` are true. A blocked check returns no new pins. The scheduled job checks again and exits 1 without printing a forecast or saving a report on mismatch. No pins are saved in reports.
 
 | Profile status | Meaning |
 |---|---|

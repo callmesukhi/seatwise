@@ -1472,16 +1472,78 @@ fn offline_decisions_bind_unchanged_profiles_and_recheck_freshness_and_limits() 
     );
 }
 
+const SUITE_EAST: &str = "version=1\napplication='custom'\nworkspace='east'\nagreement='suite'\n\
+        csv='east.csv'\nas_of='2026-12-20'\npolicy.licenses.pro.inactive='unassign'\n\
+        [contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.pro.monthly_cents=1500";
+const SUITE_TERMS: &str = "id='suite'\nmembers=['custom/east','custom/west']\ncurrency='USD'\n\
+        fixed_monthly_cents=300\nminimum_monthly_cents=1000\n\
+        renewal={date='2027-01-19',notice_days=30}";
+const AGREEMENT_ROSTER: &str = "email,license,assigned_on,protected,last_active\n\
+        lee@example.com,pro,2020-01-01,false,2021-01-01\n";
+
+#[test]
+fn settings_guard_allows_new_deliveries_but_not_a_revised_shared_agreement() {
+    use seatwise::apps::portfolio::{CheckBlocker, Schedule, SchedulePins};
+    let day = jiff::civil::date(2026, 12, 20);
+    let (profile, terms, roster) = (SUITE_EAST, SUITE_TERMS, AGREEMENT_ROSTER);
+    let west = profile.replace("east", "west");
+    let other = roster.replace("lee@", "jo@");
+    let mut files = [
+        ("seatwise.d/first.toml", profile),
+        ("seatwise.d/second.toml", &west),
+        ("seatwise.d/agreements/suite.toml", terms),
+        ("east.csv", roster),
+        ("west.csv", &other),
+    ];
+    let capture = SchedulePins {
+        settings: Some(None),
+        ..Default::default()
+    };
+    let options = Schedule::default();
+    let pin = workspace(&files)
+        .unwrap()
+        .check_schedule_with_pins(day, options, capture)
+        .unwrap()
+        .settings_pin
+        .unwrap();
+    let next = day.tomorrow().unwrap();
+    let updated = profile.replace("2026-12-20", "2026-12-21") + "\n# fresh delivery";
+    let recent = roster.replace("2021-01-01", "2026-12-21");
+    files[0].1 = &updated;
+    files[3].1 = &recent;
+    let pins = SchedulePins {
+        settings: Some(pin.as_str()),
+        ..Default::default()
+    };
+    let current = workspace(&files).unwrap();
+    assert_eq!(
+        current
+            .run_schedule_with_pins(next, options, pins)
+            .unwrap()
+            .summary_json,
+        current.scheduled(next).unwrap().summary_json
+    );
+    for revision in [
+        terms.replace("300", "400"),
+        terms.replace("notice_days=30", "notice_days=60"),
+    ] {
+        let mut changed = files;
+        changed[2].1 = &revision;
+        let changed = workspace(&changed).unwrap();
+        let check = changed
+            .check_schedule_with_pins(next, options, pins.expectations())
+            .unwrap();
+        assert_eq!(check.scheduled_attention, Err(CheckBlocker::Settings));
+        assert!(check.settings_pin.is_none());
+        assert!(changed.run_schedule_with_pins(next, options, pins).is_err());
+    }
+}
+
 #[test]
 fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
     let day = jiff::civil::date(2026, 12, 20);
-    let east = "version=1\napplication='custom'\nworkspace='east'\nagreement='suite'\n\
-        csv='east.csv'\nas_of='2026-12-20'\npolicy.licenses.pro.inactive='unassign'\n\
-        [contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.pro.monthly_cents=1500";
+    let (east, terms, roster) = (SUITE_EAST, SUITE_TERMS, AGREEMENT_ROSTER);
     let west = east.replace("east", "west");
-    let terms = "id='suite'\nmembers=['custom/east','custom/west']\ncurrency='USD'\n\
-        fixed_monthly_cents=300\nminimum_monthly_cents=1000\n\
-        renewal={date='2027-01-19',notice_days=30}";
     let profiles = [
         ("seatwise.d/first.toml", east),
         ("seatwise.d/second.toml", west.as_str()),
@@ -1505,8 +1567,6 @@ fn saved_workspace_applies_shared_terms_once_and_holds_unselected_members() {
     )
     .unwrap();
     assert_eq!(paid.months["2026-11"]["USD"].configured, 1);
-    let roster = "email,license,assigned_on,protected,last_active\n\
-        lee@example.com,pro,2020-01-01,false,2021-01-01\n";
     let other = roster.replace("lee@", "jo@");
     let saved = workspace(&[
         profiles[0],

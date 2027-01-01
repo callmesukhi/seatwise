@@ -48,8 +48,7 @@ pub(in crate::cli::apps) fn check_all(
         expected_date: expected,
         reference,
         require_ownership,
-        pin,
-        figma_pin,
+        pins,
     } = schedule;
     let date = today();
     let keys = profile_keys(Path::new(ROOT))?;
@@ -57,7 +56,7 @@ pub(in crate::cli::apps) fn check_all(
         return Err("no application profiles; run `seatwise app` first".into());
     }
     let mut coverage = Coverage {
-        checks: super::ScheduleChecks::new(require_ownership, pin, figma_pin)?,
+        checks: super::ScheduleChecks::new(require_ownership, pins)?,
         ..Coverage::default()
     };
     let mut checks = BTreeMap::new();
@@ -156,6 +155,9 @@ pub(in crate::cli::apps) fn check_all(
                 "Private Figma assignment and protection SHA-256: {pin}"
             )?;
         }
+        if let Some(pin) = &report.settings_pin {
+            writeln!(ui.out, "Private portfolio settings SHA-256: {pin}")?;
+        }
         let outcome = match scheduled_attention {
             Ok(true) => "Ready to audit. Expect findings, a due notice or withheld pricing.",
             Ok(false) => "Ready to audit.",
@@ -176,6 +178,9 @@ pub(in crate::cli::apps) fn check_all(
             }
             Err(CheckBlocker::FigmaContinuity) => {
                 "Blocked. Verify every Figma tenant, People export, saved directory and protection policy against the reviewed sources."
+            }
+            Err(CheckBlocker::Settings) => {
+                "Blocked. Review profile settings, Figma policies, shared agreements and version changes before replacing the settings pin."
             }
             Err(CheckBlocker::Totals) => "Blocked. Check combined totals and shared agreements.",
             Err(CheckBlocker::Inputs) => {

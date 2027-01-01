@@ -7,7 +7,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Finding, Grants, History, ScheduleGuard, Scope, ScopeChange, Totals, document::Entry};
+use super::{
+    Agreement, Finding, Grants, History, ScheduleGuard, Scope, ScopeChange, Totals, document::Entry,
+};
+use crate::apps::{CATALOG_VERSION, Profile};
 
 /// Additional requirements for [`super::Workspace::check_schedule`] and
 /// [`super::Workspace::run_schedule`]. The default requires fresh exports only.
@@ -39,7 +42,7 @@ impl Schedule<'_> {
     }
 }
 
-/// Mapped continuity to check alongside a Figma pin. Use `None` inside
+/// Mapped continuity to check independently or alongside other pins. Use `None` inside
 /// a variant only for explicit capture during a readiness check.
 #[derive(Clone, Copy)]
 pub enum MappedPin<T> {
@@ -49,7 +52,33 @@ pub enum MappedPin<T> {
     Ownership(T),
 }
 
-pub(crate) type Pin<'a> = MappedPin<Option<&'a str>>;
+/// Independent continuity requirements on one complete scheduled evaluation.
+/// Leave a field absent to skip that guard. For [`super::Workspace::check_schedule_with_pins`],
+/// an inner `None` requests capture and `Some(pin)` requires a match. Actual
+/// jobs accept only reviewed values, never capture requests.
+#[derive(Clone, Copy, Default)]
+pub struct SchedulePins<T> {
+    /// Every mapped assignment, optionally including its upstream grant.
+    pub mapped: Option<MappedPin<T>>,
+    /// Every Figma assignment and its protections.
+    pub figma: Option<T>,
+    /// All profile settings, Figma policy files and shared agreement terms.
+    pub settings: Option<T>,
+}
+
+impl<'a> SchedulePins<&'a str> {
+    /// Rehearse exactly the same pins as a job, without requesting new digests.
+    pub fn expectations(self) -> SchedulePins<Option<&'a str>> {
+        SchedulePins {
+            mapped: self.mapped.map(|pin| match pin {
+                MappedPin::Assignments(value) => MappedPin::Assignments(Some(value)),
+                MappedPin::Ownership(value) => MappedPin::Ownership(Some(value)),
+            }),
+            figma: self.figma.map(Some),
+            settings: self.settings.map(Some),
+        }
+    }
+}
 
 struct PinSet {
     domain: &'static [u8],
@@ -100,6 +129,7 @@ pub(crate) struct ScheduleChecks {
     unbound: BTreeSet<(String, String)>,
     pins: Option<PinSet>,
     figma: Option<PinSet>,
+    settings: Option<PinSet>,
     incomplete_figma: BTreeSet<String>,
 }
 
@@ -107,15 +137,14 @@ impl ScheduleChecks {
     // Outer None disables a guard. Inner None requests capture, never a match.
     pub(crate) fn new(
         require_ownership: bool,
-        pin: Option<Pin<'_>>,
-        figma: Option<Option<&str>>,
+        requests: SchedulePins<Option<&str>>,
     ) -> Result<Self, &'static str> {
-        let pin_ownership = matches!(pin, Some(Pin::Ownership(_)));
-        let pins = match pin {
-            Some(Pin::Assignments(value)) => {
+        let pin_ownership = matches!(requests.mapped, Some(MappedPin::Ownership(_)));
+        let pins = match requests.mapped {
+            Some(MappedPin::Assignments(value)) => {
                 Some(PinSet::new(b"seatwise-mapped-assignments-v1\0", value)?)
             }
-            Some(Pin::Ownership(value)) => {
+            Some(MappedPin::Ownership(value)) => {
                 Some(PinSet::new(b"seatwise-mapped-ownership-v1\0", value)?)
             }
             None => None,
@@ -124,11 +153,50 @@ impl ScheduleChecks {
             require_ownership: require_ownership || pin_ownership,
             pin_ownership,
             pins,
-            figma: figma
+            figma: requests
+                .figma
                 .map(|value| PinSet::new(b"seatwise-figma-assignments-v1\0", value))
+                .transpose()?,
+            settings: requests
+                .settings
+                .map(|value| PinSet::new(b"seatwise-portfolio-settings-v1\0", value))
                 .transpose()?,
             ..Self::default()
         })
+    }
+
+    pub(crate) fn observe_settings(
+        &mut self,
+        key: &str,
+        profile: &Profile,
+        agreement: Option<&Agreement>,
+        figma_policy: Option<&[u8]>,
+    ) -> Result<(), &'static str> {
+        let Some(pins) = &mut self.settings else {
+            return Ok(());
+        };
+        if profile.config.is_some() != figma_policy.is_some()
+            || profile.agreement.is_some() != agreement.is_some()
+        {
+            return Err("missing or unexpected settings for scheduled audit");
+        }
+        // Bind new profile fields by default. Only the delivery date rolls
+        // forward; configured paths, renewal dates and contract terms stay fixed.
+        let mut settings = serde_json::to_value(profile).map_err(|_| "cannot encode profile")?;
+        settings["as_of"] = Value::Null;
+        settings.sort_all_objects();
+        let bytes = serde_json::to_vec(&(
+            env!("CARGO_PKG_VERSION"),
+            CATALOG_VERSION,
+            crate::seat_requirements::MAPPING_VERSION,
+            key,
+            settings,
+            agreement,
+            figma_policy.map(|bytes| crate::hex_digest(Sha256::digest(bytes))),
+        ))
+        .map_err(|_| "cannot encode scheduled settings")?;
+        pins.subscriptions.insert(Sha256::digest(bytes).into());
+        Ok(())
     }
 
     pub(crate) fn observe(
@@ -231,6 +299,16 @@ impl ScheduleChecks {
                     "Figma assignments or protections changed; review People, directory and policy before replacing the pin",
                 ));
             }
+        }
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|pins| pins.subscriptions.is_empty() || pins.changed())
+        {
+            return Err((
+                CheckBlocker::Settings,
+                "scheduled settings changed; review all profiles, policies, agreements and version changes before replacing the settings pin",
+            ));
         }
         Ok(())
     }
@@ -409,6 +487,8 @@ pub enum CheckBlocker {
     GrantContinuity,
     /// Figma assignments or protection evidence are incomplete or changed.
     FigmaContinuity,
+    /// The reviewed profile settings, commercial terms or version bindings changed.
+    Settings,
     /// An input or a cross-subscription check failed.
     Inputs,
     /// Combined pricing or aggregate validation failed.
@@ -432,6 +512,7 @@ pub struct ScheduledCheck {
     pin_requested: bool,
     ownership_pin_requested: bool,
     figma_pin_requested: bool,
+    settings_pin_requested: bool,
     /// Private whole-portfolio mapped assignment digest. Only present after an
     /// explicit capture on a ready check. Never returned during comparison.
     pub mapped_pin: Option<String>,
@@ -439,6 +520,8 @@ pub struct ScheduledCheck {
     pub ownership_pin: Option<String>,
     /// Private Figma identity, assignment and protection digest, only on successful explicit capture.
     pub figma_pin: Option<String>,
+    /// Private portfolio settings digest, only on successful explicit capture.
+    pub settings_pin: Option<String>,
 }
 
 impl ScheduledCheck {
@@ -477,13 +560,15 @@ impl ScheduledCheck {
             ownership_pin_requested: checks.pin_ownership,
             figma_pin_requested: checks.figma.is_some(),
             figma_pin: capture(&checks.figma),
+            settings_pin_requested: checks.settings.is_some(),
+            settings_pin: capture(&checks.settings),
             mapped_pin,
             ownership_pin,
             scheduled_attention,
         }
     }
 
-    /// The `app check --all --json` format (v7 with a Figma pin, v6 with an ownership pin, v5 with an assignment pin,
+    /// The `app check --all --json` format (v8 with a settings pin, v7 with a Figma pin, v6 with an ownership pin, v5 with an assignment pin,
     /// v4 with ownership, v3 with counts, v2 with scope alone, else v1).
     pub fn json(&self) -> Value {
         let mut report = json!({
@@ -503,7 +588,8 @@ impl ScheduledCheck {
                     CheckBlocker::Ownership
                     | CheckBlocker::Assignments
                     | CheckBlocker::GrantContinuity
-                    | CheckBlocker::FigmaContinuity,
+                    | CheckBlocker::FigmaContinuity
+                    | CheckBlocker::Settings,
                 ) => json!(true),
                 Err(CheckBlocker::Counts) => json!(false),
                 Err(_) => Value::Null,
@@ -516,7 +602,8 @@ impl ScheduledCheck {
                 | Err(
                     CheckBlocker::Assignments
                     | CheckBlocker::GrantContinuity
-                    | CheckBlocker::FigmaContinuity,
+                    | CheckBlocker::FigmaContinuity
+                    | CheckBlocker::Settings,
                 ) => {
                     json!(true)
                 }
@@ -535,6 +622,10 @@ impl ScheduledCheck {
         if self.figma_pin_requested {
             report["version"] = json!(7);
             report["figma_pin"] = json!(self.figma_pin);
+        }
+        if self.settings_pin_requested {
+            report["version"] = json!(8);
+            report["settings_pin"] = json!(self.settings_pin);
         }
         report
     }

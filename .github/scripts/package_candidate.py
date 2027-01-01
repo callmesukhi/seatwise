@@ -2177,11 +2177,24 @@ def check_figma_continuity(directory, run, stamp):
             or "proposals: 0 | reviews: 1" not in portfolio or "@" in single + portfolio + capture or not pin):
         raise SystemExit("Saved Figma file activity did not block the downgrade privately")
     guard = ("--expect-figma-pin", pin)
+    settings = json.loads(run(*check, *guard, "--show-settings-pin"))
+    if settings["version"] != 8 or not re.fullmatch("[0-9a-f]{64}", settings["settings_pin"]):
+        raise SystemExit("Missing private portfolio settings pin")
+    combined = (*guard, "--expect-settings-pin", settings["settings_pin"])
     events["file_activity"] = []
     activity.write_text(json.dumps(events), encoding="ascii")
-    run(*check, *guard)
+    run(*check, *combined)
     if "proposals: 1 | reviews: 0" not in run("audit", "--all"):
         raise SystemExit("Expected a Figma proposal on dated, stale product evidence")
+    policy = directory / "design.toml"
+    original = policy.read_bytes()
+    policy.write_bytes(original + b"\n[inactivity_days]\ndesign=120\n")
+    changed = json.loads(run(*check, *combined, expected=3))
+    refused = run("audit", "--all", "--scheduled", *combined, "--export", "drifted-settings.json", expected=1)
+    if (changed["blocked_at"] != "settings" or changed["settings_pin"] is not None
+            or refused or (directory / "drifted-settings.json").exists()):
+        raise SystemExit("Changing only a Figma policy must block a settings-pinned schedule")
+    policy.write_bytes(original)
     verified.write_text(roster.replace(",42,true", ",52,true"), encoding="ascii")
     changed = json.loads(run(*check, *guard, expected=3))
     refused = run("audit", "--all", "--scheduled", *guard, "--export", "drifted-figma.json", expected=1)

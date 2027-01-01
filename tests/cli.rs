@@ -17361,6 +17361,154 @@ fn save_bound_assignment(dir: &Workspace, day: &str, group: &str) {
 }
 
 #[test]
+fn scheduled_settings_pin_blocks_policy_and_price_drift_on_the_same_roster() {
+    use seatwise::apps::portfolio::{MappedPin, Schedule, SchedulePins, Workspace as Saved};
+    use serde_json::Value;
+
+    let (dir, day) = mixed_workspace("schedule-settings");
+    let today: jiff::civil::Date = day.parse().unwrap();
+    save_bound_assignment(&dir, &day, "reviewed-group");
+    let training = dir.0.join("seatwise.d/training.toml");
+    let profile = format!(
+        "{}\ndays=180\nlicenses.pro.inactive='downgrade'\nlicenses.pro.target='basic'\n\
+         licenses.basic.inactive='keep'\n\
+         [contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.pro.monthly_cents=4000\n\
+         tiers.basic.monthly_cents=500",
+        fs::read_to_string(&training)
+            .unwrap()
+            .replace("coverage_days=120", "coverage_days=365")
+    );
+    fs::write(&training, &profile).unwrap();
+    let activity = today.checked_sub(jiff::Span::new().days(110)).unwrap();
+    fs::write(
+        dir.0.join("roster.csv"),
+        format!(
+            "account,user_id,email,license,protected,assigned_on,last_active\n\
+         org,u1,lee@example.com,pro,false,2020-01-01,{activity}\n"
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let check = ["app", "check", "--all", "--json"];
+    let job = ["audit", "--all", "--scheduled", "--export"];
+    let capture = run(&[&check[..], &["--show-settings-pin", "--show-ownership-pin"]].concat());
+    assert!(capture.status.success(), "{}", text(&capture.stderr));
+    let report: Value = serde_json::from_slice(&capture.stdout).unwrap();
+    assert_eq!(report["version"], 8);
+    let pin = report["settings_pin"].as_str().unwrap();
+    let grant = report["ownership_pin"].as_str().unwrap();
+    assert_ne!(pin, grant);
+    let guard = ["--expect-settings-pin", pin];
+    let ownership = ["--expect-ownership-pin", grant];
+    assert_eq!(
+        run(&[&job[..], &["original.json"], &guard, &ownership].concat())
+            .status
+            .code(),
+        Some(3)
+    );
+    let original = fs::read(dir.0.join("original.json")).unwrap();
+    assert!(!text(&original).contains(pin));
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/figma.toml",
+            "seatwise.toml",
+            "people.csv",
+            "seatwise.d/training.toml",
+            "roster.csv",
+            "grants.csv",
+        ],
+    );
+    let saved =
+        Saved::from_files(files.iter().map(|(name, bytes)| (*name, bytes.as_slice()))).unwrap();
+    let pins = SchedulePins {
+        settings: Some(pin),
+        mapped: Some(MappedPin::Ownership(grant)),
+        figma: None,
+    };
+    let options = Schedule::default();
+    assert!(
+        saved
+            .check_schedule_with_pins(today, options, pins.expectations())
+            .unwrap()
+            .ready()
+    );
+    assert_eq!(
+        saved
+            .run_schedule_with_pins(today, options, pins)
+            .unwrap()
+            .summary_json,
+        original
+    );
+    let counts = ["--expect-scope", "original.json", "--expect-counts"];
+    let changed = || {
+        let mismatch = run(&[&check[..], &guard, &counts, &["--show-ownership-pin"]].concat());
+        assert_eq!(
+            mismatch.status.code(),
+            Some(3),
+            "{}",
+            text(&mismatch.stderr)
+        );
+        let report: Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+        assert_eq!(report["blocked_at"], "settings");
+        assert_eq!(report["counts_match"], true);
+        assert_eq!(report["mapped_reconciled"], true);
+        assert!(report["settings_pin"].is_null() && report["ownership_pin"].is_null());
+        assert!(report["scheduled_attention"].is_null());
+        let failed = run(&[&job[..], &["blocked.json"], &guard, &ownership].concat());
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty() && !dir.0.join("blocked.json").exists());
+        for private in [pin, grant, "@", "reviewed-group", "roster.csv", "4000"] {
+            assert!(
+                !text(&mismatch.stdout).contains(private)
+                    && !text(&failed.stderr).contains(private)
+            );
+        }
+    };
+    fs::write(&training, profile.replace("\ndays=180", "\ndays=90")).unwrap();
+    changed();
+    assert_eq!(
+        run(&[&job[..], &["roster-only.json"], &ownership].concat())
+            .status
+            .code(),
+        Some(3)
+    );
+    let proposals = |bytes: &[u8]| {
+        serde_json::from_slice::<Value>(bytes).unwrap()["reports"]["training"]["summary"]["changes"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(proposals(&original), 0);
+    assert_eq!(
+        proposals(&fs::read(dir.0.join("roster-only.json")).unwrap()),
+        1
+    );
+    fs::write(&training, profile.replace("4000", "8000")).unwrap();
+    changed();
+    fs::write(&training, &profile).unwrap();
+    fs::write(dir.0.join("seatwise.toml"), PREPAID.replace("2450", "2600")).unwrap();
+    changed();
+    assert_eq!(
+        run(&[&check[..], &["--expect-settings-pin", "bad"]].concat())
+            .status
+            .code(),
+        Some(1)
+    );
+    for args in [
+        [&check[..], &guard, &["--show-settings-pin"]].concat(),
+        [&["app", "check", "training"][..], &guard].concat(),
+        [&["app", "check"][..], &["--show-settings-pin"]].concat(),
+        [&["audit", "--all", "--export", "blocked.json"][..], &guard].concat(),
+        [&["audit", "--all", "--scheduled"][..], &guard].concat(),
+        [&job[..], &["blocked.json", "--only", "training"], &guard].concat(),
+        [&job[..], &["blocked.json", "--show", "all"], &guard].concat(),
+    ] {
+        assert_eq!(run(&args).status.code(), Some(2), "{args:?}");
+    }
+    assert!(!dir.0.join("blocked.json").exists());
+}
+
+#[test]
 fn scheduled_figma_pin_combines_with_grants_and_rejects_equal_count_identity_drift() {
     use seatwise::apps::portfolio::{MappedPin, Schedule, Workspace as Saved};
     use serde_json::Value;

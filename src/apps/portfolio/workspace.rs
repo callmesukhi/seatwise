@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Agreement, BySubscription, CheckBlocker, Details, EvaluationError, Figma, FollowUps, History,
-    InputStatus, Mapped, MappedPin, Pin, Portfolio, PortfolioOwnership, Review, Schedule,
-    ScheduleChecks, ScheduledCheck, SubscriptionIndex,
+    InputStatus, Mapped, MappedPin, Portfolio, PortfolioOwnership, Review, Schedule,
+    ScheduleChecks, SchedulePins, ScheduledCheck, SubscriptionIndex,
     document::{Document, Entry, ReviewId, notice_deadline},
     figma_tenant,
 };
@@ -478,11 +478,7 @@ impl<'a> Workspace<'a> {
         today: Date,
         schedule: Schedule<'_>,
     ) -> Result<ScheduledCheck, &'static str> {
-        self.check_inputs(
-            today,
-            schedule,
-            ScheduleChecks::new(schedule.require_ownership, None, None)?,
-        )
+        self.check_schedule_with_pins(today, schedule, SchedulePins::default())
     }
 
     /// Rehearse a schedule with mapped assignment continuity. Pass `None` to
@@ -495,14 +491,13 @@ impl<'a> Workspace<'a> {
         schedule: Schedule<'_>,
         expected: Option<&str>,
     ) -> Result<ScheduledCheck, &'static str> {
-        self.check_inputs(
+        self.check_schedule_with_pins(
             today,
             schedule,
-            ScheduleChecks::new(
-                schedule.require_ownership,
-                Some(Pin::Assignments(expected)),
-                None,
-            )?,
+            SchedulePins {
+                mapped: Some(MappedPin::Assignments(expected)),
+                ..Default::default()
+            },
         )
     }
 
@@ -516,10 +511,13 @@ impl<'a> Workspace<'a> {
         schedule: Schedule<'_>,
         expected: Option<&str>,
     ) -> Result<ScheduledCheck, &'static str> {
-        self.check_inputs(
+        self.check_schedule_with_pins(
             today,
             schedule,
-            ScheduleChecks::new(true, Some(Pin::Ownership(expected)), None)?,
+            SchedulePins {
+                mapped: Some(MappedPin::Ownership(expected)),
+                ..Default::default()
+            },
         )
     }
 
@@ -534,19 +532,29 @@ impl<'a> Workspace<'a> {
         expected: Option<&str>,
         mapped: Option<MappedPin<Option<&str>>>,
     ) -> Result<ScheduledCheck, &'static str> {
-        self.check_inputs(
+        self.check_schedule_with_pins(
             today,
             schedule,
-            ScheduleChecks::new(schedule.require_ownership, mapped, Some(expected))?,
+            SchedulePins {
+                mapped,
+                figma: Some(expected),
+                ..Default::default()
+            },
         )
     }
 
-    fn check_inputs(
+    /// Check or capture any combination of settings, Figma and mapped pins.
+    /// For example, `SchedulePins { settings: Some(None), ..Default::default() }`
+    /// captures a private [`ScheduledCheck::settings_pin`] only if ready.
+    /// Settings include configured paths and exact Figma policy bytes, but
+    /// not daily inventory dates, usage, directory or assignment evidence.
+    pub fn check_schedule_with_pins(
         &self,
         today: Date,
         schedule: Schedule<'_>,
-        mut checks: ScheduleChecks,
+        pins: SchedulePins<Option<&str>>,
     ) -> Result<ScheduledCheck, &'static str> {
+        let mut checks = ScheduleChecks::new(schedule.require_ownership, pins)?;
         let guard = schedule.guard(today, self.profiles().map(|(_, scope)| scope))?;
         let expected = schedule.expected_date;
         let mut profiles = BTreeMap::new();
@@ -602,7 +610,7 @@ impl<'a> Workspace<'a> {
         today: Date,
         schedule: Schedule<'_>,
     ) -> Result<ScheduledAudit, String> {
-        self.run_checked(today, schedule, None, None)
+        self.run_schedule_with_pins(today, schedule, SchedulePins::default())
     }
 
     /// Run the schedule only if every mapped assignment still matches a
@@ -614,11 +622,13 @@ impl<'a> Workspace<'a> {
         schedule: Schedule<'_>,
         expected: &str,
     ) -> Result<ScheduledAudit, String> {
-        self.run_checked(
+        self.run_schedule_with_pins(
             today,
             schedule,
-            Some(MappedPin::Assignments(expected)),
-            None,
+            SchedulePins {
+                mapped: Some(MappedPin::Assignments(expected)),
+                ..Default::default()
+            },
         )
     }
 
@@ -630,7 +640,14 @@ impl<'a> Workspace<'a> {
         schedule: Schedule<'_>,
         expected: &str,
     ) -> Result<ScheduledAudit, String> {
-        self.run_checked(today, schedule, Some(MappedPin::Ownership(expected)), None)
+        self.run_schedule_with_pins(
+            today,
+            schedule,
+            SchedulePins {
+                mapped: Some(MappedPin::Ownership(expected)),
+                ..Default::default()
+            },
+        )
     }
 
     /// Require Figma continuity and optionally mapped continuity before returning
@@ -642,25 +659,30 @@ impl<'a> Workspace<'a> {
         expected: &str,
         mapped: Option<MappedPin<&str>>,
     ) -> Result<ScheduledAudit, String> {
-        self.run_checked(today, schedule, mapped, Some(expected))
+        self.run_schedule_with_pins(
+            today,
+            schedule,
+            SchedulePins {
+                mapped,
+                figma: Some(expected),
+                ..Default::default()
+            },
+        )
     }
 
-    fn run_checked(
+    /// Recheck every supplied digest on the actual scheduled inputs. A failed
+    /// guard returns no forecast. Keep the reviewed pins separate from deliveries.
+    pub fn run_schedule_with_pins(
         &self,
         today: Date,
         schedule: Schedule<'_>,
-        mapped: Option<MappedPin<&str>>,
-        figma: Option<&str>,
+        pins: SchedulePins<&str>,
     ) -> Result<ScheduledAudit, String> {
         let guard = schedule.guard(today, self.profiles().map(|(_, scope)| scope))?;
         if guard.as_ref().is_some_and(|g| !g.scope.matches()) {
             return Err("portfolio scope changed".into());
         }
-        let pin = mapped.map(|pin| match pin {
-            MappedPin::Assignments(value) => Pin::Assignments(Some(value)),
-            MappedPin::Ownership(value) => Pin::Ownership(Some(value)),
-        });
-        let mut checks = ScheduleChecks::new(schedule.require_ownership, pin, figma.map(Some))?;
+        let mut checks = ScheduleChecks::new(schedule.require_ownership, pins.expectations())?;
         let portfolio =
             self.evaluate(today, Run::Scheduled(schedule.expected_date, &mut checks))?;
         if guard.is_some_and(|g| portfolio.subscriptions.iter().any(|s| g.count_mismatch(s))) {
@@ -914,7 +936,7 @@ impl<'a> Workspace<'a> {
         inventories: &Inventories<'_>,
         run: Run<'_>,
     ) -> Result<Portfolio, EvaluationError> {
-        let (selected, details, mut ids, checks) = match run {
+        let (selected, details, mut ids, mut checks) = match run {
             Run::Audit => (None, None, None, None),
             Run::Scheduled(_, checks) => (None, None, None, Some(checks)),
             Run::Preview(records, details) => (Some(records), details, None, None),
@@ -925,6 +947,17 @@ impl<'a> Workspace<'a> {
         for (key, (p, terms)) in &self.profiles {
             let at = |message| EvaluationError::at(p.scope(), message);
             let (as_of, inventory) = inventories[key.as_str()];
+            if let Some(check) = &mut checks {
+                let policy = p
+                    .config
+                    .as_deref()
+                    .map(|path| self.file(path))
+                    .transpose()
+                    .map_err(at)?;
+                check
+                    .observe_settings(key, p, terms.as_ref(), policy)
+                    .map_err(at)?;
+            }
             let records = selected
                 .as_ref()
                 .map(|s| s.get(key.as_str()).copied().unwrap_or_default());
