@@ -207,6 +207,9 @@ impl Profile {
             .as_ref()
             .ok_or("use the native Figma People workflow")?;
         let scope = self.scope();
+        if policy.collector_spec_sha256.is_some() && kind != SourceKind::BoundCollector {
+            return Err(collector::PIN_REQUIRED);
+        }
         match kind {
             SourceKind::Native(format) => {
                 format.import(scope, policy, roster, report, date, period)
@@ -223,7 +226,7 @@ impl Profile {
         let mapped = self
             .sources()?
             .into_iter()
-            .find(|s| s.kind == SourceKind::Mapped)
+            .find(|s| matches!(s.kind, SourceKind::Mapped | SourceKind::BoundCollector))
             .ok_or("expected a mapped inventory")?;
         let mut reader = csv::ReaderBuilder::new()
             .trim(csv::Trim::Headers)
@@ -235,6 +238,7 @@ impl Profile {
             .roster
             .iter()
             .chain(&mapped.roster_activity)
+            .chain(&mapped.supplied)
             .any(|column| !headers.iter().any(|h| h == *column))
         {
             return Err(
@@ -287,21 +291,24 @@ impl Profile {
 }
 
 impl Scope<'_> {
-    /// Describe the paths usable with this mapping, plan and account binding.
-    /// The mapped path is always present for a valid mapped policy. A reader
-    /// that fails local prerequisites is not offered. No account value is returned.
-    pub fn sources<'p>(&self, policy: &'p Policy) -> Result<Vec<Source<'p>>, &'static str> {
-        self.validate_policy(policy)?;
-        let columns = collector::activity_columns(policy);
-        let mut sources = Vec::new();
-        let interval = self
-            .activity_interval(policy)
+    pub(super) fn interval_history(&self, policy: &Policy) -> Option<ActivityHistory> {
+        self.activity_interval(policy)
             .map(|i| ActivityHistory::PositiveIntervals {
                 signal: i.signal,
                 window_days: policy.window_for(i.signal),
                 period_days: i.period_days,
                 interval_days: i.interval_days,
-            });
+            })
+    }
+
+    /// Describe the paths usable with this mapping, plan and account binding.
+    /// A pinned policy offers only [`SourceKind::BoundCollector`]. A reader
+    /// that fails local prerequisites is not offered. No account value is returned.
+    pub fn sources<'p>(&self, policy: &'p Policy) -> Result<Vec<Source<'p>>, &'static str> {
+        self.validate_policy(policy)?;
+        let columns = collector::activity_columns(policy);
+        let mut sources = Vec::new();
+        let interval = self.interval_history(policy);
         let members = self.smartsheet_members(policy);
         let hubspot = self.hubspot_seats(policy);
         let mural = self.mural_tiered(policy);
@@ -514,6 +521,9 @@ impl Scope<'_> {
                 EvidenceDate::Export,
                 interval.unwrap_or(ActivityHistory::OperatorDefined),
             );
+        }
+        if policy.collector_spec_sha256.is_some() {
+            sources.retain(|s| s.kind == SourceKind::BoundCollector);
         }
         Ok(sources)
     }

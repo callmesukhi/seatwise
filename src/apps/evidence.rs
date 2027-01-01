@@ -150,6 +150,10 @@ pub struct Policy {
     pub max_changes: usize,
     /// Known continuous coverage through the export day, if bounded by retention.
     pub coverage_days: Option<u32>,
+    /// Require `signals-v2` inventories matching this independently reviewed
+    /// [`Scope::collector_spec`] digest. Unset permits other evidence sources.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collector_spec_sha256: Option<String>,
     /// Email column.
     pub email: String,
     /// Entitlement key column.
@@ -178,6 +182,7 @@ impl Default for Policy {
             owner: Owner::Manual,
             max_changes: 25,
             coverage_days: None,
+            collector_spec_sha256: None,
             email: "email".into(),
             license: "license".into(),
             protected: "protected".into(),
@@ -579,6 +584,48 @@ pub(super) fn inspect(
     profile: Option<Scope<'_>>,
     dependencies: Option<&Grants>,
 ) -> Result<(Evaluated, InventoryKeys), &'static str> {
+    inspect_csv(
+        reader,
+        policy,
+        as_of,
+        profile,
+        dependencies,
+        Input::Inventory,
+    )
+}
+
+enum Input {
+    Inventory,
+    CollectorRoster,
+}
+
+// The roster is not the audit input: it must be inspected *before* adding
+// the bound activity. Only the collector join uses this intermediate result.
+pub(super) fn collector_roster(
+    roster: &[u8],
+    policy: &Policy,
+    as_of: Date,
+    scope: Scope<'_>,
+) -> Result<Vec<Finding>, &'static str> {
+    let (evaluated, _) = inspect_csv(
+        roster,
+        policy,
+        as_of,
+        Some(scope),
+        None,
+        Input::CollectorRoster,
+    )?;
+    Ok(evaluated.rows)
+}
+
+fn inspect_csv(
+    reader: impl Read,
+    policy: &Policy,
+    as_of: Date,
+    profile: Option<Scope<'_>>,
+    dependencies: Option<&Grants>,
+    input: Input,
+) -> Result<(Evaluated, InventoryKeys), &'static str> {
     if let Some(scope) = profile {
         scope.validate_policy(policy)?;
         if dependencies.is_some_and(|g| !g.matches_scope(scope)) {
@@ -614,6 +661,9 @@ pub(super) fn inspect(
         );
     }
     let collector = headers.contains_key("seatwise_collector");
+    if matches!(input, Input::Inventory) && policy.collector_spec_sha256.is_some() && !collector {
+        return Err(collector::PIN_REQUIRED);
+    }
     let collector_signals = if collector {
         Some(collector::check_columns(
             csv.headers().map_err(|_| "invalid inventory")?,

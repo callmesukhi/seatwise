@@ -851,7 +851,7 @@ u2,jo@example.com,pro,2025-01-01,false
 seatwise app template training --roster roster.csv --period 120 --as-of 2026-12-20 --out blank.csv
 ```
 
-Seatwise refuses the entire editable template if a signal header, account, user ID or email starts like a spreadsheet formula, even on a protected assignment. Generate `signals-v1` directly with a CSV library instead. Use `seatwise app check training --json` and read `collector_columns` from the `sources` entry with `kind: "signals-v1"`. This is the exact ordered report header, not the roster header. Never prefix, rewrite or drop identifiers to get past the check.
+Seatwise refuses the entire editable template if a signal header, account, user ID or email starts like a spreadsheet formula, even on a protected assignment. Generate the chosen report directly with a CSV library instead. Use `seatwise app check training --json` and read `collector_columns` from the `sources` entry for your format (`signals-v1` in this example). This is the exact ordered report header, not the roster header. Never prefix, rewrite or drop identifiers to get past the check.
 
 Have the trusted collector fill **only the date fields** in a copy called `activity.csv`. For example:
 
@@ -902,6 +902,18 @@ For an external program, read `kind: "collector_spec"`, `version: 1`, `format: "
 The joined `seatwise_collector` marker is `signals-v2:` followed by the digest. Keep it intact. Mixed versions, different mappings and out-of-tier dates fail even on protected assignments. If a mapping changes, review a fresh specification and collect again. Never relabel a v1 report or replace a mismatched digest. A legacy signal named `spec_sha256` still works with v1 but must be renamed for v2.
 
 The digest checks agreement about collection, not the origin, completeness or truth of evidence. It does not lock prices, proposed actions or authorization. Use trusted sources and review the current policy independently.
+
+### Require a reviewed mapping
+
+By default a subscription still accepts other compatible sources, including an entire replacement CSV without a v2 marker. To require the reviewed activity definition even for unattended inbox deliveries:
+
+1. Export and review the [private specification](#bind-activity-to-the-tier-mapping). Keep the original bytes and the printed lowercase SHA-256 separately from incoming data.
+2. Run `seatwise app edit training`, choose **16**, enter that SHA-256 and confirm the backup and save. For managed configurations, set `collector_spec_sha256` in the existing `[policy]` table to the same quoted 64-character value. Don't copy it from an incoming report.
+3. Check `seatwise app check training --json`. Expect `collector_pinned: true` and only `signals-v2` under `sources`. Use `--source signals-v2` for starter rosters and explicit `--format signals-v2` for templates and imports. Audit a fresh join before resuming scheduled runs.
+
+Pinning rejects raw, legacy, native and live-reader inventories for that profile. It does not convert existing files. An older unbound inbox file blocks a scheduled audit until you supply a valid replacement. This check complements assignment and ownership pins: neither of those checks the meaning of dates.
+
+Pause scheduled runs before changing a pinned mapping. Use setting **16** again to explicitly allow unbound files, make the changes, then review and pin the new specification before resuming. A mismatched pin makes the profile invalid; restore the reviewed profile from its private backup rather than editing the report. Keep the profile itself under trusted change control.
 
 ### Check a custom connector
 

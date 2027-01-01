@@ -15128,6 +15128,118 @@ fn portfolio_fails_without_partial_output_for_duplicate_missing_or_stale_invento
 }
 
 #[test]
+fn pinned_collector_rejects_a_complete_legacy_replacement_in_the_inbox() {
+    let dir = Workspace::new("pinned-collector");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let inbox = dir.0.join("inbox");
+    fs::create_dir(&inbox).unwrap();
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let path = dir.0.join("seatwise.d/workshop.toml");
+    let profile = "version=1\napplication='custom'\nworkspace='workshop'\naccount='demo-team'\n\
+                   inbox='inbox'\n[policy]\nlicenses.pro.inactive='unassign'\n";
+    fs::write(&path, profile).unwrap();
+    fs::write(
+        dir.0.join("roster.csv"),
+        "user_id,email,license,assigned_on,protected,account\n\
+         u1,lee@example.com,pro,2020-01-01,false,demo-team\n",
+    )
+    .unwrap();
+    let join = |format, destination: &[&str]| {
+        let mut args = vec![
+            "app",
+            "import",
+            "workshop",
+            "--format",
+            format,
+            "--roster",
+            "roster.csv",
+            "--report",
+            "activity.csv",
+            "--period",
+            "120",
+            "--as-of",
+            &day,
+        ];
+        args.extend_from_slice(destination);
+        run(&args)
+    };
+    let activity = dir.0.join("activity.csv");
+    let report = format!(
+        "format,application,workspace,account,as_of,period,user_id,email,license,last_active\n\
+        signals-v1,custom,workshop,demo-team,{day},120,u1,lee@example.com,pro,2021-01-01\n"
+    );
+    fs::write(&activity, &report).unwrap();
+    assert!(
+        join("signals-v1", &["--out", "legacy.csv"])
+            .status
+            .success()
+    );
+    let exported = run(&["app", "check", "workshop", "--collector-spec", "spec.json"]);
+    assert!(exported.status.success());
+    let pin = sha256(&fs::read(dir.0.join("spec.json")).unwrap());
+    let pinned = format!("{profile}collector_spec_sha256='{pin}'\n");
+    fs::write(&path, &pinned).unwrap();
+    let guide = run(&["app", "check", "workshop", "--json"]);
+    assert!(guide.status.success(), "{}", text(&guide.stderr));
+    assert!(!text(&guide.stdout).contains(&pin));
+    let data: serde_json::Value = serde_json::from_slice(&guide.stdout).unwrap();
+    assert_eq!(data["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(data["sources"][0]["kind"], "signals-v2");
+    assert_eq!(data["collector_pinned"], true);
+    assert!(!join("signals-v1", &["--deliver"]).status.success());
+    assert!(
+        !run(&[
+            "app",
+            "deliver",
+            "workshop",
+            "--csv",
+            "legacy.csv",
+            "--as-of",
+            &day
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+    fs::write(
+        &activity,
+        report
+            .replace("signals-v1", "signals-v2")
+            .replace("license,last_active", "license,spec_sha256,last_active")
+            .replace("pro,2021", &format!("pro,{pin},2021")),
+    )
+    .unwrap();
+    let published = join("signals-v2", &["--deliver"]);
+    assert!(published.status.success(), "{}", text(&published.stderr));
+    let check = || run(&["app", "check", "--all", "--json"]);
+    assert!(check().status.success());
+    let delivered = inbox.join(format!("people-{day}.csv"));
+    for replacement in [
+        fs::read(dir.0.join("legacy.csv")).unwrap(),
+        b"user_id,email,license,assigned_on,protected,account,last_active\n\
+          u1,lee@example.com,pro,2020-01-01,false,demo-team,2021-01-01\n"
+            .to_vec(),
+    ] {
+        fs::write(&delivered, replacement).unwrap();
+        let stopped = check();
+        assert_eq!(stopped.status.code(), Some(3));
+        assert!(text(&stopped.stdout).contains("invalid_evidence"));
+        let audit = run(&["audit", "--all", "--scheduled", "--export", "blocked.json"]);
+        assert_eq!(audit.status.code(), Some(1));
+        assert!(!dir.0.join("blocked.json").exists());
+    }
+    fs::write(&path, format!("{pinned}days=89\n")).unwrap();
+    let changed = run(&["app", "check", "workshop", "--collector-spec", "wrong.json"]);
+    assert_eq!(changed.status.code(), Some(1));
+    assert!(!dir.0.join("wrong.json").exists());
+    assert!(!text(&changed.stderr).contains(&pin));
+}
+
+#[test]
 fn collector_delivery_requires_a_valid_join_and_a_dedicated_fresh_inbox() {
     let dir = Workspace::new("deliver-collector");
     let inbox = dir.0.join("incoming");

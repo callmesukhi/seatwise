@@ -711,6 +711,17 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 " 15  Protect a base license required by another profile"
             )?;
         }
+        if policy.collector_spec_sha256.is_some() {
+            writeln!(
+                ui.out,
+                " 16  Stop requiring the reviewed signals-v2 mapping"
+            )?;
+        } else if profile.collector_spec().is_ok() {
+            writeln!(
+                ui.out,
+                " 16  Require a reviewed signals-v2 mapping for all audits"
+            )?;
+        }
     } else {
         writeln!(
             ui.out,
@@ -954,6 +965,23 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         "15" if profile.account.is_some() && profile.policy.is_some() => {
             edit_link(ui, &mut profile)?
+        }
+        "16" if profile.policy.is_some() => {
+            let policy = profile.policy.as_mut().ok_or("missing mapped policy")?;
+            if policy.collector_spec_sha256.is_some() {
+                if !ui.confirm("Allow unbound inventories again, including for scheduled audits?", false)? {
+                    return Ok(());
+                }
+                policy.collector_spec_sha256 = None;
+            } else {
+                writeln!(ui.out, "Export and review the private specification first: seatwise app check {key} --collector-spec spec.json")?;
+                writeln!(ui.out, "Only matching signals-v2 joins will be accepted. Existing mapped CSVs, native imports and live readers won't qualify.")?;
+                let pin = ui.prompt("Reviewed specification SHA-256 (Enter to cancel):")?;
+                if pin.is_empty() {
+                    return Ok(());
+                }
+                policy.collector_spec_sha256 = Some(pin);
+            }
         }
         _ => return Err("choose an available subscription setting".into()),
     }
@@ -1573,6 +1601,22 @@ mod tests {
         };
         let backup = files().find(|p| p.extension().unwrap() == "bak").unwrap();
         assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        let (_, pin) = super::super::parse_profile("training", original)
+            .unwrap()
+            .collector_spec()
+            .unwrap();
+        assert!(edit("16\nunreviewed\ny\n").is_err());
+        edit(&format!("16\n{pin}\nn\n")).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+        edit(&format!("16\n{pin}\ny\n")).unwrap();
+        let pinned = fs::read_to_string(&path).unwrap();
+        assert!(pinned.contains(&pin));
+        assert!(edit("3\n120\n\n\ny\n").is_err());
+        edit("16\n\n").unwrap();
+        edit("16\ny\nn\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), pinned);
+        edit("16\ny\ny\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), updated);
         assert!(backup_and_save(&path, original, Some("stale")).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), updated);
         assert!(!path.with_extension("toml.tmp").exists());

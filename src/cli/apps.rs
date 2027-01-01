@@ -1417,6 +1417,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if policy.is_some() {
             report["grant_inputs"] = grants::inputs(&profile);
         }
+        if policy.is_some_and(|p| p.collector_spec_sha256.is_some()) {
+            report["collector_pinned"] = json!(true);
+        }
         if let Some(terms) = &shared {
             report["agreement_members"] = json!(terms.members.len());
         }
@@ -1522,12 +1525,18 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 roster_key(source.kind)
             )?;
         }
-        if !sources.iter().any(|s| s.kind == SourceKind::Collector) {
+        if p.collector_spec_sha256.is_some() {
+            writeln!(
+                ui.out,
+                "Only signals-v2 matching the reviewed tier mapping is accepted."
+            )?;
+        } else if !sources.iter().any(|s| s.kind == SourceKind::Collector) {
             writeln!(
                 ui.out,
                 "External collector unavailable: a date column conflicts with a signals-v1 header."
             )?;
-        } else if sources.iter().any(|s| s.kind == SourceKind::BoundCollector) {
+        }
+        if sources.iter().any(|s| s.kind == SourceKind::BoundCollector) {
             writeln!(
                 ui.out,
                 "  Private tier mapping: seatwise app check {key} --collector-spec spec.json"
@@ -1541,9 +1550,10 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         } else {
             writeln!(ui.out, "No live reader configured.")?;
         }
-        if !sources
-            .iter()
-            .any(|s| matches!(s.kind, SourceKind::Native(_)))
+        if p.collector_spec_sha256.is_none()
+            && !sources
+                .iter()
+                .any(|s| matches!(s.kind, SourceKind::Native(_)))
         {
             let guidance = match app.id {
                 "smartsheet" => {
@@ -2449,7 +2459,15 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     }
     let sources = p.sources()?;
     let collector = sources.iter().find(|s| s.kind == SourceKind::Collector);
-    if collector.is_some() {
+    if p.policy
+        .as_ref()
+        .is_some_and(|p| p.collector_spec_sha256.is_some())
+    {
+        writeln!(
+            ui.out,
+            "Only signals-v2 matching the reviewed tier mapping is accepted."
+        )?;
+    } else if collector.is_some() {
         writeln!(
             ui.out,
             "1  Create a blank signals-v1 template\n2  Import a completed signals-v1 file"

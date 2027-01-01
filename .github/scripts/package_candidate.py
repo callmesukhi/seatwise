@@ -1590,6 +1590,11 @@ def check_connector(directory, run):
         "--export", "remapped.json", expected=1)
     if (directory / "remapped.json").exists():
         raise SystemExit("Saved a forecast after reinterpreting a premium signal")
+    profile.write_bytes(original_profile.replace(
+        b"[policy]", f'[policy]\ncollector_spec_sha256 = "{pin}"'.encode("ascii")))
+    run("app", "import", *args, "--report", "dates-v2.csv", "--check-only")
+    run("audit", "--app", "workshop", "joined-v2.csv", "--as-of", "2026-01-31")
+    run("audit", "--app", "workshop", "joined.csv", "--as-of", "2026-01-31", expected=1)
     profile.write_bytes(original_profile)
     owners = ("app", "ownership", "--all", "--json")
     checked = json.loads(run(*owners))

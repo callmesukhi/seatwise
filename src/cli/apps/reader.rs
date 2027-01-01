@@ -43,6 +43,9 @@ impl<'a> Reader<'a> {
     }
 
     fn adapter(&self) -> Result<Adapter<'_>> {
+        if self.policy.collector_spec_sha256.is_some() {
+            return Err(crate::apps::collector::PIN_REQUIRED.into());
+        }
         Ok(Adapter::for_policy(
             &self.profile.application,
             self.account,

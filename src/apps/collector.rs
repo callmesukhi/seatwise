@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::evidence::{self, Finding, Policy};
 use super::grants::{Grants, valid_user_id};
-use super::{SourceKind, find, valid_key};
+use super::{ActivityHistory, find, valid_key};
 use crate::{UserEmail, hex_digest};
 
 /// Version of the offline collector CSV, independent of the application catalog.
@@ -19,6 +19,8 @@ pub const FORMAT: &str = "signals-v1";
 /// Activity report carrying the SHA-256 of the exact collection specification.
 pub const BOUND_FORMAT: &str = "signals-v2";
 pub(super) const SPEC_COLUMN: &str = "spec_sha256";
+pub(crate) const PIN_REQUIRED: &str =
+    "this policy requires signals-v2 with the reviewed collector specification";
 
 const FIELDS: [&str; 9] = [
     "format",
@@ -95,7 +97,10 @@ pub(super) fn check_marker(
     marker: &str,
 ) -> Result<bool> {
     if expected.is_none() {
-        *expected = Some(if marker == FORMAT {
+        *expected = Some(if let Some(pin) = &policy.collector_spec_sha256 {
+            // Scope validation already compared the pin with the current mapping.
+            format!("{BOUND_FORMAT}:{pin}")
+        } else if marker == FORMAT {
             FORMAT.to_owned()
         } else {
             let (_, pin) = scope.collector_spec(policy)?;
@@ -126,11 +131,18 @@ impl Scope<'_> {
     /// every `signals-v2` row. Includes subscription identifiers, not people,
     /// grants, prices or proposed actions. The digest is not authentication.
     pub fn collector_spec(&self, policy: &Policy) -> Result<(Vec<u8>, String)> {
-        let source = self
-            .sources(policy)?
-            .into_iter()
-            .find(|s| s.kind == SourceKind::BoundCollector)
-            .ok_or("signals-v2 requires activity names distinct from all fixed report columns")?;
+        self.validate_mapping(policy)?;
+        self.specification(policy)
+    }
+
+    fn specification(&self, policy: &Policy) -> Result<(Vec<u8>, String)> {
+        let signals = signals(policy)?;
+        if signals.contains(&SPEC_COLUMN) {
+            return Err("signals-v2 reserves spec_sha256; rename the activity column");
+        }
+        let history = self
+            .interval_history(policy)
+            .unwrap_or(ActivityHistory::OperatorDefined);
         let licenses: BTreeMap<_, _> = policy
             .licenses
             .iter()
@@ -146,7 +158,7 @@ impl Scope<'_> {
         let mut document = json!({
             "kind": "collector_spec", "version": 1, "format": BOUND_FORMAT,
             "application": self.application, "workspace": self.workspace, "account": self.account,
-            "plan": policy.plan, "columns": source.collector_columns, "history": source.history,
+            "plan": policy.plan, "columns": columns(&signals, true), "history": history,
             "mapping": {
                 "email": policy.email, "license": policy.license,
                 "assigned_on": policy.assigned, "protected": policy.protected,
@@ -159,6 +171,15 @@ impl Scope<'_> {
         let bytes = serde_json::to_vec_pretty(&document)
             .map_err(|_| "cannot encode collector specification")?;
         let digest = hex_digest(Sha256::digest(&bytes));
+        if policy
+            .collector_spec_sha256
+            .as_ref()
+            .is_some_and(|pin| *pin != digest)
+        {
+            return Err(
+                "the collector specification does not match the reviewed SHA-256; check the policy and scope",
+            );
+        }
         Ok((bytes, digest))
     }
 
@@ -222,6 +243,14 @@ impl Scope<'_> {
     /// # Ok::<(), &'static str>(())
     /// ```
     pub fn validate_policy(&self, policy: &Policy) -> Result<()> {
+        self.validate_mapping(policy)?;
+        if policy.collector_spec_sha256.is_some() {
+            self.specification(policy)?;
+        }
+        Ok(())
+    }
+
+    fn validate_mapping(&self, policy: &Policy) -> Result<()> {
         let app = self.validate()?;
         policy.validate()?;
         if self.application == "webex"
@@ -569,6 +598,8 @@ impl Scope<'_> {
     ) -> Result<Vec<u8>> {
         let pin = if bound {
             Some(self.collector_spec(policy)?.1)
+        } else if policy.collector_spec_sha256.is_some() {
+            return Err(PIN_REQUIRED);
         } else {
             self.validate_policy(policy)?;
             None
@@ -599,7 +630,7 @@ impl Scope<'_> {
                 "omit github_login from the collector roster; use it only for github-licenses",
             );
         }
-        let rows = self.evaluate(roster, policy, date, None)?;
+        let rows = evidence::collector_roster(roster, policy, date, *self)?;
         let account = headers.iter().position(|h| h == "account");
         let signals = signals(policy)?;
         if signals.iter().any(|s| headers.iter().any(|h| h == *s)) {

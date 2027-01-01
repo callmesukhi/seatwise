@@ -224,10 +224,10 @@ fn independently_encoded_tier_mapping_binds_every_workshop_assignment() {
         .unwrap()
         .replace("signals-v1", &format!("signals-v2:{pin}"));
     assert_eq!(joined, expected.as_bytes());
-    let audit = |settings: &str| {
+    let audit = |settings: &str, inventory: &[u8]| {
         Workspace::from_files([
             ("seatwise.d/workshop.toml", settings.as_bytes()),
-            ("joined.csv", joined.as_slice()),
+            ("joined.csv", inventory),
             (
                 "examples/connector.grants.csv",
                 include_bytes!("../examples/connector.grants.csv").as_slice(),
@@ -236,12 +236,23 @@ fn independently_encoded_tier_mapping_binds_every_workshop_assignment() {
         .unwrap()
         .scheduled(day)
     };
-    assert!(audit(profile).is_ok());
+    assert!(audit(profile, &joined).is_ok());
+    let pinned = profile.replace(
+        "[policy]",
+        &format!("[policy]\ncollector_spec_sha256='{pin}'"),
+    );
+    assert!(audit(&pinned, &joined).is_ok());
+    assert!(audit(&pinned, JOINED).is_err());
+    let changed = pinned.replace("demo-team", "another-account");
+    assert!(Workspace::from_files([("seatwise.d/workshop.toml", changed.as_bytes())]).is_err());
     assert!(
-        audit(&profile.replace(
-            "premium_activity = \"last_export\"",
-            "bundled_activity = ['last_export']"
-        ))
+        audit(
+            &profile.replace(
+                "premium_activity = \"last_export\"",
+                "bundled_activity = ['last_export']"
+            ),
+            &joined
+        )
         .is_err()
     );
 }
