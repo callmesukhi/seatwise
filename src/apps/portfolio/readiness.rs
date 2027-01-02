@@ -268,6 +268,20 @@ impl ScheduleChecks {
         }
     }
 
+    /// Delivery observes just the incoming subscription, not the whole portfolio.
+    #[cfg(feature = "cli")]
+    pub(crate) fn roster_pin(&self) -> Result<String, &'static str> {
+        self.validate().map_err(|(_, message)| message)?;
+        match (&self.pins, &self.figma) {
+            (Some(set), None) | (None, Some(set))
+                if !self.pin_ownership && set.subscriptions.len() == 1 =>
+            {
+                Ok(set.digest())
+            }
+            _ => Err("expected one identified subscription for the roster pin"),
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), (CheckBlocker, &'static str)> {
         if self.require_ownership && !self.mapped {
             return Err((

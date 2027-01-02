@@ -5120,6 +5120,28 @@ seatwise audit --all --scheduled --export reports/new.json
 
 Add `--check-only` to the pinned command to recheck without publishing. A mismatch exits 1 without printing a replacement pin or occupying the slot. Without either option, `app deliver` still validates and publishes in one step without comparing a previous preview. Guided delivery checks the pin automatically after you confirm publication.
 
+#### Check the population before delivery
+
+If the roster should stay stable, check it **before** taking the day's slot. A delivery pin alone can faithfully reproduce an incomplete export. Use either or both of these independent checks:
+
+- `--expect-counts-from approved.json` requires the same application/workspace pairs as a [trusted portfolio summary](#check-subscription-scope-and-counts). Seatwise compares audited, excluded and quarantined counts separately for the incoming subscription. Other inventories need not have rolled over. Use a reviewed `audit --all` summary outside the inbox, not the candidate's own totals. Historical summaries remain valid until you retire them. Counts can't detect one user replacing another.
+- `--expect-roster-pin ROSTER_SHA256` catches replacements even with matching counts. Capture a private `roster_pin` once by adding `--show-roster-pin` to `app deliver ... --check-only --json` for a complete, independently verified export. This covers **one subscription**, not the entire portfolio. For mapped apps it binds the application, workspace, account, plan, stable user IDs, normalized emails and licenses, including protected assignments. It doesn't check activity, protections or routing. Figma needs a [bound tenant and verified directory](#check-figma-assignment-continuity) and also compares membership, seat dates and protections, including excluded guests.
+
+For example, after reviewing both references, check today's export and repeat the same guards when publishing. Use the new `delivery_pin` for `DELIVERY_SHA256`, not the reusable roster pin.
+
+```sh
+seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD \
+  --expect-counts-from approved.json --expect-roster-pin ROSTER_SHA256 --check-only --json
+seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD \
+  --expect-counts-from approved.json --expect-roster-pin ROSTER_SHA256 --expect-delivery-pin DELIVERY_SHA256
+```
+
+Guarded previews use `inventory_delivery_check` v2. `counts_checked` and `roster_checked` identify successful comparisons. `roster_pin` is `null` except on explicit capture, which isn't a comparison. The delivery pin binds the chosen checks, exact summary bytes if supplied and the roster pin if requested. After capture use `--expect-roster-pin` instead of `--show-roster-pin` to publish. Reordering rows or refreshing activity doesn't change the roster pin but does require a new delivery preview. Keep references and pins private. Investigate legitimate changes independently before replacing a reference; neither check proves the export was complete in the first place.
+
+In **29**, enter `:counts`, `:roster` or `:both` at the check prompt. `:show` at the roster prompt only previews a new pin. Enter at the separate publish prompt cancels. To preview a joined CSV, use `app import --out` or `app fetch --out` outside the inbox first.
+
+#### Prepare a completed inventory
+
 Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. Prepare [independent grant files for that day](#keep-assignments-by-inventory-date) and deliver linked add-ons before their bases.
 
 `app roster`, `app template`, `app import --out` and `app fetch --out` won't write `people-*.csv` in any configured inventory inbox. Those names are for delivery, not drafts. You can still export a dated file in a separate directory.

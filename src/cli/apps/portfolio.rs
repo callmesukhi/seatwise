@@ -845,12 +845,18 @@ fn schedule_guard(
     date: Date,
     profiles: &[(String, Profile)],
 ) -> Result<ScheduleGuard> {
+    let bytes = read_artifact(path, "expected portfolio summary", SUMMARY_LIMIT_MIB)?;
+    summary_guard(&bytes, counts, date, profiles)
+}
+
+fn summary_guard(
+    bytes: &[u8],
+    counts: bool,
+    date: Date,
+    profiles: &[(String, Profile)],
+) -> Result<ScheduleGuard> {
     let mut history = History::new(date);
-    history.add(&read_artifact(
-        path,
-        "expected portfolio summary",
-        SUMMARY_LIMIT_MIB,
-    )?)?;
+    history.add(bytes)?;
     Ok(history.guard(date, profiles.iter().map(|(_, p)| p.scope()), counts)?)
 }
 

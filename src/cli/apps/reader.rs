@@ -156,10 +156,11 @@ impl<'a> Reader<'a> {
         };
         let inbox = match destination {
             Destination::Inbox => {
+                let entries = super::profiles()?;
                 let (current, inbox, mut coverage) =
-                    delivery::destination(self.key, as_of, &sources)?;
-                check_collection_profile(Some(self.profile), &current)?;
-                coverage.check_subscription(&current, current.account.as_deref())?;
+                    delivery::destination(self.key, as_of, &sources, &entries)?;
+                check_collection_profile(Some(self.profile), current)?;
+                coverage.check_subscription(current, current.account.as_deref())?;
                 check_source(&coverage)?;
                 Some(inbox)
             }

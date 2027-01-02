@@ -187,25 +187,7 @@ pub enum AppCommand {
         json: bool,
     },
     /// Validate a completed inventory offline and copy it into the profile's trusted inbox.
-    Deliver {
-        /// Local profile with its own saved delivery directory.
-        profile: String,
-        /// Complete audit-ready CSV outside the inbox, not a raw activity report.
-        #[arg(long)]
-        csv: PathBuf,
-        /// Actual UTC inventory date (today or yesterday). Never overwrites a delivery.
-        #[arg(long, value_parser = parse_date)]
-        as_of: Date,
-        /// Check the complete delivery and show a pin without writing or reserving a file.
-        #[arg(long)]
-        check_only: bool,
-        /// Print the aggregate delivery check as JSON. Requires --check-only.
-        #[arg(long, requires = "check_only")]
-        json: bool,
-        /// Require the reviewed CSV, audit inputs and local destination to match.
-        #[arg(long, value_name = "SHA256")]
-        expect_delivery_pin: Option<String>,
-    },
+    Deliver(portfolio::delivery::Options),
     /// Inspect external activity CSV formats without opening a workspace.
     CollectorFormats {
         /// Print the versioned layouts and activity field rules as JSON.
@@ -2738,26 +2720,11 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 );
             }
         },
-        Some(AppCommand::Deliver {
-            profile,
-            csv,
-            as_of,
-            check_only,
-            json,
-            expect_delivery_pin,
-        }) => {
+        Some(AppCommand::Deliver(options)) => {
             if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                 return Err("delivery uses the profile's own configuration".into());
             }
-            portfolio::delivery::deliver(
-                ui,
-                profile,
-                csv,
-                *as_of,
-                *check_only,
-                *json,
-                expect_delivery_pin.as_deref(),
-            )
+            options.run(ui)
         }
         Some(AppCommand::CollectorFormats { json }) => discovery::collector_formats(ui, *json),
         Some(AppCommand::GrantFormats {

@@ -83,7 +83,7 @@ const EVIDENCE: &[Task] = &[
     (
         "29",
         "Deliver a completed inventory to a saved inbox",
-        "Dated CSV delivery",
+        "Dated CSV delivery, trusted counts and roster pins",
     ),
     (
         "28",

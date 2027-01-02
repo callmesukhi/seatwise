@@ -3537,7 +3537,19 @@ def smoke_test(directory, binary, version):
     if (short.get("counts_match") is not False or short["profiles"] != {"trial": "count_mismatch"}
             or (directory / "short.json").exists()):
         raise SystemExit("A truncated People inventory passed count checks")
-    delivery.write_bytes(original)
+    cut = directory / "cut.csv"
+    delivery.rename(cut)
+    population = ("--expect-counts-from", "reference.json")
+    run("app", "deliver", "trial", "--csv", cut.name, "--as-of", stamp, *population, expected=1)
+    checked = json.loads(run(*publish, *population, "--check-only", "--json"))
+    run(*publish, "--expect-delivery-pin", checked["delivery_pin"], expected=1)
+    if (checked.get("version") != 2 or checked.get("counts_checked") is not True
+            or checked.get("roster_checked") is not False or any(inbox.iterdir())):
+        raise SystemExit("Expected a count check without occupying the day")
+    run(*publish, *population, "--expect-delivery-pin", checked["delivery_pin"])
+    if delivery.read_bytes() != original:
+        raise SystemExit("Unexpected inventory after correcting a truncated export")
+    cut.unlink()
     run("app", "add", "custom", "--name", "unexpected")
     changed = json.loads(run(*check, *guard, expected=3))
     run("audit", "--all", "--scheduled", *guard, "--export", "drift.json", expected=1)
@@ -3614,7 +3626,13 @@ def smoke_test(directory, binary, version):
         raise SystemExit("Missing dated grants replaced or blocked the prior inventory")
     new_grants.write_text(grant, encoding="ascii")
     run(*check, "--expect-date", wrong_day, *pinned)
-    run(*publish)
+    reviewed = json.loads(run(*publish, "--check-only", "--show-roster-pin", "--json"))
+    if reviewed["roster_pin"] == pin or not re.fullmatch("[a-f0-9]{64}", reviewed["roster_pin"]):
+        raise SystemExit("Expected a different roster pin after the assignment changed")
+    run(*publish, "--expect-roster-pin", pin, expected=1)
+    if delivery.exists():
+        raise SystemExit("A replaced user occupied the delivery slot")
+    run(*publish, "--expect-roster-pin", reviewed["roster_pin"], "--expect-delivery-pin", reviewed["delivery_pin"])
     run(*check, *strict, "--expect-settings-pin", settings_pin, *pinned)
     if old_grants.read_text(encoding="ascii") != grant.replace(stamp, wrong_day):
         raise SystemExit("Delivery changed prior grant evidence")

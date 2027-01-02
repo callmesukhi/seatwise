@@ -20522,6 +20522,11 @@ fn inbox_delivery_preview_pins_the_checked_csv_policy_date_and_local_inbox() {
         result
     };
     assert_eq!(deliver(&today, &["--json"]).status.code(), Some(2));
+    let unidentified = deliver(&today, &["--check-only", "--show-roster-pin", "--json"]);
+    assert_eq!(unidentified.status.code(), Some(1));
+    assert!(
+        unidentified.stdout.is_empty() && text(&unidentified.stderr).contains("stable user_id")
+    );
     let preview = || deliver(&today, &["--check-only", "--json"]);
     let result = preview();
     assert!(result.status.success(), "{}", text(&result.stderr));
@@ -20585,6 +20590,271 @@ fn inbox_delivery_preview_pins_the_checked_csv_policy_date_and_local_inbox() {
     let duplicate = preview();
     assert_eq!(duplicate.status.code(), Some(1));
     assert!(duplicate.stdout.is_empty() && text(&duplicate.stderr).contains("same day"));
+}
+
+#[test]
+fn inbox_delivery_checks_one_roster_and_full_scope_before_reserving_a_day() {
+    use serde_json::Value;
+
+    let (dir, day) = mixed_workspace("delivery-population");
+    let prior = day
+        .parse::<jiff::civil::Date>()
+        .unwrap()
+        .yesterday()
+        .unwrap();
+    let inbox = dir.0.join("incoming");
+    fs::create_dir(&inbox).unwrap();
+    let settings = "version=1\napplication='custom'\nworkspace='west'\naccount='private-org'\n\
+        inbox='incoming'\n[policy]\ncoverage_days=120\nlicenses.pro.inactive='review'";
+    let profile = dir.0.join("seatwise.d/training.toml");
+    fs::write(&profile, settings).unwrap();
+    let headers = "account,user_id,email,license,protected,assigned_on,last_active\n";
+    let first = "private-org,u1,lee@example.com,pro,false,2020-01-01,2021-01-01\n";
+    let second = "private-org,u2,kim@example.com,pro,true,2020-01-01,\n";
+    let original = format!("{headers}{first}{second}");
+    let previous = inbox.join(format!("people-{prior}.csv"));
+    fs::write(&previous, &original).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&["audit", "--all", "--export", "trusted.json"])
+            .status
+            .success()
+    );
+    let reference = dir.0.join("trusted.json");
+    let saved = fs::read(&reference).unwrap();
+    let baseline: Value = serde_json::from_slice(
+        &run(&["app", "check", "--all", "--show-mapped-pin", "--json"]).stdout,
+    )
+    .unwrap();
+    let pin = baseline["mapped_pin"].as_str().unwrap();
+    // The local key can change, and other subscriptions need not have rolled over yet.
+    let renamed = dir.0.join("seatwise.d/desk.toml");
+    fs::rename(&profile, &renamed).unwrap();
+    fs::remove_file(dir.0.join("people.csv")).unwrap();
+    let file = dir.0.join("candidate.csv");
+    let deliver = |extra: &[&str]| {
+        let args = [
+            "app",
+            "deliver",
+            "desk",
+            "--csv",
+            "candidate.csv",
+            "--as-of",
+            &day,
+        ];
+        let result = run(&[&args[..], extra].concat());
+        for bytes in [&result.stdout, &result.stderr] {
+            let output = text(bytes);
+            assert!(
+                !output.contains('@')
+                    && !output.contains("private-org")
+                    && !output.contains("trusted.json")
+                    && !output.contains("2021-01-01"),
+                "{output}"
+            );
+        }
+        result
+    };
+    let counts = ["--expect-counts-from", "trusted.json"];
+    let roster = ["--expect-roster-pin", pin];
+    let both = [counts, roster].concat();
+    let check = ["--check-only", "--json"];
+    let blocked = |extra: &[&str], reason: &str| {
+        let result = deliver(extra);
+        assert_eq!(
+            result.status.code(),
+            Some(1),
+            "{extra:?}: {}",
+            text(&result.stderr)
+        );
+        assert!(
+            result.stdout.is_empty() && text(&result.stderr).contains(reason),
+            "{}",
+            text(&result.stderr)
+        );
+        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    };
+    fs::write(&file, format!("{headers}{first}")).unwrap();
+    blocked(&counts, "inventory counts changed");
+    blocked(&[counts, check].concat(), "inventory counts changed");
+    fs::write(
+        &file,
+        format!(
+            "{original}{}",
+            second.replace("u2", "u3").replace("kim@", "third@")
+        ),
+    )
+    .unwrap();
+    blocked(&counts, "inventory counts changed");
+    fs::write(&file, original.replace(",u2,", ",u3,")).unwrap();
+    assert!(deliver(&[counts, check].concat()).status.success());
+    blocked(&both, "roster pin mismatch");
+    blocked(&[&both[..], &check].concat(), "roster pin mismatch");
+    blocked(&["--expect-roster-pin", "bad"], "lowercase hexadecimal");
+    assert_eq!(deliver(&["--show-roster-pin"]).status.code(), Some(2));
+    assert_eq!(
+        deliver(&[
+            "--check-only",
+            "--show-roster-pin",
+            "--expect-roster-pin",
+            pin
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+
+    let current = format!("{headers}{second}{first}").replace("2021-01-01", &day);
+    fs::write(&file, &current).unwrap();
+    fs::write(&renamed, settings.replace("'west'", "'east'")).unwrap();
+    blocked(&counts, "portfolio scope changed");
+    fs::write(&renamed, settings).unwrap();
+    let preview = |extra: &[&str]| -> Value {
+        let result = deliver(&[extra, &check].concat());
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let shown = preview(&["--expect-counts-from", "trusted.json", "--show-roster-pin"]);
+    assert_eq!(shown["roster_pin"], pin);
+    assert_eq!(shown["roster_checked"], false);
+    let checked = preview(&both);
+    assert_eq!(checked["version"], 2);
+    assert_eq!(checked["audited"], 2);
+    assert_eq!(checked["counts_checked"], true);
+    assert_eq!(checked["roster_checked"], true);
+    assert!(checked["roster_pin"].is_null());
+    assert_eq!(shown["delivery_pin"], checked["delivery_pin"]);
+    let publish = [
+        "--expect-delivery-pin",
+        checked["delivery_pin"].as_str().unwrap(),
+    ];
+    blocked(&[counts, publish].concat(), "delivery pin mismatch");
+    blocked(&[roster, publish].concat(), "delivery pin mismatch");
+    let guarded = [counts, roster, publish].concat();
+    fs::write(&reference, [&saved[..], b"\n"].concat()).unwrap();
+    blocked(&guarded, "delivery pin mismatch");
+    fs::write(&reference, b"{}").unwrap();
+    blocked(&guarded, "portfolio");
+    let mut future: Value = serde_json::from_slice(&saved).unwrap();
+    future["run_date"] = prior
+        .checked_add(jiff::Span::new().days(2))
+        .unwrap()
+        .to_string()
+        .into();
+    fs::write(&reference, serde_json::to_vec(&future).unwrap()).unwrap();
+    blocked(&guarded, "portfolio");
+    fs::remove_file(&reference).unwrap();
+    blocked(&guarded, "cannot inspect delivery input");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&file, &reference).unwrap();
+        blocked(&guarded, "not links");
+        fs::remove_file(&reference).unwrap();
+    }
+    fs::write(&reference, saved).unwrap();
+    assert!(deliver(&guarded).status.success());
+    assert_eq!(
+        fs::read_to_string(inbox.join(format!("people-{day}.csv"))).unwrap(),
+        current
+    );
+    assert_eq!(fs::read_to_string(previous).unwrap(), original);
+}
+
+#[test]
+fn inbox_delivery_checks_excluded_guests_and_verified_figma_assignments() {
+    use serde_json::Value;
+
+    let dir = report_workspace("delivery-guests");
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let prior = day.yesterday().unwrap();
+    let inbox = dir.0.join("incoming");
+    fs::create_dir(&inbox).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&["app", "add", "figma", "--inbox", "incoming"])
+            .status
+            .success()
+    );
+    let policy = format!("{PREPAID}\n[policies]\nguest_handling='exclude'\n");
+    fs::write(dir.0.join("seatwise.toml"), policy).unwrap();
+    let file = dir.0.join("people.csv");
+    let people = fs::read_to_string(&file).unwrap();
+    fs::write(inbox.join(format!("people-{prior}.csv")), &people).unwrap();
+    assert!(
+        run(&["audit", "--all", "--export", "approved.json"])
+            .status
+            .success()
+    );
+    let stamp = day.to_string();
+    let deliver = |extra: &[&str]| {
+        let base = [
+            "app",
+            "deliver",
+            "figma",
+            "--as-of",
+            &stamp,
+            "--csv",
+            "people.csv",
+            "--expect-counts-from",
+            "approved.json",
+        ];
+        run(&[&base[..], extra].concat())
+    };
+    fs::write(
+        &file,
+        people
+            .lines()
+            .filter(|line| !line.contains(",guest,"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    assert!(text(&deliver(&[]).stderr).contains("inventory counts changed"));
+    fs::write(&file, &people).unwrap();
+    let capture = ["--show-roster-pin", "--check-only", "--json"];
+    let incomplete = deliver(&capture);
+    assert!(
+        incomplete.stdout.is_empty() && text(&incomplete.stderr).contains("verified directory")
+    );
+    let settings = dir.0.join("seatwise.d/figma.toml");
+    let original = fs::read_to_string(&settings).unwrap();
+    fs::write(
+        settings,
+        format!("{original}\naccount='123'\nfigma_directory='directory.csv'\n"),
+    )
+    .unwrap();
+    let mut directory = "as_of,email,figma_user_id,email_verified,department,groups\n".to_owned();
+    for (i, row) in people.lines().skip(1).enumerate() {
+        let email = row.split(',').nth(1).unwrap();
+        directory.push_str(&format!("{day},{email},{},true,Design,-\n", i + 40));
+    }
+    let path = dir.0.join("directory.csv");
+    fs::write(&path, &directory).unwrap();
+    let result = deliver(&capture);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let reviewed: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(reviewed["excluded"], 1);
+    let guard = [
+        "--expect-roster-pin",
+        reviewed["roster_pin"].as_str().unwrap(),
+    ];
+    fs::write(
+        &path,
+        directory.replace("harper@example.net,47,", "harper@example.net,947,"),
+    )
+    .unwrap();
+    let blocked = deliver(&guard);
+    assert!(blocked.stdout.is_empty() && text(&blocked.stderr).contains("roster pin mismatch"));
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    fs::write(path, directory).unwrap();
+    assert!(deliver(&guard).status.success());
+    let scheduled: Value = serde_json::from_slice(
+        &run(&["app", "check", "--all", "--show-figma-pin", "--json"]).stdout,
+    )
+    .unwrap();
+    assert_eq!(scheduled["figma_pin"], reviewed["roster_pin"]);
 }
 
 #[test]
