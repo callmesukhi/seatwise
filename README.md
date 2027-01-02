@@ -25,7 +25,7 @@ For scripts, `seatwise app add figma --name design --config seatwise.toml` regis
 
 Use `seatwise app edit design` setting **3** to [require a verified Figma directory and optional file activity](docs/applications.md#save-figma-evidence). Single and portfolio audits then use the same evidence, including scheduled runs. Choose **4** to [add or replace Figma pricing](docs/applications.md#update-a-subscription) in a dedicated local policy.
 
-**Comparing contract offers?** In `seatwise app edit PROFILE`, preview current and proposed pricing on the same assignments before saving. For a mapped subscription on a shared invoice, Seatwise includes the other members, spending floor and pooled commitments. The monthly cost difference is separate from potential savings at renewal.
+**Comparing contract offers?** In `seatwise app edit PROFILE`, preview current and proposed pricing on the same assignments before saving. Use **17** to [compare shared terms](docs/applications.md#shared-commercial-agreements), including spending floors and pooled seats, or **18** to see what moving subscriptions or splitting an invoice would cost. The monthly cost difference is separate from potential savings at renewal.
 
 ## Choose an application
 

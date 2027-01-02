@@ -266,6 +266,28 @@ def check_mapped_pricing(directory, binary):
                 or list(profiles.iterdir()) != [settings]):
             raise SystemExit("Expected a changed usage statement to stop the pricing update")
 
+        standalone = original.replace(b"fixed_monthly_cents = 1000", b"fixed_monthly_cents = 0")
+        settings.write_bytes(standalone)
+        other = profiles / "west.toml"
+        other.write_bytes(standalone.replace(b'"sample"', b'"west"').replace(b"team.csv", b"west.csv"))
+        roster = workspace / "west.csv"
+        roster.write_bytes((workspace / "team.csv").read_bytes().replace(b"@example.", b"@west.example."))
+
+        def change_member(preview):
+            if (b"(2 priced) | monthly 198.00" not in preview or b"USD monthly 235.00" not in preview
+                    or b"USD 37.00 more under proposed terms" not in preview or b"@" in preview):
+                raise SystemExit("Expected both standalone subscriptions and one shared floor and fee")
+            roster.write_bytes(roster.read_bytes() + b"\n")
+            return b"y\n"
+
+        before = {p: p.read_bytes() for p in profiles.iterdir()}
+        status, output = terminal_confirmation(
+            workspace, [directory / binary, "contracts", "agreement", "suite"],
+            b"training,west\n22000\n1500\n\n\n\ny\n", b"Save this agreement", change_member)
+        if (status != 1 or b"preview pricing again" not in output or set(profiles.iterdir()) != set(before)
+                or any(p.read_bytes() != data for p, data in before.items())):
+            raise SystemExit("Changed evidence must stop grouping before any file is written")
+
 
 def check_first_inventory(directory, binary):
     with TemporaryDirectory(prefix="seatwise inventory ") as temp:

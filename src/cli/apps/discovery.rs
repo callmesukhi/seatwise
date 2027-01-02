@@ -187,12 +187,12 @@ const FINANCE: &[Task] = &[
     (
         "17",
         "Create or edit a shared agreement",
-        "Pooled contract terms",
+        "Preview invoice costs, pooled seats, spending minimums and fees",
     ),
     (
         "18",
         "Change agreement members or split an invoice",
-        "Shared subscriptions",
+        "Compare costs across shared and separate subscriptions",
     ),
     (
         "19",
@@ -1489,6 +1489,71 @@ mod tests {
                 load("first").unwrap().contract.unwrap().tiers["pro"].purchased,
                 Some(6)
             );
+        });
+    }
+
+    #[test]
+    fn guided_agreement_compares_the_same_subscriptions_across_regrouping_and_splits() {
+        use std::fs;
+
+        super::super::reader::tests::reader_workspace("price-grouping", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let prices = include_str!("../../../examples/custom.toml")
+                .replace("fixed_monthly_cents = 1000", "fixed_monthly_cents = 0");
+            let csv = include_str!("../../../examples/licenses.sample.csv");
+            for key in ["east", "west", "north", "unrelated"] {
+                fs::write(
+                    format!("seatwise.d/{key}.toml"),
+                    prices
+                        .replace(
+                            "examples/licenses.sample.csv",
+                            &format!("incoming/{key}.csv"),
+                        )
+                        .replace("\"sample\"", &format!("\"{key}\"")),
+                )
+                .unwrap();
+                if key != "unrelated" {
+                    fs::write(
+                        format!("incoming/{key}.csv"),
+                        csv.replace("@example.", &format!("@{key}.example.")),
+                    )
+                    .unwrap();
+                }
+            }
+            let create = run_home("17\nsuite\neast,west\n15000\n1000\n\n\n\ny\ny\n\n").unwrap();
+            assert!(create.contains("USD (2 priced) | monthly 198.00"));
+            assert!(create.contains("USD 10.00 more under proposed terms"));
+            let path = "seatwise.d/agreements/suite.toml";
+            let saved = fs::read(path).unwrap();
+            let pool = run_home("10\neast\n2\n\n\n\n\ny\ncustom/east/pro,custom/west/pro\n10\n1000\ny\n12\ny\nn\n\n").unwrap();
+            let (old, new) = pool.split_once("Proposed pricing:").unwrap();
+            assert!(old.contains("potential annual renewal savings 576.00"));
+            assert!(new.contains("potential annual renewal savings 276.00"));
+            assert!(new.contains("Monthly cost before seat changes: unchanged."));
+            assert_eq!(fs::read(path).unwrap(), saved);
+
+            let regroup = "18\nsuite\neast,north\n12000\n230\n-\ny\n";
+            let west = "seatwise.d/west.toml";
+            let original = fs::read_to_string(west).unwrap();
+            fs::write(west, original.replace("tiers.basic", "tiers.spare")).unwrap();
+            assert_eq!(load("west").unwrap().unpriced_policy_tiers(), ["basic"]);
+            let partial = run_home(&format!("{regroup}n\n\n")).unwrap();
+            let (_, proposed) = partial.split_once("Proposed pricing:").unwrap();
+            assert!(proposed.contains("No combined estimate"));
+            assert!(!proposed.contains("USD monthly") && !proposed.contains("priced) | monthly"));
+            assert!(!proposed.contains("under proposed terms"));
+            fs::write(west, original).unwrap();
+            let screen = run_home(&format!("{regroup}y\n\n")).unwrap();
+            assert!(screen.contains("USD (3 priced) | monthly 307.00"));
+            assert!(screen.contains("USD (3 priced) | monthly 330.30"));
+            assert!(screen.contains("USD 23.30 more under proposed terms"));
+            assert!(!screen.contains('@'));
+            assert!(load("west").unwrap().agreement.is_none());
+            let split = run_home("18\nsuite\n-\n0\n200\n-\n7500\n0\n-\ny\ny\n\n").unwrap();
+            assert!(split.contains("USD (2 priced) | monthly 200.00"));
+            assert!(split.contains("USD 8.00 less under proposed terms"));
+            assert!(!std::path::Path::new(path).exists());
         });
     }
 

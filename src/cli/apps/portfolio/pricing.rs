@@ -5,16 +5,17 @@ use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, Inventory, InventoryWindow, Profile, ReportDetails, Result, Summary, Terminal,
-    collect, consolidate, decision_counts, display_costs, evaluate_bytes, profiles, summarize,
-    today,
+    Coverage, Inventory, InventoryWindow, Profile, Result, Summary, Terminal, consolidate,
+    decision_counts, display_costs, evaluate_bytes, profiles, summarize, today,
 };
-use crate::cli::apps::{display_selection_estimate, parse_profile, read_usage};
+use crate::cli::apps::{
+    Agreement, Agreements, display_selection_estimate, parse_profile, read_usage,
+};
 
 #[derive(Default, PartialEq)]
 pub(in crate::cli::apps) struct PricingInputs {
     reviews: BTreeMap<String, String>,
-    replacement_usage: Option<[u8; 32]>,
+    replacement_usage: BTreeMap<String, [u8; 32]>,
 }
 
 pub(in crate::cli::apps) fn pricing_preview(
@@ -23,37 +24,9 @@ pub(in crate::cli::apps) fn pricing_preview(
     original: &str,
     proposed: &Profile,
 ) -> Result<PricingInputs> {
-    let current = parse_profile(key, original)?;
-    let mut coverage = Coverage {
-        check_dependencies: true,
-        ..Coverage::default()
-    };
-    let mut inputs = PricingInputs::default();
-    let agreement = coverage.agreement(proposed)?;
-    let day = today();
-    let inventory =
-        Inventory::read(&current, day, InventoryWindow::Historical).map_err(|(_, error)| error)?;
-    let date = inventory.as_of;
-    coverage.check(
-        key,
-        &current,
-        current.account.as_deref(),
-        date,
-        &inventory.bytes,
-    )?;
-    let mut evidence = evaluate_bytes(&current, &inventory.bytes, date, &mut coverage)?;
-    coverage.check_saved_roster(&current, &evidence.rows)?;
-    let before = summarize(&current, date, &evidence)?;
-    // The original review already binds the saved usage statement. A full
-    // contract replacement can select a different one or drop meters entirely.
-    if current.usage != proposed.usage {
-        evidence.usage = read_usage(proposed)?;
-        inputs.replacement_usage = evidence.usage.as_ref().map(|b| Sha256::digest(b).into());
-    }
-    let after = summarize(proposed, date, &evidence)?;
-    inputs.reviews.insert(key.to_owned(), evidence.id);
-
-    let mut others = Vec::new();
+    let book = Agreements::read()?;
+    let agreement = book.resolve(proposed)?;
+    let mut members = vec![(key.to_owned(), parse_profile(key, original)?)];
     if let Some(terms) = &agreement {
         for (other_key, other) in profiles()? {
             if other_key == key
@@ -64,23 +37,81 @@ pub(in crate::cli::apps) fn pricing_preview(
             {
                 continue;
             }
-            coverage.agreement(&other)?;
-            let inventory = Inventory::read(&other, day, InventoryWindow::Historical)
-                .map_err(|(_, error)| format!("profile {other_key}: {error}"))?;
-            coverage.checks.track_roster(&other, false);
-            let (entry, id) = collect(
-                (&other_key, &other),
-                &mut coverage,
-                &inventory,
-                None,
-                ReportDetails::Summary,
-            )?;
-            inputs.reviews.insert(other_key, id);
-            others.push(entry.summary);
+            book.resolve(&other)?;
+            members.push((other_key, other));
         }
-        if inputs.reviews.len() != terms.members.len() {
+        if members.len() != terms.members.len() {
             return Err("restore all shared invoice members before previewing pricing".into());
         }
+    }
+    compare_pricing(
+        ui,
+        book,
+        members.iter().map(|(name, current)| {
+            (
+                name.as_str(),
+                current,
+                if name == key { proposed } else { current },
+            )
+        }),
+        agreement.as_ref(),
+    )
+}
+
+// Only commercial settings change. Evaluate each inventory once, retaining
+// aggregate summaries rather than all the individual assignments on an invoice.
+pub(in crate::cli::apps) fn compare_pricing<'a>(
+    ui: Option<&mut Terminal<'_>>,
+    book: Agreements,
+    members: impl Iterator<Item = (&'a str, &'a Profile, &'a Profile)>,
+    proposed_terms: Option<&Agreement>,
+) -> Result<PricingInputs> {
+    let mut coverage = Coverage {
+        agreements: Some(book),
+        check_dependencies: true,
+        ..Coverage::default()
+    };
+    let mut inputs = PricingInputs::default();
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    let mut peaks = false;
+    let day = today();
+    for (key, current, proposed) in members {
+        let inventory = Inventory::read(current, day, InventoryWindow::Historical)
+            .map_err(|(_, error)| format!("profile {key}: {error}"))?;
+        let date = inventory.as_of;
+        coverage.check(
+            key,
+            current,
+            current.account.as_deref(),
+            date,
+            &inventory.bytes,
+        )?;
+        let mut evidence = evaluate_bytes(current, &inventory.bytes, date, &mut coverage)?;
+        coverage.check_saved_roster(current, &evidence.rows)?;
+        before.push(summarize(current, date, &evidence)?);
+        if current.usage != proposed.usage {
+            evidence.usage = read_usage(proposed)?;
+            if let Some(bytes) = &evidence.usage {
+                inputs
+                    .replacement_usage
+                    .insert(key.to_owned(), Sha256::digest(bytes).into());
+            }
+        }
+        evidence.agreement = match &proposed.agreement {
+            Some(id) => Some(
+                proposed_terms
+                    .filter(|terms| &terms.id == id)
+                    .ok_or("missing proposed shared terms")?
+                    .clone(),
+            ),
+            None => None,
+        };
+        after.push(summarize(proposed, date, &evidence)?);
+        inputs.reviews.insert(key.to_owned(), evidence.id);
+        peaks |= [current, proposed]
+            .iter()
+            .any(|p| p.contract.as_ref().is_some_and(|c| c.true_up.is_some()));
     }
     coverage.checks.validate().map_err(|(_, message)| message)?;
     if let Some(ui) = ui {
@@ -88,16 +119,13 @@ pub(in crate::cli::apps) fn pricing_preview(
             ui.out,
             "All proposals, not approved changes. Savings are relative to each scenario's own bill."
         )?;
-        if [&current, proposed]
-            .iter()
-            .any(|p| p.contract.as_ref().is_some_and(|c| c.true_up.is_some()))
-        {
+        if peaks {
             writeln!(
                 ui.out,
                 "Peak charges are not included. Check them separately with `seatwise contracts true-up`."
             )?;
         }
-        for s in std::iter::once(&before).chain(&others) {
+        for s in &before {
             writeln!(
                 ui.out,
                 "{} / {} | {} UTC | {} assignments | {}",
@@ -111,45 +139,66 @@ pub(in crate::cli::apps) fn pricing_preview(
                 writeln!(ui.out, "Incomplete activity coverage.")?;
             }
         }
-        let old = show(ui, "Current", &before, &others)?;
-        let new = show(ui, "Proposed", &after, &others)?;
+        let old = show(ui, "Current", &before)?;
+        let new = show(ui, "Proposed", &after)?;
         price_change(ui, old, new)?;
         writeln!(ui.out, "No licenses changed.")?;
     }
     Ok(inputs)
 }
 
-fn show(
-    ui: &mut Terminal<'_>,
-    label: &str,
-    edited: &Summary,
-    others: &[Summary],
-) -> Result<Option<(String, i128)>> {
+fn show(ui: &mut Terminal<'_>, label: &str, members: &[Summary]) -> Result<Option<(String, i128)>> {
     writeln!(ui.out, "{label} pricing:")?;
-    if edited.agreement.is_some() {
-        let members = std::iter::once(edited).chain(others);
-        let (_, totals) = consolidate(members.clone())?;
-        for s in members {
-            if let Some(reason) = &s.limitation {
-                writeln!(ui.out, "  {} / {}: {reason}", s.application, s.workspace)?;
-            }
+    if let [single] = members {
+        if single.billing.is_none() && single.limitation.is_none() {
+            writeln!(ui.out, "No pricing configured.")?;
+        } else {
+            display_selection_estimate(ui, single)?;
         }
-        display_costs(ui, &totals)?;
-        return Ok(totals
-            .agreements
-            .into_values()
-            .next()
-            .and_then(|group| Some((group.currency, group.billing?.current_monthly_cents))));
+        return Ok(single
+            .billing
+            .as_ref()
+            .map(|b| (b.currency.clone(), b.current_monthly_cents.into())));
     }
-    if edited.billing.is_none() && edited.limitation.is_none() {
-        writeln!(ui.out, "No pricing configured.")?;
-    } else {
-        display_selection_estimate(ui, edited)?;
+    for s in members {
+        if let Some(reason) = &s.limitation {
+            writeln!(ui.out, "  {} / {}: {reason}", s.application, s.workspace)?;
+        }
     }
-    Ok(edited
-        .billing
-        .as_ref()
-        .map(|b| (b.currency.clone(), b.current_monthly_cents.into())))
+    if members
+        .windows(2)
+        .any(|pair| pair[0].as_of != pair[1].as_of)
+    {
+        writeln!(
+            ui.out,
+            "No combined estimate: use the same UTC inventory date for all affected subscriptions."
+        )?;
+        return Ok(None);
+    }
+    let (_, totals) = consolidate(members.iter())?;
+    if totals.without_estimate != 0 {
+        if totals.agreements.values().any(|group| group.above_cap) {
+            writeln!(
+                ui.out,
+                "No combined estimate: billable quantities exceed the agreement allocation cap."
+            )?;
+        } else {
+            writeln!(
+                ui.out,
+                "No combined estimate: not all affected subscriptions could be priced."
+            )?;
+        }
+        return Ok(None);
+    }
+    display_costs(ui, &totals)?;
+    if totals.currencies.len() != 1 {
+        return Ok(None);
+    }
+    Ok(totals
+        .currencies
+        .into_iter()
+        .next()
+        .map(|(currency, costs)| (currency, costs.current_monthly_cents)))
 }
 
 pub(in crate::cli::apps) fn price_change(

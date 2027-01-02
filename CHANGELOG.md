@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare invoices](docs/applications.md#shared-commercial-agreements) before grouping subscriptions, changing shared terms, moving members or splitting an agreement. Include the same subscriptions on both sides, even when one is billed separately.
 - Compare mapped pricing, tier and commitment edits against the same inventory before saving. [Cost previews](docs/applications.md#update-a-subscription) include the complete shared invoice and distinguish monthly cost changes from potential renewal savings. Changed evidence stops the save.
 - Correct invalid inventory dates and inbox paths during guided setup and editing. A missing People or custom mapping CSV no longer ends setup. An inaccessible default Figma policy leaves other policy choices available.
 - Add or replace Figma prices and prepaid quantities after setup with [`app edit PROFILE`, setting 4](docs/applications.md#update-a-subscription). Compare costs against the same inventory before saving, or use `report::Summary::with_billing` offline. Shared policies are refused and the original file is backed up.

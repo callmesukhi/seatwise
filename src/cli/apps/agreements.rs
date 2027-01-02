@@ -107,6 +107,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
     let mut coverage = Coverage::default();
     let mut profiles = BTreeMap::new();
     let mut members = BTreeMap::new();
+    let mut interrupted = false;
     for (key, text) in &files {
         let p = parse_profile(key, text)?;
         coverage.check_subscription(&p, p.account.as_deref())?;
@@ -114,6 +115,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
         let declared = book.members.get(&scope).map(String::as_str);
         if declared == Some(id) && p.agreement.is_none() {
             // A previous run may have stopped after saving the agreement.
+            interrupted = true;
             writeln!(ui.out, "Missing binding: {key} ({scope})")?;
         } else if declared == Some(id) || p.agreement.as_deref() == Some(id) {
             book.resolve(&p)?;
@@ -175,13 +177,13 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
             if selected.contains_key(&scope) {
                 continue;
             }
-            let mut profile = profiles.remove(key).ok_or("missing member profile")?;
+            let profile = profiles.get_mut(key).ok_or("missing member profile")?;
             let already_detached = profile.agreement.is_none();
             ui.step(&format!(
                 "Separate invoice: {key} ({scope}) / {}",
                 terms.currency
             ))?;
-            if !standalone(ui, &mut profile, &terms.currency)? {
+            if !standalone(ui, profile, &terms.currency)? {
                 return Ok(());
             }
             departures.insert(
@@ -189,7 +191,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
                 if already_detached {
                     None
                 } else {
-                    Some(toml::to_string_pretty(&profile)?)
+                    Some(toml::to_string_pretty(profile)?)
                 },
             );
         }
@@ -291,6 +293,49 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
             "  Bind {key} and replace any individual renewal with these shared terms."
         )?;
     }
+    let price_changed = change_members
+        || existing.is_none_or(|current| {
+            current.minimum_monthly_cents != terms.minimum_monthly_cents
+                || current.fixed_monthly_cents != terms.fixed_monthly_cents
+                || current.commitment != terms.commitment
+        });
+    // Both scenarios must cover the same subscriptions, including those
+    // billed separately on either side of a regrouping.
+    let affected = || members.values().chain(departures.keys()).copied();
+    let checked_settings = || -> Result<Agreements> {
+        let saved = Agreements::read_in(root)?;
+        if files != originals(root)?
+            || book.terms != saved.terms
+            || (original.is_some()
+                && (!path.symlink_metadata()?.is_file()
+                    || Some(fs::read_to_string(&path)?) != original))
+        {
+            return Err("profiles or agreements changed during editing; start again".into());
+        }
+        Ok(saved)
+    };
+    let preview = |ui: Option<&mut Terminal<'_>>| {
+        let current = affected()
+            .map(|key| Ok((key, parse_profile(key, &files[key])?)))
+            .collect::<Result<Vec<_>>>()?;
+        super::portfolio::compare_pricing(
+            ui,
+            checked_settings()?,
+            current.iter().map(|(key, p)| (*key, p, &profiles[key])),
+            (!split).then_some(&terms),
+        )
+    };
+    let reviewed = if !interrupted
+        && price_changed
+        && affected().all(|key| profiles[key].inventory_source().is_some())
+        && ui.confirm(
+            "Preview costs for all affected subscriptions, including separate invoices?",
+            false,
+        )? {
+        Some(preview(Some(ui))?)
+    } else {
+        None
+    };
     writeln!(
         ui.out,
         "Backups retain original comments and formatting. Re-audit all members after saving."
@@ -303,14 +348,12 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
     if !ui.confirm(confirm, false)? {
         return Ok(());
     }
-    if files != originals(root)?
-        || book.terms != Agreements::read_in(root)?.terms
-        || (original.is_some()
-            && (!path.symlink_metadata()?.is_file()
-                || Some(fs::read_to_string(&path)?) != original))
-    {
-        return Err("profiles or agreements changed during editing; start again".into());
+    if let Some(inputs) = reviewed {
+        if preview(None)? != inputs {
+            return Err("invoice settings or evidence changed; preview pricing again".into());
+        }
     }
+    checked_settings()?;
     let updated = (!split)
         .then(|| toml::to_string_pretty(&terms))
         .transpose()?;
@@ -539,6 +582,10 @@ mod tests {
             fs::create_dir(&root).unwrap();
             for (key, workspace) in [("first", "east"), ("second", "west")] {
                 let text = include_str!("../../../examples/custom.toml")
+                    .lines()
+                    .filter(|line| !line.starts_with("csv =") && !line.starts_with("as_of ="))
+                    .collect::<Vec<_>>()
+                    .join("\n")
                     .replace("\"sample\"", &format!("\"{workspace}\""))
                     .replace("fixed_monthly_cents = 1000", "fixed_monthly_cents = 0");
                 fs::write(root.join(format!("{key}.toml")), text).unwrap();
@@ -766,12 +813,19 @@ mod tests {
     #[test]
     fn interrupted_split_blocks_pricing_and_resumes_without_rewriting_detached_profiles() {
         let d = Workspace::new("split");
-        d.run("first,second\n15000\n500\n\n\n\ny\n").unwrap();
+        for (key, text) in originals(&d.0).unwrap() {
+            fs::write(
+                d.0.join(format!("{key}.toml")),
+                format!("csv='{key}.csv'\nas_of='2026-12-20'\n{text}"),
+            )
+            .unwrap();
+        }
+        d.run("first,second\n15000\n500\n\n\n\nn\ny\n").unwrap();
         let shared = d.0.join("agreements/suite.toml");
         let original = fs::read_to_string(&shared).unwrap();
         let locked = d.0.join("second.toml.tmp");
         fs::write(&locked, "other editor").unwrap();
-        let answers = "-\n0\n200\n2029-02-01\n20\n7500\n0\n-\ny\n";
+        let answers = "-\n0\n200\n2029-02-01\n20\n7500\n0\n-\nn\ny\n";
         assert!(
             d.members(answers)
                 .unwrap_err()
@@ -788,6 +842,7 @@ mod tests {
 
         let resumed = d.members("-\n7500\n0\n-\ny\n").unwrap();
         assert!(resumed.contains("Already unbound") && resumed.contains("Retired agreement"));
+        assert!(!resumed.contains("Preview costs"));
         assert!(!shared.exists());
         let book = Agreements::read_in(&d.0).unwrap();
         let files = originals(&d.0).unwrap();

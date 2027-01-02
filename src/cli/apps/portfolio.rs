@@ -6,7 +6,7 @@ mod grouped;
 mod pricing;
 mod readiness;
 
-pub(super) use pricing::{price_change, pricing_preview};
+pub(super) use pricing::{compare_pricing, price_change, pricing_preview};
 pub(super) use readiness::check_all;
 
 use std::collections::{BTreeMap, BTreeSet};
