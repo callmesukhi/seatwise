@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare assignment exports without a roster](docs/applications.md#compare-assignment-exports-without-a-roster) using `app check-grants --reference`, **21** then `:compare`, or `Grants::compare_export`. Catch substitutions and changes in other subscriptions even when totals agree.
 - [Keep daily assignment evidence](docs/applications.md#keep-assignments-by-inventory-date) with `grant_inbox`. Mapped audits and inventory delivery use grant and impact CSVs from the inventory's UTC date without replacing earlier files.
 - [Check assignment exports](docs/applications.md#check-an-assignment-export-before-sharing-it) with `app check-grants`, **21** then `:check`, or `Grants::preflight`. Connector authors can check counts and routing problems without the administrator's profile or inventory.
 - [Retain daily Okta or Entra reports](docs/applications.md#keep-provider-reports-by-inventory-date) with `report_inbox` instead of `report` for direct or group checks. Offline audits use the exact inventory day. Direct readers can `--deliver` today's report without overwriting earlier evidence.

@@ -712,6 +712,27 @@ fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
     candidate.insert("memberships", reordered);
     assert!(compare(&candidate).unwrap().matches());
     let other = roles.replace("gong,sales", "gong,support");
+    let check_export = |assignments: &str, memberships: &str| {
+        let fresh = Grants::from_directory_with_links(
+            assignments.as_bytes(),
+            memberships.as_bytes(),
+            links.as_bytes(),
+            "custom",
+            "studio",
+            day,
+        )
+        .unwrap()
+        .with_bound_flat_grants(flat.as_bytes())
+        .unwrap();
+        export.compare_export(&fresh, scope, 2).unwrap()
+    };
+    assert!(check_export(roles, reordered).passed());
+    let drift = check_export(&other, reordered);
+    assert_eq!(drift.changed_authorities, 1);
+    assert!(drift.reference.blocked.is_empty() && drift.candidate.blocked.is_empty());
+    assert!(!drift.passed() && !drift.json().to_string().contains('@'));
+    assert!(!check_export(roles, &users.replace("subject-1", "other-id")).passed());
+    assert!(!check_export(roles, &users.replace("subject-3", "new-leaf-id")).passed());
     candidate.insert("assignments", &other);
     let changed = compare(&candidate).unwrap();
     assert!(matches!(

@@ -2703,6 +2703,19 @@ def check_connector(directory, run):
     run(*preflight, "3", expected=1)
     if json.loads(run(*preflight, "4"))["blocked"]:
         raise SystemExit("Unexpected blockers in the standalone workshop export")
+    reference = directory / "trusted-grants.csv"
+    original = (directory / "examples/connector.grants.csv").read_bytes()
+    reference.write_bytes(original.replace(b"assignment-2", b"other-id"))
+    compare = (*preflight, "4", "--reference", reference.name)
+    if json.loads(run(*compare, expected=3)) != {
+            "kind": "grant_export_comparison", "version": 1, "format": "grants-v1",
+            "assignments": 4, "changed_authorities": 1, "reference_blocked": {},
+            "candidate_blocked": {}, "passed": False}:
+        raise SystemExit("Missed a changed assignment ID or exposed private data")
+    reference.write_bytes(original)
+    if not json.loads(run(*compare))["passed"]:
+        raise SystemExit("Matching workshop grants should pass without a profile")
+    reference.unlink()
     profile = directory / "seatwise.d/workshop.toml"
     shutil.copyfile(directory / "examples/connector.toml", profile)
     roster = "examples/connector.roster.csv"

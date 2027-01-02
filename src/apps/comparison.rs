@@ -309,6 +309,7 @@ impl Profile {
         ))
     }
 
+    #[cfg(feature = "cli")]
     pub(crate) fn directory_inputs(&self) -> Result<Vec<schema::Input>, &'static str> {
         if !matches!(self.grants, Some(grants::Source::Directory { .. })) {
             return Err("choose a profile configured with directory assignments and memberships");
@@ -327,22 +328,8 @@ impl Profile {
         candidate: &BTreeMap<&str, B>,
         date: Date,
     ) -> Result<ConnectorComparison, &'static str> {
-        let expected = self.directory_inputs()?;
         let source = self.grants.as_ref().ok_or("missing directory source")?;
-        let read = |files: &BTreeMap<&str, B>| {
-            let invalid = "provide exactly the configured directory grant layouts";
-            if files.len() != expected.len() {
-                return Err(invalid);
-            }
-            let get = |input: schema::Input| files.get(input.key).map(AsRef::as_ref).ok_or(invalid);
-            source.parse_inputs(
-                get(schema::ASSIGNMENTS)?,
-                &self.application,
-                &self.workspace,
-                date,
-                |_, input| get(input),
-            )
-        };
+        let read = |files: &BTreeMap<&str, B>| source.parse_directory(files, self.scope(), date);
         let (assignments, changed_authorities, candidate_reconciled) =
             self.compare_grants(roster, &read(reference)?, &read(candidate)?, date)?;
         Ok(ConnectorComparison::Directory {

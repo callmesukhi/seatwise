@@ -217,7 +217,7 @@ pub enum AppCommand {
     CompareConnector(Box<CompareConnector>),
     /// Check a signals-v2 request or response without a profile or full roster.
     CheckCollector(Box<CheckCollector>),
-    /// Check a complete assignment export offline without a profile or roster. Exit 3 for blockers.
+    /// Check assignment exports offline without a profile or roster. Exit 3 for blockers or drift.
     CheckGrants(Box<grants::Preflight>),
     /// Collect direct Okta app users with okta.apps.read. Only --out or --deliver contacts Okta.
     OktaUsers(directory_reader::Options),
@@ -647,6 +647,7 @@ impl CompareConnector {
         path: &Path,
         inputs: &[apps::grants::schema::Input],
     ) -> Result<BTreeMap<&'static str, Vec<u8>>> {
+        let path: PathBuf = path.components().collect();
         if !path.symlink_metadata()?.is_dir() {
             return Err("expected an export directory, not a file or link".into());
         }

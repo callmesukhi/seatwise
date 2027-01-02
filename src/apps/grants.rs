@@ -158,7 +158,27 @@ impl Source {
         self.parse_inputs(bytes, app, workspace, date, |path, _| file(path))
     }
 
-    pub(super) fn parse_inputs<B: AsRef<[u8]>>(
+    pub(crate) fn parse_directory<B: AsRef<[u8]>>(
+        &self,
+        files: &BTreeMap<&str, B>,
+        scope: Scope<'_>,
+        date: Date,
+    ) -> Result<Grants, &'static str> {
+        let invalid = "provide exactly the configured directory grant layouts";
+        if !matches!(self, Self::Directory { .. }) || files.len() != self.inputs().len() {
+            return Err(invalid);
+        }
+        let get = |input: schema::Input| files.get(input.key).map(AsRef::as_ref).ok_or(invalid);
+        self.parse_inputs(
+            get(schema::ASSIGNMENTS)?,
+            scope.application,
+            scope.workspace,
+            date,
+            |_, input| get(input),
+        )
+    }
+
+    fn parse_inputs<B: AsRef<[u8]>>(
         &self,
         assignments: &[u8],
         application: &str,
@@ -313,6 +333,38 @@ pub struct ExportSummary {
     pub assignments: usize,
     /// One primary routing or identity problem per affected scoped assignment.
     pub blocked: BTreeMap<Blocker, usize>,
+}
+
+/// Two same-day assignment exports checked without the application roster.
+#[derive(Debug)]
+pub struct ExportComparison {
+    /// Independently trusted export, including any existing blockers.
+    pub reference: ExportSummary,
+    /// Proposed replacement export.
+    pub candidate: ExportSummary,
+    /// Added, missing or changed authorities across all supplied subscriptions.
+    pub changed_authorities: usize,
+}
+
+impl ExportComparison {
+    /// Both exports agree and neither has scoped blockers. This cannot establish coverage.
+    pub fn passed(&self) -> bool {
+        self.changed_authorities == 0
+            && self.reference.blocked.is_empty()
+            && self.candidate.blocked.is_empty()
+    }
+
+    /// Aggregate `app check-grants --reference --json` output, without identifiers.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "grant_export_comparison", "version": 1, "format": schema::FORMAT,
+            "assignments": self.reference.assignments,
+            "changed_authorities": self.changed_authorities,
+            "reference_blocked": self.reference.blocked,
+            "candidate_blocked": self.candidate.blocked,
+            "passed": self.passed(),
+        })
+    }
 }
 
 /// First matching source for a scoped entitlement, counting the CSV header as record 1.
@@ -1002,6 +1054,29 @@ impl Grants {
             subscriptions: self.claims.len(),
             assignments: self.assignments.len(),
             blocked,
+        })
+    }
+
+    /// Compare this reference with a second complete export for the same date and scope.
+    /// Check both against one independent assignment count. Include dependencies outside
+    /// the selected subscription, but not access-impact attestations. As with [`Self::preflight`],
+    /// the application owner must still independently reconcile the roster.
+    pub fn compare_export(
+        &self,
+        candidate: &Self,
+        scope: Scope<'_>,
+        expected: usize,
+    ) -> Result<ExportComparison, &'static str> {
+        if self.date != candidate.date || self.layout != candidate.layout {
+            return Err("compare grant exports with the same UTC date and layout");
+        }
+        if !self.checks.is_empty() || !candidate.checks.is_empty() {
+            return Err("compare assignment exports before adding impact checks");
+        }
+        Ok(ExportComparison {
+            reference: self.preflight(scope, expected)?,
+            candidate: candidate.preflight(scope, expected)?,
+            changed_authorities: self.changed_authorities(candidate),
         })
     }
 

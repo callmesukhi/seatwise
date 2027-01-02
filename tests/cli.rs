@@ -1891,6 +1891,80 @@ fn grant_preflight_checks_independent_counts_and_all_authorities_without_a_roste
 }
 
 #[test]
+fn grant_preflight_compares_complete_exports_even_when_counts_and_routes_agree() {
+    let dir = Workspace::new("grant-preflight-compare");
+    let original = include_str!("../examples/connector.grants.csv");
+    let reference = dir.0.join("trusted.csv");
+    let candidate = dir.0.join("new.csv");
+    fs::write(&reference, original).unwrap();
+    let run = |path| {
+        run_in(
+            &dir.0,
+            &[
+                "app",
+                "check-grants",
+                "custom",
+                "--workspace",
+                "workshop",
+                "--account",
+                "demo-team",
+                "--bound-grants",
+                "new.csv",
+                "--as-of",
+                "2026-01-31",
+                "--expect-count",
+                "4",
+                "--reference",
+                path,
+                "--json",
+            ],
+        )
+    };
+    let compare = |code| {
+        let result = run("trusted.csv");
+        assert_eq!(result.status.code(), Some(code), "{}", text(&result.stderr));
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let mut rows = original.lines();
+    let header = rows.next().unwrap();
+    let reversed = rows.rev().collect::<Vec<_>>().join("\n");
+    fs::write(&candidate, format!("{header}\n{reversed}\n")).unwrap();
+    let mut expected = serde_json::json!({
+        "kind":"grant_export_comparison", "version":1, "format":"grants-v1",
+        "assignments":4, "changed_authorities":0, "reference_blocked":{},
+        "candidate_blocked":{}, "passed":true
+    });
+    assert_eq!(compare(0), expected);
+    assert_eq!(run("./new.csv").status.code(), Some(1));
+    fs::write(&candidate, original.replace("assignment-2", "replacement")).unwrap();
+    expected["changed_authorities"] = 1.into();
+    expected["passed"] = false.into();
+    assert_eq!(compare(3), expected);
+
+    let extra = format!(
+        "{}\n2026-01-31,custom,archive,demo-archive,x-7,kit@example.com,plus,okta,group,demo-idp,group-pro\n",
+        original.trim_end()
+    );
+    fs::write(&candidate, &extra).unwrap();
+    expected["candidate_blocked"] = serde_json::json!({"shared":1});
+    assert_eq!(compare(3), expected);
+    fs::write(&reference, &extra).unwrap();
+    expected["reference_blocked"] = serde_json::json!({"shared":1});
+    expected["changed_authorities"] = 0.into();
+    assert_eq!(compare(3), expected);
+    for invalid in [
+        original.replace("2026-01-31", "2026-01-30"),
+        original.replace("demo-team", "wrong"),
+        original.lines().take(4).collect::<Vec<_>>().join("\n"),
+    ] {
+        fs::write(&reference, invalid).unwrap();
+        let result = run("trusted.csv");
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
 fn grant_preflight_keeps_directory_and_flat_dependencies_in_the_same_check() {
     let dir = Workspace::new("mixed-grant-preflight");
     let write = |name: &str, csv: &str| fs::write(dir.0.join(name), csv).unwrap();
@@ -1932,6 +2006,52 @@ fn grant_preflight_keeps_directory_and_flat_dependencies_in_the_same_check() {
     let result = run("2");
     assert!(result.status.success(), "{}", text(&result.stderr));
     assert!(text(&result.stdout).contains("subscription assignments: 2"));
+    let trusted = dir.0.join("trusted");
+    fs::create_dir(&trusted).unwrap();
+    for (name, layout) in [
+        ("roles.csv", "assignments.csv"),
+        ("members.csv", "memberships.csv"),
+        ("flat.csv", "flat.csv"),
+    ] {
+        fs::copy(dir.0.join(name), trusted.join(layout)).unwrap();
+    }
+    let compare = |members| {
+        run_in(
+            &dir.0,
+            &[
+                "app",
+                "check-grants",
+                "custom",
+                "--workspace",
+                "studio",
+                "--as-of",
+                "2026-01-31",
+                "--expect-count",
+                "2",
+                "--grants",
+                "flat.csv",
+                "--assignments",
+                "roles.csv",
+                "--memberships",
+                members,
+                "--reference",
+                "trusted",
+            ],
+        )
+    };
+    let result = compare("members.csv");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("Changed authorities across all subscriptions: 0"));
+    assert_eq!(compare("trusted/memberships.csv").status.code(), Some(1));
+    write("flat.csv", &flat.replace("grant-2", "grant-3"));
+    let drift = compare("members.csv");
+    assert_eq!(drift.status.code(), Some(3));
+    assert!(!text(&drift.stdout).contains('@'));
+    write("trusted/extra.csv", flat);
+    assert_eq!(compare("members.csv").status.code(), Some(1));
+    fs::remove_file(trusted.join("extra.csv")).unwrap();
+    fs::remove_file(trusted.join("flat.csv")).unwrap();
+    assert_eq!(compare("members.csv").status.code(), Some(1));
     write("flat.csv", &flat.replace("ira@", "lea@"));
     let conflict = run("1");
     assert_eq!(conflict.status.code(), Some(3));

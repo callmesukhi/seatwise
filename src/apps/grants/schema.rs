@@ -184,7 +184,7 @@ impl FlatSource {
 }
 
 impl Source {
-    pub(super) fn inputs(&self) -> Vec<(Input, &Path)> {
+    pub(crate) fn inputs(&self) -> Vec<(Input, &Path)> {
         match self {
             Self::Flat(flat) => vec![flat.input()],
             Self::Directory {

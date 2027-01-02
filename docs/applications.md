@@ -473,6 +473,22 @@ seatwise app check-grants zoom --workspace meetings --as-of 2026-12-20 \
 
 Exit **1** with no summary means the inputs failed checks, for example a wrong date, incomplete directory join, mismatched count or files above 64 MiB combined. Exit **0** means no blockers were found **in the supplied export**. A missing dependency or a substituted user can leave counts unchanged. Verify coverage independently and have the owner run `seatwise app ownership PROFILE` against the original inventory. This offline check never verifies effective access or authorizes a change.
 
+### Compare assignment exports without a roster
+
+Before switching connectors, run both against the same frozen input. Use **21** then `:compare`, entering the candidate first, or add `--reference` to `app check-grants`. For example, compare your workshop connector's `new.csv` to the bundled reference:
+
+```sh
+seatwise app check-grants custom --workspace workshop --as-of 2026-01-31 \
+  --account demo-team --bound-grants new.csv --expect-count 4 \
+  --reference examples/connector.grants.csv --json
+```
+
+For a flat or bound-flat export, supply a separate reference CSV. With `--assignments`, supply a reference **folder** containing exactly `assignments.csv` and `memberships.csv`, plus `group-links.csv`, `flat.csv` or `bound-flat.csv` when those inputs are present in the candidate. Keep the candidate files outside that folder. Each complete set must fit within 64 MiB. Both must pass the same scope, date and independent count checks.
+
+The `grant_export_comparison` v1 result reports scoped `assignments`, `reference_blocked` and `candidate_blocked`. `changed_authorities` counts added, removed or changed authorities across **all** subscriptions. Row and column order don't matter. A replaced grant ID or a change in a different workspace counts even if both scoped totals and routes agree.
+
+Exit **0** (`passed: true`) requires no differences or blockers. Exit **3** means investigate drift or blockers, even the same blocker on both sides. Invalid inputs return **1** without a comparison. Separate paths don't prove independent collection. Two exports can omit the same dependency. The administrator still needs to [reconcile ownership](#compare-assignment-owners) against the application inventory.
+
 ### Middleware reviews with stable identities
 
 An email address can be reassigned. The original `flat` format can check the email and license, but cannot detect a recycled address or a switch to another vendor account. Use `bound-flat` instead when your source independently supplies the exact application account and user IDs. Do not copy these from the roster to manufacture a match.

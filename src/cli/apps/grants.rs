@@ -15,9 +15,9 @@ use super::{FlatSource, Profile, ROOT, Result, Terminal, parse_date, path, profi
 use crate::apps::collector::Scope;
 use crate::apps::evidence::Owner;
 use crate::apps::grants::{
-    Authorities, DirectComparison, DirectoryFile, EntraGroupComparison, EntraRoles, GrantRecord,
-    Grants, GroupComparison, OktaGroupComparison, OktaUsers, Ownership, OwnershipRecords, Source,
-    read_grant_file, schema,
+    Authorities, DirectComparison, DirectoryFile, EntraGroupComparison, EntraRoles, ExportSummary,
+    GrantRecord, Grants, GroupComparison, OktaGroupComparison, OktaUsers, Ownership,
+    OwnershipRecords, Source, read_grant_file, schema,
 };
 use crate::apps::portfolio::document::ReviewId;
 
@@ -77,10 +77,11 @@ pub(super) fn template(ui: &mut Terminal<'_>, key: &str, out: &Path) -> Result<(
 
 pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     formats(ui, false)?;
-    let key =
-        ui.prompt("Assignment file key or :check for a completed export (Enter to cancel):")?;
-    if key == ":check" {
-        return guided_preflight(ui);
+    let key = ui.prompt(
+        "Assignment file key, :check one export or :compare two exports (Enter to cancel):",
+    )?;
+    if matches!(key.as_str(), ":check" | ":compare") {
+        return guided_preflight(ui, key == ":compare");
     }
     if !key.is_empty() {
         let out = ui.prompt("New private .csv path (Enter to cancel):")?;
@@ -156,6 +157,9 @@ pub struct Preflight {
     expect_count: usize,
     #[command(flatten)]
     files: GrantFiles,
+    /// Compare with a separate trusted CSV or, for --assignments, a folder of layout-key.csv files.
+    #[arg(long, value_name = "PATH")]
+    reference: Option<PathBuf>,
     /// Print aggregate counts without identities, paths or subscription names.
     #[arg(long)]
     json: bool,
@@ -176,13 +180,20 @@ impl Preflight {
             self.files
                 .source()?
                 .ok_or("supply a complete assignment export")?,
+            self.reference.as_deref(),
             self.json,
         )
     }
 }
 
-fn guided_preflight(ui: &mut Terminal<'_>) -> Result<()> {
+fn guided_preflight(ui: &mut Terminal<'_>, compare: bool) -> Result<()> {
     ui.step("Check complete exports without a profile or roster. Enter cancels required fields.")?;
+    if compare {
+        writeln!(
+            ui.out,
+            "Start with the candidate. Use the same snapshot and layout for the trusted reference."
+        )?;
+    }
     let Some([application, workspace, date, count, path]) = super::handoff::prompt_artifacts(
         ui,
         [
@@ -211,6 +222,27 @@ fn guided_preflight(ui: &mut Terminal<'_>) -> Result<()> {
         workspace: &workspace,
         account: account.as_deref(),
     };
+    let reference = if compare {
+        let prompt = match &source {
+            Source::Flat(_) => "Separate trusted reference CSV:",
+            Source::Directory { .. } => {
+                let names = source
+                    .inputs()
+                    .iter()
+                    .map(|(input, _)| format!("{}.csv", input.key))
+                    .collect::<Vec<_>>();
+                writeln!(ui.out, "Include only: {}", names.join(", "))?;
+                "Separate trusted reference folder:"
+            }
+        };
+        let path = ui.prompt(prompt)?;
+        if path.is_empty() {
+            return Ok(());
+        }
+        Some(PathBuf::from(path))
+    } else {
+        None
+    };
     let _ = preflight(
         ui,
         scope,
@@ -219,8 +251,46 @@ fn guided_preflight(ui: &mut Terminal<'_>) -> Result<()> {
             .parse()
             .map_err(|_| "enter a whole assignment count")?,
         source,
+        reference.as_deref(),
         false,
     )?;
+    Ok(())
+}
+
+fn read_reference(path: &Path, source: &Source, scope: Scope<'_>, day: Date) -> Result<Grants> {
+    let reference = path.canonicalize()?;
+    let mut layouts = Vec::new();
+    for (input, candidate) in source.inputs() {
+        let file = candidate.canonicalize()?;
+        if file == reference || file.parent() == Some(reference.as_path()) {
+            return Err("provide separate reference and candidate paths".into());
+        }
+        layouts.push(input);
+    }
+    match source {
+        Source::Flat(_) => {
+            let bytes = crate::cli::managed::read_artifact(path, "reference grant export", 64)?;
+            Ok(source.read_export(Some(scope), day, None, |_, _| Ok(&bytes))?)
+        }
+        Source::Directory { .. } => {
+            let files = super::CompareConnector::read_directory(path, &layouts)?;
+            Ok(source.parse_directory(&files, scope, day)?)
+        }
+    }
+}
+
+fn show_export(ui: &mut Terminal<'_>, counts: &ExportSummary) -> Result<()> {
+    writeln!(
+        ui.out,
+        "{} | subscription assignments: {} | export authorities: {} | subscriptions: {}",
+        schema::FORMAT,
+        counts.assignments,
+        counts.authorities,
+        counts.subscriptions
+    )?;
+    for (issue, count) in &counts.blocked {
+        writeln!(ui.out, "  {count}  Review: {}", issue.reason())?;
+    }
     Ok(())
 }
 
@@ -230,6 +300,7 @@ fn preflight(
     day: Date,
     expected: usize,
     source: Source,
+    reference: Option<&Path>,
     json: bool,
 ) -> Result<ExitCode> {
     if day > crate::people::today() {
@@ -245,27 +316,39 @@ fn preflight(
         }
         Ok(bytes)
     })?;
-    let counts = grants.preflight(scope, expected)?;
-    if json {
-        writeln!(ui.out, "{}", serde_json::to_string(&counts)?)?;
-    } else {
-        writeln!(
-            ui.out,
-            "{} | subscription assignments: {} | export authorities: {} | subscriptions: {}",
-            schema::FORMAT,
-            counts.assignments,
-            counts.authorities,
-            counts.subscriptions
-        )?;
-        for (issue, count) in &counts.blocked {
-            writeln!(ui.out, "  {count}  Review: {}", issue.reason())?;
+    let passed = if let Some(path) = reference {
+        let comparison =
+            read_reference(path, &source, scope, day)?.compare_export(&grants, scope, expected)?;
+        if json {
+            writeln!(ui.out, "{}", comparison.json())?;
+        } else {
+            write!(ui.out, "Reference: ")?;
+            show_export(ui, &comparison.reference)?;
+            write!(ui.out, "Candidate: ")?;
+            show_export(ui, &comparison.candidate)?;
+            writeln!(
+                ui.out,
+                "Changed authorities across all subscriptions: {}",
+                comparison.changed_authorities
+            )?;
         }
+        comparison.passed()
+    } else {
+        let counts = grants.preflight(scope, expected)?;
+        if json {
+            writeln!(ui.out, "{}", serde_json::to_string(&counts)?)?;
+        } else {
+            show_export(ui, &counts)?;
+        }
+        counts.blocked.is_empty()
+    };
+    if !json {
         writeln!(
             ui.out,
             "Export only. The owner must still check coverage and run `seatwise app ownership PROFILE` against the original inventory."
         )?;
     }
-    Ok(if counts.blocked.is_empty() {
+    Ok(if passed {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(3)
@@ -293,6 +376,14 @@ fn guided_grant_preflight_checks_a_bound_export_and_can_cancel_before_reading() 
     ));
     assert!(checked.contains("subscription assignments: 4"));
     assert!(!checked.contains('@') && !checked.contains("app-9"));
+    let cancelled =
+        session(":compare\ncustom\nworkshop\n2026-01-31\n4\nmissing.csv\n\ny\ndemo-team\n\n");
+    assert!(cancelled.contains("Separate trusted reference CSV:"));
+    assert!(!cancelled.contains("subscription assignments:"));
+    let directory = session(
+        ":compare\ncustom\nstudio\n2026-01-31\n2\nroles.csv\nmembers.csv\nlinks.csv\nflat.csv\nn\n\n",
+    );
+    assert!(directory.contains("assignments.csv, memberships.csv, group-links.csv, flat.csv"));
 }
 
 pub(super) enum Check<'a> {
