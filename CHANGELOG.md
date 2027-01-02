@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- `app fetch --audit` and `--out` now recheck the profile, roster and reader date rule after collection, just like `--deliver`. A failed recheck stops the audit or file save.
 - [Compare a vendor report with a saved reader](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) for compatible Outreach, Slack Enterprise+, Google Workspace and GitHub Copilot profiles. Use `app compare-connector PROFILE --format native-to-api`, task **31** or `Workspace::compare_native_to_reader`.
 - [Compare saved reader output](docs/applications.md#compare-saved-reader-output) offline with `app compare-connector PROFILE --format api`, task **31** or `Workspace::compare_reader`. Catch changes to activity and protection even when both audit summaries agree.
 - [Inspect one edition or meter](docs/applications.md#compare-plans-before-setup) offline with `app plans KEY --plan PLAN`, task **0** or `Application::plan`. Preview before choosing with `?NUMBER` or `?KEY`, and pick a mapped license owner by number or key.

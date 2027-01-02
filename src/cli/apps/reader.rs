@@ -111,7 +111,8 @@ impl<'a> Reader<'a> {
             }
             Destination::Check | Destination::Audit => None,
         };
-        let input = fs::read(roster).map_err(|_| "cannot read the trusted roster")?;
+        let read_roster = || fs::read(roster).map_err(|_| "cannot read the trusted roster");
+        let input = read_roster()?;
         let prepared = adapter.prepare(&self.profile.workspace, self.policy, &input, as_of)?;
         prepared.require_columns(self.profile.ownership_columns())?;
         if let Some(days) = adapter.event_period() {
@@ -130,21 +131,26 @@ impl<'a> Reader<'a> {
             let (agent, token) = connect()?;
             prepared.enrich(&agent, &token)?
         };
+        // A paginated read can outlive the original profile, roster or UTC day.
+        let recheck = |current: &Profile| -> Result<()> {
+            check_collection_profile(Some(self.profile), current)?;
+            if read_roster()? != input {
+                return Err("roster changed during fetch; review the source again".into());
+            }
+            check_date(&adapter, as_of)
+        };
         if let Some(expected) = inbox {
-            // A paginated read can outlive the original profile, roster or UTC day.
-            check_date(&adapter, as_of)?;
             let message = delivery::publish(self.key, as_of, &[roster], |current, inbox| {
-                check_collection_profile(Some(self.profile), current)?;
-                if expected != inbox || fs::read(roster)? != input {
-                    return Err(
-                        "inbox or roster changed during fetch; review the source again".into(),
-                    );
+                if expected != inbox {
+                    return Err("inbox changed during fetch; review the source again".into());
                 }
+                recheck(current)?;
                 Ok(csv)
             })?;
             writeln!(ui.out, "{message}")?;
             return Ok(());
         }
+        recheck(&super::load(self.key).map_err(|_| "cannot recheck profile after fetch")?)?;
         let Destination::File(out) = destination else {
             let message = super::audit_joined(ui, self.profile, &csv, as_of)?;
             writeln!(ui.out, "{message}")?;
@@ -353,14 +359,13 @@ mod tests {
     }
 
     #[test]
-    fn reader_audit_checks_the_roster_before_connecting_and_only_displays_totals() {
+    fn reader_preflight_checks_the_roster_without_connecting_and_only_displays_totals() {
         let profile = super::super::parse_profile("dev", COPILOT).unwrap();
         let reader = Reader::new("dev", &profile).unwrap();
         let dir = std::env::temp_dir().join(format!("seatwise-fetch-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let roster = dir.join("roster.csv");
         let day = today();
-        let requests = crate::figma::mock::Requests::default();
         let mut screen = Vec::new();
         let mut terminal_input = std::io::empty();
         let mut ui = Terminal {
@@ -381,18 +386,8 @@ mod tests {
                 panic!("offline check opened credentials")
             })
             .unwrap();
-        reader
-            .fetch_with(&mut ui, &roster, day, Destination::Audit, || {
-                copilot_read(day, &requests)
-            })
-            .unwrap();
-        assert_eq!(requests.lock().unwrap().len(), 1);
         let text = String::from_utf8(screen).unwrap();
-        assert!(
-            text.contains("assignments: 1 | proposals: 0 | reviews: 0 | keeps: 1"),
-            "{text}"
-        );
-        assert!(text.contains("No file written.") && !text.contains("Show individual"));
+        assert!(text.contains("No credential read or vendor contacted."));
         assert!(
             !text.contains('@') && !text.contains("sample-org") && !text.contains("2025-01-02")
         );
@@ -402,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn reader_delivery_rechecks_inputs() {
+    fn reader_outputs_recheck_inputs() {
         // Run the real workspace loader without changing the other tests' working directory.
         const CHILD: &str = "SEATWISE_TEST_READER_DELIVERY";
         if std::env::var_os(CHILD).is_none() {
@@ -410,7 +405,11 @@ mod tests {
                 std::env::temp_dir().join(format!("seatwise-delivery-{}", std::process::id()));
             fs::create_dir(&dir).unwrap();
             let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", std::thread::current().name().unwrap()])
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
                 .env(CHILD, "1")
                 .current_dir(&dir)
                 .output()
@@ -420,7 +419,11 @@ mod tests {
                 .read_dir()
                 .is_ok_and(|mut d| d.next().is_some());
             fs::remove_dir_all(dir).unwrap();
-            assert!(result.status.success() && delivered, "{result:?}");
+            assert!(
+                result.status.success() && delivered,
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
             return;
         }
 
@@ -453,6 +456,7 @@ mod tests {
             "{err}"
         );
         fs::write(roster, ROSTER).unwrap();
+        let out = Path::new("enriched.csv");
         for (source, changed, reason) in [
             (
                 path,
@@ -462,15 +466,35 @@ mod tests {
             (roster, ROSTER.replace("false", "true"), "roster changed"),
         ] {
             let original = fs::read(source).unwrap();
-            let err = reader
-                .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
-                    fs::write(source, changed)?;
+            for destination in [
+                Destination::Audit,
+                Destination::File(out),
+                Destination::Inbox,
+            ] {
+                let err = reader
+                    .fetch_with(&mut ui, roster, day, destination, || {
+                        fs::write(source, &changed)?;
+                        copilot_read(day, &requests)
+                    })
+                    .unwrap_err();
+                assert!(err.to_string().contains(reason), "{err}");
+                assert!(!out.exists() && fs::read_dir("incoming").unwrap().next().is_none());
+                fs::write(source, &original).unwrap();
+            }
+        }
+        assert!(!String::from_utf8_lossy(&output).contains("assignments:"));
+        let mut terminal_input = std::io::empty();
+        let mut ui = Terminal {
+            input: Some(&mut terminal_input),
+            out: &mut output,
+            color: false,
+        };
+        for destination in [Destination::Audit, Destination::File(out)] {
+            reader
+                .fetch_with(&mut ui, roster, day, destination, || {
                     copilot_read(day, &requests)
                 })
-                .unwrap_err();
-            assert!(err.to_string().contains(reason), "{err}");
-            assert!(fs::read_dir("incoming").unwrap().next().is_none());
-            fs::write(source, original).unwrap();
+                .unwrap();
         }
         let other = Path::new("seatwise.d/other.toml");
         let err = reader
@@ -500,6 +524,7 @@ mod tests {
             })
             .unwrap();
         let saved = fs::read(&file).unwrap();
+        assert_eq!(fs::read(out).unwrap(), saved);
         assert_eq!(profile.check_import(&saved, day).unwrap(), 1);
         assert!(String::from_utf8_lossy(&saved).contains(&format!("github-copilot,{day},{day}")));
         #[cfg(unix)]
@@ -529,6 +554,12 @@ mod tests {
         assert_eq!(fs::read_to_string(roster).unwrap(), ROSTER);
         assert_eq!(fs::read_dir("incoming").unwrap().count(), 1);
         let text = String::from_utf8(output).unwrap();
+        assert!(
+            text.contains("assignments: 1 | proposals: 0 | reviews: 0 | keeps: 1"),
+            "{text}"
+        );
+        assert!(text.contains("No file written.") && !text.contains("Show individual"));
+        assert!(!text.contains("2025-01-02"));
         assert!(text.contains("1 audited") && !text.contains('@') && !text.contains("sample-org"));
     }
 }
