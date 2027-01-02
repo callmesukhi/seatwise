@@ -2011,6 +2011,97 @@ fn grant_preflight_compares_complete_exports_even_when_counts_and_routes_agree()
 }
 
 #[test]
+fn grant_history_requires_two_dated_counts_and_reports_only_aggregate_changes() {
+    let dir = Workspace::new("grant-history");
+    let original = include_str!("../examples/connector.grants.csv");
+    fs::write(dir.0.join("trusted.csv"), original).unwrap();
+    let file = dir.0.join("new.csv");
+    let later = original.replace("2026-01-31", "2026-02-01");
+    fs::write(&file, &later).unwrap();
+    let run = |count: &str, flags: &[&str]| {
+        let mut args = vec![
+            "app",
+            "check-grants",
+            "custom",
+            "--workspace",
+            "workshop",
+            "--account",
+            "demo-team",
+            "--bound-grants",
+            "new.csv",
+            "--as-of",
+            "2026-02-01",
+            "--expect-count",
+            count,
+            "--json",
+        ];
+        args.extend(flags);
+        run_in(&dir.0, &args)
+    };
+    let flags = [
+        "--reference",
+        "trusted.csv",
+        "--reference-as-of",
+        "2026-01-31",
+        "--reference-count",
+        "4",
+    ];
+    for (args, code) in [
+        (&flags[..2], 1),
+        (&flags[..4], 2),
+        (&flags[2..], 2),
+        (&flags[4..], 2),
+    ] {
+        let result = run("4", args);
+        assert_eq!(result.status.code(), Some(code), "{}", text(&result.stderr));
+        assert!(result.stdout.is_empty());
+    }
+    for (index, value) in [(3, "2026-02-01"), (3, "2026-01-30"), (5, "0"), (5, "3")] {
+        let mut invalid = flags;
+        invalid[index] = value;
+        let result = run("4", &invalid);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+    }
+    let compare = |count, code| {
+        let result = run(count, &flags);
+        assert_eq!(result.status.code(), Some(code), "{}", text(&result.stderr));
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    assert_eq!(compare("4", 0)["passed"], true);
+    let changed = later
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("group-pro", "replacement-group")
+        .replace("app-7", "new-id")
+        .replace("sol@example.com,pro", "sol@example.com,basic");
+    fs::write(&file, &changed).unwrap();
+    assert_eq!(run("4", &flags).status.code(), Some(1));
+    assert_eq!(
+        compare("3", 3),
+        serde_json::json!({
+            "kind":"grant_export_history", "version":1, "format":"grants-v1",
+            "reference_as_of":"2026-01-31", "candidate_as_of":"2026-02-01",
+            "reference_assignments":4, "candidate_assignments":3, "changed_authorities":2,
+            "reference_blocked":{}, "candidate_blocked":{}, "passed":false,
+            "changes":{"added":1,"removed":2,"routes":0,"sources":0,"ids_compared":2,
+                       "authority_ids":0,"grant_ids":1,"user_ids":1}
+        })
+    );
+    fs::write(&file, later.replace("app-9", "app-7")).unwrap();
+    let ambiguous = compare("4", 3);
+    assert_eq!(
+        ambiguous["candidate_blocked"],
+        serde_json::json!({"mismatch":2})
+    );
+    assert_eq!(ambiguous["changes"]["routes"], 2);
+    assert_eq!(ambiguous["changes"]["ids_compared"], 2);
+    assert_eq!(ambiguous["changes"]["user_ids"], 0);
+}
+
+#[test]
 fn grant_preflight_keeps_directory_and_flat_dependencies_in_the_same_check() {
     let dir = Workspace::new("mixed-grant-preflight");
     let write = |name: &str, csv: &str| fs::write(dir.0.join(name), csv).unwrap();

@@ -11,6 +11,7 @@ use super::{Assignment, GrantId, GrantKind, Membership, Owner, grant_key, valid_
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Link {
+    #[serde(skip_serializing)]
     as_of: String,
     authority_id: String,
     child_group_id: String,

@@ -3,6 +3,7 @@
 
 mod direct;
 mod entra;
+mod history;
 mod links;
 mod okta;
 mod provider;
@@ -18,6 +19,7 @@ pub(crate) use direct::{DirectoryCheck, DirectoryFile};
 #[cfg(feature = "cli")]
 pub(crate) use entra::EntraReader;
 pub use entra::{EntraGroupComparison, EntraRoles};
+pub use history::{ExportChanges, ExportHistory};
 #[cfg(feature = "cli")]
 pub(crate) use okta::OktaReader;
 pub use okta::{OktaGroupComparison, OktaUsers};
@@ -415,6 +417,16 @@ struct Binding {
     source: GrantRecord,
 }
 
+impl Binding {
+    fn checked_route(&self, email: &UserEmail, unresolved: &BTreeSet<UserEmail>) -> Route {
+        let route = self.route?;
+        if unresolved.contains(email) {
+            return Err(Blocker::Mismatch);
+        }
+        Ok(route)
+    }
+}
+
 pub(crate) struct Subject {
     pub(crate) user_id: String,
     pub(crate) authority_id: String,
@@ -424,6 +436,7 @@ pub(crate) struct Subject {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
+    #[serde(skip_serializing)]
     as_of: String,
     application: String,
     workspace: String,
@@ -492,7 +505,8 @@ pub(super) fn workflow_transition(
                 tier.clone_into(&mut row.license);
                 rule.clone_into(&mut row.grant_id);
             }
-            records.record(&row.authority_id, &row)?;
+            // These raw observations have not both passed dated grant ingestion.
+            records.record(&row.authority_id, &(&row.as_of, &row))?;
         }
     }
     Ok(moved == 1 && expected.finish() == observed.finish())
@@ -504,6 +518,7 @@ struct Assignment {
     // Location is not part of the authority fingerprint.
     #[serde(skip)]
     record: usize,
+    #[serde(skip_serializing)]
     as_of: String,
     authority_id: String,
     grant_id: String,
@@ -517,6 +532,7 @@ struct Assignment {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Membership {
+    #[serde(skip_serializing)]
     as_of: String,
     authority_id: String,
     grant_id: String,
@@ -583,7 +599,7 @@ pub struct Grants {
     assignments: BTreeMap<Key, Binding>,
     directory_ids: BTreeMap<Key, Subject>,
     checks: BTreeMap<Key, AccessCheck>,
-    authorities: BTreeMap<String, [u8; 32]>,
+    authorities: BTreeMap<String, snapshots::Snapshot>,
     claims: BTreeMap<(String, String), BTreeSet<String>>,
 }
 
@@ -759,7 +775,7 @@ impl Grants {
             };
             result.bind(assignment, route, GrantRecord::Flat { grant });
         }
-        result.authorities = records.finish();
+        result.authorities = records.dated(date);
         Ok(result)
     }
 
@@ -935,7 +951,7 @@ impl Grants {
             return Err("incomplete directory membership coverage");
         }
         links.validate()?;
-        result.authorities = records.finish();
+        result.authorities = records.dated(date);
         Ok(result)
     }
 
@@ -1005,10 +1021,23 @@ impl Grants {
     }
 
     pub(super) fn changed_authorities(&self, other: &Self) -> usize {
+        self.authority_differences(other, |a, b| a != b)
+    }
+
+    fn authority_differences(
+        &self,
+        other: &Self,
+        differs: impl Fn(&snapshots::Snapshot, &snapshots::Snapshot) -> bool,
+    ) -> usize {
         let changed_or_removed = self
             .authorities
             .iter()
-            .filter(|(id, fingerprint)| other.authorities.get(*id) != Some(*fingerprint))
+            .filter(|(id, snapshot)| {
+                other
+                    .authorities
+                    .get(*id)
+                    .is_none_or(|next| differs(snapshot, next))
+            })
             .count();
         changed_or_removed
             + other
@@ -1028,6 +1057,14 @@ impl Grants {
         scope: Scope<'_>,
         expected: usize,
     ) -> Result<ExportSummary, &'static str> {
+        Ok(self.checked_export(scope, expected)?.0)
+    }
+
+    fn checked_export(
+        &self,
+        scope: Scope<'_>,
+        expected: usize,
+    ) -> Result<(ExportSummary, BTreeSet<UserEmail>), &'static str> {
         if scope.validate()?.collection == super::Collection::People {
             return Err("use the native Figma People workflow");
         }
@@ -1040,16 +1077,14 @@ impl Grants {
         if expected == 0 || self.assignments.len() != expected {
             return Err("expected a nonzero matching count of distinct subscription assignments");
         }
-        let identities = super::collector::index_identities(&[], self.subjects())?;
+        let unresolved = super::collector::index_identities(&[], self.subjects())?.unresolved;
         let mut blocked = BTreeMap::new();
         for ((email, _), binding) in &self.assignments {
-            if let Err(reason) = binding.route {
+            if let Err(reason) = binding.checked_route(email, &unresolved) {
                 *blocked.entry(reason).or_default() += 1;
-            } else if identities.unresolved.contains(email) {
-                *blocked.entry(Blocker::Mismatch).or_default() += 1;
             }
         }
-        Ok(ExportSummary {
+        let summary = ExportSummary {
             kind: "grant_export_check",
             version: 1,
             format: schema::FORMAT,
@@ -1057,7 +1092,8 @@ impl Grants {
             subscriptions: self.claims.len(),
             assignments: self.assignments.len(),
             blocked,
-        })
+        };
+        Ok((summary, unresolved))
     }
 
     /// Compare this reference with a second complete export for the same date and scope.
@@ -1070,17 +1106,25 @@ impl Grants {
         scope: Scope<'_>,
         expected: usize,
     ) -> Result<ExportComparison, &'static str> {
-        if self.date != candidate.date || self.layout != candidate.layout {
+        if self.date != candidate.date {
             return Err("compare grant exports with the same UTC date and layout");
         }
-        if !self.checks.is_empty() || !candidate.checks.is_empty() {
-            return Err("compare assignment exports before adding impact checks");
-        }
+        self.check_export_pair(candidate)?;
         Ok(ExportComparison {
             reference: self.preflight(scope, expected)?,
             candidate: candidate.preflight(scope, expected)?,
             changed_authorities: self.changed_authorities(candidate),
         })
+    }
+
+    fn check_export_pair(&self, candidate: &Self) -> Result<(), &'static str> {
+        if self.layout != candidate.layout {
+            return Err("compare grant exports with the same layout");
+        }
+        if !self.checks.is_empty() || !candidate.checks.is_empty() {
+            return Err("compare assignment exports before adding impact checks");
+        }
+        Ok(())
     }
 
     /// Compare both directions of a dated application inventory and a grant snapshot.

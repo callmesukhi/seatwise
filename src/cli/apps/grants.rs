@@ -79,13 +79,13 @@ pub(super) fn template(ui: &mut Terminal<'_>, key: &str, out: &Path) -> Result<(
 pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     formats(ui, false)?;
     let key = ui.prompt(
-        "Assignment file key, :check one CSV export, :compare two, :provider for same-day Entra/Okta JSON or :drift for a later report (Enter to cancel):",
+        "Grant CSVs: :check one, :compare same day, :history across days.\nEntra/Okta JSON: :provider same day, :drift across days.\nEnter a choice or a blank template key (Enter to cancel):",
     )?;
     if matches!(key.as_str(), ":provider" | ":drift") {
         return CompareProvider::guided(ui, key == ":drift");
     }
-    if matches!(key.as_str(), ":check" | ":compare") {
-        return guided_preflight(ui, key == ":compare");
+    if matches!(key.as_str(), ":check" | ":compare" | ":history") {
+        return guided_preflight(ui, &key);
     }
     if !key.is_empty() {
         let out = ui.prompt("New private .csv path (Enter to cancel):")?;
@@ -344,7 +344,7 @@ pub struct Preflight {
     /// Independent application account ID for --bound-grants only.
     #[arg(long, requires = "bound_grants", conflicts_with = "grants")]
     account: Option<String>,
-    /// Agreed UTC date for all files.
+    /// UTC date for the candidate and, unless comparing across days, the reference.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
     /// Independent number of distinct email and license pairs for this subscription.
@@ -355,9 +355,20 @@ pub struct Preflight {
     /// Compare with a separate trusted CSV or, for --assignments, a folder of layout-key.csv files.
     #[arg(long, value_name = "PATH")]
     reference: Option<PathBuf>,
+    /// Compare across days using this earlier UTC date for the trusted reference.
+    #[arg(long, value_parser = parse_date, requires_all = ["reference", "reference_count"])]
+    reference_as_of: Option<Date>,
+    /// Independent assignment count on the earlier day, even if unchanged.
+    #[arg(long, requires = "reference_as_of")]
+    reference_count: Option<usize>,
     /// Print aggregate counts without identities, paths or subscription names.
     #[arg(long)]
     json: bool,
+}
+
+struct GrantReference {
+    path: PathBuf,
+    earlier: Option<(Date, usize)>,
 }
 
 impl Preflight {
@@ -375,15 +386,23 @@ impl Preflight {
             self.files
                 .source()?
                 .ok_or("supply a complete assignment export")?,
-            self.reference.as_deref(),
+            self.reference.as_ref().map(|path| GrantReference {
+                path: path.clone(),
+                earlier: self.reference_as_of.zip(self.reference_count),
+            }),
             self.json,
         )
     }
 }
 
-fn guided_preflight(ui: &mut Terminal<'_>, compare: bool) -> Result<()> {
+fn guided_preflight(ui: &mut Terminal<'_>, mode: &str) -> Result<()> {
     ui.step("Check complete exports without a profile or roster. Enter cancels required fields.")?;
-    if compare {
+    if mode == ":history" {
+        writeln!(
+            ui.out,
+            "Start with the later export. Use the same layouts and independent counts for both days."
+        )?;
+    } else if mode == ":compare" {
         writeln!(
             ui.out,
             "Start with the candidate. Use the same snapshot and layout for the trusted reference."
@@ -417,7 +436,27 @@ fn guided_preflight(ui: &mut Terminal<'_>, compare: bool) -> Result<()> {
         workspace: &workspace,
         account: account.as_deref(),
     };
-    let reference = if compare {
+    let reference = if mode != ":check" {
+        let earlier = if mode == ":history" {
+            let Some([date, count]) = super::handoff::prompt_artifacts(
+                ui,
+                [
+                    "Earlier reference UTC date (YYYY-MM-DD):",
+                    "Independent assignment count on that earlier day:",
+                ],
+            )?
+            else {
+                return Ok(());
+            };
+            Some((
+                parse_date(&date)?,
+                count
+                    .parse()
+                    .map_err(|_| "enter a whole assignment count")?,
+            ))
+        } else {
+            None
+        };
         let prompt = match &source {
             Source::Flat(_) => "Separate trusted reference CSV:",
             Source::Directory { .. } => {
@@ -434,7 +473,10 @@ fn guided_preflight(ui: &mut Terminal<'_>, compare: bool) -> Result<()> {
         if path.is_empty() {
             return Ok(());
         }
-        Some(PathBuf::from(path))
+        Some(GrantReference {
+            path: path.into(),
+            earlier,
+        })
     } else {
         None
     };
@@ -446,7 +488,7 @@ fn guided_preflight(ui: &mut Terminal<'_>, compare: bool) -> Result<()> {
             .parse()
             .map_err(|_| "enter a whole assignment count")?,
         source,
-        reference.as_deref(),
+        reference,
         false,
     )?;
     Ok(())
@@ -489,13 +531,30 @@ fn show_export(ui: &mut Terminal<'_>, counts: &ExportSummary) -> Result<()> {
     Ok(())
 }
 
+fn show_export_comparison(
+    ui: &mut Terminal<'_>,
+    reference: &ExportSummary,
+    candidate: &ExportSummary,
+    changed_authorities: usize,
+) -> Result<()> {
+    write!(ui.out, "Reference: ")?;
+    show_export(ui, reference)?;
+    write!(ui.out, "Candidate: ")?;
+    show_export(ui, candidate)?;
+    writeln!(
+        ui.out,
+        "Changed authorities across all subscriptions: {changed_authorities}"
+    )?;
+    Ok(())
+}
+
 fn preflight(
     ui: &mut Terminal<'_>,
     scope: Scope<'_>,
     day: Date,
     expected: usize,
     source: Source,
-    reference: Option<&Path>,
+    reference: Option<GrantReference>,
     json: bool,
 ) -> Result<ExitCode> {
     if day > crate::people::today() {
@@ -511,20 +570,50 @@ fn preflight(
         }
         Ok(bytes)
     })?;
-    let passed = if let Some(path) = reference {
-        let comparison =
-            read_reference(path, &source, scope, day)?.compare_export(&grants, scope, expected)?;
+    let passed = if let Some(GrantReference {
+        path,
+        earlier: Some((date, count)),
+    }) = reference
+    {
+        let history = read_reference(&path, &source, scope, date)?
+            .compare_later_export(&grants, scope, count, expected)?;
+        if json {
+            writeln!(ui.out, "{}", history.json())?;
+        } else {
+            writeln!(ui.out, "Grant history: {date} to {day} UTC")?;
+            show_export_comparison(
+                ui,
+                &history.reference,
+                &history.candidate,
+                history.changed_authorities,
+            )?;
+            let changes = &history.changes;
+            writeln!(
+                ui.out,
+                "Email and license pairs: {} added | {} removed | {} changed routes or blockers | {} switched sources\n\
+                 ID comparisons: {} unblocked pairs | changed IDs (may overlap): {} authority, {} grant, {} user",
+                changes.added,
+                changes.removed,
+                changes.routes,
+                changes.sources,
+                changes.ids_compared,
+                changes.authority_ids,
+                changes.grant_ids,
+                changes.user_ids
+            )?;
+        }
+        history.passed()
+    } else if let Some(reference) = reference {
+        let comparison = read_reference(&reference.path, &source, scope, day)?
+            .compare_export(&grants, scope, expected)?;
         if json {
             writeln!(ui.out, "{}", comparison.json())?;
         } else {
-            write!(ui.out, "Reference: ")?;
-            show_export(ui, &comparison.reference)?;
-            write!(ui.out, "Candidate: ")?;
-            show_export(ui, &comparison.candidate)?;
-            writeln!(
-                ui.out,
-                "Changed authorities across all subscriptions: {}",
-                comparison.changed_authorities
+            show_export_comparison(
+                ui,
+                &comparison.reference,
+                &comparison.candidate,
+                comparison.changed_authorities,
             )?;
         }
         comparison.passed()
@@ -587,6 +676,12 @@ fn guided_grant_preflight_checks_a_bound_export_and_can_cancel_before_reading() 
     assert!(cancelled.contains("Later candidate UTC date"));
     assert!(cancelled.contains("Candidate report JSON:"));
     assert!(!cancelled.contains("Provider history:"));
+    let later = ":history\ncustom\nworkshop\n2026-02-01\n4\nmissing.csv\n\ny\ndemo-team\n";
+    for last in ["\n", "2026-01-31\n\n", "2026-01-31\n4\n\n"] {
+        let cancelled = session(&format!("{later}{last}"));
+        assert!(cancelled.contains("Earlier reference UTC date"));
+        assert!(!cancelled.contains("Grant history:"));
+    }
 }
 
 pub(super) enum Check<'a> {

@@ -580,6 +580,27 @@ The `grant_export_comparison` v1 result reports scoped `assignments`, `reference
 
 Exit **0** (`passed: true`) requires no differences or blockers. Exit **3** means investigate drift or blockers, even the same blocker on both sides. Invalid inputs return **1** without a comparison. Separate paths don't prove independent collection. Two exports can omit the same dependency. The administrator still needs to [reconcile ownership](#compare-assignment-owners) against the application inventory.
 
+#### Diagnose changes between grant deliveries
+
+When an ownership check stops a scheduled audit, compare the original `grants-v1` files with a later delivery. Choose **21** then `:history` (later export first), or supply both dates and both independent assignment counts. For example, if the workshop had four email and license pairs on January 31 and three on February 1:
+
+```sh
+seatwise app check-grants custom --workspace workshop --account demo-team \
+  --bound-grants new.csv --as-of 2026-02-01 --expect-count 3 \
+  --reference examples/connector.grants.csv --reference-as-of 2026-01-31 \
+  --reference-count 4 --json
+```
+
+Use the same layouts and subscription for both exports. Each date must match **every** file in its set, including dependencies. The earlier date must precede the candidate date, which cannot be in the future. Supply two positive counts even if they're equal. Without the two reference flags, `--reference` still checks the same day and count.
+
+`grant_export_history` v1 reports each day's assignment count and blockers. `changed_authorities` covers all subscriptions, including changes to nested groups or other workspaces. It ignores date rollover and row order, not duplicate rows. `changes` describes only the selected subscription:
+
+- `added` and `removed` count normalized email and license pairs, not people. A change of email or tier can appear as one of each. Seatwise doesn't infer a transfer.
+- `routes` counts pairs whose owner, grant kind or primary blocker changed. `sources` counts unblocked pairs switching between flat and directory records.
+- `ids_compared` counts pairs with unblocked directory routes on both days or bound-flat routes on both days. `authority_ids`, `grant_ids` and `user_ids` count differing values and can overlap. A directory user ID identifies the upstream subject, not the application account. Email-only flat grants and ambiguous routes still affect the full authority comparison but not these ID counts.
+
+Exit **3** means a difference anywhere or a scoped blocker on either day. Exit **0** means neither was found. Invalid evidence exits **1** without a report. This check doesn't update pins or prove that the same people still have access. Check both application rosters and any required provider JSON separately.
+
 ### Compare independent provider reports
 
 Use **21** then `:provider` or `app compare-provider` to check a new exporter against a trusted one. Run both on the same frozen input. Directory CSVs cannot show every provider detail: replacing an Entra group's app-role assignment can leave the group, members and tier unchanged.
@@ -5090,7 +5111,7 @@ For profiles with `direct_check` or `group_check`, the ownership pin also covers
 
 **Upgrading:** If the portfolio uses either provider check, independently review the maps and reports and capture a new ownership pin before scheduling with this build. Keep the [settings pin](#check-scheduled-settings) too. Portfolios without those checks retain their existing ownership pins. Retain the original reports and map digests separately to [diagnose later differences](#diagnose-changes-between-provider-deliveries).
 
-This isn't a fingerprint of every row in an organization-wide export. Unrelated changes outside the mapped assignments don't rotate it. Normal checks for shared, nested and conflicting grants still apply. Figma, policy protections, activity and billing terms remain outside the pin. Investigate changes against both sources before replacing a trusted pin. Never use a pin as approval to modify access.
+This isn't a fingerprint of every row in an organization-wide export. Unrelated changes outside the mapped assignments don't rotate it. Normal checks for shared, nested and conflicting grants still apply. Figma, policy protections, activity and billing terms remain outside the pin. [Compare dated grant exports](#diagnose-changes-between-grant-deliveries) and investigate changes against both sources before replacing a trusted pin. Never use a pin as approval to modify access.
 
 #### Check Figma assignment continuity
 

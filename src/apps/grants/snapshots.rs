@@ -3,10 +3,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::civil::Date;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{Grants, Scope};
+
+// Every row is checked against the snapshot day on ingestion. Only historical
+// comparisons may compare the content alone, never coverage or routing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    day: Date,
+    pub(super) content: [u8; 32],
+}
 
 #[derive(Default)]
 pub(super) struct Records(BTreeMap<String, Vec<[u8; 32]>>);
@@ -34,13 +43,20 @@ impl Records {
             })
             .collect()
     }
+
+    pub(super) fn dated(self, day: Date) -> BTreeMap<String, Snapshot> {
+        self.finish()
+            .into_iter()
+            .map(|(id, content)| (id, Snapshot { day, content }))
+            .collect()
+    }
 }
 
 // Remember disagreements, but don't block an independent directory just
 // because two unselected sources disagree with each other.
 #[derive(Default)]
 pub(crate) struct Authorities {
-    snapshots: BTreeMap<String, Option<[u8; 32]>>,
+    snapshots: BTreeMap<String, Option<Snapshot>>,
     by_subscription: BTreeMap<(String, String), BTreeSet<String>>,
 }
 

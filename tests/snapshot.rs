@@ -1041,6 +1041,41 @@ fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
     assert!(!drift.passed() && !drift.json().to_string().contains('@'));
     assert!(!check_export(roles, &users.replace("subject-1", "other-id")).passed());
     assert!(!check_export(roles, &users.replace("subject-3", "new-leaf-id")).passed());
+    let later = |roles: &str, members: &str, flat: &str| {
+        let dated = |csv: &str| csv.replace("2026-01-31", "2026-02-01");
+        Grants::from_directory_with_links(
+            dated(roles).as_bytes(),
+            dated(members).as_bytes(),
+            dated(links).as_bytes(),
+            "custom",
+            "studio",
+            "2026-02-01".parse().unwrap(),
+        )
+        .unwrap()
+        .with_bound_flat_grants(dated(flat).as_bytes())
+        .unwrap()
+    };
+    let refresh = later(roles, reordered, flat);
+    let history = |next: &Grants| export.compare_later_export(next, scope, 2, 2).unwrap();
+    assert!(history(&refresh).passed());
+    assert!(Grants::check_consistency([&export, &refresh]).is_err());
+    assert!(export.compare_export(&refresh, scope, 2).is_err());
+    assert!(export.compare_later_export(&export, scope, 2, 2).is_err());
+    assert!(refresh.compare_later_export(&export, scope, 2, 2).is_err());
+    let elsewhere = history(&later(&other, users, flat));
+    assert!(!elsewhere.passed());
+    assert_eq!(elsewhere.changed_authorities, 1);
+    assert_eq!(elsewhere.changes.ids_compared, 2);
+    assert_eq!(elsewhere.changes.routes, 0);
+    let changed = history(&later(
+        roles,
+        &users.replace("subject-1", "replacement"),
+        &flat.replace("vendor,", "vendor2,"),
+    ));
+    assert_eq!(changed.changes.user_ids, 1);
+    assert_eq!(changed.changes.authority_ids, 1);
+    assert_eq!(changed.changed_authorities, 3);
+    assert!(!changed.json().to_string().contains('@'));
     candidate.insert("assignments", &other);
     let changed = compare(&candidate).unwrap();
     assert!(matches!(
@@ -1053,6 +1088,10 @@ fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
     ));
     assert!(!changed.matches() && !changed.json().to_string().contains('@'));
     let shared = format!("{roles}2026-01-31,west,design,okta,group,gong,sales,paid\n");
+    let blocked = history(&later(&shared, users, flat));
+    assert_eq!(blocked.changes.routes, 1);
+    assert_eq!(blocked.changes.ids_compared, 1);
+    assert_eq!(blocked.json()["candidate_blocked"]["shared"], 1);
     candidate.insert("assignments", &shared);
     assert!(matches!(
         compare(&candidate).unwrap(),

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare grant CSVs across days](docs/applications.md#diagnose-changes-between-grant-deliveries) with **21** then `:history` or `app check-grants --reference PATH --reference-as-of DATE --reference-count N`. Check two independent counts and see assignment, routing and ID changes without sharing a roster.
 - [Find a task at home](docs/applications.md#choose-an-application-in-the-terminal) with `?` and a few words, such as `?renewal savings`. Results show the task number and hints without starting a workflow.
 - [Diagnose later Entra and Okta deliveries](docs/applications.md#diagnose-changes-between-provider-deliveries) with `app compare-provider --candidate-as-of YYYY-MM-DD` or **21** then `:drift`. See which fields changed without exposing identities or replacing an ownership pin.
 - [Scheduled ownership pins](docs/applications.md#check-all-scheduled-audit-inputs) now detect changes to required Okta and Entra assignments even when grant CSVs still match. If you use `direct_check` or `group_check`, review the maps and reports and recapture your ownership pin. Other portfolios keep their pins.

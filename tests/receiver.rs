@@ -100,6 +100,7 @@ impl Workflow {
                 access = access.replace("kit@example.com,basic,true", "kit@example.com,basic,false")
             }
             (1, "duplicate") => grants.push_str(OTHER),
+            (1, "stale-dependency") => grants = grants.replacen(DAY, "2026-12-19", 1),
             (1, "empty-file") => grants.clear(),
             _ => {}
         }
@@ -543,6 +544,7 @@ fn receiver_never_converts_an_uncertain_write_or_partial_sync_into_success() {
         "midnight",
         "duplicate",
         "dependency-after",
+        "stale-dependency",
         "empty-file",
     ] {
         fixture(

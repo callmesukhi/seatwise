@@ -2862,6 +2862,22 @@ def check_connector(directory, run):
     reference.write_bytes(original)
     if not json.loads(run(*compare))["passed"]:
         raise SystemExit("Matching workshop grants should pass without a profile")
+    earlier = original.replace(b"2026-01-31", b"2026-01-30")
+    reference.write_bytes(earlier)
+    run(*compare, expected=1)
+    history = (*compare, "--reference-as-of", "2026-01-30", "--reference-count")
+    run(*history, "3", expected=1)
+    if not json.loads(run(*history, "4"))["passed"]:
+        raise SystemExit("Date rollover alone changed a workshop grant")
+    reference.write_bytes(earlier.replace(b"group-pro", b"previous-group"))
+    if json.loads(run(*history, "4", expected=3)) != {
+            "kind": "grant_export_history", "version": 1, "format": "grants-v1",
+            "reference_as_of": "2026-01-30", "candidate_as_of": "2026-01-31",
+            "reference_assignments": 4, "candidate_assignments": 4, "changed_authorities": 1,
+            "reference_blocked": {}, "candidate_blocked": {}, "passed": False,
+            "changes": {"added": 0, "removed": 0, "routes": 0, "sources": 0,
+                        "ids_compared": 4, "authority_ids": 0, "grant_ids": 1, "user_ids": 0}}:
+        raise SystemExit("Missed a replacement group between deliveries or exposed private data")
     reference.unlink()
     profile = directory / "seatwise.d/workshop.toml"
     shutil.copyfile(directory / "examples/connector.toml", profile)

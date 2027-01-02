@@ -96,7 +96,7 @@ const EVIDENCE: &[Task] = &[
     (
         "21",
         "Prepare assignment evidence templates or check an export",
-        "Grant CSVs or Okta/Entra JSON (:provider same day, :drift across days)",
+        "Grant CSVs (:check, :compare, :history across days) or Okta/Entra JSON (:provider same day, :drift across days)",
     ),
     (
         "31",
