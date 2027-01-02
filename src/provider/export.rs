@@ -27,13 +27,16 @@ pub struct Export {
     pub users: Vec<User>,
 }
 
-pub(crate) struct Local {
+/// A validated, read-only directory export for offline comparisons.
+pub struct Local {
     groups: BTreeMap<String, Group>,
     users: BTreeMap<String, User>,
 }
 
 impl Local {
-    pub(crate) fn parse(
+    /// Check the directory, Figma tenant, identities, memberships and UTC date.
+    /// The export must be from today or yesterday even without an expected date.
+    pub fn parse(
         bytes: &[u8],
         settings: &Connection,
         expected: Option<Date>,

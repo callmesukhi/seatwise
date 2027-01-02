@@ -21,7 +21,7 @@ pub(super) fn write(out: impl Write, data: &Export<'_>) -> Result<()> {
     let (mut types, mut sheets, mut links) = (String::new(), String::new(), String::new());
     let mut names = vec!["Overview"];
     if data.recommendations.is_some() {
-        names.push("Recommendations");
+        names.push(data.detail_title());
     }
     for (i, name) in names.iter().enumerate() {
         let n = i + 1;

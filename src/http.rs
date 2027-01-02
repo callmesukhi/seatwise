@@ -9,14 +9,7 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body};
 use zeroize::Zeroizing;
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, thiserror::Error)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WriteFailure {
-    #[error("outcome unknown")]
-    Unknown,
-    #[error("rejected")]
-    Rejected,
-}
+pub(crate) use crate::receipts::WriteFailure;
 
 pub(crate) fn agent() -> Agent {
     Agent::config_builder()
@@ -36,6 +29,15 @@ pub(crate) fn agent() -> Agent {
 
 pub(crate) fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
+pub(crate) fn api_key(token: &str) -> Option<HeaderValue> {
+    if !valid_token(token) {
+        return None;
+    }
+    let mut header = HeaderValue::from_str(token).ok()?;
+    header.set_sensitive(true);
+    Some(header)
 }
 
 pub(crate) fn authorization(scheme: &str, token: &str) -> Option<HeaderValue> {
@@ -58,15 +60,19 @@ pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
-pub(crate) fn read_json<T: DeserializeOwned>(
-    mut response: Response<Body>,
-) -> Result<T, InvalidResponse> {
-    let data = response
+pub(crate) fn json_bytes(mut response: Response<Body>) -> Result<Vec<u8>, InvalidResponse> {
+    response
         .body_mut()
         .with_config()
         .limit(10 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|_| InvalidResponse)?;
+        .map_err(|_| InvalidResponse)
+}
+
+pub(crate) fn read_json<T: DeserializeOwned>(
+    response: Response<Body>,
+) -> Result<T, InvalidResponse> {
+    let data = json_bytes(response)?;
     serde_json::from_slice(&data).map_err(|_| InvalidResponse)
 }
 

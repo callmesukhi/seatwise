@@ -3,21 +3,16 @@
 
 use std::collections::BTreeSet;
 
+use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::api::{Error, Graph, Result};
 use crate::Seat;
 use crate::config::{EntraGroups, ObjectId};
+use crate::entra_group::Group;
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Grant {
-    pub(crate) seat: Seat,
-    pub(crate) group_id: ObjectId,
-    pub(crate) role_id: ObjectId,
-}
+pub(crate) use crate::snapshot::EntraGrant as Grant;
 
 pub(crate) struct Mapping {
     pub(crate) grants: Vec<Grant>,
@@ -80,43 +75,6 @@ impl RoleAssignment {
             && self.resource_id.as_str() == app
             && self.principal_id == grant.group_id
             && self.app_role_id == grant.role_id
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Group {
-    id: ObjectId,
-    security_enabled: bool,
-    mail_enabled: bool,
-    group_types: Vec<String>,
-    assigned_licenses: Vec<IgnoredAny>,
-    // These selected properties can legitimately be null, but not absent.
-    is_assignable_to_role: Value,
-    is_management_restricted: Value,
-    visibility: Value,
-    on_premises_sync_enabled: Value,
-    on_premises_security_identifier: Value,
-    membership_rule: Value,
-    membership_rule_processing_state: Value,
-}
-
-impl Group {
-    fn is_dedicated(&self) -> bool {
-        self.security_enabled
-            && !self.mail_enabled
-            && self.group_types.is_empty()
-            && self.assigned_licenses.is_empty()
-            && matches!(self.is_assignable_to_role, Value::Null | Value::Bool(false))
-            && matches!(
-                self.is_management_restricted,
-                Value::Null | Value::Bool(false)
-            )
-            && (self.visibility.is_null() || self.visibility == "Private")
-            && self.on_premises_sync_enabled.is_null()
-            && self.on_premises_security_identifier.is_null()
-            && self.membership_rule.is_null()
-            && self.membership_rule_processing_state.is_null()
     }
 }
 
@@ -195,9 +153,7 @@ impl Graph<'_> {
 
     fn check_group(&self, grant: &Grant) -> Result<()> {
         let id = &grant.group_id;
-        let group: Group = self.get(&format!(
-            "groups/{id}?$select=id,securityEnabled,mailEnabled,groupTypes,assignedLicenses,isAssignableToRole,isManagementRestricted,visibility,onPremisesSyncEnabled,onPremisesSecurityIdentifier,membershipRule,membershipRuleProcessingState"
-        ))?;
+        let group: Group = self.get(&format!("groups/{id}?$select={}", Group::FIELDS))?;
         if group.id != *id || !group.is_dedicated() {
             return Err(Error::Ownership);
         }

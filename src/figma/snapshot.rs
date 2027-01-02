@@ -1,31 +1,11 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Candidate, Client, Direct, ScimError};
-use crate::Seat;
-use crate::snapshot::{Verification, valid_batch};
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Record {
-    record: usize,
-    user_id: String,
-    previous_seat: Seat,
-    target_seat: Seat,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    version: u8,
-    provider: String,
-    created_at: String,
-    export_date: String,
-    tenant_id: String,
-    changes: Vec<Record>,
-}
+use crate::snapshot::{
+    DirectRecord as Record, DirectSnapshot as Snapshot, Verification, valid_batch,
+};
 
 pub(crate) fn parse_snapshot(
     bytes: &[u8],

@@ -26,12 +26,7 @@ impl<'a> Api<'a> {
     ) -> Result<Self, Error> {
         let base = settings.endpoint(kind).ok_or(Error::Invalid)?;
         let auth = if kind == ProviderKind::JumpCloud {
-            if !http::valid_token(token) {
-                return Err(Error::Token);
-            }
-            let mut value = HeaderValue::from_str(token).map_err(|_| Error::Token)?;
-            value.set_sensitive(true);
-            value
+            http::api_key(token).ok_or(Error::Token)?
         } else {
             http::authorization("Bearer", token).ok_or(Error::Token)?
         };

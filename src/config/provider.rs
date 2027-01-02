@@ -4,11 +4,9 @@ use super::{ConfigIssue, ObjectId, valid_figma_id, valid_host};
 use crate::provider::{SeatGroups, opaque_id};
 
 /// Additional directory sources. These can reconcile but cannot apply changes.
-#[derive(
-    Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, clap::ValueEnum,
-)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum), value(rename_all = "lower"))]
 #[serde(rename_all = "lowercase")]
-#[value(rename_all = "lower")]
 pub enum ProviderKind {
     /// Google Workspace Admin SDK.
     Google,

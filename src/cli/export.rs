@@ -9,9 +9,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::{ReportDetails, Result, gap_text, write_private_file};
+use super::{ReportDetails, Result, write_private_file};
 use crate::report::{Estimate, Impact, Report, Summary};
-use crate::{Decision, EvidenceGap, Recommendation, Seat};
+use crate::{Decision, Recommendation, Seat};
 
 const PROJECTION: &str = "Projections include all proposals, not just changes eligible for automation. Reviews and exclusions keep their seats.";
 const USAGE_NOTE: &str = "Active paid counts paid assignments with dated activity inside a product window, including views. It does not establish a need for a paid seat.";
@@ -87,7 +87,7 @@ struct Export<'a> {
 }
 
 #[derive(Serialize)]
-struct Row<'a> {
+pub(super) struct Row<'a> {
     record: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     email: Option<&'a str>,
@@ -104,7 +104,7 @@ impl<'a> Export<'a> {
             report
                 .records
                 .iter()
-                .map(|(record, rec)| Row::new(*record, rec, detail_level == ReportDetails::Emails))
+                .filter_map(|(record, rec)| Row::for_report(*record, rec, detail_level))
                 .collect()
         });
         Self {
@@ -122,15 +122,38 @@ impl<'a> Export<'a> {
         headers.extend(["Current", "Target", "Decision", "Confidence", "Evidence"]);
         headers
     }
+
+    fn detail_title(&self) -> &'static str {
+        match self.detail_level {
+            ReportDetails::FollowUps => "Manual follow-ups",
+            ReportDetails::Proposals => "Proposals only",
+            _ => "Recommendations",
+        }
+    }
 }
 
 impl<'a> Row<'a> {
-    fn new(record: usize, rec: &'a Recommendation, emails: bool) -> Self {
+    pub(super) fn for_report(
+        record: usize,
+        rec: &'a Recommendation,
+        level: ReportDetails,
+    ) -> Option<Self> {
+        let follow_up = level == ReportDetails::FollowUps;
+        if level == ReportDetails::Summary
+            || (follow_up && !rec.needs_human_review())
+            || (level == ReportDetails::Proposals && rec.proposed_change().is_none())
+        {
+            return None;
+        }
         let (decision, confidence, evidence) = match rec.decision() {
             Decision::Change { confidence, .. } => (
                 "Change",
                 Some(confidence),
-                Cow::Borrowed(rec.reason().as_str()),
+                Cow::Borrowed(if level == ReportDetails::Proposals {
+                    "Activity details omitted. Check evidence before approving."
+                } else {
+                    rec.reason().as_str()
+                }),
             ),
             Decision::Keep { confidence } => (
                 "Keep",
@@ -138,30 +161,25 @@ impl<'a> Row<'a> {
                 Cow::Borrowed(rec.reason().as_str()),
             ),
             Decision::NeedsReview { gaps } => {
-                // The original reason can include a malformed cell or an arbitrary header.
-                let evidence = gaps
-                    .as_slice()
-                    .iter()
-                    .map(|gap| match gap {
-                        EvidenceGap::UnknownActivityColumn { .. } => {
-                            "unrecognized activity column".to_owned()
-                        }
-                        other => gap_text(other),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                ("Review", None, Cow::Owned(evidence))
+                ("Review", None, Cow::Owned(gaps.report_text(follow_up)))
             }
         };
-        Self {
+        Some(Self {
             record,
-            email: emails.then(|| rec.user().as_str()),
+            email: (level == ReportDetails::Emails).then(|| rec.user().as_str()),
             current: rec.current_seat(),
             target: rec.proposed_change().map(|change| change.target()),
             decision,
             confidence: confidence.map(|c| format!("{c:?}")),
             evidence,
-        }
+        })
+    }
+
+    pub(super) fn follow_up(&self) -> String {
+        format!(
+            "Record {}: {} | {}",
+            self.record, self.current, self.evidence
+        )
     }
 
     fn cells(&self) -> impl Iterator<Item = &str> {
@@ -223,6 +241,11 @@ fn csv_report(out: impl Write, data: &Export<'_>) -> Result<()> {
     };
     let s = data.summary;
     metric("audit", "as_of", &s.as_of, "", "")?;
+    if data.detail_level == ReportDetails::FollowUps {
+        metric("audit", "detail_level", "follow_ups", "", "")?;
+    } else if data.detail_level == ReportDetails::Proposals {
+        metric("audit", "detail_level", "proposals", "", "")?;
+    }
     metric("audit", "mapping_version", s.mapping_version, "", "")?;
     metric(
         "audit",
@@ -355,12 +378,8 @@ fn csv_report(out: impl Write, data: &Export<'_>) -> Result<()> {
     Ok(())
 }
 
-// CSV quoting alone doesn't prevent spreadsheets from interpreting text as a formula.
 fn csv_email(email: &str) -> Cow<'_, str> {
-    if email.starts_with([
-        '=', '+', '-', '@', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}', '\u{feff}',
-    ]) || email.starts_with(char::is_control)
-    {
+    if crate::formula_like(email) {
         Cow::Owned(format!("'{email}"))
     } else {
         Cow::Borrowed(email)

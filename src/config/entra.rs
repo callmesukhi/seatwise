@@ -16,13 +16,7 @@ impl TryFrom<String> for ObjectId {
     type Error = &'static str;
 
     fn try_from(mut id: String) -> Result<Self, Self::Error> {
-        if id.len() != 36
-            || id == "00000000-0000-0000-0000-000000000000"
-            || !id.bytes().enumerate().all(|(i, b)| match i {
-                8 | 13 | 18 | 23 => b == b'-',
-                _ => b.is_ascii_hexdigit(),
-            })
-        {
+        if !crate::user::nonzero_uuid(&id) {
             return Err("expected a nonzero Entra object GUID");
         }
         id.make_ascii_lowercase();

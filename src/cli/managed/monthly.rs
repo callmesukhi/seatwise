@@ -161,8 +161,11 @@ fn managed<P: Provider>(
     snapshot: Option<&Path>,
 ) -> Result<()> {
     let (mut preview, count) = client.reconcile(review.people, review.date)?;
-    if let Some(plan) = plan {
-        plan.check_or_save(&client, &preview)?;
+    let matched = match plan {
+        Some(plan) => plan.check_or_save(&client, &preview)?,
+        None => None,
+    };
+    if matched.is_some() {
         writeln!(
             ui.out,
             "  Review plan matches the current inputs and live proposals."
@@ -191,6 +194,7 @@ fn managed<P: Provider>(
         &client,
         &preview,
         snapshot.ok_or("missing snapshot path")?,
+        matched.as_ref(),
     )
 }
 

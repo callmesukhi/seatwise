@@ -16,8 +16,12 @@ seatwise audit people.csv --as-of YYYY-MM-DD --export reports/review.xlsx --repo
 | `--report-details` | File contents |
 |---|---|
 | `summary` (default) | Counts, proposed moves, assigned and projected seats by tier, and any configured financial estimates. |
+| `proposals` | Full summary plus only proposed moves by record, with current seat, target seat and confidence. No email or individual activity dates. Choose `p` at the export prompt. |
+| `follow-ups` | Full summary plus only manual reviews, with record number, current seat and evidence gaps. No email, raw invalid values, unknown header names or individual activity dates. Choose `f` at the export prompt. |
 | `records` | Summary plus logical CSV record number, seat, decision, proposed target if any, confidence and evidence or review gaps. |
 | `emails` | Everything in `records` plus normalized email addresses. |
+
+Use `--show proposals` for proposed seat changes or `--show follow-ups` for manual reviews on screen. In JSON, `detail_level: "follow_ups"` means `recommendations` contains only the records to investigate. Counts and projections still describe the full audit. To [preview a Figma selection](applications.md#preview-figma-alongside-mapped-proposals), save a portfolio JSON rather than a standalone People report.
 
 Record 1 is the header. A multiline CSV record counts once; excluded and quarantined records leave gaps. Record numbers can identify people when combined with the source file. Even summaries can contain contract prices. Use a new filename every time. Files are created with mode `0600` on Unix; restrict the parent directory's permissions on Windows. Keep reports out of version control and shared logs.
 
@@ -32,13 +36,13 @@ Record 1 is the header. A multiline CSV record counts once; excluded and quarant
 
 Every report counts assignments and projections per tier for all accepted people and separately for guests, even those excluded by policy. **Active paid** is the number of paid assignees with at least one dated use or edit in that product's configured window. Views count as use, not proof that a paid license is required. Missing dates don't prove inactivity. `non_scim_changes` counts proposals without affirmative CSV provisioning, not the total blocked by a live provider.
 
-For named department totals, add `--directory directory.csv --departments` to an audit with `--export`. Only matching export-day department evidence is used; missing evidence has a separate row. Department names and small groups can be sensitive, so they are opt-in, never printed in the summary or included in scheduled reports. JSON uses `usage` (absent tiers have zero assignments); CSV uses section `usage` with the population in `target`.
+For named department totals, add `--directory directory.csv --departments` to an audit with `--export`, or just `--departments` for a single Figma profile with a [saved directory](applications.md#save-figma-evidence). Only matching export-day department evidence is used; missing evidence has a separate row. Department names and small groups can be sensitive, so they are opt-in, never printed in the summary or included in scheduled reports. JSON uses `usage` (absent tiers have zero assignments); CSV uses section `usage` with the population in `target`.
 
 ## Estimate billing impact
 
 Without `[billing]` there are no price estimates. Use a complete export for the population covered by the contract. The starting inventory counts **all accepted rows**, even excluded guests. The projection assumes every proposed move and leaves all other seats unchanged. If any records are quarantined or assignments exceed purchases in any tier, Seatwise withholds capacity and cost estimates but still makes recommendations.
 
-To try the calculation, add this table to a **copy** of the [example policy](../examples/seatwise.toml). These are fictional amounts, not Figma prices:
+For a named Figma profile, use [subscription setting 4](applications.md#update-a-subscription) to compare rates against the saved export before saving. In Rust, `summary.with_billing(config.billing())` recalculates the financials without reevaluating the decisions. To try the calculation manually, add this table to a **copy** of the [example policy](../examples/seatwise.toml). These are fictional amounts, not Figma prices:
 
 ```toml
 [billing]
@@ -70,11 +74,21 @@ Choose one summary JSON per UTC month for the same population and comparable pro
 
 Use `--snapshot` repeatedly to include change batches, with or without reports. Keep the corresponding `.receipt.jsonl` beside each original pre-change JSON. Seatwise checks the snapshot digest, approval, attempt order and results. A missing terminal event means interruption, not success. The digest ties the files together but is not a signature. Use `--show-records` for record numbers and transitions **in the terminal only**. Use provider `verify` for live status.
 
+To check the original files against independently retained digests, use [`check-receipt`](approvals.md#check-an-archived-execution-receipt). Unlike `history`, this checks the full saved preview for a plan-linked approval and distinguishes completed batches from stopped or interrupted ones by exit code.
+
+For plan-linked approvals, [capture independent Figma exports](approvals.md#compare-independent-figma-exports) with `capture-observations` or guided task **34**. Keep the manifest digest private and separate. Later, `check-receipt --observed` reports selected and unselected outcomes without printing that digest. An unexpected change outside the selection requires investigation even if every recorded operation succeeded.
+
+With [separately pinned Okta or Entra observations](approvals.md#check-independent-okta-or-entra-assignments), v4 also reports `observations.idp.selected` and `observations.idp.excluded`. These count the same proposals from the upstream perspective. Don't add them to the Figma population or treat an absent `idp` section in an older report as a match.
+
+With [original audit inputs](approvals.md#reproduce-original-audit-decisions), v5 reports `policy.selected`, `policy.excluded` and `policy.other_proposals`. Only requested observation layers appear. Even a completed receipt with matching seats needs investigation if the reviewed reasons or confidence don't reproduce.
+
 `--dashboard` creates a new, standalone, read-only HTML file without scripts, external requests, department names or individual records. Expand a month for assignments, guest consumption and projections. Add `--financials` to include monthly cost and savings comparisons in both the terminal and dashboard (one currency, no conversion, negative savings are increases). Costs are omitted by default.
 
 Open the dashboard locally or put **only that file** behind authenticated HTTPS on a private static host. Do not serve the reports directory. No access control is built into the file.
 
 ## Schedule an offline audit
+
+For multiple saved profiles, first [check the entire workspace](applications.md#check-all-scheduled-audit-inputs) with `seatwise app check --all`. This does not write a report. Exit 3 from the **check** means blocked inputs, unlike exit 3 from the **audit** below. Add `--expect-scope approved.json` to both the check and `audit --all --scheduled` to stop if any application/workspace pair differs from a trusted full summary.
 
 Use cron, launchd or Task Scheduler to run `audit --scheduled` **once per completed export**. Seatwise doesn't install a job, fetch data, read credentials or contact providers, even in a live management mode. It requires the CSV, the actual UTC export date (**today or yesterday**) and a new report path. It never prompts and rejects both `--show` and `--report-details`.
 
@@ -92,6 +106,10 @@ exec /path/to/seatwise audit --scheduled people.csv \
 
 Supply the CSV and date together before the job starts. Never substitute the scheduler's clock or the file modification time. This example saves one report per export date; choose a different filename for a second run. On Windows, set the task's working directory and use the absolute path to `seatwise.exe`. Protect scheduler logs too.
 
+To prevent yesterday's file from standing in for a missed refresh, add `--expect-date YYYY-MM-DD` to `audit --scheduled` and [the portfolio check](applications.md#check-all-scheduled-audit-inputs). This compares the actual date of each selected inventory with the required batch date. It does not replace `--as-of`, change the freshness window or select an older inbox file. A mismatch exits 1 from the audit without saving a report.
+
+For a recurring job with different vendor reporting days, [require today or yesterday per profile](applications.md#require-a-different-day-per-profile) instead. The rule applies to named profiles, not a standalone People CSV.
+
 | Exit | Meaning for `audit --scheduled` |
 |---|---|
 | `0` | Summary saved. No findings need attention. |
@@ -102,6 +120,8 @@ Supply the CSV and date together before the job starts. Never substitute the sch
 Treat `3` as a request to review the report, **not** a failed job to retry. Ordinary `audit` still succeeds with findings. Never schedule provider changes: [approval requires a terminal](approvals.md).
 
 ### Delivered exports
+
+For saved application profiles, use [`seatwise app deliver`](applications.md#deliver-an-inventory) to validate and copy each completed CSV to its own inbox. Stop on delivery failure even if a previous file still qualifies. Run the portfolio check after all deliveries succeed.
 
 An administrator or trusted delivery job can finish writing a complete export outside a private inbox, then atomically rename it to `people-YYYY-MM-DD.csv` using the **actual UTC export date**. Run `seatwise audit --scheduled --inbox incoming --export reports/new.json` with a new output name each time. Seatwise chooses today's file over yesterday's, refuses future, malformed or non-regular deliveries, and never substitutes an older file for a broken new one. It cannot authenticate filenames; restrict write access. This does not scrape Figma or download a People CSV.
 

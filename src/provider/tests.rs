@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::ProviderKind::{self, *};
+#[cfg(feature = "cli")]
 use crate::figma::mock::{Requests, agent, response};
 use crate::{Config, people::today};
 use serde_json::{Value, json};
@@ -10,6 +11,7 @@ const UUIDS: [&str; 4] = [
     "33333333-3333-3333-3333-333333333333",
     "44444444-4444-4444-4444-444444444444",
 ];
+#[cfg(feature = "cli")]
 const USER: &str = "55555555-5555-5555-5555-555555555555";
 const ENV: &str = "66666666-6666-6666-6666-666666666666";
 const JC: &str = "0123456789abcdef01234567";
@@ -40,6 +42,7 @@ fn policy(kind: ProviderKind) -> String {
     )
 }
 
+#[cfg(feature = "cli")]
 fn check(
     kind: ProviderKind,
     host: &str,
@@ -86,6 +89,7 @@ fn check(
     (result, requests)
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn google_checks_nested_members_and_onelogin_uses_roles_not_group_id() {
     let (result, requests) = check(
@@ -123,6 +127,7 @@ fn google_checks_nested_members_and_onelogin_uses_roles_not_group_id() {
     assert_eq!(log[4].uri().path(), "/api/2/users/56");
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn jumpcloud_and_keycloak_follow_offsets_and_detect_overlap_and_inheritance() {
     let uid = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -168,6 +173,7 @@ fn jumpcloud_and_keycloak_follow_offsets_and_detect_overlap_and_inheritance() {
     assert_eq!(log[6].uri().query(), Some("first=1&max=100"));
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn pingone_checks_environment_verified_address_and_membership_type() {
     for (verified, origin, expected) in [
@@ -259,6 +265,7 @@ fn sdk_inventory_binds_live_identity_and_rejects_duplicate_or_wrongly_scoped_dat
     assert!(parse(&document).is_err());
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn rejects_bad_ids_responders_and_truncated_membership_reads_without_disclosing_bodies() {
     let config = Config::from_toml_str(&policy(Keycloak)).unwrap();
@@ -300,6 +307,7 @@ fn rejects_bad_ids_responders_and_truncated_membership_reads_without_disclosing_
     assert_eq!(requests.lock().unwrap().len(), 8);
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn a_disabled_or_different_user_never_matches_even_with_the_expected_role() {
     for (id, status, expected) in [(56, 2, Comparison::Inactive), (55, 1, Comparison::Identity)] {

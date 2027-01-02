@@ -5,6 +5,19 @@ use std::str::FromStr;
 
 use thiserror::Error;
 
+pub(crate) fn nonzero_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id != "00000000-0000-0000-0000-000000000000"
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+pub(crate) fn lowercase_uuid(id: &str) -> bool {
+    nonzero_uuid(id) && !id.bytes().any(|b| b.is_ascii_uppercase())
+}
+
 /// A person's email address, as it appears in Figma's People CSV.
 ///
 /// Addresses are trimmed and lowercased so that comparisons (for example against

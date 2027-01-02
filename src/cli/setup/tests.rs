@@ -43,6 +43,46 @@ fn setup(label: &str, lines: &[&str]) -> Result<Option<Config>> {
 }
 
 #[test]
+fn connecting_figma_records_the_edition_but_requires_separate_live_confirmation() {
+    use FigmaPlan::{Enterprise, Organization, Professional};
+    let path = std::env::temp_dir().join(format!("seatwise-plan-{}.toml", std::process::id()));
+    let connect = |plan, answers: &str| {
+        let mut out = Vec::new();
+        let result = create(
+            &mut Terminal {
+                input: Some(&mut answers.as_bytes()),
+                out: &mut out,
+                color: false,
+            },
+            &path,
+            Start::Subscription(plan),
+        );
+        (result, String::from_utf8(out).unwrap())
+    };
+    assert!(!connect(Some(Professional), "").0.unwrap());
+    assert!(!path.exists());
+    for plan in [None, Some(Organization), Some(Enterprise)] {
+        let (saved, screen) = connect(plan, &"\n".repeat(10));
+        assert!(saved.unwrap());
+        assert_eq!(screen.contains("Management [1]"), plan == Some(Enterprise));
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.figma_plan(), plan);
+        assert_eq!(config.mode(), ManagementMode::AuditOnly);
+        assert!(config.safety().dry_run());
+        fs::remove_file(&path).unwrap();
+    }
+    let (refused, screen) = connect(Some(Enterprise), "2\n\n");
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("commercial Enterprise")
+    );
+    assert!(screen.contains("Confirm commercial") && !screen.contains("SAML tenant ID"));
+    assert!(!path.exists());
+}
+
+#[test]
 fn guided_setup_reprompts_out_of_range_values_and_keeps_safety_defaults() {
     assert_eq!(
         setup("defaults", &[""; 10]).unwrap().unwrap(),

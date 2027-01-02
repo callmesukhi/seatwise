@@ -153,7 +153,7 @@ pub(super) fn write(out: impl Write, data: &Export<'_>, html: bool) -> io::Resul
     doc.note(super::USAGE_NOTE)?;
     if let Some(rows) = &data.recommendations {
         doc.table(
-            "Recommendations by CSV record",
+            &format!("{} by CSV record", data.detail_title()),
             &data.recommendation_headers(),
             rows.iter().map(|row| {
                 let mut cells = vec![row.record.to_string()];

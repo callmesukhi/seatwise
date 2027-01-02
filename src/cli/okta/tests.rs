@@ -141,7 +141,7 @@ fn receipts_distinguish_a_rejected_add_from_an_uncertain_source_removal() {
             out: &mut Vec::new(),
             color: false,
         };
-        assert!(managed::confirm_and_apply(&mut ui, &writer, &plan, &[0], &path).is_err());
+        assert!(managed::confirm_and_apply(&mut ui, &writer, &plan, &[0], &path, None).is_err());
         let events = managed::take_receipt(&path);
         fs::remove_file(path).unwrap();
         assert_eq!(events[2]["event"], "stopped");
@@ -169,7 +169,7 @@ fn pending_sync_preserves_the_selected_snapshot_and_stops_before_the_next_person
         out: &mut out,
         color: false,
     };
-    let error = managed::confirm_and_apply(&mut ui, &client, &plan, &[0, 1], &path)
+    let error = managed::confirm_and_apply(&mut ui, &client, &plan, &[0, 1], &path, None)
         .unwrap_err()
         .to_string();
     let saved = fs::read_to_string(&path).unwrap();

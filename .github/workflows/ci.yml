@@ -31,6 +31,8 @@ jobs:
           toolchain: stable
           components: rustfmt
       - run: cargo fmt --all --check
+      - name: Check release evidence and drafts with synthetic archives and disposable keys
+        run: python3 -B .github/scripts/test_package_manifests.py
 
   clippy:
     name: Clippy
@@ -47,6 +49,22 @@ jobs:
           toolchain: stable
           components: clippy
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
+      - name: Test the offline engine without terminal or live client dependencies
+        run: |
+          cargo test --locked --no-default-features
+          cargo tree --locked --no-default-features --target all > /dev/null
+          # Start from the reviewed versions. Cargo prunes unused packages
+          # and adds the separate consumer in a disposable, offline lockfile.
+          mkdir -p target/offline
+          cp tests/offline/Cargo.toml Cargo.lock target/offline/
+          cargo run --offline --manifest-path target/offline/Cargo.toml --target-dir target
+          cargo test --frozen --manifest-path target/offline/Cargo.toml --target-dir target --test snapshot
+          deps=$(cargo tree --manifest-path target/offline/Cargo.toml --color never --frozen --target all --edges normal,build --prefix none --format '{p}')
+          if grep -E '^(clap|dialoguer|console|keyring|rawzip|ureq|native-tls|zeroize) ' <<< "$deps"; then
+            echo "CLI dependencies found in the offline engine" >&2
+            exit 1
+          fi
 
   test:
     name: Test (${{ matrix.os }})
@@ -57,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,6 +84,31 @@ jobs:
         with:
           toolchain: stable
       - run: cargo test --locked
+      - name: Check Homebrew archive selection and staging with synthetic files
+        if: matrix.os == 'macos-latest'
+        run: |
+          command -v brew
+          python3 -B .github/scripts/test_package_manifests.py -k test_homebrew
+      - name: Check WinGet client compatibility, community drafts and ZIP command
+        if: matrix.os == 'windows-latest'
+        run: |
+          Get-Command ruby -ErrorAction Stop
+          .github/scripts/check_winget.ps1
+          python -B .github/scripts/test_package_manifests.py -v -k test_winget
+      - name: Check out the v0.2.0 upgrade baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fa7a88445b5ed92648a5b6d87fd1fd788bedf433
+          path: target/previous
+          persist-credentials: false
+      - name: Exercise native install, removal, reinstall, upgrade and rollback
+        shell: bash
+        run: |
+          target=$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')
+          cargo build --locked --manifest-path target/previous/Cargo.toml --target-dir target/previous/target
+          cargo build --locked
+          cargo metadata --locked --format-version 1 --filter-platform "$target" |
+            ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package_candidate.py "$target" --smoke-only --upgrade-from target/previous ${{ runner.os == 'macOS' && '--test-homebrew' || '' }}
 
   msrv:
     name: Minimum supported Rust version
@@ -82,6 +125,7 @@ jobs:
           # Keep in sync with `rust-version` in Cargo.toml.
           toolchain: "1.85"
       - run: cargo check --locked --all-targets
+      - run: cargo check --locked --no-default-features --all-targets
 
   deny:
     name: Dependency policy (cargo-deny)

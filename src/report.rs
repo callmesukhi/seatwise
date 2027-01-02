@@ -1,4 +1,5 @@
-//! Assignment inventory and financial projections. Pricing never drives an audit.
+//! Figma assignment inventory and financial projections. Pricing never drives an audit.
+//! For mapped and mixed portfolios, see [`crate::apps::portfolio`].
 
 use std::collections::BTreeMap;
 
@@ -11,45 +12,72 @@ use crate::people::Role;
 use crate::seat_requirements::MAPPING_VERSION;
 use crate::{Config, Decision, People, Recommendation, Seat};
 
-// Only the aggregate is serializable. Exporters must opt in to individual evidence.
-pub(crate) struct Report {
+/// A read-only audit. Only the aggregate implements serialization.
+pub struct Report {
+    /// Inventory, decisions and optional projections for this scenario.
     pub summary: Summary,
+    /// Private recommendations with their original CSV record numbers (header = 1).
     pub records: Vec<(usize, Recommendation)>,
 }
 
+/// Aggregate results without individual recommendations. Opt-in department
+/// labels come from the directory and may themselves contain private information.
 #[derive(Serialize)]
-pub(crate) struct Summary {
+pub struct Summary {
+    /// UTC export date, in YYYY-MM-DD format.
     pub as_of: String,
+    /// Version of the Figma product-to-seat rules.
     pub mapping_version: &'static str,
+    /// Number of decisions, including keeps and reviews.
     pub audited: usize,
+    /// Accepted people left out of decisions but included in inventory.
     pub excluded: usize,
+    /// Rejected rows missing from inventory.
     pub quarantined: usize,
+    /// Seat changes proposed, not performed.
     pub changes: usize,
+    /// Decisions requiring human review.
     pub reviews: usize,
+    /// Decisions to retain the current seat.
     pub keeps: usize,
+    /// Proposals without confirmed SCIM provisioning.
     pub non_scim_changes: usize,
+    /// All users, guests and optional department groups. Populations overlap.
     pub usage: Vec<Usage>,
+    /// Number of proposals per distinct seat movement.
     pub transitions: Vec<Transition>,
+    /// All accepted assignments, from Full to View.
     pub seats: [Inventory; Seat::ALL.len()],
+    /// Absent if no billing terms were supplied or the inventory cannot be priced.
     pub billing: Option<Estimate>,
+    /// Reason estimates were withheld, if any.
     pub limitation: Option<String>,
+    /// Whether the export has missing or unrecognized activity headers.
     pub activity_gaps: bool,
 }
 
+/// Utilization of an inventory population, including people excluded from decisions.
 #[derive(Serialize, Default)]
-pub(crate) struct Usage {
+pub struct Usage {
+    /// Population label. Department names are present only when explicitly requested.
     pub population: String,
+    /// Paid users with a recent product view or edit in the export.
     pub paid_active: usize,
+    /// Current and projected counts keyed by Figma seat name.
     pub seats: BTreeMap<&'static str, Counts>,
 }
 
+/// Assignment counts before and after the proposed changes.
 #[derive(Serialize, serde::Deserialize, Default)]
-pub(crate) struct Counts {
+pub struct Counts {
+    /// Current assignments.
     pub assigned: usize,
+    /// Assignments if the proposals take effect.
     pub projected: usize,
 }
 
 impl Usage {
+    /// Current paid assignments in this population.
     pub fn paid(&self) -> usize {
         self.seats
             .iter()
@@ -59,63 +87,93 @@ impl Usage {
     }
 }
 
+/// A proposed movement between two different Figma seat types.
 #[derive(Serialize)]
-pub(crate) struct Transition {
+pub struct Transition {
+    /// Current seat name.
     pub current: &'static str,
+    /// Proposed seat name.
     pub target: &'static str,
+    /// Number of people with this proposal.
     pub count: usize,
 }
 
+/// One tier of the inventory, whether or not any seats are in use.
 #[derive(Serialize)]
-pub(crate) struct Inventory {
+pub struct Inventory {
+    /// Figma seat type.
     pub seat: Seat,
+    /// Current assignments.
     pub assigned: usize,
+    /// Assignments if the proposals take effect.
     pub projected: usize,
+    /// Monthly unit rate when pricing is available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monthly_price_cents: Option<u32>,
+    /// Prepaid stock for this tier, when known and consistent.
     #[serde(flatten)]
     pub capacity: Option<Capacity>,
 }
 
+/// Prepaid stock is not interchangeable between tiers.
 #[derive(Serialize)]
-pub(crate) struct Capacity {
+pub struct Capacity {
+    /// Committed seats of this type.
     pub purchased: usize,
+    /// Unassigned seats before any changes.
     pub unused_now: usize,
+    /// Total unused stock after the proposals, including existing spare seats.
     pub reusable_after: usize,
+    /// Extra seats required beyond the existing commitment.
     pub additional_needed: usize,
 }
 
-// Even a 64-bit assignment count times a u32 price, annualized across all
-// tiers, fits in i128. A negative saving is an increase, not a zero saving.
+/// Scenario estimates in hundredths of the currency. Negative savings are increases.
 #[derive(Serialize)]
-pub(crate) struct Estimate {
+pub struct Estimate {
+    /// Configured currency; no conversion is performed.
     pub currency: String,
+    /// Current monthly equivalent, including unused prepaid seats.
     pub current_monthly_cents: i128,
+    /// Monthly cost of projected assignments, not the next prepaid invoice.
     pub projected_monthly_cents: i128,
+    /// Consequences under the configured billing model.
     #[serde(flatten)]
     pub impact: Impact,
 }
 
+/// Potential cost changes, not realized savings.
 #[derive(Serialize)]
 #[serde(tag = "model", rename_all = "snake_case")]
-pub(crate) enum Impact {
+pub enum Impact {
+    /// Reclaimed prepaid seats remain available until renewal.
     Prepaid {
+        /// Always zero: a downgrade does not reduce the current commitment.
         immediate_savings_cents: i128,
+        /// Monthly equivalent of required new purchases across all tiers.
         additional_monthly_cost_cents: i128,
+        /// Annual cost of seats already unassigned.
         unused_annual_cost_cents: i128,
+        /// Annual difference if renewing at projected quantities, including unused stock.
         annual_renewal_savings_cents: i128,
     },
+    /// Charges follow actual assignments.
     PerAssignment {
+        /// Current monthly cost minus projected monthly cost.
         next_month_savings_cents: i128,
     },
 }
 
 impl Report {
+    /// Evaluate the People export on its UTC date. Pass `false` to omit department labels.
+    /// Check [`Summary::limitation`] before interpreting missing estimates.
     pub fn audit(people: &People, config: &Config, as_of: Date, departments: bool) -> Self {
         Self::for_records(people, config, as_of, departments, |_| true)
     }
 
-    // Filter decisions, not the underlying roster: excluded people still use seats.
+    /// Include decisions only for matching original CSV record numbers. All other
+    /// accepted people retain their seats and still count toward inventory costs.
+    /// This is a projection, not a validated selection or an approval.
     pub fn for_records(
         people: &People,
         config: &Config,
@@ -123,14 +181,69 @@ impl Report {
         departments: bool,
         include: impl Fn(usize) -> bool,
     ) -> Self {
-        let records: Vec<_> = audit_records(people, config, as_of)
-            .filter(|(person, _)| include(person.record))
-            .map(|(person, rec)| (person.record, rec))
-            .collect();
-        let targets: BTreeMap<_, _> = records
-            .iter()
-            .filter_map(|(record, rec)| Some((*record, rec.proposed_change()?.target())))
-            .collect();
+        let records = decisions(people, config, as_of, include);
+        let summary = Summary::calculate(people, config, as_of, departments, &records, |_| true);
+        Self { summary, records }
+    }
+}
+
+fn decisions(
+    people: &People,
+    config: &Config,
+    as_of: Date,
+    include: impl Fn(usize) -> bool,
+) -> Vec<(usize, Recommendation)> {
+    audit_records(people, config, as_of)
+        .filter(|(person, _)| include(person.record))
+        .map(|(person, rec)| (person.record, rec))
+        .collect()
+}
+
+impl Summary {
+    /// Forecast only the specified proposed CSV records, subject to the configured
+    /// limit. Unselected proposals count as keeps; reviews and exclusions remain
+    /// visible. An empty selection models renewal without changing assignments.
+    /// This does not authorize changes or establish the freshness of the export.
+    pub fn for_selection(
+        people: &People,
+        config: &Config,
+        as_of: Date,
+        records: &[usize],
+    ) -> Result<Self, &'static str> {
+        let selected =
+            crate::selected_records(records, config.safety().max_changes_per_run() as usize)?;
+        let all = decisions(people, config, as_of, |_| true);
+        let summary = Self::calculate(people, config, as_of, false, &all, |n| {
+            selected.contains(&n)
+        });
+        if summary.changes != selected.len() {
+            return Err("select only proposed records from this audit");
+        }
+        Ok(summary)
+    }
+
+    fn calculate(
+        people: &People,
+        config: &Config,
+        as_of: Date,
+        departments: bool,
+        records: &[(usize, Recommendation)],
+        selected: impl Fn(usize) -> bool,
+    ) -> Self {
+        let mut targets = BTreeMap::new();
+        let mut moves = BTreeMap::new();
+        let mut reviews = 0;
+        for (record, rec) in records {
+            match rec.decision() {
+                Decision::Change { change, .. } if selected(*record) => {
+                    let (from, to) = (change.current(), change.target());
+                    targets.insert(*record, to);
+                    *moves.entry((from.as_str(), to.as_str())).or_default() += 1;
+                }
+                Decision::NeedsReview { .. } => reviews += 1,
+                Decision::Keep { .. } | Decision::Change { .. } => {}
+            }
+        }
         let mut usage = vec![
             Usage {
                 population: "All".into(),
@@ -195,49 +308,16 @@ impl Report {
             );
             group
         }));
-        let mut moves = BTreeMap::new();
-        let mut changes = 0;
-        let mut reviews = 0;
-        let mut keeps = 0;
-        for (_, rec) in &records {
-            match rec.decision() {
-                Decision::Change { change, .. } => {
-                    changes += 1;
-                    let (from, to) = (change.current(), change.target());
-                    *moves.entry((from.as_str(), to.as_str())).or_default() += 1;
-                }
-                Decision::NeedsReview { .. } => reviews += 1,
-                Decision::Keep { .. } => keeps += 1,
-            }
-        }
         seats.reverse();
-        let quarantined = people.quarantined().len();
-        let limitation = if quarantined > 0 {
-            Some("Incomplete inventory: quarantined records are missing. No capacity or cost estimates.".into())
-        } else {
-            config.billing().and_then(|billing| {
-                seats.iter().find_map(|row| {
-                    let purchased = billing.purchased(row.seat)? as usize;
-                    (purchased < row.assigned).then(|| format!(
-                        "{}: {} assigned exceeds {purchased} purchased. Check billing.purchased before estimating capacity or costs.",
-                        row.seat, row.assigned
-                    ))
-                })
-            })
-        };
-        let billing = config
-            .billing()
-            .filter(|_| limitation.is_none())
-            .map(|billing| estimate(billing, &mut seats));
-        let summary = Summary {
+        Self {
             as_of: as_of.to_string(),
             mapping_version: MAPPING_VERSION,
             audited: records.len(),
             excluded: people.rows().len() - records.len(),
-            quarantined,
-            changes,
+            quarantined: people.quarantined().len(),
+            changes: targets.len(),
             reviews,
-            keeps,
+            keeps: records.len() - targets.len() - reviews,
             non_scim_changes,
             usage,
             transitions: moves
@@ -249,11 +329,39 @@ impl Report {
                 })
                 .collect(),
             seats,
-            billing,
-            limitation,
+            billing: None,
+            limitation: None,
             activity_gaps: people.header().activity_gaps().next().is_some(),
+        }
+        .with_billing(config.billing())
+    }
+
+    /// Reprice the same inventory and decisions without reading new evidence.
+    /// Pass `None` to remove estimates. Check [`Self::limitation`] before using
+    /// the result: incomplete inventory or insufficient stock still blocks pricing.
+    #[must_use]
+    pub fn with_billing(mut self, terms: Option<&Billing>) -> Self {
+        for row in &mut self.seats {
+            row.monthly_price_cents = None;
+            row.capacity = None;
+        }
+        self.limitation = if self.quarantined > 0 {
+            Some("Incomplete inventory: quarantined records are missing. No capacity or cost estimates.".into())
+        } else {
+            terms.and_then(|billing| {
+                self.seats.iter().find_map(|row| {
+                    let purchased = billing.purchased(row.seat)? as usize;
+                    (purchased < row.assigned).then(|| format!(
+                        "{}: {} assigned exceeds {purchased} purchased. Check billing.purchased before estimating capacity or costs.",
+                        row.seat, row.assigned
+                    ))
+                })
+            })
         };
-        Self { summary, records }
+        self.billing = terms
+            .filter(|_| self.limitation.is_none())
+            .map(|billing| estimate(billing, &mut self.seats));
+        self
     }
 }
 
@@ -420,6 +528,46 @@ mod tests {
                     .all(|row| row.capacity.is_none())
             );
         }
+    }
+
+    #[test]
+    fn repricing_rechecks_stock_and_never_reuses_previous_capacity() {
+        let assigned = Config::from_toml_str(ASSIGNED).unwrap();
+        let short = Config::from_toml_str(&PREPAID.replace("full = 8", "full = 6")).unwrap();
+        let summary = run(PEOPLE, PREPAID).summary.with_billing(short.billing());
+        assert!(
+            summary
+                .limitation
+                .as_ref()
+                .unwrap()
+                .contains("7 assigned exceeds 6 purchased")
+        );
+        assert!(summary.billing.is_none());
+        assert!(
+            summary
+                .seats
+                .iter()
+                .all(|r| r.monthly_price_cents.is_none() && r.capacity.is_none())
+        );
+        let json = |s: Summary| serde_json::to_value(s).unwrap();
+        let expected = json(run(PEOPLE, ASSIGNED).summary);
+        assert_eq!(json(summary.with_billing(assigned.billing())), expected);
+        assert_eq!(
+            json(
+                run(PEOPLE, PREPAID)
+                    .summary
+                    .with_billing(assigned.billing())
+            ),
+            expected
+        );
+        assert_eq!(
+            json(run(PEOPLE, PREPAID).summary.with_billing(None)),
+            json(run(PEOPLE, "").summary)
+        );
+        let incomplete = run(&format!("{PEOPLE}\nshort,row"), "")
+            .summary
+            .with_billing(assigned.billing());
+        assert!(incomplete.billing.is_none() && incomplete.limitation.is_some());
     }
 
     #[test]

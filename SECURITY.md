@@ -16,7 +16,7 @@ Please include:
 - steps to reproduce it, or a proof of concept;
 - the affected version or commit.
 
-Use synthetic data only. Never include real People CSV exports, audit reports, provider responses, group memberships, review plans, snapshots, receipts, employee details or credentials in a report.
+Use synthetic data only. Never include real inventories, application profiles, audit reports, provider responses, group memberships, worklists, review plans, snapshots, receipts, employee details or credentials in a report.
 
 ## Scope
 

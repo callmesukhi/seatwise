@@ -14,7 +14,6 @@ mod provider;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -28,8 +27,8 @@ use crate::user::{InvalidEmail, UserEmail};
 
 pub(crate) use entra::ObjectId;
 pub use entra::{Entra, EntraGroups};
-pub(crate) use okta::valid_okta_id;
 pub use okta::{Okta, OktaAuth, OktaGroups};
+pub(crate) use okta::{valid_domain as valid_okta_domain, valid_okta_id};
 pub use provider::{Connection, ProviderKind};
 
 /// Conventional configuration file name.
@@ -312,7 +311,7 @@ impl Policies {
 }
 
 /// Contract terms for estimating the effect of proposed changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BillingModel {
     /// Unassigned licenses can be reused, not refunded.
@@ -322,7 +321,7 @@ pub enum BillingModel {
 }
 
 /// All three paid tiers must be explicit: an omitted price or quantity isn't zero.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct PaidTiers {
     full: u32,
@@ -342,7 +341,7 @@ impl PaidTiers {
 }
 
 /// Optional organization-wide contract inputs. Never inferred from a Figma plan.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Billing {
     model: BillingModel,
@@ -381,6 +380,7 @@ impl Billing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub(crate) directory: Directory,
+    pub(crate) profile_directory_sha256: Option<[u8; 32]>,
     pub(crate) webhook_url: Option<String>,
     pub(crate) activity_org_id: Option<String>,
     pub(crate) activity: Option<crate::directory::FileActivity>,
@@ -420,7 +420,7 @@ impl Config {
         validate(raw).map_err(ConfigError::Invalid)
     }
 
-    /// Reads, parses and validates a configuration file.
+    /// Reads, parses and validates a regular UTF-8 configuration file up to 1 MiB.
     ///
     /// # Errors
     ///
@@ -428,7 +428,7 @@ impl Config {
     /// errors of [`Config::from_toml_str`].
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let path = path.as_ref();
-        let text = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        let text = crate::artifact::read_settings(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
             source,
         })?;
@@ -971,6 +971,7 @@ fn validate(raw: RawConfig) -> Result<Config, Vec<ConfigIssue>> {
     if issues.is_empty() {
         Ok(Config {
             directory: Directory::default(),
+            profile_directory_sha256: None,
             webhook_url: raw.webhook_url,
             activity_org_id: raw.activity_org_id,
             activity: None,

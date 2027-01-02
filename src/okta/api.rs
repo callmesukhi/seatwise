@@ -159,7 +159,7 @@ impl<'a> Api<'a> {
 
 // Okta supplies opaque absolute URLs in separate or combined Link headers.
 // Never forward credentials to a different origin or even another collection.
-fn next_page(headers: &HeaderMap, collection: &str) -> Result<Option<String>> {
+pub(crate) fn next_page(headers: &HeaderMap, collection: &str) -> Result<Option<String>> {
     let mut next = None;
     for header in headers.get_all("link") {
         let mut rest = header.to_str().map_err(|_| Error::Pagination)?;

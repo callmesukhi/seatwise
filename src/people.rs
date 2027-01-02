@@ -31,6 +31,69 @@ pub(crate) fn fresh_export(exported: Date, today: Date) -> bool {
     (0..=1).contains(&(today - exported).get_days())
 }
 
+/// Required UTC inventory day relative to a scheduled audit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScheduledDay {
+    /// The UTC date of the run.
+    Today,
+    /// The preceding UTC date.
+    Yesterday,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum InventoryWindow {
+    Historical,
+    Fresh {
+        expected: Option<Date>,
+        day: Option<ScheduledDay>,
+    },
+}
+
+impl InventoryWindow {
+    pub(crate) fn check(self, exported: Date, today: Date) -> Result<(), &'static str> {
+        match self {
+            Self::Historical if exported > today => Err("future inventory date"),
+            Self::Fresh { .. } if !fresh_export(exported, today) => {
+                Err("use an inventory from today or yesterday (UTC)")
+            }
+            Self::Fresh {
+                expected: Some(day),
+                ..
+            } if day != exported => Err("inventory does not match the expected UTC export date"),
+            Self::Fresh {
+                day: Some(ScheduledDay::Today),
+                ..
+            } if exported != today => {
+                Err("this profile requires today's UTC inventory for scheduled audits")
+            }
+            Self::Fresh {
+                day: Some(ScheduledDay::Yesterday),
+                ..
+            } if exported == today => {
+                Err("this profile requires yesterday's UTC inventory for scheduled audits")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+pub(crate) fn parse_export_date(value: &str) -> Result<Date, &'static str> {
+    value
+        .parse::<Date>()
+        .ok()
+        .filter(|date| value.len() == 10 && date.to_string() == value)
+        .ok_or("enter the UTC export date as YYYY-MM-DD, for example 2026-12-20")
+}
+
+pub(crate) fn delivery_date(name: &str) -> Result<Option<Date>, &'static str> {
+    name.strip_prefix("people-")
+        .and_then(|s| s.strip_suffix(".csv"))
+        .map(parse_export_date)
+        .transpose()
+        .map_err(|_| "expected people-YYYY-MM-DD.csv in the delivery directory")
+}
+
 /// Person's name.
 pub const NAME: &str = "name";
 /// Person's email address.

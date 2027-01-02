@@ -5,18 +5,70 @@ use std::io::Read;
 use std::sync::Arc;
 
 use jiff::civil::Date;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::config::valid_figma_id;
-use crate::people::fresh_export;
-use crate::{Config, UserEmail};
+use crate::people::{fresh_export, parse_export_date};
+use crate::{Config, People, UserEmail};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Extract {
+    pub(crate) version: u8,
+    pub(crate) org_id: String,
+    pub(crate) from: String,
+    pub(crate) through: String,
+    pub(crate) file_activity: Vec<(String, String)>,
+}
+
+pub(crate) const INVALID: &str = "invalid or inconsistent activity evidence; collect a new extract";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileActivity {
     pub(crate) latest: BTreeMap<String, Date>,
     pub(crate) digest: String,
     pub(crate) through: Date,
+}
+
+impl FileActivity {
+    pub(crate) fn parse(
+        config: &Config,
+        bytes: &[u8],
+        latest_day: Date,
+    ) -> Result<Self, &'static str> {
+        if bytes.len() > 16 * 1024 * 1024
+            || bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
+        {
+            return Err(INVALID);
+        }
+        let data: Extract = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        let from = parse_export_date(&data.from)?;
+        let through = parse_export_date(&data.through)?;
+        if data.version != 1
+            || config.activity_org_id.as_ref() != Some(&data.org_id)
+            || from > through
+            || through > latest_day
+        {
+            return Err(INVALID);
+        }
+        let mut latest = BTreeMap::new();
+        for (id, day) in data.file_activity {
+            let day = parse_export_date(&day)?;
+            if !valid_figma_id(&id)
+                || !(from..=through).contains(&day)
+                || latest.insert(id, day).is_some()
+            {
+                return Err(INVALID);
+            }
+        }
+        Ok(Self {
+            latest,
+            digest: crate::hex_digest(Sha256::digest(bytes)),
+            through,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,7 +124,61 @@ pub(crate) fn label(text: &str) -> Option<String> {
 }
 
 impl Config {
-    /// Attach a trusted directory CSV to this policy. No other input is read.
+    pub(crate) fn with_profile_evidence(
+        mut self,
+        directory: &[u8],
+        activity: Option<&[u8]>,
+        date: Date,
+    ) -> Result<Self, &'static str> {
+        if directory.len() > 64 * 1024 * 1024 {
+            return Err("Figma directory exceeds 64 MiB");
+        }
+        self = self
+            .with_directory(directory)
+            .map_err(|_| "invalid saved Figma directory")?;
+        self.profile_directory_sha256 = Some(Sha256::digest(directory).into());
+        if let Some(bytes) = activity {
+            let events = FileActivity::parse(&self, bytes, date)?;
+            if events.through != date {
+                return Err("activity through date must match the People export date");
+            }
+            if events
+                .latest
+                .keys()
+                .any(|id| !self.directory.0.ids.contains_key(id))
+            {
+                return Err(
+                    "unmatched Figma activity actor; reconcile the extract with the current directory",
+                );
+            }
+            self.activity = Some(events);
+        }
+        Ok(self)
+    }
+
+    // Only opted-in profile sources require complete coverage. Standalone
+    // directory evidence can still be partial and yield individual reviews.
+    pub(crate) fn check_profile_directory(
+        &self,
+        people: &People,
+        date: Date,
+    ) -> Result<(), &'static str> {
+        if self.profile_directory_sha256.is_some()
+            && (!people.quarantined().is_empty()
+                || people.rows().len() != self.directory.len()
+                || people
+                    .rows()
+                    .iter()
+                    .any(|row| self.directory.verified_id(&row.email, date).is_none()))
+        {
+            return Err(
+                "match the complete People export with verified Figma IDs on the same UTC date",
+            );
+        }
+        Ok(())
+    }
+
+    /// Attach a trusted directory CSV up to 64 MiB to this policy. No other input is read.
     ///
     /// # Errors
     ///
@@ -80,7 +186,7 @@ impl Config {
     pub fn with_directory(mut self, reader: impl Read) -> Result<Self, DirectoryError> {
         let mut csv = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
-            .from_reader(reader);
+            .from_reader(crate::artifact::evidence_reader(reader));
         let header = csv.headers().map_err(|_| DirectoryError::Invalid)?;
         let fields = [
             "as_of",
@@ -158,6 +264,7 @@ impl Directory {
         self.0.entries.get(email).filter(|e| e.date == date)
     }
 
+    #[cfg(feature = "cli")]
     pub(crate) fn confirms(
         &self,
         email: &UserEmail,
@@ -165,11 +272,18 @@ impl Directory {
         scim: Option<bool>,
         today: Date,
     ) -> bool {
-        if scim == Some(false) || self.0.ids.get(id).is_some_and(|bound| bound != email) {
+        scim != Some(false)
+            && (scim == Some(true) || self.0.entries.contains_key(email))
+            && self.consistent_with(email, id, today)
+    }
+
+    // Absence is not corroboration. Only enforce the bindings present in this export.
+    pub(crate) fn consistent_with(&self, email: &UserEmail, id: &str, today: Date) -> bool {
+        if self.0.ids.get(id).is_some_and(|bound| bound != email) {
             return false;
         }
         match self.0.entries.get(email) {
-            None => scim == Some(true),
+            None => true,
             Some(entry) => {
                 entry.verified && fresh_export(entry.date, today) && entry.id.as_deref() == Some(id)
             }

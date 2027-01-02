@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use serde::Deserialize;
 
 use super::credential::Credential;
-use super::managed::{hex_digest, read_artifact};
-use super::{Config, Result, Terminal, fresh_export, parse_date, today, write_private_file};
+use super::managed::read_artifact;
+use super::{Config, Result, Terminal, parse_date, today, write_private_file};
 use crate::config::valid_figma_id;
-use crate::directory::FileActivity;
+use crate::directory::{Extract, FileActivity, INVALID};
 use crate::http;
+use crate::people::fresh_export;
 
 /// Separate, explicitly requested Figma Activity Logs operations.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -39,22 +39,30 @@ pub enum ActivityCommand {
 }
 
 pub(super) fn pickup(dir: &Path, today: Date) -> Result<(PathBuf, Date)> {
+    latest_delivery(dir, today)?
+        .ok_or_else(|| "no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)".into())
+}
+
+pub(super) fn trusted_inbox(dir: &Path) -> Result<PathBuf> {
+    // A trailing separator or "/." can cause lstat to follow a directory link.
+    let dir: PathBuf = dir.components().collect();
     if !dir.symlink_metadata()?.is_dir() {
         return Err("use a trusted delivery directory, not a symlink".into());
     }
+    Ok(dir)
+}
+
+pub(super) fn latest_delivery(dir: &Path, today: Date) -> Result<Option<(PathBuf, Date)>> {
     let mut latest = None;
-    for entry in fs::read_dir(dir)? {
+    for entry in fs::read_dir(trusted_inbox(dir)?)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(stamp) = name
-            .to_str()
-            .and_then(|s| s.strip_prefix("people-"))
-            .and_then(|s| s.strip_suffix(".csv"))
-        else {
+        let Some(name) = name.to_str() else {
             continue;
         };
-        let date = parse_date(stamp)
-            .map_err(|_| "expected people-YYYY-MM-DD.csv in the delivery directory")?;
+        let Some(date) = crate::people::delivery_date(name)? else {
+            continue;
+        };
         if date > today || !entry.file_type()?.is_file() {
             return Err("future or non-regular delivery; check the export directory".into());
         }
@@ -62,50 +70,14 @@ pub(super) fn pickup(dir: &Path, today: Date) -> Result<(PathBuf, Date)> {
             latest = Some((entry.path(), date));
         }
     }
-    latest.ok_or_else(|| "no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)".into())
+    Ok(latest)
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Extract {
-    version: u8,
-    org_id: String,
-    from: String,
-    through: String,
-    // Keep only the last positive signal per native ID. No file names, IPs or emails.
-    file_activity: Vec<(String, String)>,
-}
-
-const INVALID: &str = "invalid or inconsistent activity evidence; collect a new extract";
 const PAGE_SIZE: usize = 1000;
 
 pub(super) fn load(config: &Config, path: &Path) -> Result<FileActivity> {
     let bytes = read_artifact(path, "activity evidence", 16)?;
-    let data: Extract = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-    let from = parse_date(&data.from)?;
-    let through = parse_date(&data.through)?;
-    if data.version != 1
-        || config.activity_org_id.as_ref() != Some(&data.org_id)
-        || from > through
-        || through > today()
-    {
-        return Err(INVALID.into());
-    }
-    let mut latest = BTreeMap::new();
-    for (id, day) in data.file_activity {
-        let day = parse_date(&day)?;
-        if !valid_figma_id(&id)
-            || !(from..=through).contains(&day)
-            || latest.insert(id, day).is_some()
-        {
-            return Err(INVALID.into());
-        }
-    }
-    Ok(FileActivity {
-        latest,
-        digest: hex_digest(Sha256::digest(&bytes)),
-        through,
-    })
+    Ok(FileActivity::parse(config, &bytes, today())?)
 }
 
 pub(super) fn check_date(config: &Config, date: Date) -> Result<()> {

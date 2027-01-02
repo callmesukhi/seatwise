@@ -1,0 +1,6 @@
+email,license,assigned_on,protected,last_login,last_use,last_premium
+ada@example.com,pro,2026-01-01,false,2026-12-19,2026-12-01,2026-06-01
+sam@example.com,pro,2026-03-01,false,2026-04-01,2026-04-02,2026-04-01
+alex@example.com,pro,2026-03-01,false,2026-04-01,,2026-04-01
+rae@example.com,pro,2026-03-01,true,2026-04-01,2026-04-02,2026-04-01
+dev@example.com,basic,2026-03-01,false,2026-10-01,2026-11-02,

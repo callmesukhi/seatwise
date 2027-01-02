@@ -1,0 +1,22 @@
+version = 1
+application = "custom"
+workspace = "workshop"
+account = "demo-team"
+csv = "joined.csv"
+as_of = "2026-01-31"
+grants = { bound = "examples/connector.grants.csv" }
+
+[policy]
+owner = "hybrid"
+coverage_days = 120
+signals = ["last_use", "last_login"]
+days = 90
+grace_days = 30
+
+[policy.licenses.pro]
+inactive = "downgrade"
+target = "basic"
+premium_activity = "last_export"
+
+[policy.licenses.basic]
+inactive = "keep"

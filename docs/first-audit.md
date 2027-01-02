@@ -2,6 +2,12 @@
 
 An audit answers a local question: which seats does the recorded activity support? It doesn't sign in, fetch activity, change access or send telemetry. You can stop at a report, even if your organization manages seats through an identity provider.
 
+## Try the demo
+
+Run `seatwise demo` from any directory, even if you installed only the executable. Or choose **32** from the home menu. The demo audits a fictional Figma team and a custom subscription entirely in memory. It reads no local profiles and saves nothing. Answer `y` to see the proposals, or use `seatwise demo --show-proposals`.
+
+Of 17 assignments, five have proposals and five need review. Only the custom app has prices. At renewal, resizing unused capacity alone could reduce annual spend by USD 270. Downgrading the inactive user as well would bring that to USD 432. Including the second proposal instead brings the total to USD 378: the Pro minimum still applies and the second downgrade requires buying another Basic license. The next monthly bill would **increase** by USD 4.50. None of these estimates are realized savings.
+
 ## Try the sample
 
 After [installation](install.md), run these commands in the checkout or extracted archive. For an archive, replace `seatwise` with `./seatwise` on Linux or macOS, or `.\seatwise.exe` in PowerShell. The commands use the [example policy](../examples/seatwise.toml) and [12 fictional people](../examples/people.sample.csv), not a local `seatwise.toml` or your Figma account.
@@ -30,12 +36,14 @@ Seat audit  |  2026-12-20 UTC  |  Read-only
 No seats changed.
 ```
 
-Remove `--show summary` to browse in a terminal. Type a letter and press Enter. **Individual views show emails and activity.**
+Remove `--show summary` to browse in a terminal. Type a letter and press Enter. **Individual views other than proposals and follow-ups show emails and activity.**
 
 | Key | What to look for in the sample |
 |---|---|
+| `p` | Check proposed seat moves and confidence for records 4, 6 and 7 without emails or activity dates. In scripts, use `--show proposals`. |
 | `c` | Casey used Dev Mode recently but last edited a Design file outside the window. Seatwise proposes Full to Dev. Emery has dated but old activity, so Full to View is a medium-confidence proposal. |
 | `r` | Jules has no activity dates. That's missing evidence, not proof of inactivity. Devon edited Slides, but the export can't tell us which editing mode. |
+| `f` | Investigate the same four reviews by CSV record (5, 10, 11 and 13) without emails or activity dates. In scripts, use `--show follow-ups`. |
 | `k` | Avery is a protected administrator. Gray is still in the new-hire grace period. |
 | `i` | Explain one CSV record. Try `4` for Casey. The header is record 1; multiline records count once. |
 | `x` | Exclude records for this review only. For example, enter `4,6` to remove both proposals. All numbers must be in the current review. |
@@ -48,7 +56,7 @@ For groups larger than five, use `n` and `p` to page through results and Enter t
 ## Use your own export
 
 1. Create a private working directory **outside** the checkout. On Linux or macOS set `umask 077` before creating the directory; on Windows restrict the directory's inherited permissions. Avoid shared folders and logs.
-2. Download the [People CSV from Figma Admin](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). Save the original as `people.csv` there and note the **UTC date of export**. SCIM inventory alone doesn't contain the product activity history.
+2. Download the [People CSV from Figma Admin](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). Save the original as `people.csv` there and note the **UTC date of export**. Use a regular file up to 64 MiB. Don't split the export or omit users. SCIM inventory alone doesn't contain the product activity history.
 3. Open a terminal in that directory. Run `init` once, check the import, then start the guided audit:
 
 ```sh
@@ -61,13 +69,19 @@ seatwise audit
 
 ### Guided setup
 
+When you **connect Figma from the application menu**, choose a profile key, then a policy. Enter uses the displayed path (`seatwise.toml` by default) or starts setup there if it's missing. Type `:file` to choose another trusted policy, including a v0.2.0 policy, `:new` to create `seatwise.figma.PROFILE.toml` in the working directory, or `-` to cancel. Existing files are never overwritten.
+
+For a new policy, choose your plan. Professional lacks the [required People export](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests), so setup stops without writing files. Organization and `unknown` go straight to offline audit settings. Only commercial Enterprise offers live setup, still off by default. A known edition is saved as `figma_plan` even for an offline audit. Standalone `seatwise init` starts at step 1.
+
 1. Press Enter for **audit only**, or choose Figma Direct, an identity provider or [hybrid ownership](approvals.md#hybrid-ownership). Live setup requires commercial Enterprise and the Figma SAML tenant ID. For hybrid, enter distinct owner keys, for example `figma,okta`.
 2. Map existing assignments by ID. Enter the four group IDs for Okta or Entra, or leave them for discovery. [Comparison-only directories](providers.md) need four group or role IDs up front. List direct owners and each hybrid population by **native Figma user ID**. Empty lists allow no changes; don't rename groups or guess who owns an assignment.
 3. Choose common or per-product activity windows, grace periods, guest handling, the change limit and optional [organizational protections](#trusted-directory-evidence).
-4. Skip estimates or enter [contract prices and capacity](reports.md#estimate-billing-impact). Rates are monthly, in hundredths of the currency.
+4. Skip estimates or enter [contract prices and capacity](reports.md#estimate-billing-impact). Rates are monthly, in hundredths of the currency. If you skip this step, you can [add pricing later](applications.md#update-a-subscription) for a named profile with its own local policy.
 5. Review the local settings. Each connection defaults to **stay offline**. Only an explicit check reads saved credentials or prompts privately to save or replace them. Checks read live group mappings where applicable and Figma inventory. Figma GET Users can bind accounts to SCIM. Confirm discovered group IDs only after reviewing the assignments. Saved tokens remain in the OS store even if you cancel the file. Read access doesn't prove safe changes.
 
 Confirm file creation. Every new policy starts with dry run and administrator protection on, upgrades and downgrades off. If you deferred mapping, use `seatwise okta groups` or `seatwise entra groups` after login and review the returned IDs before adding them to the policy.
+
+Connecting a profile is a separate decision. Review the plan, management mode, billing currency and protection counts. Provide the People export and optional [independent evidence](applications.md#save-figma-evidence) for a local preview, or skip the inventory to set it up later. **Enter at the final save prompt declines the profile.** A policy you already created stays available for `:file`.
 
 At the audit prompts enter `people.csv` and the actual export date, not today's date or the last activity date. You can audit historical data. [Scheduled audits](reports.md#schedule-an-offline-audit), saving live review plans and applying changes require an export from today or yesterday UTC.
 
@@ -91,7 +105,7 @@ Any `--show` skips the menu. Redirected output defaults to totals, including con
 
 ## Adjust the policy
 
-Edit the existing keys in `seatwise.toml`, then run `seatwise doctor`. Unknown keys are rejected. Keep credentials out of this file. The [commented example](../examples/seatwise.toml) shows every product and the optional settings.
+Edit the existing keys in `seatwise.toml`, then run `seatwise doctor`. Use a regular UTF-8 file up to 1 MiB, including comments. Unknown keys are rejected. Keep credentials out of this file. The [commented example](../examples/seatwise.toml) shows every product and the optional settings.
 
 | Setting | Default and effect |
 |---|---|

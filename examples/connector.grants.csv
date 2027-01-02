@@ -1,0 +1,5 @@
+as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id
+2026-01-31,custom,workshop,demo-team,app-2,ren@example.com,pro,direct,direct,demo-vendor,assignment-2
+2026-01-31,custom,workshop,demo-team,app-7,kit@example.com,pro,okta,group,demo-idp,group-pro
+2026-01-31,custom,workshop,demo-team,app-3,sol@example.com,pro,direct,direct,demo-vendor,assignment-3
+2026-01-31,custom,workshop,demo-team,app-9,tay@example.com,pro,direct,direct,demo-vendor,assignment-9

@@ -1,0 +1,5 @@
+format,application,workspace,account,as_of,period,user_id,email,license,last_use,last_login,last_export
+signals-v1,custom,workshop,demo-team,2026-01-31,120,app-3,sol@example.com,pro,2026-01-20,2026-01-20,2026-01-19
+signals-v1,custom,workshop,demo-team,2026-01-31,120,app-9,tay@example.com,pro,2025-10-12,2025-10-10,2025-10-09
+signals-v1,custom,workshop,demo-team,2026-01-31,120,app-7,kit@example.com,pro,2026-01-25,2026-01-22,2025-10-15
+signals-v1,custom,workshop,demo-team,2026-01-31,120,app-2,ren@example.com,pro,2025-10-18,2025-10-16,
