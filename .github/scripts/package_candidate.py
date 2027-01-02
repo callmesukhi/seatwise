@@ -954,6 +954,13 @@ def check_evidence(directory, binary, run):
     complete_grants("assignments", "roles.csv", roles)
     complete_grants("group-links", "links.csv", links)
     complete_grants("memberships", "effective.csv", members)
+    preflight = run("app", "check-grants", "zoom", "--workspace", "meetings", "--as-of", "2026-12-20",
+                    "--assignments", "roles.csv", "--memberships", "effective.csv", "--group-links",
+                    "links.csv", "--expect-count", "2", "--json", expected=3)
+    if json.loads(preflight) != {
+            "kind": "grant_export_check", "version": 1, "format": "grants-v1", "authorities": 1,
+            "subscriptions": 2, "assignments": 2, "blocked": {"nested": 1}}:
+        raise SystemExit("Standalone directory check missed a nested grant or disclosed private fields")
     run("app", "add", "zoom", "--name", "meetings", "--owner", "hybrid", "--recommended",
         "--coverage-days", "180", "--assignments", "roles.csv", "--memberships", "effective.csv",
         "--group-links", "links.csv", "--csv", "meetings.csv", "--as-of", "2026-12-20")
@@ -2690,6 +2697,12 @@ def check_connector(directory, run):
         with (directory / path).open(newline="", encoding="utf-8") as source:
             return next(csv.reader(source))
 
+    preflight = ("app", "check-grants", "custom", "--workspace", "workshop", "--account", "demo-team",
+                 "--bound-grants", "examples/connector.grants.csv", "--as-of", "2026-01-31", "--json",
+                 "--expect-count")
+    run(*preflight, "3", expected=1)
+    if json.loads(run(*preflight, "4"))["blocked"]:
+        raise SystemExit("Unexpected blockers in the standalone workshop export")
     profile = directory / "seatwise.d/workshop.toml"
     shutil.copyfile(directory / "examples/connector.toml", profile)
     roster = "examples/connector.roster.csv"
@@ -2842,6 +2855,8 @@ def check_connector(directory, run):
     original = grants.read_bytes()
     grants.write_bytes(original.rstrip() + b"\n2026-01-31,custom,archive,demo-archive,x-7,"
                        b"kit@example.com,plus,okta,group,demo-idp,group-pro\n")
+    if json.loads(run(*preflight, "4", expected=3))["blocked"] != {"shared": 1}:
+        raise SystemExit("Standalone check missed the shared group in another workspace")
     blocked = json.loads(run(*owners, expected=3))
     if (blocked["mapped_reconciled"] or blocked["checked"]["workshop"]["counts"]["blocked"] != {"shared": 1}
             or "proposals: 0 | reviews: 2 | keeps: 2" not in run("audit", "--all")

@@ -233,6 +233,23 @@ impl Ownership {
     }
 }
 
+/// Aggregate `grants-v1` file checks without an inventory or a policy.
+/// Even an empty blocker map does not establish coverage or ownership.
+#[derive(Debug, Serialize)]
+pub struct ExportSummary {
+    kind: &'static str,
+    version: u8,
+    format: &'static str,
+    /// Distinct authorities across all supplied subscriptions.
+    pub authorities: usize,
+    /// Application and workspace pairs across the complete export.
+    pub subscriptions: usize,
+    /// Distinct email and license pairs in the selected subscription.
+    pub assignments: usize,
+    /// One primary routing or identity problem per affected scoped assignment.
+    pub blocked: BTreeMap<Blocker, usize>,
+}
+
 /// First matching source for a scoped entitlement, counting the CSV header as record 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(untagged)]
@@ -879,6 +896,48 @@ impl Grants {
                 .keys()
                 .filter(|id| !self.authorities.contains_key(*id))
                 .count()
+    }
+
+    /// Check a connector's export before handing it to an inventory owner.
+    /// Parse all authorities for the agreed date first, including other subscriptions.
+    /// Supply an independent nonzero assignment count, and an account only for
+    /// `bound-flat` exports. Directory IDs are not application account evidence.
+    /// The owner must still use [`Self::compare`] with the original roster.
+    pub fn preflight(
+        &self,
+        scope: Scope<'_>,
+        expected: usize,
+    ) -> Result<ExportSummary, &'static str> {
+        if scope.validate()?.collection == super::Collection::People {
+            return Err("use the native Figma People workflow");
+        }
+        if !self.matches_scope(scope)
+            || self.requires_subjects() != scope.account.is_some()
+            || self.bound_account.as_deref() != scope.account
+        {
+            return Err("check the subscription and supply a matching account only for bound-flat");
+        }
+        if expected == 0 || self.assignments.len() != expected {
+            return Err("expected a nonzero matching count of distinct subscription assignments");
+        }
+        let identities = super::collector::index_identities(&[], self.subjects())?;
+        let mut blocked = BTreeMap::new();
+        for ((email, _), binding) in &self.assignments {
+            if let Err(reason) = binding.route {
+                *blocked.entry(reason).or_default() += 1;
+            } else if identities.unresolved.contains(email) {
+                *blocked.entry(Blocker::Mismatch).or_default() += 1;
+            }
+        }
+        Ok(ExportSummary {
+            kind: "grant_export_check",
+            version: 1,
+            format: schema::FORMAT,
+            authorities: self.authorities.len(),
+            subscriptions: self.claims.len(),
+            assignments: self.assignments.len(),
+            blocked,
+        })
     }
 
     /// Compare both directions of a dated application inventory and a grant snapshot.

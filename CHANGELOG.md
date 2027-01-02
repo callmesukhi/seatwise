@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Check assignment exports](docs/applications.md#check-an-assignment-export-before-sharing-it) with `app check-grants`, **21** then `:check`, or `Grants::preflight`. Connector authors can check counts and routing problems without the administrator's profile or inventory.
 - [Retain daily Okta or Entra reports](docs/applications.md#keep-provider-reports-by-inventory-date) with `report_inbox` instead of `report` for direct or group checks. Offline audits use the exact inventory day. Direct readers can `--deliver` today's report without overwriting earlier evidence.
 - Collect [direct Entra app roles](docs/applications.md#collect-direct-entra-app-roles) with `app entra-roles` or [direct Okta app users](docs/applications.md#collect-direct-okta-app-users) with `app okta-users` (**20** then `:entra-read` or `:okta-read`). Separate read-only OAuth credentials, pinned mappings and independent counts produce private reports for offline comparison, routing or replay. No changes to assignments.
 - [Replay independent Okta and Entra reports](docs/applications.md#replay-independent-provider-reports) with `app replay --provider-map`, **27 > 24/25** or `Replay::check_provider`. Check the original and final assignments against the approved downgrade, including protected users and empty groups. A provider disagreement returns exit 3 even when the application and normalized directory match.

@@ -550,6 +550,8 @@ fn joint_directory_receipt_replays_with_an_independently_encoded_stale_grant() {
 fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
     use seatwise::apps::{
         ConnectorComparison,
+        collector::Scope,
+        grants::Grants,
         portfolio::{CheckBlocker, Schedule, Workspace},
     };
 
@@ -575,6 +577,55 @@ fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
         2026-01-31,west,leaf,parent\n";
     let flat = "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
         2026-01-31,custom,studio,team42,app-20,ira@example.com,pro,direct,direct,vendor,assignment-2\n";
+    let scope = Scope {
+        application: "custom",
+        workspace: "studio",
+        account: Some("team42"),
+    };
+    let export = Grants::from_directory_with_links(
+        roles.as_bytes(),
+        users.as_bytes(),
+        links.as_bytes(),
+        "custom",
+        "studio",
+        day,
+    )
+    .unwrap()
+    .with_bound_flat_grants(flat.as_bytes())
+    .unwrap();
+    let summary = export.preflight(scope, 2).unwrap();
+    assert_eq!(
+        (
+            summary.authorities,
+            summary.subscriptions,
+            summary.assignments
+        ),
+        (2, 2, 2)
+    );
+    assert!(summary.blocked.is_empty());
+    assert!(
+        export
+            .preflight(
+                Scope {
+                    account: None,
+                    ..scope
+                },
+                2
+            )
+            .is_err()
+    );
+    assert!(
+        export
+            .preflight(
+                Scope {
+                    workspace: "other",
+                    ..scope
+                },
+                2
+            )
+            .is_err()
+    );
+    assert!(export.preflight(scope, 1).is_err());
     let files = [
         ("seatwise.d/team.toml", profile),
         ("people.csv", people),

@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{Profile, ROOT, Result, Terminal, path, profile_keys};
+use super::{FlatSource, Profile, ROOT, Result, Terminal, parse_date, path, profile_keys};
+use crate::apps::collector::Scope;
 use crate::apps::evidence::Owner;
 use crate::apps::grants::{
     Authorities, DirectComparison, DirectoryFile, EntraGroupComparison, EntraRoles, GrantRecord,
@@ -56,7 +57,7 @@ pub(super) fn formats(ui: &mut Terminal<'_>, json: bool) -> Result<()> {
     }
     writeln!(
         ui.out,
-        "Use bound-flat with --bound-grants for application account and user ID checks, or flat for email matching.\nPair assignments with memberships. Add group-links for nested groups.\nCombine formats only for separate authorities on the same UTC date.\nKeep all application dependencies. Access checks require independent evidence.\nFor verification, collect observations from the application after manual work.\nExample: seatwise app grant-formats --template bound-flat --out grants.csv"
+        "Use bound-flat with --bound-grants for application account and user ID checks, or flat for email matching.\nPair assignments with memberships. Add group-links for nested groups.\nCombine formats only for separate authorities on the same UTC date.\nKeep all application dependencies. Access checks require independent evidence.\nFor verification, collect observations from the application after manual work.\nExample: seatwise app grant-formats --template bound-flat --out grants.csv\nCheck completed assignments without a roster: seatwise app check-grants --help"
     )?;
     Ok(())
 }
@@ -76,7 +77,11 @@ pub(super) fn template(ui: &mut Terminal<'_>, key: &str, out: &Path) -> Result<(
 
 pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     formats(ui, false)?;
-    let key = ui.prompt("Assignment file key (Enter to cancel):")?;
+    let key =
+        ui.prompt("Assignment file key or :check for a completed export (Enter to cancel):")?;
+    if key == ":check" {
+        return guided_preflight(ui);
+    }
     if !key.is_empty() {
         let out = ui.prompt("New private .csv path (Enter to cancel):")?;
         if !out.is_empty() {
@@ -84,6 +89,210 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub(super) struct GrantFiles {
+    /// Complete flat grant CSV. With --assignments, include only separate authorities.
+    #[arg(long)]
+    grants: Option<PathBuf>,
+    /// Flat grants with application account and user_id bindings, instead of --grants.
+    #[arg(long, requires = "account", conflicts_with = "grants")]
+    bound_grants: Option<PathBuf>,
+    /// Complete directory grant-to-application mappings, paired with --memberships.
+    #[arg(long, requires = "memberships")]
+    assignments: Option<PathBuf>,
+    /// Complete effective directory memberships, paired with --assignments.
+    #[arg(long, requires = "assignments")]
+    memberships: Option<PathBuf>,
+    /// Direct child-to-parent group links for the same directory exports.
+    #[arg(long, requires_all = ["assignments", "memberships"])]
+    group_links: Option<PathBuf>,
+}
+
+impl GrantFiles {
+    pub(super) fn source(&self) -> Result<Option<Source>> {
+        let flat = match (&self.grants, &self.bound_grants) {
+            (None, None) => None,
+            (Some(path), None) => Some(FlatSource::Legacy(path.clone())),
+            (None, Some(bound)) => Some(FlatSource::Bound {
+                bound: bound.clone(),
+            }),
+            _ => return Err("choose either --grants or --bound-grants".into()),
+        };
+        Ok(match (&self.assignments, &self.memberships) {
+            (Some(assignments), Some(memberships)) => Some(Source::Directory {
+                assignments: assignments.clone(),
+                memberships: memberships.clone(),
+                group_links: self.group_links.clone(),
+                flat,
+            }),
+            (None, None) if self.group_links.is_none() => flat.map(Source::Flat),
+            _ => {
+                return Err(
+                    "supply --assignments and --memberships together for directory exports".into(),
+                );
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+#[command(group(clap::ArgGroup::new("exports").required(true).multiple(true).args(["grants", "bound_grants", "assignments"])))]
+pub struct Preflight {
+    /// Mapped application catalog key, including custom.
+    application: String,
+    /// Subscription workspace key, not a profile path.
+    #[arg(long)]
+    workspace: String,
+    /// Independent application account ID for --bound-grants only.
+    #[arg(long, requires = "bound_grants", conflicts_with = "grants")]
+    account: Option<String>,
+    /// Agreed UTC date for all files.
+    #[arg(long, value_parser = parse_date)]
+    as_of: Date,
+    /// Independent number of distinct email and license pairs for this subscription.
+    #[arg(long)]
+    expect_count: usize,
+    #[command(flatten)]
+    files: GrantFiles,
+    /// Print aggregate counts without identities, paths or subscription names.
+    #[arg(long)]
+    json: bool,
+}
+
+impl Preflight {
+    pub(super) fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
+        let scope = Scope {
+            application: &self.application,
+            workspace: &self.workspace,
+            account: self.account.as_deref(),
+        };
+        preflight(
+            ui,
+            scope,
+            self.as_of,
+            self.expect_count,
+            self.files
+                .source()?
+                .ok_or("supply a complete assignment export")?,
+            self.json,
+        )
+    }
+}
+
+fn guided_preflight(ui: &mut Terminal<'_>) -> Result<()> {
+    ui.step("Check complete exports without a profile or roster. Enter cancels required fields.")?;
+    let Some([application, workspace, date, count, path]) = super::handoff::prompt_artifacts(
+        ui,
+        [
+            "Mapped application key:",
+            "Subscription workspace key:",
+            "UTC export date (YYYY-MM-DD):",
+            "Independent count of email and license pairs in this subscription:",
+            "Complete flat grants or directory assignments CSV:",
+        ],
+    )?
+    else {
+        return Ok(());
+    };
+    let source = super::wizard::grant_source(ui, path, Owner::Hybrid, true)?;
+    let account = if source.bound() {
+        let value = ui.prompt("Independent application account ID (Enter to cancel):")?;
+        if value.is_empty() {
+            return Ok(());
+        }
+        Some(value)
+    } else {
+        None
+    };
+    let scope = Scope {
+        application: &application,
+        workspace: &workspace,
+        account: account.as_deref(),
+    };
+    let _ = preflight(
+        ui,
+        scope,
+        parse_date(&date)?,
+        count
+            .parse()
+            .map_err(|_| "enter a whole assignment count")?,
+        source,
+        false,
+    )?;
+    Ok(())
+}
+
+fn preflight(
+    ui: &mut Terminal<'_>,
+    scope: Scope<'_>,
+    day: Date,
+    expected: usize,
+    source: Source,
+    json: bool,
+) -> Result<ExitCode> {
+    if day > crate::people::today() {
+        return Err("use a non-future export date".into());
+    }
+    let mut size = 0;
+    let grants = source.read_export(Some((scope, day)), |path| {
+        let bytes = crate::cli::managed::read_artifact(path, "grant export", 64)
+            .map_err(|_| "expected a readable grant export of at most 64 MiB")?;
+        size += bytes.len();
+        if size > 64 * 1024 * 1024 {
+            return Err("the complete grant export must fit within 64 MiB");
+        }
+        Ok(bytes)
+    })?;
+    let counts = grants.preflight(scope, expected)?;
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(&counts)?)?;
+    } else {
+        writeln!(
+            ui.out,
+            "{} | subscription assignments: {} | export authorities: {} | subscriptions: {}",
+            schema::FORMAT,
+            counts.assignments,
+            counts.authorities,
+            counts.subscriptions
+        )?;
+        for (issue, count) in &counts.blocked {
+            writeln!(ui.out, "  {count}  Review: {}", issue.reason())?;
+        }
+        writeln!(
+            ui.out,
+            "Export only. The owner must still check coverage and run `seatwise app ownership PROFILE` against the original inventory."
+        )?;
+    }
+    Ok(if counts.blocked.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    })
+}
+
+#[test]
+fn guided_grant_preflight_checks_a_bound_export_and_can_cancel_before_reading() {
+    let session = |answers: &str| {
+        let mut input = answers.as_bytes();
+        let mut out = Vec::new();
+        guided(&mut Terminal {
+            input: Some(&mut input),
+            out: &mut out,
+            color: false,
+        })
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let prompts = ":check\ncustom\nworkshop\n2026-01-31\n4\n";
+    let cancelled = session(&format!("{prompts}missing.csv\n\ny\n\n"));
+    assert!(!cancelled.contains("subscription assignments:"));
+    let checked = session(&format!(
+        "{prompts}examples/connector.grants.csv\n\ny\ndemo-team\n"
+    ));
+    assert!(checked.contains("subscription assignments: 4"));
+    assert!(!checked.contains('@') && !checked.contains("app-9"));
 }
 
 pub(super) enum Check<'a> {

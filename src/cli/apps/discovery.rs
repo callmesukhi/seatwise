@@ -31,7 +31,10 @@ const EVIDENCE: &[(&str, &str)] = &[
     ("29", "Deliver a completed inventory to a saved inbox"),
     ("28", "Check all scheduled audit inputs"),
     ("20", "Compare inventory and assignment owners"),
-    ("21", "Prepare assignment evidence templates"),
+    (
+        "21",
+        "Prepare assignment evidence templates or check an export",
+    ),
     ("31", "Compare connector outputs"),
     ("30", "Analyze JetBrains License Vault usage"),
 ];

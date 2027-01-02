@@ -217,6 +217,8 @@ pub enum AppCommand {
     CompareConnector(Box<CompareConnector>),
     /// Check a signals-v2 request or response without a profile or full roster.
     CheckCollector(Box<CheckCollector>),
+    /// Check a complete assignment export offline without a profile or roster. Exit 3 for blockers.
+    CheckGrants(Box<grants::Preflight>),
     /// Collect direct Okta app users with okta.apps.read. Only --out or --deliver contacts Okta.
     OktaUsers(directory_reader::Options),
     /// Collect direct Entra app roles with Graph read access. Only --out or --deliver contacts Graph.
@@ -855,21 +857,8 @@ pub struct AddProfile {
     /// Declared administrator or identity route. Never enables writes.
     #[arg(long, long_help = crate::apps::evidence::Owner::CHOICES)]
     owner: Option<String>,
-    /// Complete flat grant CSV. With --assignments, include only separate authorities.
-    #[arg(long)]
-    grants: Option<PathBuf>,
-    /// Flat grants with application account and user_id bindings, instead of --grants.
-    #[arg(long, requires = "account", conflicts_with = "grants")]
-    bound_grants: Option<PathBuf>,
-    /// Complete directory grant-to-application mappings, paired with --memberships.
-    #[arg(long, requires = "memberships")]
-    assignments: Option<PathBuf>,
-    /// Complete effective directory memberships, paired with --assignments.
-    #[arg(long, requires = "assignments")]
-    memberships: Option<PathBuf>,
-    /// Direct child-to-parent group links for the same directory exports.
-    #[arg(long, requires_all = ["assignments", "memberships"])]
-    group_links: Option<PathBuf>,
+    #[command(flatten)]
+    grant_files: grants::GrantFiles,
     /// Dated, per-user impact checks for manual access-loss proposals. Requires grants.
     #[arg(long)]
     access_checks: Option<PathBuf>,
@@ -2515,6 +2504,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         },
         Some(AppCommand::CompareConnector(args)) => return args.run(ui, &load(&args.profile)?),
         Some(AppCommand::CheckCollector(args)) => args.run(ui),
+        Some(AppCommand::CheckGrants(args)) => return args.run(ui),
         Some(AppCommand::OktaUsers(args)) => args.run(ui, directory_reader::Provider::Okta),
         Some(AppCommand::EntraRoles(args)) => args.run(ui, directory_reader::Provider::Entra),
         Some(AppCommand::Ownership {
@@ -2718,11 +2708,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 figma_activity,
                 plan,
                 owner,
-                grants,
-                bound_grants,
-                assignments,
-                memberships,
-                group_links,
+                grant_files,
                 access_checks,
                 email_column,
                 license_column,
@@ -2737,6 +2723,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             } = options.as_ref();
             let key = name.as_deref().unwrap_or(application);
             let figma = application == "figma";
+            let grants = grant_files.source()?;
             if figma
                 && (plan.is_some()
                     || owner.is_some()
@@ -2748,8 +2735,6 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     || protected_column.is_some()
                     || assigned_column.is_some()
                     || grants.is_some()
-                    || bound_grants.is_some()
-                    || assignments.is_some()
                     || access_checks.is_some()
                     || *recommended
                     || coverage_days.is_some())
@@ -2820,10 +2805,6 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             {
                 policy.signals.push("last_active".into());
             }
-            let flat = bound_grants
-                .clone()
-                .map(|bound| FlatSource::Bound { bound })
-                .or_else(|| grants.clone().map(FlatSource::Legacy));
             save(
                 ui,
                 key,
@@ -2845,15 +2826,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     scheduled_day: *scheduled_day,
                     direct_check: None,
                     group_check: None,
-                    grants: match (assignments, memberships) {
-                        (Some(assignments), Some(memberships)) => Some(GrantSource::Directory {
-                            assignments: assignments.clone(),
-                            memberships: memberships.clone(),
-                            group_links: group_links.clone(),
-                            flat,
-                        }),
-                        _ => flat.map(GrantSource::Flat),
-                    },
+                    grants,
                     usage: None,
                     required_by: Default::default(),
                     access_checks: access_checks.clone(),

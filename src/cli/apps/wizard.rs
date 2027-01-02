@@ -524,7 +524,7 @@ fn flat_source(ui: &mut Terminal<'_>, path: String, can_bind: bool) -> Result<Fl
     }
 }
 
-fn grant_source(
+pub(super) fn grant_source(
     ui: &mut Terminal<'_>,
     grants: String,
     owner: Owner,

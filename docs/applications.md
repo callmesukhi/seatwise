@@ -450,6 +450,29 @@ These are normalized Seatwise inputs for mapped applications, not native vendor 
 
 `flat_routes` maps owners to compatible manual grant kinds. `directory_owners` and `directory_kinds` describe separate exports. `indirect` identifies kinds that always require investigation. Compatibility doesn't establish exclusive control or authorize changes. Use `app check PROFILE --json` to see the configured `grant_inputs.files` keys without paths. An empty list means no independent grants were configured, not that no grants exist. Observations are separate from profile settings. For a checklist tied to a specific selection, use [`verify --template`](#compare-the-outcome-of-manual-work) instead.
 
+### Check an assignment export before sharing it
+
+An assignment connector can check its own `grants-v1` files without the administrator's profile, activity data or application roster. Run `seatwise` and choose **21**, then `:check`, or use the CLI. For the [workshop export](#check-a-custom-connector):
+
+```sh
+seatwise app check-grants custom --workspace workshop --as-of 2026-01-31 \
+  --account demo-team --bound-grants examples/connector.grants.csv --expect-count 4 --json
+```
+
+Get `--expect-count` independently. Count distinct **email and license pairs** in the selected application and workspace, including protected people. A person with two licenses counts twice. Supply a positive count, the actual UTC export date and **all** dependencies, even those for other subscriptions.
+
+Use `--grants FILE` for email-only flat exports. Only `--bound-grants FILE` requires and accepts `--account`; the account must match a scoped bound assignment. For a directory, supply `--assignments` and `--memberships` together. Include `--group-links` for nesting. A directory can also have one flat export from separate authorities. For the [nested group example](#nested-directory-groups):
+
+```sh
+seatwise app check-grants zoom --workspace meetings --as-of 2026-12-20 \
+  --assignments roles.csv --memberships effective.csv --group-links links.csv \
+  --expect-count 2 --json
+```
+
+`grant_export_check` v1 reports `format`, total `authorities` and `subscriptions` across the files, and scoped `assignments` and `blocked` counts. Each blocked assignment has one primary reason. The Zoom example exits **3** with `{"nested":1}` because the group also supplies a parent outside Zoom. Shared or conflicting grants, indirect routes and ambiguous application IDs also need review.
+
+Exit **1** with no summary means the inputs failed checks, for example a wrong date, incomplete directory join, mismatched count or files above 64 MiB combined. Exit **0** means no blockers were found **in the supplied export**. A missing dependency or a substituted user can leave counts unchanged. Verify coverage independently and have the owner run `seatwise app ownership PROFILE` against the original inventory. This offline check never verifies effective access or authorizes a change.
+
 ### Middleware reviews with stable identities
 
 An email address can be reassigned. The original `flat` format can check the email and license, but cannot detect a recycled address or a switch to another vendor account. Use `bound-flat` instead when your source independently supplies the exact application account and user IDs. Do not copy these from the roster to manufacture a match.

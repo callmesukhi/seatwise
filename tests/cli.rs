@@ -1816,6 +1816,132 @@ fn assignment_templates_are_private_and_do_not_require_a_working_profile() {
 }
 
 #[test]
+fn grant_preflight_checks_independent_counts_and_all_authorities_without_a_roster() {
+    let dir = Workspace::new("grant-preflight");
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    fs::write(dir.0.join("seatwise.d/workshop.toml"), "invalid").unwrap();
+    let file = dir.0.join("export.csv");
+    let original = include_str!("../examples/connector.grants.csv");
+    fs::write(&file, original).unwrap();
+    let run = |count: &str, args: &[&str]| {
+        let mut cmd = vec![
+            "app",
+            "check-grants",
+            "custom",
+            "--workspace",
+            "workshop",
+            "--as-of",
+            "2026-01-31",
+            "--expect-count",
+            count,
+            "--json",
+        ];
+        cmd.extend(args);
+        run_in(&dir.0, &cmd)
+    };
+    let flags = ["--bound-grants", "export.csv", "--account", "demo-team"];
+    let summary = |code| {
+        let result = run("4", &flags);
+        assert_eq!(result.status.code(), Some(code), "{}", text(&result.stderr));
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let mut expected = serde_json::json!({
+        "kind":"grant_export_check", "version":1, "format":"grants-v1",
+        "assignments":4, "subscriptions":1, "authorities":2, "blocked":{}
+    });
+    assert_eq!(summary(0), expected);
+    for result in [
+        run("3", &flags),
+        run("0", &flags),
+        run("4", &["--bound-grants", "export.csv", "--account", "wrong"]),
+        run("4", &["--grants", "export.csv"]),
+    ] {
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty() && !text(&result.stderr).contains("demo-team"));
+    }
+    for args in [
+        &[][..],
+        &flags[..2],
+        &["--grants", "export.csv", "--account", "demo-team"],
+        &["--assignments", "export.csv"],
+        &["--memberships", "members.csv"],
+        &["--grants", "export.csv", "--group-links", "links.csv"],
+    ] {
+        assert_eq!(run("4", args).status.code(), Some(2), "{args:?}");
+    }
+    fs::write(&file, original.replace("app-9", "app-7")).unwrap();
+    expected["blocked"] = serde_json::json!({"mismatch":2});
+    assert_eq!(summary(3), expected);
+    let extra = format!(
+        "{}\n2026-01-31,custom,archive,demo-archive,x-7,kit@example.com,plus,okta,group,demo-idp,group-pro\n",
+        original.trim_end()
+    );
+    fs::write(&file, &extra).unwrap();
+    expected["subscriptions"] = 2.into();
+    expected["blocked"] = serde_json::json!({"shared":1});
+    assert_eq!(summary(3), expected);
+    fs::write(
+        &file,
+        extra.replace("2026-01-31,custom,archive", "2026-01-30,custom,archive"),
+    )
+    .unwrap();
+    let stale = run("4", &flags);
+    assert_eq!(stale.status.code(), Some(1));
+    assert!(stale.stdout.is_empty());
+}
+
+#[test]
+fn grant_preflight_keeps_directory_and_flat_dependencies_in_the_same_check() {
+    let dir = Workspace::new("mixed-grant-preflight");
+    let write = |name: &str, csv: &str| fs::write(dir.0.join(name), csv).unwrap();
+    write(
+        "roles.csv",
+        "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-01-31,west,design,pingone,group,custom,studio,pro\n",
+    );
+    write(
+        "members.csv",
+        "as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-01-31,west,design,subject-1,lea@example.com,false\n",
+    );
+    let flat = "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n\
+        2026-01-31,custom,studio,ira@example.com,pro,direct,direct,vendor,grant-2\n";
+    write("flat.csv", flat);
+    let run = |count: &str| {
+        run_in(
+            &dir.0,
+            &[
+                "app",
+                "check-grants",
+                "custom",
+                "--workspace",
+                "studio",
+                "--as-of",
+                "2026-01-31",
+                "--expect-count",
+                count,
+                "--grants",
+                "flat.csv",
+                "--assignments",
+                "roles.csv",
+                "--memberships",
+                "members.csv",
+            ],
+        )
+    };
+    let result = run("2");
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("subscription assignments: 2"));
+    write("flat.csv", &flat.replace("ira@", "lea@"));
+    let conflict = run("1");
+    assert_eq!(conflict.status.code(), Some(3));
+    assert!(text(&conflict.stdout).contains("conflicting or duplicate grants"));
+    assert!(!text(&conflict.stdout).contains('@'));
+    write("flat.csv", &flat.replace("vendor", "west"));
+    assert_eq!(run("2").status.code(), Some(1));
+}
+
+#[test]
 fn first_inventory_guidance_keeps_the_selected_subscription_and_only_eligible_sources() {
     let dir = report_workspace("first-inventory");
     let run = |args: &[&str]| run_in(&dir.0, args);
