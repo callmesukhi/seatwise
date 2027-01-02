@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Export, GrantKind, Grants, MAPPING, Mapping, Owner, Policy, Scope, attribute, direct,
+    AppUser, Export, GrantKind, Grants, MAPPING, Mapping, Owner, Policy, Scope, attribute, direct,
     distinct_ids, valid_okta_id,
 };
 
@@ -143,7 +143,7 @@ impl Grants {
         if mapping_toml.len() > 1024 * 1024 || report_json.len() > 16 * 1024 * 1024 {
             return Err("maximum Okta profile map 1 MiB and report 16 MiB");
         }
-        let map = Mapping::parse(mapping_toml, scope, policy)?;
+        let map = Mapping::parse(mapping_toml, scope, Some(policy))?;
         let rows = self.directory_users(
             scope,
             inventory,
@@ -168,62 +168,17 @@ impl Grants {
             return Err(GROUP);
         }
         let expected: BTreeSet<_> = tiers.into_values().collect();
-        let report = Report::parse(report_json, &map, date)?;
-        let mut users = report.users.users(&map, date, "GROUP")?;
-        let mut assignments = BTreeMap::new();
-        let mut priorities = BTreeSet::new();
-        let values: BTreeSet<_> = map.tiers.values().collect();
-        for assignment in direct::records(report.pages, report.total).ok_or(INVALID)? {
-            let (attribute, value) = assignment.profile;
-            if attribute != map.attribute || !values.contains(&value) {
-                return Err(MAPPING);
-            }
-            if !valid_okta_id(&assignment.id, "00g")
-                || !priorities.insert(assignment.priority)
-                || assignments.insert(assignment.id, value).is_some()
-            {
-                return Err(INVALID);
-            }
-        }
-        if !distinct_ids(assignments.keys()) {
-            return Err(INVALID);
-        }
+        let Observed {
+            assignments,
+            mut users,
+            members,
+        } = Observed::read(report_json, &map, date)?;
         let observed: BTreeSet<_> = assignments.keys().collect();
         let mut result = OktaGroupComparison {
             missing_groups: expected.difference(&observed).count(),
             unexpected_groups: observed.difference(&expected).count(),
             ..OktaGroupComparison::default()
         };
-        // Overlap would make the effective profile priority-dependent. Require
-        // one unambiguous group and one independently linked app user instead.
-        let mut members = BTreeMap::new();
-        for group in report.groups {
-            let tier = assignments.remove(&group.id).ok_or(INVALID)?;
-            if !group.complete
-                || !group.dedicated
-                || group.kind != "OKTA_GROUP"
-                || !matches!(group.apps.as_slice(), [only] if only == &map.app_id)
-                || !group.roles.is_empty()
-                || !group.rules.is_empty()
-                || !group.push_mappings.is_empty()
-                || group.pages.iter().any(|page| page.value.len() > 200)
-            {
-                return Err(GROUP);
-            }
-            for member in direct::records(group.pages, group.total).ok_or(INVALID)? {
-                let user = users.get(&member.id).ok_or(USERS)?;
-                if member.status != "ACTIVE"
-                    || !member.rules.is_empty()
-                    || user.profile.1 != tier
-                    || members.insert(member.id, group.id.clone()).is_some()
-                {
-                    return Err(USERS);
-                }
-            }
-        }
-        if !assignments.is_empty() || members.len() != users.len() {
-            return Err(USERS);
-        }
         for (row, subject) in rows {
             match users.remove(&subject.user_id) {
                 None => result.missing += 1,
@@ -239,5 +194,75 @@ impl Grants {
         }
         result.unexpected = users.len();
         Ok(result)
+    }
+}
+
+pub(super) struct Observed {
+    pub assignments: BTreeMap<String, (String, u32)>,
+    pub users: BTreeMap<String, AppUser>,
+    pub members: BTreeMap<String, String>,
+}
+
+impl Observed {
+    pub(super) fn read(bytes: &[u8], map: &Mapping, date: Date) -> Result<Self, &'static str> {
+        let report = Report::parse(bytes, map, date)?;
+        let users = report.users.users(map, date, "GROUP")?;
+        let mut assignments = BTreeMap::new();
+        let mut priorities = BTreeSet::new();
+        let values: BTreeSet<_> = map.tiers.values().collect();
+        for assignment in direct::records(report.pages, report.total).ok_or(INVALID)? {
+            let (attribute, value) = assignment.profile;
+            if attribute != map.attribute || !values.contains(&value) {
+                return Err(MAPPING);
+            }
+            if !valid_okta_id(&assignment.id, "00g")
+                || !priorities.insert(assignment.priority)
+                || assignments
+                    .insert(assignment.id, (value, assignment.priority))
+                    .is_some()
+            {
+                return Err(INVALID);
+            }
+        }
+        if !distinct_ids(assignments.keys()) {
+            return Err(INVALID);
+        }
+        // Overlap would make the effective profile priority-dependent. Require
+        // one unambiguous group and one independently linked app user instead.
+        let mut members = BTreeMap::new();
+        let mut checked = BTreeSet::new();
+        for group in report.groups {
+            let (tier, _) = assignments.get(&group.id).ok_or(INVALID)?;
+            if !checked.insert(group.id.clone())
+                || !group.complete
+                || !group.dedicated
+                || group.kind != "OKTA_GROUP"
+                || !matches!(group.apps.as_slice(), [only] if only == &map.app_id)
+                || !group.roles.is_empty()
+                || !group.rules.is_empty()
+                || !group.push_mappings.is_empty()
+                || group.pages.iter().any(|page| page.value.len() > 200)
+            {
+                return Err(GROUP);
+            }
+            for member in direct::records(group.pages, group.total).ok_or(INVALID)? {
+                let user = users.get(&member.id).ok_or(USERS)?;
+                if member.status != "ACTIVE"
+                    || !member.rules.is_empty()
+                    || user.profile.1 != *tier
+                    || members.insert(member.id, group.id.clone()).is_some()
+                {
+                    return Err(USERS);
+                }
+            }
+        }
+        if checked.len() != assignments.len() || members.len() != users.len() {
+            return Err(USERS);
+        }
+        Ok(Self {
+            assignments,
+            users,
+            members,
+        })
     }
 }

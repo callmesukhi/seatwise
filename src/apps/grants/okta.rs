@@ -10,7 +10,8 @@ use jiff::civil::Date;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-use super::{GrantKind, Grants, Owner, Policy, Scope, direct, distinct_ids};
+use super::provider::{Entitlement, ProviderAssignments};
+use super::{GrantKind, Grants, Owner, Policy, Scope, direct, distinct_ids, valid_key};
 use crate::config::{valid_okta_domain, valid_okta_id};
 
 const INVALID: &str =
@@ -32,7 +33,11 @@ struct Mapping {
 }
 
 impl Mapping {
-    fn parse(bytes: &[u8], scope: Scope<'_>, policy: &Policy) -> Result<Self, &'static str> {
+    fn parse(
+        bytes: &[u8],
+        scope: Scope<'_>,
+        policy: Option<&Policy>,
+    ) -> Result<Self, &'static str> {
         let map: Self = toml::from_str(std::str::from_utf8(bytes).map_err(|_| MAPPING)?)
             .map_err(|_| MAPPING)?;
         let mut values = BTreeSet::new();
@@ -48,7 +53,8 @@ impl Mapping {
                 .attribute
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-            || map.tiers.keys().ne(policy.licenses.keys())
+            || policy.is_some_and(|p| map.tiers.keys().ne(p.licenses.keys()))
+            || map.tiers.keys().any(|tier| !valid_key(tier))
             || map.tiers.values().any(|value| {
                 value.is_empty()
                     || value.len() > 256
@@ -200,6 +206,49 @@ impl OktaUsers {
     }
 }
 
+pub(super) fn read_assignments(
+    grouped: bool,
+    scope: Scope<'_>,
+    authority: &str,
+    date: Date,
+    mapping: &[u8],
+    report: &[u8],
+) -> Result<ProviderAssignments, &'static str> {
+    let map = Mapping::parse(mapping, scope, None)?;
+    if map.domain != authority {
+        return Err(MAPPING);
+    }
+    let tiers: BTreeMap<_, _> = map.tiers.iter().map(|(k, v)| (v, k)).collect();
+    let mut bindings = BTreeMap::new();
+    let mut members = BTreeMap::new();
+    let observed = if grouped {
+        let observed = groups::Observed::read(report, &map, date)?;
+        for (group, (value, priority)) in observed.assignments {
+            bindings.insert(group, (tiers[&value].clone(), priority.to_string()));
+        }
+        members = observed.members;
+        observed.users
+    } else {
+        Export::parse(report)?.users(&map, date, "USER")?
+    };
+    let mut users = BTreeMap::new();
+    for (id, user) in observed {
+        let grant = members.remove(&id);
+        users.insert(
+            id,
+            Entitlement {
+                tier: tiers[&user.profile.1].clone(),
+                application_user: Some(user.external_id),
+                grant,
+            },
+        );
+    }
+    Ok(ProviderAssignments {
+        users,
+        groups: bindings,
+    })
+}
+
 impl Grants {
     /// Compare independently collected, minimized Okta app users with the full
     /// application roster and direct directory grants. Verify the source, day and
@@ -216,7 +265,7 @@ impl Grants {
         if mapping_toml.len() > 1024 * 1024 || report_json.len() > 16 * 1024 * 1024 {
             return Err("maximum Okta profile map 1 MiB and report 16 MiB");
         }
-        let map = Mapping::parse(mapping_toml, scope, policy)?;
+        let map = Mapping::parse(mapping_toml, scope, Some(policy))?;
         let rows = self.directory_users(
             scope,
             inventory,

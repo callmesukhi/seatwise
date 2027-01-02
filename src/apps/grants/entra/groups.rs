@@ -129,7 +129,7 @@ impl Grants {
         if mapping_toml.len() > 1024 * 1024 || report_json.len() > 16 * 1024 * 1024 {
             return Err("maximum Entra role map 1 MiB and report 16 MiB");
         }
-        let map = Mapping::parse(mapping_toml, scope, policy)?;
+        let map = Mapping::parse(mapping_toml, scope, Some(policy))?;
         let rows = self.directory_users(
             scope,
             inventory,
@@ -156,8 +156,10 @@ impl Grants {
             }
         }
         let expected: BTreeSet<_> = tiers.into_values().collect();
-        let report = Report::parse(report_json)?;
-        let incoming = report.roles.assignments(&map, date, "Group")?;
+        let Observed {
+            assignments: incoming,
+            members: mut users,
+        } = Observed::read(report_json, &map, date)?;
         let observed: BTreeSet<_> = incoming.keys().map(String::as_str).collect();
         let mut result = EntraGroupComparison {
             missing_groups: expected.difference(&observed).count(),
@@ -165,6 +167,36 @@ impl Grants {
             ..EntraGroupComparison::default()
         };
         let group_id = |id: &str| expected.contains(id) || observed.contains(id);
+        if users.keys().any(|user| expected.contains(user.as_str())) {
+            return Err(UNSAFE_GROUP);
+        }
+        for (row, subject) in rows {
+            if group_id(&subject.user_id) {
+                return Err(DIRECTORY);
+            }
+            match users.remove(subject.user_id.as_str()) {
+                None => result.missing += 1,
+                Some(group) if group != subject.grant_id => result.different_group += 1,
+                Some(group) if incoming[&group].app_role_id != map.roles[&row.license].id => {
+                    result.different_role += 1
+                }
+                Some(_) => result.matched += 1,
+            }
+        }
+        result.unexpected = users.len();
+        Ok(result)
+    }
+}
+
+pub(super) struct Observed {
+    pub assignments: BTreeMap<String, Assignment>,
+    pub members: BTreeMap<String, String>,
+}
+
+impl Observed {
+    pub(super) fn read(bytes: &[u8], map: &Mapping, date: Date) -> Result<Self, &'static str> {
+        let report = Report::parse(bytes)?;
+        let incoming = report.roles.assignments(map, date, "Group")?;
         let mut users = BTreeMap::new();
         let mut checked = BTreeSet::new();
         for group in report.groups {
@@ -182,9 +214,13 @@ impl Grants {
             for member in direct::records(group.pages, group.total).ok_or(INVALID)? {
                 let user = member.id.as_str();
                 if member.kind != "#microsoft.graph.user"
-                    || !valid(user)
-                    || group_id(user)
-                    || users.insert(user.to_owned(), grant).is_some()
+                    || !lowercase_uuid(user)
+                    || user == map.tenant_id.as_str()
+                    || user == map.service_principal_id.as_str()
+                    || incoming.contains_key(user)
+                    || users
+                        .insert(user.to_owned(), grant.principal_id.to_string())
+                        .is_some()
                 {
                     return Err(UNSAFE_GROUP);
                 }
@@ -193,22 +229,9 @@ impl Grants {
         if checked.len() != incoming.len() {
             return Err(INVALID);
         }
-        for (row, subject) in rows {
-            if group_id(&subject.user_id) {
-                return Err(DIRECTORY);
-            }
-            match users.remove(subject.user_id.as_str()) {
-                None => result.missing += 1,
-                Some(g) if g.principal_id.as_str() != subject.grant_id => {
-                    result.different_group += 1
-                }
-                Some(g) if g.app_role_id != map.roles[&row.license].id => {
-                    result.different_role += 1
-                }
-                Some(_) => result.matched += 1,
-            }
-        }
-        result.unexpected = users.len();
-        Ok(result)
+        Ok(Self {
+            assignments: incoming,
+            members: users,
+        })
     }
 }

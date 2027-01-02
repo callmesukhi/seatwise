@@ -1430,7 +1430,7 @@ seatwise app direct-review --worklist queue.json --snapshot direct.json \
 
 Seatwise checks the original profile's review ID, including the saved map, report and inventory. It compares the new report (up to 16 MiB) with the original grants and roster, including protected people. A wrong pin, changed original inputs or a disagreement stops the export. Investigate instead of dropping the check. Without the two provider flags, routing does not consult the workspace or check provider reports.
 
-This is an offline check at export time. Group v2 and direct v1 routing still bind only the snapshot and the two normalized observations. **Replay does not prove the provider check ran.** Keep the provider report, its pin and the check result separately. Verify provenance, collection order and current access yourself. Agreement is not approval or permission to change an assignment.
+This is an offline check at export time. Group v2 and direct v1 routing still bind only the snapshot and the two normalized observations. **Replay does not prove the provider check ran.** Keep the provider map, report, their pins and the check result separately for [independent replay](#replay-independent-provider-reports). Verify provenance, collection order and current access yourself. Agreement is not approval or permission to change an assignment.
 
 #### Check a directory group overlap
 
@@ -1470,6 +1470,28 @@ Use the single original CSV and directory JSON from **capture day** for `--befor
 The opt-in `historical_receipt_replay` v4 summary adds `checked_group_review: true` to the v1 counts. It means the checked routing was reproduced, not that someone received or approved it. Inspect `needs_review`: a stale effective group still returns exit 3. Without the three additional options, v1 replay checks the outcome only.
 
 If you also recorded an intermediate checkpoint, choose **27** then **17** or add `--overlap-app overlap.csv --overlap-directory overlap.json --overlap-sha256 CHECKPOINT_PIN` to the checked replay above. This reproduces the exact checkpoint on capture day before checking the v7 receipt on its own observation date. The v5 summary adds `checked_group_overlap: true` to the checked-routing result. This flag never overrides discrepancies in the final observations. Keep distinct files for all three stages and verify collection order independently.
+
+#### Replay independent provider reports
+
+The application and normalized directory exports can agree while the provider still grants the old tier. Choose **27 > 24** for groups or **27 > 25** for personal grants to check all three sources offline. Start with the [checked routing and receipt](#replay-checked-routing-and-outcomes), not snapshot-only routing. Use the same minimized [Okta or Entra format](#recheck-okta-or-entra-before-routing) for both independent provider exports.
+
+```sh
+seatwise app replay --worklist queue.json --snapshot groups.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt result.json --receipt-sha256 RECEIPT_PIN --observed observed \
+  --directory-observed directory.json --group-review-sha256 GROUP_REVIEW_PIN \
+  --before-app before.csv --before-directory before.json \
+  --provider-map original-map.toml --provider-map-sha256 MAP_PIN \
+  --before-provider fresh.json --before-provider-sha256 BEFORE_PIN \
+  --after-provider final.json --after-provider-sha256 AFTER_PIN --json
+```
+
+For [direct assignments](#verify-a-direct-idp-downgrade), add the same six provider options to the direct replay command below, using `--direct-review-sha256` instead of `--group-review-sha256`. For groups you can also supply the three overlap options above. Provider reports cover the endpoints, not the intermediate overlap.
+
+Use the independently reviewed map (up to 1 MiB) and separately retained lowercase SHA-256 values of all three files. Collect the first report on the snapshot day before the change, and the second after synchronization on the receipt's observation day, which may be later. Each report is limited to 16 MiB. Include the full population, even protected people, and every original group, even if now empty. Seatwise checks Okta account links, Entra personal assignment IDs, and continued group bindings including Okta priorities or Entra role assignment IDs. Okta app user IDs are not personal grant IDs. The normalized directory export must still establish personal grant continuity.
+
+The `historical_receipt_replay` v8 result keeps the joint receipt counts in `effective` and reports `before_provider` and `after_provider` separately. Check **`exact_match`**, not just `effective.needs_review`. Exit 0 requires agreement throughout. Exit 3 indicates unresolved evidence, including a missing empty group or a changed protected assignment. An invalid pin, wrong scope or day, incomplete pagination or ambiguous membership stops replay without a summary. Without provider options the original replay formats are unchanged.
+
+This compares archived evidence, not today's workspace. The portable snapshot does not identify the provider map independently. Confirm that the supplied map was the one reviewed, that all reports came from the intended sources and that collection order and coverage are trustworthy. A match cannot detect common omissions, prove a check ran at handoff, certify in-place changes, or establish execution or savings.
 
 ### Verify a direct IdP downgrade
 

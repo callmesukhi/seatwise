@@ -10678,6 +10678,326 @@ fn provider_review_rechecks_the_original_workspace_and_a_separate_entra_report()
     assert!(check(&workspace(&files[..4]).unwrap(), day, &before, &fresh, &pin).is_err());
 }
 
+fn replay_provider_downgrade(okta: bool, groups: bool) {
+    use seatwise::apps::portfolio::decisions::Decision;
+    use seatwise::apps::verification::{ProviderEvidence, Replay, Snapshot};
+    use serde_json::{Value, json};
+
+    let day = jiff::civil::date(2026, 12, 20);
+    let next = day.tomorrow().unwrap();
+    let (key, example, grouped, grant_file, mapping) = if okta {
+        (
+            "desk",
+            OKTA_EXAMPLE,
+            OKTA_GROUPS,
+            "desk-grants.csv",
+            "Save `desk-map.toml`",
+        )
+    } else {
+        (
+            "art",
+            ENTRA_EXAMPLE,
+            ENTRA_GROUPS,
+            "art-roles.csv",
+            "Save `art-map.toml`",
+        )
+    };
+    let [people, direct, personal] = directory_csvs(example);
+    let [roles, members] = if groups {
+        directory_csvs(grouped)
+    } else {
+        [direct, personal]
+    };
+    let map = documented_block(mapping, "```toml");
+    let before = documented_block(if groups { grouped } else { example }, "```json");
+    let profile = documented_block(example, "```toml").replace(
+        "licenses.pro.inactive = \"review\"",
+        "coverage_days=180\nlicenses.pro={inactive='downgrade',target='basic'}",
+    );
+    let check = if groups {
+        "group_check"
+    } else {
+        "direct_check"
+    };
+    let profile = format!(
+        "{profile}\n[{check}]\nmap='map.toml'\nmap_sha256='{}'\nreport='provider.json'",
+        digest(map)
+    );
+    let files = [
+        (format!("seatwise.d/{key}.toml"), profile),
+        (
+            format!("{key}.csv"),
+            people.replace("2026-12-18", "2025-05-01"),
+        ),
+        (grant_file.to_owned(), roles.to_owned()),
+        (format!("{key}-members.csv"), members.to_owned()),
+        ("map.toml".to_owned(), map.to_owned()),
+        ("provider.json".to_owned(), before.to_owned()),
+    ];
+    let host =
+        Workspace::from_files(files.iter().map(|(k, v)| (k.as_str(), v.as_bytes()))).unwrap();
+    let mut review = host.decision_template(day).unwrap();
+    review
+        .sheet
+        .record(key, 2, Decision::Accepted, Some("example-case"))
+        .unwrap();
+    let (reply, pin) = review.sheet.export().unwrap();
+    let archive = if groups {
+        host.archive_group_decisions(day, &review.audit_json, &reply, &pin, false)
+    } else {
+        host.archive_direct_decisions(day, &review.audit_json, &reply, &pin, false)
+    }
+    .unwrap();
+    let parse = |date| {
+        Snapshot::parse_pinned(
+            &archive.snapshot_json,
+            &archive.snapshot_sha256,
+            &archive.worklist_json,
+            None,
+            date,
+            date,
+        )
+        .unwrap()
+    };
+    let adapt = |text: &str| {
+        let text = text
+            .replace("SNAPSHOT_PIN", &archive.snapshot_sha256)
+            .replace("studio", key)
+            .replace("team42", &format!("{key}42"))
+            .replace("app-", &format!("{key}-"));
+        if okta {
+            text.replace("lea@", "rio@")
+                .replace("ira@", "ani@")
+                .replace("west", "seatwise-example.okta.com")
+                .replace("person-1", "00uExampleA")
+                .replace("person-2", "00uExampleB")
+                .replace("grant-a", "grant-one")
+                .replace("grant-b", "grant-two")
+                .replace("group-pro", "00gExamplePro")
+                .replace("group-basic", "00gExampleBasic")
+        } else {
+            text.replace("okta", "entra")
+                .replace("west", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+                .replace("person-1", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+                .replace("person-2", "cccccccc-cccc-cccc-cccc-cccccccccccc")
+                .replace("grant-a", "grant-A")
+                .replace("grant-b", "grant-B")
+                .replace("group-pro", "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee")
+                .replace("group-basic", "ffffffff-ffff-ffff-ffff-ffffffffffff")
+        }
+    };
+    let later = |text: &str| text.replace("2026-12-20", "2026-12-21");
+    let app = adapt(group_csvs()[4]);
+    let actual = later(&adapt(group_csvs()[3]));
+    let mut directory: Value = serde_json::from_str(documented_block(
+        if groups {
+            GROUP_EXAMPLE
+        } else {
+            DIRECT_EXAMPLE
+        },
+        "```json",
+    ))
+    .unwrap();
+    let original = if groups {
+        let mut prior = directory.clone();
+        prior["observations"][0]["direct_groups"] = json!(["group-pro"]);
+        prior["observations"][0]["effective_groups"] = json!(["group-pro"]);
+        prior
+    } else {
+        let prior = directory.clone();
+        directory["observations"][0]["direct_licenses"] = json!(["basic"]);
+        directory["observations"][0]["effective_licenses"] = json!(["basic"]);
+        prior
+    };
+    let original = adapt(&original.to_string());
+    let observed = later(&adapt(&directory.to_string()));
+    let routing = host
+        .provider_review(
+            day,
+            &parse(day),
+            app.as_bytes(),
+            original.as_bytes(),
+            before.as_bytes(),
+            &digest(before),
+        )
+        .unwrap();
+    let review_pin = digest(serde_json::to_vec_pretty(&routing).unwrap());
+    let replay = |csv: &str| {
+        let snapshot = parse(next);
+        let comparison = if groups {
+            snapshot.compare_groups(csv.as_bytes(), observed.as_bytes())
+        } else {
+            snapshot.compare_direct(csv.as_bytes(), observed.as_bytes())
+        }
+        .unwrap();
+        let (receipt, pin) = comparison.export().unwrap();
+        Replay::parse_pinned(
+            &archive.snapshot_json,
+            &archive.snapshot_sha256,
+            &archive.worklist_json,
+            &receipt,
+            &pin,
+            next.tomorrow().unwrap(),
+        )
+        .unwrap()
+    };
+    let run = |csv: &str, prior: &str, post: &str, pin: &str| {
+        replay(csv).check_provider(
+            csv.as_bytes(),
+            observed.as_bytes(),
+            app.as_bytes(),
+            original.as_bytes(),
+            &review_pin,
+            ProviderEvidence {
+                map: map.as_bytes(),
+                map_sha256: pin,
+                before: prior.as_bytes(),
+                before_sha256: &digest(prior),
+                after: post.as_bytes(),
+                after_sha256: &digest(post),
+            },
+        )
+    };
+    let stale = later(before);
+    let mut post: Value = serde_json::from_str(&stale).unwrap();
+    if groups {
+        let source = &mut post["groups"][0];
+        source["total"] = json!(0);
+        let member = source["pages"][0]["value"]
+            .as_array_mut()
+            .unwrap()
+            .pop()
+            .unwrap();
+        let target = &mut post["groups"][1];
+        target["total"] = json!(2);
+        target["pages"][0]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(member);
+    }
+    if okta {
+        let user = if groups {
+            &mut post["users"]["pages"][0]["value"][1]
+        } else {
+            &mut post["pages"][1]["value"][0]
+        };
+        user["profile"]["licenseTier"] = json!("Basic");
+    } else if !groups {
+        post["pages"][1]["value"][0]["appRoleId"] = json!("22222222-2222-2222-2222-222222222222");
+    }
+    let after = post.to_string();
+    let check = |report: &str| run(&actual, before, report, &digest(map));
+    let success = check(&after).unwrap();
+    assert!(success.exact_match());
+    assert_eq!(
+        (
+            success.before_provider.matched,
+            success.after_provider.matched
+        ),
+        (2, 2)
+    );
+    let lingering = check(&stale).unwrap();
+    assert_eq!(
+        (
+            lingering.effective.needs_review,
+            lingering.after_provider.differs
+        ),
+        (0, 1)
+    );
+    assert!(!lingering.exact_match());
+    let prior = after.replace("2026-12-21", "2026-12-20");
+    let wrong = run(&actual, &prior, &after, &digest(map)).unwrap();
+    assert_eq!(wrong.before_provider.differs, 1);
+    assert!(!wrong.exact_match());
+    let promoted = actual.replace("basic,true,true,false", "basic,true,true,true");
+    assert!(
+        !run(&promoted, before, &after, &digest(map))
+            .unwrap()
+            .exact_match()
+    );
+    assert!(check(before).is_err());
+    assert!(run(&actual, before, &after, &digest("wrong map")).is_err());
+    if groups {
+        let mut changed = post.clone();
+        if okta {
+            changed["pages"][1]["value"][0]["priority"] = json!(2);
+        } else {
+            changed["roles"]["pages"][0]["value"][1]["id"] = json!("new-link");
+            changed["groups"][0]["appRoleAssignments"][0]["id"] = json!("new-link");
+        }
+        let empty = check(&changed.to_string()).unwrap();
+        assert_eq!(
+            (
+                empty.after_provider.matched,
+                empty.after_provider.changed_groups
+            ),
+            (2, 1)
+        );
+        assert!(!empty.exact_match());
+        let mut missing = post.clone();
+        missing["groups"].as_array_mut().unwrap().remove(0);
+        if okta {
+            missing["total"] = json!(1);
+            missing["pages"][1]["value"] = json!([]);
+        } else {
+            missing["roles"]["total"] = json!(1);
+            missing["roles"]["pages"][0]["value"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+        }
+        let missing = check(&missing.to_string()).unwrap();
+        assert_eq!(missing.after_provider.matched, 2);
+        assert_eq!(missing.after_provider.missing_groups, 1);
+        assert!(!missing.exact_match());
+        let replaced = if okta {
+            after.replace("00gExamplePro", "00gExampleOther")
+        } else {
+            after.replace(
+                "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                "77777777-7777-7777-7777-777777777777",
+            )
+        };
+        let replaced = check(&replaced).unwrap().after_provider;
+        assert_eq!(
+            (replaced.missing_groups, replaced.unexpected_groups),
+            (1, 1)
+        );
+        let mut overlap = post.clone();
+        overlap["groups"][0]["total"] = json!(1);
+        overlap["groups"][0]["pages"][0]["value"] =
+            json!([post["groups"][1]["pages"][0]["value"][1]]);
+        assert!(check(&overlap.to_string()).is_err());
+        post["groups"][0]["dedicated"] = json!(false);
+        assert!(check(&post.to_string()).is_err());
+    }
+    let changed = if okta {
+        after.replace("desk-2", "wrong-account")
+    } else if groups {
+        after.replace(
+            "cccccccc-cccc-cccc-cccc-cccccccccccc",
+            "99999999-9999-9999-9999-999999999999",
+        )
+    } else {
+        after.replace("grant-B", "replacement")
+    };
+    let protected = check(&changed).unwrap();
+    assert_eq!(protected.after_provider.matched, 1);
+    assert!(!protected.exact_match());
+}
+
+#[test]
+fn provider_replay_checks_personal_grants_and_downstream_accounts_across_dates() {
+    replay_provider_downgrade(true, false);
+    replay_provider_downgrade(false, false);
+}
+
+#[test]
+fn provider_replay_retains_empty_group_bindings_and_rejects_unrelated_changes() {
+    replay_provider_downgrade(true, true);
+    replay_provider_downgrade(false, true);
+}
+
 #[test]
 fn direct_capture_binds_personal_grants_including_the_protected_destination_holder() {
     let [people, groups, group_members, ..] = group_csvs();

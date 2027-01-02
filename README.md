@@ -166,7 +166,7 @@ Keep the receipt digest separately when you verify an assignment snapshot. [Repl
 
 For a directory downgrade, keep the **Group review SHA-256** from the pre-change check. Use **27** then **14** to [replay the handoff and both systems' outcomes](docs/applications.md#replay-checked-routing-and-outcomes) without exposing the member's IDs again. Use **17** with the separate **Group overlap SHA-256** to include the intermediate check.
 
-If the original audit required Okta or Entra evidence, [check a fresh provider report before sharing routing](docs/applications.md#recheck-okta-or-entra-before-routing). Choose **27 > 21** for groups or **27 > 22** for direct assignments. Keep the provider report and its digest separately; routing replay checks only the application and directory observations.
+If the original audit required Okta or Entra evidence, [check a fresh provider report before sharing routing](docs/applications.md#recheck-okta-or-entra-before-routing). Choose **27 > 21** for groups or **27 > 22** for direct assignments. Keep the reviewed map and independent provider reports from before and after the change, with their digests stored separately. [Replay all three sources](docs/applications.md#replay-independent-provider-reports) with **27 > 24** for groups or **27 > 25** for direct grants, even without the original workspace.
 
 ## Quick start
 

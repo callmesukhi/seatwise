@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Replay independent Okta and Entra reports](docs/applications.md#replay-independent-provider-reports) with `app replay --provider-map`, **27 > 24/25** or `Replay::check_provider`. Check the original and final assignments against the approved downgrade, including protected users and empty groups. A provider disagreement returns exit 3 even when the application and normalized directory match.
 - Add an [experimental Rust workflow receiver](docs/applications.md#run-a-trusted-workflow-receiver) for one independently approved, access-preserving assignment. A trusted host supplies the conditional write. [Replay the completed journal](docs/applications.md#replay-a-completed-receiver-journal) with `app replay --receiver-journal` or **27 > 23**. No CLI workflow execution.
 - Catalog v72 adds [ClickUp Enterprise read-only collection](docs/applications.md#clickup-workspace-members). Check seat counts before and after reading Last Active for up to 1,000 members. Optionally compare an independent snapshot during collection or offline. Max remains mapped only. No pricing or access changes.
 - [Compare accepted quantities](docs/applications.md#compare-accepted-quantities) with `review --all --decisions ... --preview --quantities PROFILE:LICENSE`, **24** then `:quantities`, or `Workspace::compare_quantities`. Find the best renewal count with and without a next-month bill increase, without picking people or editing decisions.

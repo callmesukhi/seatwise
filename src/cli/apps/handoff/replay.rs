@@ -8,7 +8,70 @@ use serde::Serialize;
 
 use super::{Result, Terminal, check_directory, prompt_artifacts, read_artifact, today};
 use crate::apps::middleware::receiver::ReceiverJournal;
-use crate::apps::verification::{GroupOverlap, Outcomes, Replay, ReplaySummary};
+use crate::apps::verification::{
+    GroupOverlap, Outcomes, ProviderEvidence, ProviderOutcomes, ProviderReplay, Replay,
+    ReplaySummary,
+};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+struct ProviderInputs {
+    /// Original Okta or Entra map for checked group or direct routing.
+    #[arg(long, value_name = "TOML", requires_all = ["directory_observed", "before_directory",
+        "before_app", "provider_map_sha256", "before_provider", "before_provider_sha256",
+        "after_provider", "after_provider_sha256"])]
+    provider_map: Option<PathBuf>,
+    /// Independently reviewed lowercase digest of the provider map.
+    #[arg(long, value_name = "SHA256", requires = "provider_map")]
+    provider_map_sha256: Option<String>,
+    /// Independent provider report from capture day, before the downgrade.
+    #[arg(long, value_name = "JSON", requires = "provider_map")]
+    before_provider: Option<PathBuf>,
+    /// Retained lowercase digest of the pre-change provider report.
+    #[arg(long, value_name = "SHA256", requires = "provider_map")]
+    before_provider_sha256: Option<String>,
+    /// Independent provider report from the final observation day.
+    #[arg(long, value_name = "JSON", requires = "provider_map")]
+    after_provider: Option<PathBuf>,
+    /// Retained lowercase digest of the final provider report.
+    #[arg(long, value_name = "SHA256", requires = "provider_map")]
+    after_provider_sha256: Option<String>,
+}
+
+impl ProviderInputs {
+    fn check(&self, replay: &Replay, summary: ReplaySummary) -> Result<ProviderReplay> {
+        let (
+            Some(map),
+            Some(map_sha256),
+            Some(before),
+            Some(before_sha256),
+            Some(after),
+            Some(after_sha256),
+        ) = (
+            &self.provider_map,
+            &self.provider_map_sha256,
+            &self.before_provider,
+            &self.before_provider_sha256,
+            &self.after_provider,
+            &self.after_provider_sha256,
+        )
+        else {
+            return Err(
+                "supply the provider map, both provider reports and their three digests".into(),
+            );
+        };
+        Ok(replay.with_provider(
+            summary,
+            ProviderEvidence {
+                map: &read_artifact(map, "provider map", 1)?,
+                map_sha256,
+                before: &read_artifact(before, "pre-change provider report", 16)?,
+                before_sha256,
+                after: &read_artifact(after, "post-change provider report", 16)?,
+                after_sha256,
+            },
+        )?)
+    }
+}
 
 /// Historical, read-only comparison inputs. No date or scope overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -62,6 +125,8 @@ pub struct Options {
     /// Exact intermediate directory JSON from the overlap check.
     #[arg(long, requires = "overlap_sha256", value_name = "JSON")]
     overlap_directory: Option<PathBuf>,
+    #[command(flatten)]
+    provider: ProviderInputs,
     /// Independent workflow grant observations for a whole-inventory middleware receipt.
     #[arg(long, requires = "middleware_sha256", value_name = "JSON")]
     middleware_observed: Option<PathBuf>,
@@ -174,6 +239,12 @@ impl Options {
         let checked = self.group_review_sha256.is_some();
         let direct = self.direct_review_sha256.is_some();
         let overlap = self.overlap_sha256.is_some();
+        let provider = self.provider != ProviderInputs::default();
+        if provider
+            && (!(checked || direct) || self.directory_observed.is_none() || receiver.is_some())
+        {
+            return Err("provider reports require checked group or direct routing".into());
+        }
         let (summary, middleware, exact) =
             match (&self.middleware_observed, &self.middleware_sha256) {
                 (Some(path), Some(pin)) if !replay.is_portfolio() => {
@@ -246,8 +317,34 @@ impl Options {
                     );
                 }
             };
+        let (summary, provider, exact) = if provider {
+            let result = self.provider.check(&replay, summary)?;
+            let exact = result.exact_match();
+            (
+                result.effective,
+                Some((result.before_provider, result.after_provider)),
+                exact,
+            )
+        } else {
+            (summary, None, exact)
+        };
         if self.json {
-            if let Some(grants) = &middleware {
+            if let Some((before, after)) = &provider {
+                let mut report = serde_json::json!({
+                    "kind": "historical_receipt_replay", "version": 8, "exact_match": exact,
+                    "effective": summary, "before_provider": before, "after_provider": after,
+                });
+                let key = if direct {
+                    "checked_direct_review"
+                } else {
+                    "checked_group_review"
+                };
+                report[key] = true.into();
+                if overlap {
+                    report["checked_group_overlap"] = true.into();
+                }
+                writeln!(ui.out, "{report}")?;
+            } else if let Some(grants) = &middleware {
                 let version = if receiver.is_some() {
                     7
                 } else if self.route.is_some() {
@@ -328,6 +425,16 @@ impl Options {
                     "Each match requires both application access and directory grants."
                 )?;
             }
+            if let Some((before, after)) = &provider {
+                display_provider(ui, "before", before)?;
+                display_provider(ui, "after", after)?;
+                let verdict = if exact {
+                    "all evidence agrees"
+                } else {
+                    "needs review"
+                };
+                writeln!(ui.out, "Combined result: {verdict}.")?;
+            }
             if summary.coverage == crate::apps::verification::Coverage::Selection {
                 writeln!(
                     ui.out,
@@ -363,6 +470,21 @@ impl Options {
     }
 }
 
+fn display_provider(ui: &mut Terminal<'_>, stage: &str, c: &ProviderOutcomes) -> Result<()> {
+    writeln!(
+        ui.out,
+        "Provider {stage}: {} matched | {} differ | {} missing | {} unexpected | groups: {} changed, {} missing, {} unexpected",
+        c.matched,
+        c.differs,
+        c.missing,
+        c.unexpected,
+        c.changed_groups,
+        c.missing_groups,
+        c.unexpected_groups
+    )?;
+    Ok(())
+}
+
 fn display(ui: &mut Terminal<'_>, app: &str, scope: &str, c: &Outcomes) -> Result<()> {
     writeln!(
         ui.out,
@@ -377,6 +499,8 @@ pub(super) enum Evidence {
     Directory,
     CheckedDirectory,
     CheckedDirect,
+    ProviderGroups,
+    ProviderDirect,
     Overlap,
     Grants,
     Route,
@@ -409,6 +533,8 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         Evidence::Directory
             | Evidence::CheckedDirectory
             | Evidence::CheckedDirect
+            | Evidence::ProviderGroups
+            | Evidence::ProviderDirect
             | Evidence::Overlap
     ) {
         let path = ui.prompt("Original directory observations JSON:")?;
@@ -421,9 +547,13 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
     };
     let (group_review_sha256, direct_review_sha256, before_app, before_directory) = if matches!(
         evidence,
-        Evidence::CheckedDirectory | Evidence::CheckedDirect | Evidence::Overlap
+        Evidence::CheckedDirectory
+            | Evidence::CheckedDirect
+            | Evidence::ProviderGroups
+            | Evidence::ProviderDirect
+            | Evidence::Overlap
     ) {
-        let direct = matches!(evidence, Evidence::CheckedDirect);
+        let direct = matches!(evidence, Evidence::CheckedDirect | Evidence::ProviderDirect);
         let Some([pin, csv, json]) = prompt_artifacts(
             ui,
             [
@@ -509,6 +639,7 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         overlap_sha256,
         overlap_app,
         overlap_directory,
+        provider: ProviderInputs::default(),
         middleware_observed,
         middleware_sha256,
         route,
@@ -519,6 +650,33 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         after_grants: None,
         json: false,
     };
+    if matches!(
+        evidence,
+        Evidence::ProviderGroups | Evidence::ProviderDirect
+    ) {
+        let Some([map, map_pin, before, before_pin, after, after_pin]) = prompt_artifacts(
+            ui,
+            [
+                "Archived Okta or Entra map TOML:",
+                "Independently reviewed provider map SHA-256:",
+                "Pre-change provider report JSON from capture day:",
+                "Pre-change provider report SHA-256:",
+                "Post-change provider report JSON from the receipt date:",
+                "Post-change provider report SHA-256:",
+            ],
+        )?
+        else {
+            return Ok(());
+        };
+        options.provider = ProviderInputs {
+            provider_map: Some(map.into()),
+            provider_map_sha256: Some(map_pin),
+            before_provider: Some(before.into()),
+            before_provider_sha256: Some(before_pin),
+            after_provider: Some(after.into()),
+            after_provider_sha256: Some(after_pin),
+        };
+    }
     if matches!(evidence, Evidence::Receiver) {
         let Some([file, pin, app, before, after]) = prompt_artifacts(
             ui,

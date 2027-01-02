@@ -4,7 +4,7 @@ mod directory;
 pub(super) mod replay;
 
 pub(crate) use directory::DirectoryMode;
-pub use directory::GroupOverlap;
+pub use directory::{GroupOverlap, ProviderEvidence, ProviderOutcomes};
 
 use std::collections::BTreeMap;
 

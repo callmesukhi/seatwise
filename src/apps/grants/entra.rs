@@ -9,7 +9,8 @@ use std::io::Read;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use super::{GrantKind, Grants, Owner, Policy, Scope, direct, distinct_ids};
+use super::provider::{Entitlement, ProviderAssignments};
+use super::{GrantKind, Grants, Owner, Policy, Scope, direct, distinct_ids, valid_key};
 use crate::config::ObjectId;
 use crate::user::lowercase_uuid;
 
@@ -38,7 +39,11 @@ struct Role {
 }
 
 impl Mapping {
-    fn parse(bytes: &[u8], scope: Scope<'_>, policy: &Policy) -> Result<Self, &'static str> {
+    fn parse(
+        bytes: &[u8],
+        scope: Scope<'_>,
+        policy: Option<&Policy>,
+    ) -> Result<Self, &'static str> {
         let table: toml::Table = toml::from_str(std::str::from_utf8(bytes).map_err(|_| MAPPING)?)
             .map_err(|_| MAPPING)?;
         // Serde also accepts a positional array for a struct. Require named role fields.
@@ -55,7 +60,8 @@ impl Mapping {
             || mapping.workspace != scope.workspace
             || Some(mapping.account.as_str()) != scope.account
             || mapping.service_principal_id == mapping.tenant_id
-            || mapping.roles.keys().ne(policy.licenses.keys())
+            || policy.is_some_and(|p| mapping.roles.keys().ne(p.licenses.keys()))
+            || mapping.roles.keys().any(|tier| !valid_key(tier))
             || !direct::supports(scope.application)
         {
             return Err(MAPPING);
@@ -222,6 +228,54 @@ impl Export {
     }
 }
 
+pub(super) fn read_assignments(
+    grouped: bool,
+    scope: Scope<'_>,
+    authority: &str,
+    date: Date,
+    mapping: &[u8],
+    report: &[u8],
+) -> Result<ProviderAssignments, &'static str> {
+    let map = Mapping::parse(mapping, scope, None)?;
+    if map.tenant_id.as_str() != authority {
+        return Err(MAPPING);
+    }
+    let tiers: BTreeMap<_, _> = map.roles.iter().map(|(k, v)| (&v.id, k)).collect();
+    let mut users = BTreeMap::new();
+    let mut bindings = BTreeMap::new();
+    if grouped {
+        let observed = groups::Observed::read(report, &map, date)?;
+        for (user, group) in observed.members {
+            users.insert(
+                user,
+                Entitlement {
+                    tier: tiers[&observed.assignments[&group].app_role_id].clone(),
+                    application_user: None,
+                    grant: Some(group),
+                },
+            );
+        }
+        for (group, grant) in observed.assignments {
+            bindings.insert(group, (tiers[&grant.app_role_id].clone(), grant.id));
+        }
+    } else {
+        for (user, grant) in Export::parse(report)?.assignments(&map, date, "User")? {
+            users.insert(
+                user,
+                Entitlement {
+                    tier: tiers[&grant.app_role_id].clone(),
+                    application_user: None,
+                    grant: Some(grant.id),
+                },
+            );
+        }
+    }
+    Ok(ProviderAssignments {
+        users,
+        groups: bindings,
+    })
+}
+
 impl Grants {
     /// Compare a complete application inventory and independent directory CSVs
     /// with a reviewed TOML role map and minimized Graph `appRoleAssignedTo` JSON.
@@ -239,7 +293,7 @@ impl Grants {
         if mapping_toml.len() > 1024 * 1024 || report_json.len() > 16 * 1024 * 1024 {
             return Err("maximum Entra role map 1 MiB and report 16 MiB");
         }
-        let mapping = Mapping::parse(mapping_toml, scope, policy)?;
+        let mapping = Mapping::parse(mapping_toml, scope, Some(policy))?;
         let rows = self.directory_users(
             scope,
             inventory,

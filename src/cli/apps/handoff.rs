@@ -872,6 +872,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
             ui.step("Groups or direct IdP grants: 11 Compare both exports, 12 Replay both exports, 15 Prepare blank directory observations for everyone")?;
             ui.step("Also recheck a fresh Okta or Entra report before routing: 21 Groups, 22 Direct grants")?;
             ui.step("23 Replay a completed middleware receiver journal and both grant exports")?;
+            ui.step("Replay with independent Okta or Entra reports before and after: 24 Groups, 25 Direct grants")?;
             match ui
                 .prompt("Choose a snapshot task (Enter to cancel):")?
                 .as_str()
@@ -883,6 +884,8 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                 "7" => return replay::guided(ui, replay::Evidence::Grants),
                 "8" => return replay::guided(ui, replay::Evidence::Route),
                 "23" => return replay::guided(ui, replay::Evidence::Receiver),
+                "24" => return replay::guided(ui, replay::Evidence::ProviderGroups),
+                "25" => return replay::guided(ui, replay::Evidence::ProviderDirect),
                 choice @ ("10" | "13" | "21") => {
                     return snapshot::GroupReview::guided(ui, choice != "10", choice == "21");
                 }
@@ -910,7 +913,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1 through 23".into()),
+                _ => return Err("choose 1 through 25".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {
@@ -1542,6 +1545,29 @@ mod tests {
                         .contains("Fresh pre-change provider")
                 );
             }
+        }
+    }
+
+    #[test]
+    fn guided_provider_replay_cancels_before_loading_evidence() {
+        for option in ["24", "25"] {
+            let prompts = format!(
+                "{option}\nqueue\nsnapshot\npin\nreceipt\npin\nobserved\ndir\npin\napp\ndir\nmap\npin\nbefore\npin\nafter\n\n"
+            );
+            let mut input = prompts.as_bytes();
+            let mut out = Vec::new();
+            let mut ui = Terminal {
+                input: Some(&mut input),
+                out: &mut out,
+                color: false,
+            };
+            guided_verify(&mut ui, Check::Snapshot).unwrap();
+            assert!(input.is_empty());
+            assert!(
+                String::from_utf8(out)
+                    .unwrap()
+                    .contains("Post-change provider report SHA-256")
+            );
         }
     }
 

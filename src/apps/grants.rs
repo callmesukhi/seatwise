@@ -5,6 +5,7 @@ mod direct;
 mod entra;
 mod links;
 mod okta;
+mod provider;
 pub mod schema;
 mod snapshots;
 
@@ -12,6 +13,7 @@ pub(crate) use direct::DirectoryCheck;
 pub use direct::{DirectComparison, GroupComparison};
 pub use entra::{EntraGroupComparison, EntraRoles};
 pub use okta::{OktaGroupComparison, OktaUsers};
+pub(super) use provider::ProviderAssignments;
 pub(crate) use snapshots::Authorities;
 use snapshots::Records;
 

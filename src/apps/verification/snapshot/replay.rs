@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, GroupOverlap, MAX_SIZE, Receipts, Snapshot, Status, hex_digest, parse_export_date,
+    Coverage, GroupOverlap, MAX_SIZE, ProviderEvidence, ProviderOutcomes, Receipts, Snapshot,
+    Status, hex_digest, parse_export_date,
 };
 use crate::apps::middleware;
 use crate::apps::middleware::receiver::{Attempt, ReceiverJournal, Verified};
@@ -59,6 +60,26 @@ pub struct ReplaySummary {
     pub needs_review: usize,
     /// Grouped by catalog key, without profile names or individual records.
     pub applications: BTreeMap<String, ApplicationOutcomes>,
+}
+
+/// Original joint receipt plus separately collected Okta or Entra evidence.
+#[derive(Debug, Serialize)]
+pub struct ProviderReplay {
+    /// Reproduced application and normalized directory outcomes.
+    pub effective: ReplaySummary,
+    /// All provider assignments against the original snapshot.
+    pub before_provider: ProviderOutcomes,
+    /// All provider assignments against only the selected downgrade.
+    pub after_provider: ProviderOutcomes,
+}
+
+impl ProviderReplay {
+    /// Agreement requires both provider exports and the whole joint receipt.
+    pub fn exact_match(&self) -> bool {
+        self.effective.needs_review == 0
+            && self.before_provider.reconciled()
+            && self.after_provider.reconciled()
+    }
 }
 
 /// Separate evidence about application access and the rules controlling it.
@@ -293,6 +314,51 @@ impl Replay {
             return Err("original observations did not reproduce the group overlap SHA-256");
         }
         Ok(())
+    }
+
+    /// Reproduce checked routing and a joint receipt (v7 groups or v8 direct),
+    /// then compare independently pinned provider exports for both dates.
+    /// This cannot establish their provenance or whether a check ran at handoff.
+    pub fn check_provider(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+        before_application_csv: &[u8],
+        before_directory_json: &[u8],
+        review_sha256: &str,
+        evidence: ProviderEvidence<'_>,
+    ) -> Result<ProviderReplay, String> {
+        let effective = match self.version {
+            7 => self.check_groups_with_review(
+                application_csv,
+                directory_json,
+                before_application_csv,
+                before_directory_json,
+                review_sha256,
+            )?,
+            8 => self.check_direct_with_review(
+                application_csv,
+                directory_json,
+                before_application_csv,
+                before_directory_json,
+                review_sha256,
+            )?,
+            _ => return Err("provider replay requires a joint v7 or v8 receipt".into()),
+        };
+        self.with_provider(effective, evidence)
+    }
+
+    pub(crate) fn with_provider(
+        &self,
+        effective: ReplaySummary,
+        evidence: ProviderEvidence<'_>,
+    ) -> Result<ProviderReplay, String> {
+        let (before_provider, after_provider) = self.snapshot.provider_outcomes(evidence)?;
+        Ok(ProviderReplay {
+            effective,
+            before_provider,
+            after_provider,
+        })
     }
 
     /// Reproduce a whole-inventory middleware receipt (v4 or v6) from its

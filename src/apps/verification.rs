@@ -15,8 +15,10 @@ use super::valid_key;
 use crate::UserEmail;
 
 pub(crate) mod snapshot;
-pub use snapshot::replay::{ApplicationOutcomes, Outcomes, Replay, ReplaySummary, WorkflowReplay};
-pub use snapshot::{Comparison, GroupOverlap, Snapshot};
+pub use snapshot::replay::{
+    ApplicationOutcomes, Outcomes, ProviderReplay, Replay, ReplaySummary, WorkflowReplay,
+};
+pub use snapshot::{Comparison, GroupOverlap, ProviderEvidence, ProviderOutcomes, Snapshot};
 
 /// Which original records to include in a template or outcome comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

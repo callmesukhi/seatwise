@@ -507,6 +507,57 @@ def check_provider_routing(directory, run, today, saved):
             or any(s in output for s in ("@", "desk-1", "00uExample", "00gExample", pin))
             or any(s in route.read_text(encoding="ascii") for s in ("desk-2", "00uExampleB", pin))):
         raise SystemExit("Expected private single-person routing after independent Okta comparison")
+    check_provider_replay(directory, run, inputs, observations, route, proof, today)
+
+
+def check_provider_replay(directory, run, inputs, observations, route, proof, today):
+    folder = directory / "desk-observed"
+    folder.mkdir()
+    (folder / "desk.csv").write_text(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n"
+        f"custom,desk,desk42,{today},desk-1,rio@example.com,pro,false,true,false\n"
+        f"custom,desk,desk42,{today},desk-1,rio@example.com,basic,true,true,false\n"
+        f"custom,desk,desk42,{today},desk-2,ani@example.com,basic,true,true,false\n", encoding="ascii")
+    upstream = directory / "desk-directory.json"
+    normalized = json.loads((directory / "desk-before.json").read_bytes())
+    normalized["observations"][0].update(direct_groups=["00gExampleBasic"], effective_groups=["00gExampleBasic"])
+    upstream.write_bytes(json.dumps(normalized).encode("ascii"))
+    observed = (*inputs, "--observed", folder.name, "--directory-observed", upstream.name)
+    receipt = directory / "desk-verified.json"
+    run("verify", "--all", "--whole-inventory", *observed, "--as-of", today, "--export", receipt.name)
+    replay = ("app", "replay", *observed, "--receipt", receipt.name, "--receipt-sha256",
+              hashlib.sha256(receipt.read_bytes()).hexdigest(), *observations, "--group-review-sha256",
+              hashlib.sha256(route.read_bytes()).hexdigest(), "--json")
+    original = json.loads(run(*replay))
+    if original["version"] != 4 or original["matched"] != 2 or original["needs_review"]:
+        raise SystemExit("Expected both normalized assignments to match")
+    mapping = directory / "desk-map.toml"
+    post = directory / "desk-final.json"
+    check = (*replay, "--provider-map", mapping.name, "--provider-map-sha256",
+             hashlib.sha256(mapping.read_bytes()).hexdigest(), *proof, "--after-provider", post.name)
+    if run(*check, expected=2):
+        raise SystemExit("Unpinned provider report produced a summary")
+    post.write_bytes((directory / "desk-current.json").read_bytes())
+    stale = (*check, "--after-provider-sha256", hashlib.sha256(post.read_bytes()).hexdigest())
+    drift = run(*stale, expected=3)
+    report = json.loads(drift)
+    if (report["version"] != 8 or report["exact_match"] or not report["checked_group_review"]
+            or report["effective"]["needs_review"] or report["after_provider"]["differs"] != 1):
+        raise SystemExit("Retained provider membership must override a clean normalized comparison")
+    final = json.loads(post.read_bytes())
+    source, target = final["groups"]
+    source["total"], target["total"] = 0, 2
+    target["pages"][0]["value"].append(source["pages"][0]["value"].pop())
+    final["users"]["pages"][0]["value"][1]["profile"]["licenseTier"] = "Basic"
+    post.write_bytes(json.dumps(final).encode("ascii"))
+    if run(*stale, expected=1):
+        raise SystemExit("Changed provider report passed an old digest")
+    result = run(*check, "--after-provider-sha256", hashlib.sha256(post.read_bytes()).hexdigest())
+    report = json.loads(result)
+    if (not report["exact_match"] or report["before_provider"]["matched"] != 2
+            or report["after_provider"]["matched"] != 2
+            or any(s in drift + result for s in ("@", "desk", "00uExample", "00gExample", "okta.com", proof[-1]))):
+        raise SystemExit("Expected a private aggregate match after an independent group downgrade")
 
 
 def capture_directory(directory, run, guide, today, *, direct):

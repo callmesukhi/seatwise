@@ -1,6 +1,9 @@
 //! Independent directory evidence for one decision-bound downgrade.
 
 mod direct;
+mod provider;
+
+pub use provider::{ProviderEvidence, ProviderOutcomes};
 
 use std::collections::{BTreeMap, BTreeSet};
 
