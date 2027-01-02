@@ -3360,8 +3360,8 @@ def check_peaks(directory, run):
         "custom,sample,USD,2024-07-01,2024-10-01,pro,8\n"
         "custom,sample,USD,2024-10-01,2025-01-01,pro,9\n", encoding="ascii"
     )
-    command = ("contracts", "true-up", "--app", "demo", "--peaks", "peaks.csv", "--json")
-    saved = json.loads(run(*command, "--export", "peak.json"))
+    command = ("contracts", "true-up", "--app", "demo", "--peaks", "peaks.csv")
+    saved = json.loads(run(*command, "--json", "--export", "peak.json"))
     estimate = json.loads((directory / "peak.json").read_bytes())
     if saved != estimate or estimate["kind"] != "peak_charge_estimate" or estimate["estimated_charge_cents"] != 37800:
         raise SystemExit("Unexpected peak charge estimate")
@@ -3369,14 +3369,19 @@ def check_peaks(directory, run):
     run("contracts", "template", "demo", "--out", offer.name)
     terms = offer.read_bytes().replace(b"opening = 5", b"opening = 6").replace(b"21600", b"24000")
     offer.write_bytes(terms)
-    quote = json.loads(run(*command, "--terms", offer.name, "--export", "peak-comparison.json"))
+    compare = (*command, "--terms", offer.name)
+    screen = run(*compare)
+    if ("opening seats: 5 vs 6" not in screen or "216.00 vs 240.00" not in screen
+            or "current 378.00 | offer 240.00 | 138.00 less" not in screen):
+        raise SystemExit("Show both opening quantities and rates alongside the overage difference")
+    quote = json.loads(run(*compare, "--json", "--export", "peak-comparison.json"))
     if (quote != json.loads((directory / "peak-comparison.json").read_bytes())
             or quote["kind"] != "peak_charge_comparison" or quote["version"] != 1
             or quote["current"]["periods"] != estimate["periods"]
             or quote["proposed"]["estimated_charge_cents"] != 24000 or quote["difference_cents"] != -13800):
         raise SystemExit("Compare the same peak statement independently of recurring costs")
     offer.write_bytes(terms.replace(b"quarterly", b"annual"))
-    if (run(*command, "--terms", offer.name, "--export", "invalid-peak.json", expected=1)
+    if (run(*compare, "--json", "--export", "invalid-peak.json", expected=1)
             or (directory / "invalid-peak.json").exists()):
         raise SystemExit("Mismatched peak calendars cannot produce a comparison")
 
@@ -4225,8 +4230,9 @@ def smoke_test(directory, binary, version):
     check_manual_bundle(directory, run)
     check_invoices(directory, run)
     check_agreement(directory, binary, run)
-    check_evidence(directory, binary, run)
+    # Finish whole-workspace pricing before the independent reader fixtures reuse accounts.
     check_peaks(directory, run)
+    check_evidence(directory, binary, run)
     check_quantity_mix(directory, run, stamp)
     print(doctor, end="")
     print(output)
