@@ -220,20 +220,14 @@ impl<'a> CollectionPlan<'a> {
         expected: Option<Date>,
     ) -> Result<CollectionCalendar<'a>, &'static str> {
         let yesterday = today.yesterday().map_err(|_| "invalid schedule date")?;
-        let mut links = same_day_links(settings);
+        let mut links = same_day_links(settings, true);
         let mut profiles = BTreeMap::new();
         let mut invoices = BTreeMap::new();
         for &first in self.profiles.keys() {
             if profiles.contains_key(first) {
                 continue;
             }
-            let mut group = BTreeSet::new();
-            let mut pending = vec![first];
-            while let Some(key) = pending.pop() {
-                if group.insert(key) {
-                    pending.extend(links.remove(key).unwrap_or_default());
-                }
-            }
+            let group = connected(&mut links, vec![first]);
             let same_day_group = (group.len() > 1).then_some(first);
             let allowed: Vec<_> = [today, yesterday]
                 .into_iter()
@@ -315,25 +309,42 @@ impl<'a> CollectionPlan<'a> {
     }
 }
 
-// Linked add-ons and editions may constrain one another transitively.
-fn same_day_links(settings: &Bindings) -> BTreeMap<&str, Vec<&str>> {
+// Scheduling must align both ends of each link. Pricing a base needs its
+// add-ons, but pricing an add-on independently doesn't require its base.
+pub(super) fn same_day_links(
+    settings: &Bindings,
+    include_bases: bool,
+) -> BTreeMap<&str, Vec<&str>> {
     let mut links: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut editions = BTreeMap::new();
     for (key, (profile, _)) in settings {
         let key = key.as_str();
-        let mut connect = |other| {
-            links.entry(key).or_default().push(other);
-            links.entry(other).or_default().push(key);
-        };
         for addon in profile.required_by.keys() {
-            connect(addon.as_str());
+            links.entry(key).or_default().push(addon);
+            if include_bases {
+                links.entry(addon).or_default().push(key);
+            }
         }
         // The subscription index permits repeated accounts only for distinct SKUs.
         if let Some(account) = profile.account.as_deref() {
             if let Some(other) = editions.insert((&profile.application, account), key) {
-                connect(other);
+                links.entry(key).or_default().push(other);
+                links.entry(other).or_default().push(key);
             }
         }
     }
     links
+}
+
+pub(super) fn connected<'a>(
+    links: &mut BTreeMap<&'a str, Vec<&'a str>>,
+    mut pending: Vec<&'a str>,
+) -> BTreeSet<&'a str> {
+    let mut group = BTreeSet::new();
+    while let Some(key) = pending.pop() {
+        if group.insert(key) {
+            pending.extend(links.remove(key).unwrap_or_default());
+        }
+    }
+    group
 }

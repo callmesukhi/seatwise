@@ -5581,6 +5581,51 @@ planned_additions = 2
 
 Include all other tiers, even free ones. The first three pro seats cost 20.00 each and only subsequent seats cost 15.00 each. Thresholds increase and rates decrease. The highest destination rate must be below the lowest source rate. The spend minimum applies after discounts and before fixed fees. Proration is optional: the extra recurring prepaid cost times remaining days divided by days in **this** monthly cycle, rounded half up. Update the day counts before each estimate. `planned_additions` models extra demand, not existing assignments. Cost avoidance is the incremental price of that same demand before proposals minus its incremental price after proposals. It can be negative. Do not add it to savings or assume demand will occur. These models exclude taxes, retroactive discounts, pooled bundles and tiered true-ups. Omit pricing if the model does not fit.
 
+### Compare contract offers
+
+Use a saved profile and an offer file **outside `seatwise.d/`**. Seatwise audits the same inventory once and prices all proposals under both sets of terms. It never saves the offer, approves recommendations or changes access.
+
+```sh
+seatwise contracts compare training --terms offer.toml
+seatwise contracts compare training --terms offer.toml --json --export comparison.json
+```
+
+For the [example profile](../examples/custom.toml) saved as `seatwise.d/training.toml`, put this complete replacement in `offer.toml`:
+
+```toml
+[contract]
+currency = "USD"
+model = "prepaid"
+discount_bps = 1000
+fixed_monthly_cents = 1000
+tiers.pro = { monthly_cents = 2500, purchased = 6, minimum = 3, maximum = 10 }
+tiers.basic = { monthly_cents = 500, purchased = 2, maximum = 5 }
+```
+
+The new offer raises monthly spend from USD 109 to USD 154 before any changes. It shows a larger annual renewal opportunity (USD 756 instead of USD 378) because it starts from a higher bill. After both proposals, the annual bill at renewal would be USD 1,092 instead of USD 930. **The offer costs USD 162 more per year.**
+
+Supply exactly one pricing table, including its subtables, in a regular UTF-8 TOML file up to 1 MiB. This is a replacement, not a patch. Include every negotiated discount, stock quantity and other applicable term. For Figma, use just the [native `[billing]` table](reports.md#estimate-billing-impact), not the whole policy. For metered contracts, keep the same meter names and bases. Seatwise prices the saved readings at each rate. Current-cycle prorated top-ups are shown separately. Peak charges are excluded; `contracts true-up` uses **saved** terms only.
+
+For a member of a [shared agreement](#shared-commercial-agreements), `[contract]` replaces only that member's rates and quantities. To compare the shared charges instead, select any member and supply an `[agreement]` table like this for `suite`:
+
+```toml
+[agreement]
+id = "suite"
+currency = "USD"
+minimum_monthly_cents = 22000
+fixed_monthly_cents = 1500
+```
+
+Supply the saved agreement ID and currency and both monthly amounts, even if zero. Include `[agreement.commitment]` for a proposed [quantity pool](#quantity-commitments-across-subscriptions); omitting it models **no pool**. Membership and renewals stay fixed. Both forecasts include the full invoice once.
+
+Use one UTC inventory date across invoice members. Saved roster checks, linked add-ons and same-account editions still apply. Supply all configured grant exports: another subscription's export can also claim this one. Related inventories outside the invoice protect assignments without adding costs or requiring their meter statements. Dated CSVs may be historical; inboxes require fresh deliveries. Missing required files, conflicting evidence or invalid settings stop the comparison before output.
+
+`--json` prints `contract_comparison` v1. `--export` creates a new private `.json` file without overwriting. Protect profile keys and financial details. The report lists `invoice_profiles` and two forecasts, `current` and `proposed`. Each forecast's `cost` gives full amounts in currency hundredths: `monthly_cents` before changes, `next_month_cents` after all proposals and `renewal_annual_cents` after all proposals at renewal. Savings are relative to each forecast's own bill.
+
+`difference` uses the same fields for **proposed cost minus saved cost**. Positive means the offer costs more. No currency conversion is performed.
+
+A successful comparison can have `difference: null`. Check both `limitation` fields and the currencies. An unpriced assignment, missing destination rate, cap violation or incomplete usage statement withholds the entire affected invoice estimate, not just one member. Missing prices are not zero. These forecasts are not paid invoices or realized savings.
+
 ### Shared seat commitments
 
 Some subscriptions count several tiers toward one minimum or cap. Choose **14** in `app edit` after pricing the tiers, or add this table to the [mapped example](../examples/custom.toml):

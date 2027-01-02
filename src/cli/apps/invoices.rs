@@ -26,6 +26,20 @@ pub enum ContractCommand {
         #[arg(long)]
         export: Option<PathBuf>,
     },
+    /// Compare proposed pricing on the same assignments and full invoice without saving terms.
+    Compare {
+        /// Saved subscription key.
+        profile: String,
+        /// Replacement pricing only: `[contract]`, shared `[agreement]` or Figma `[billing]`.
+        #[arg(long, value_name = "TOML")]
+        terms: PathBuf,
+        /// Print the aggregate cost comparison as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Save the comparison to a new private .json file.
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
     /// Compare selected device, workforce and credit contracts without combining units.
     Capacity(super::capacity::Overview),
     /// Group a saved portfolio's forecasts by notice deadline, without opening current profiles.

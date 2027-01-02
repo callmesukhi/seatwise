@@ -2949,7 +2949,26 @@ def check_agreement(directory, run):
         raise SystemExit("Contract register must keep shared terms separate from subscription stock")
     east = profiles / "east.toml"
     original = east.read_bytes()
+    alternative = guide.split("### Compare contract offers\n", 1)[1].split("```toml\n", 2)[2].split("```", 1)[0]
+    (directory / "offer.toml").write_text(alternative, encoding="ascii")
+    compare = ("contracts", "compare", "east", "--terms", "offer.toml", "--json")
+    quote = json.loads(run(*compare, "--export", "quote.json"))
+    if (quote != json.loads((directory / "quote.json").read_bytes())
+            or quote["table"] != "agreement" or quote["invoice_profiles"] != ["east", "west"]
+            or quote["current"]["cost"] != {"currency": "USD", "monthly_cents": 19000,
+                                            "next_month_cents": 20000, "renewal_annual_cents": 192000}
+            or quote["proposed"]["cost"] != {"currency": "USD", "monthly_cents": 23500,
+                                             "next_month_cents": 23500, "renewal_annual_cents": 282000}
+            or quote["difference"] != {"currency": "USD", "monthly_cents": 4500,
+                                       "next_month_cents": 3500, "renewal_annual_cents": 90000}
+            or "@" in json.dumps(quote) or east.read_bytes() != original):
+        raise SystemExit("Compare the documented offer against the complete saved invoice without saving")
     east.write_bytes(original.replace(b"tiers.basic =", b"tiers.spare ="))
+    unavailable = json.loads(run(*compare))
+    if (unavailable["difference"] is not None
+            or any(unavailable[side]["currencies"] or unavailable[side]["cost"] is not None
+                   for side in ("current", "proposed"))):
+        raise SystemExit("A missing member rate must withhold both invoice estimates")
     partial_terms = json.loads(run("contracts", "list", "--json"))
     if (partial_terms["with_tier_gaps"] != register["with_tier_gaps"] + 1
             or partial_terms["without_pricing"] != register["without_pricing"]

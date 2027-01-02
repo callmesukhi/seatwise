@@ -172,6 +172,8 @@ On macOS and Linux, the extracted CLI also [connects a second Figma subscription
 
 The extracted terminal also compares prepaid and metered pricing on the same mapped inventory. Changing the proposed usage statement at confirmation must leave the original profile and directory unchanged, even if the new reading falls within the same billing block. When grouping two subscriptions, confirm the monthly comparison counts both original bills and applies the proposed floor and fee once. Changing one inventory at confirmation must prevent agreement creation and both profile updates. Adding a second Google Workspace edition at confirmation must block an incompatible metered contract before backup, even without an inventory.
 
+On every target, [compare the documented shared offer](applications.md#compare-contract-offers) with the two-member sample invoice. Expect USD 45 more per month before changes, USD 35 more next month and USD 900 more annually at renewal after proposals. Removing a required member rate must withhold both estimates.
+
 For a stable release, replace the development suffix only after compatibility review. Validate the published 0.2 Figma workflows, each [application reader](readiness.md#mapped-applications), plan documentation and supported operating systems. Require an approved publisher identity and verify the final platform signatures, macOS notarization and release digests. An unsigned development archive or a synthetic API test is not certification.
 
 ## Verify each download

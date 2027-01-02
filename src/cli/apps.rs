@@ -5224,21 +5224,11 @@ fn evaluate_bytes(
     date: Date,
     coverage: &mut portfolio::Coverage,
 ) -> Result<Evaluation> {
-    let policy = profile
-        .policy
-        .as_ref()
-        .ok_or("use the Figma review workflow for People exports")?;
     let agreement = coverage.agreement(profile)?;
     let mut digest = apps::portfolio::document::ReviewId::new(profile, date, agreement.as_ref())?;
-    let grants = coverage.grants.audit(
-        profile,
-        date,
-        bytes,
-        &mut digest,
-        Some(&mut coverage.checks),
-    )?;
+    let (evaluated, grants) = evaluate_assignments(profile, bytes, date, coverage, &mut digest)?;
     let evidence::Evaluated {
-        mut rows,
+        rows,
         claude_enterprise,
         creative_cloud,
         incident_response,
@@ -5247,9 +5237,42 @@ fn evaluate_bytes(
         marketo,
         microsoft_365,
         ..
-    } = coverage
-        .subscriptions
-        .evaluate(profile.scope(), bytes, policy, date, grants.as_ref())?;
+    } = evaluated;
+    let usage = read_usage(profile)?;
+    Ok(Evaluation {
+        rows,
+        claude_enterprise,
+        creative_cloud,
+        incident_response,
+        itsm,
+        lastpass,
+        marketo,
+        microsoft_365,
+        grants,
+        id: digest.finish(usage.as_deref(), bytes),
+        usage,
+        agreement,
+    })
+}
+
+fn evaluate_assignments(
+    profile: &Profile,
+    bytes: &[u8],
+    date: Date,
+    coverage: &mut portfolio::Coverage,
+    digest: &mut apps::portfolio::document::ReviewId,
+) -> Result<(evidence::Evaluated, Option<apps::grants::Grants>)> {
+    let policy = profile
+        .policy
+        .as_ref()
+        .ok_or("use the Figma review workflow for People exports")?;
+    let grants = coverage
+        .grants
+        .audit(profile, date, bytes, digest, Some(&mut coverage.checks))?;
+    let mut evaluated =
+        coverage
+            .subscriptions
+            .evaluate(profile.scope(), bytes, policy, date, grants.as_ref())?;
     for (key, link) in &profile.required_by {
         let addon = load(key)?;
         let policy = profile.dependent_policy(link, &addon)?;
@@ -5270,31 +5293,17 @@ fn evaluate_bytes(
         if addon.requires_directory_check() {
             coverage
                 .grants
-                .audit(&addon, stamp, &input, &mut digest, None)
+                .audit(&addon, stamp, &input, digest, None)
                 .map_err(|error| format!("linked profile {key}: {error}"))?;
         }
         let assignments = addon
             .scope()
             .evaluate(input.as_slice(), policy, date, None)?;
         coverage.check_saved_roster(&addon, &assignments)?;
-        evidence::protect_base(&mut rows, link, &assignments)?;
+        evidence::protect_base(&mut evaluated.rows, link, &assignments)?;
         digest.linked(snapshot.profile, snapshot.inventory);
     }
-    let usage = read_usage(profile)?;
-    Ok(Evaluation {
-        rows,
-        claude_enterprise,
-        creative_cloud,
-        incident_response,
-        itsm,
-        lastpass,
-        marketo,
-        microsoft_365,
-        grants,
-        id: digest.finish(usage.as_deref(), bytes),
-        usage,
-        agreement,
-    })
+    Ok((evaluated, grants))
 }
 
 fn read_usage(profile: &Profile) -> Result<Option<Vec<u8>>> {
@@ -5546,17 +5555,7 @@ fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
         if let Some(split) = b.renewal_split {
             display_renewal_split(ui, &b.currency, split)?;
         }
-        if let Some(u) = &b.usage {
-            writeln!(
-                ui.out,
-                "Includes {} metered charges held constant: {} {} active users, {} {} consumption.",
-                u.month,
-                b.currency,
-                super::export::decimal(u.active_user_cents.into()),
-                b.currency,
-                super::export::decimal(u.consumption_cents.into())
-            )?;
-        }
+        display_usage(ui, &b.currency, b.usage.as_ref())?;
         if let Some(cents) = b.cost_avoidance_monthly_cents {
             writeln!(
                 ui.out,
@@ -5565,17 +5564,38 @@ fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
                 super::export::decimal(cents.into())
             )?;
         }
-        if let Some(cents) = b.prorated_top_up_cents {
-            writeln!(
-                ui.out,
-                "Current-cycle prorated top-up cost: {} {}",
-                b.currency,
-                super::export::decimal(cents.into())
-            )?;
-        }
+        display_top_up(ui, &b.currency, b.prorated_top_up_cents)?;
     }
     if let Some(reason) = &summary.limitation {
         writeln!(ui.out, "No cost estimate: {reason}.")?;
+    }
+    Ok(())
+}
+
+fn display_usage(
+    ui: &mut Terminal<'_>,
+    currency: &str,
+    usage: Option<&apps::contracts::UsageCosts>,
+) -> Result<()> {
+    if let Some(u) = usage {
+        writeln!(
+            ui.out,
+            "Includes {} metered charges held constant: {currency} {} active users, {currency} {} consumption.",
+            u.month,
+            super::export::decimal(u.active_user_cents.into()),
+            super::export::decimal(u.consumption_cents.into())
+        )?;
+    }
+    Ok(())
+}
+
+fn display_top_up(ui: &mut Terminal<'_>, currency: &str, cents: Option<i64>) -> Result<()> {
+    if let Some(cents) = cents {
+        writeln!(
+            ui.out,
+            "Current-cycle prorated top-up cost: {currency} {}",
+            super::export::decimal(cents.into())
+        )?;
     }
     Ok(())
 }

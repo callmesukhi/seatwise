@@ -110,6 +110,210 @@ fn contract_register_needs_native_settings_but_not_usage_or_assignments() {
 }
 
 #[test]
+fn compare_pricing_uses_the_same_assignments_and_distinguishes_cost_from_opportunity() {
+    use seatwise::apps::portfolio::Workspace;
+
+    let day = "2026-12-20".parse().unwrap();
+    let saved = include_str!("../examples/custom.toml");
+    let start = saved.find("[contract]").unwrap();
+    let proposed = saved[start..]
+        .replace("2000,", "2500,")
+        .replace("purchased = 5", "purchased = 6");
+    let workspace = |settings: &str| {
+        let files = [
+            ("seatwise.d/training.toml", settings.as_bytes()),
+            (
+                "examples/licenses.sample.csv",
+                include_bytes!("../examples/licenses.sample.csv").as_slice(),
+            ),
+            (
+                "seatwise.d/unrelated.toml",
+                b"version=1\napplication='figma'\nworkspace='studio'\nconfig='missing.toml'",
+            ),
+        ];
+        Workspace::from_files(files)
+            .unwrap()
+            .compare_pricing(day, "training", &proposed)
+            .unwrap()
+    };
+    let report = workspace(saved);
+    assert_eq!(report.invoice_profiles, ["training"]);
+    for scenario in [&report.current, &report.proposed] {
+        let t = &scenario.totals;
+        assert_eq!((t.audited, t.changes, t.reviews, t.keeps), (5, 2, 1, 2));
+        assert_eq!(t.currencies["USD"].next_month_savings_cents, -450);
+    }
+    let before = &report.current.totals.currencies["USD"];
+    let after = &report.proposed.totals.currencies["USD"];
+    let old = report.current.cost.as_ref().unwrap();
+    let new = report.proposed.cost.as_ref().unwrap();
+    assert_eq!(
+        (old.next_month_cents, old.renewal_annual_cents),
+        (11350, 93000)
+    );
+    assert_eq!(
+        (new.next_month_cents, new.renewal_annual_cents),
+        (15850, 109200)
+    );
+    assert_eq!(
+        (
+            before.current_monthly_cents,
+            before.renewal_annual_savings_cents
+        ),
+        (10900, 37800)
+    );
+    assert_eq!(
+        (
+            after.current_monthly_cents,
+            after.renewal_annual_savings_cents
+        ),
+        (15400, 75600)
+    );
+    let delta = report.difference.unwrap();
+    assert_eq!(
+        (
+            delta.monthly_cents,
+            delta.next_month_cents,
+            delta.renewal_annual_cents
+        ),
+        (4500, 4500, 16200)
+    );
+
+    let unpriced = workspace(&saved[..start]);
+    assert!(unpriced.current.totals.currencies.is_empty());
+    assert!(unpriced.current.limitation.is_some() && unpriced.difference.is_none());
+    assert_eq!(unpriced.proposed.totals, report.proposed.totals);
+    let other = workspace(&saved.replace("USD", "EUR"));
+    assert_eq!(other.current.totals.currencies["EUR"], *before);
+    assert!(other.difference.is_none());
+}
+
+#[test]
+fn compare_pricing_rebuilds_pool_minimums_from_every_saved_component() {
+    use seatwise::apps::portfolio::Workspace;
+
+    let day = "2026-12-20".parse().unwrap();
+    let sample = include_str!("../examples/custom.toml");
+    let member = |key: &str| {
+        format!(
+            "agreement='suite'\n{}{}",
+            sample
+                .split_once("[renewal]")
+                .unwrap()
+                .0
+                .replace("\"sample\"", &format!("\"{key}\""))
+                .replace("examples/licenses.sample.csv", &format!("{key}.csv")),
+            sample[sample.find("[contract]").unwrap()..]
+                .replace("fixed_monthly_cents = 1000", "fixed_monthly_cents = 0")
+        )
+    };
+    let east = member("east");
+    let west = member("west");
+    let csv = include_str!("../examples/licenses.sample.csv");
+    let other = csv.replace("@example.", "@west.example.");
+    let saved = "id='suite'\ncurrency='USD'\nmembers=['custom/east','custom/west']\n\
+        minimum_monthly_cents=15000\nfixed_monthly_cents=1000";
+    let workspace = Workspace::from_files([
+        ("seatwise.d/agreements/suite.toml", saved.as_bytes()),
+        ("seatwise.d/first.toml", east.as_bytes()),
+        ("seatwise.d/second.toml", west.as_bytes()),
+        ("east.csv", csv.as_bytes()),
+        ("west.csv", other.as_bytes()),
+    ])
+    .unwrap();
+    let offer = "[agreement]\nid='suite'\ncurrency='USD'\nminimum_monthly_cents=15000\nfixed_monthly_cents=1000\n\
+        [agreement.commitment]\ntiers=['custom/east/pro','custom/west/pro']\nminimum=10\nshortfall_monthly_cents=1000";
+    let compare = |terms: &str| workspace.compare_pricing(day, "second", terms);
+    let report = compare(offer).unwrap();
+    assert_eq!(report.invoice_profiles, ["first", "second"]);
+    assert_eq!(report.current.totals, workspace.audit(day).unwrap().totals);
+    let usd = &report.proposed.totals.currencies["USD"];
+    assert_eq!(
+        (usd.current_monthly_cents, usd.renewal_annual_savings_cents),
+        (20800, 27600)
+    );
+    let diff = report.difference.unwrap();
+    assert_eq!(
+        (
+            diff.monthly_cents,
+            diff.next_month_cents,
+            diff.renewal_annual_cents
+        ),
+        (0, 0, 30000)
+    );
+    for invalid in [
+        offer.replace("suite", "other"),
+        offer.replace("USD", "CAD"),
+        offer.replace("custom/east/pro", "custom/east/missing"),
+        offer.replace(
+            "shortfall_monthly_cents=1000",
+            "shortfall_monthly_cents=2000",
+        ),
+        offer.replace("id=", "members=['custom/west']\nid="),
+        offer.replace("fixed_monthly_cents=1000", ""),
+    ] {
+        assert!(compare(&invalid).is_err());
+    }
+}
+
+#[test]
+fn compare_pricing_reuses_verified_meter_units_but_not_the_original_block_rate() {
+    use seatwise::apps::portfolio::Workspace;
+
+    let day = "2026-12-20".parse().unwrap();
+    let saved = format!(
+        "usage='usage.csv'\n{}\n[contract.meters]\n\
+         credits={{basis='consumption',included=100,block_size=10,block_cents=55}}",
+        include_str!("../examples/custom.toml")
+    );
+    let usage = "application,workspace,month,meter,basis,units\ncustom,sample,2026-11,credits,consumption,111\n";
+    let compare = |offer: &str, reading: &str| {
+        Workspace::from_files([
+            ("seatwise.d/training.toml", saved.as_bytes()),
+            (
+                "examples/licenses.sample.csv",
+                include_bytes!("../examples/licenses.sample.csv").as_slice(),
+            ),
+            ("usage.csv", reading.as_bytes()),
+        ])
+        .unwrap()
+        .compare_pricing(day, "training", offer)
+    };
+    let terms = saved[saved.find("[contract]").unwrap()..]
+        .replace("block_cents=55", "block_cents=35")
+        .replace(
+            "[contract]",
+            "[contract]\nproration={remaining_days=5,period_days=30}",
+        );
+    let report = compare(&terms, usage).unwrap();
+    assert_eq!(report.current.usage.unwrap().consumption_cents, 110);
+    assert_eq!(report.proposed.usage.unwrap().consumption_cents, 70);
+    assert_eq!(report.proposed.prorated_top_up_cents, Some(75));
+    let delta = report.difference.unwrap();
+    assert_eq!(
+        (
+            delta.monthly_cents,
+            delta.next_month_cents,
+            delta.renewal_annual_cents
+        ),
+        (-40, -40, -480)
+    );
+    for invalid in [
+        terms.replace("credits", "calls"),
+        terms.replace("consumption", "active_users"),
+        terms.split("[contract.meters]").next().unwrap().to_owned(),
+        format!("usage='another.csv'\n{terms}"),
+    ] {
+        assert!(compare(&invalid, usage).is_err());
+    }
+    let stale = compare(&terms, &usage.replace("2026-11", "2026-10")).unwrap();
+    assert!(stale.difference.is_none());
+    assert!(
+        stale.current.totals.currencies.is_empty() && stale.proposed.totals.currencies.is_empty()
+    );
+}
+
+#[test]
 fn reviewed_quantities_find_the_spare_seat_without_choosing_a_person() {
     use seatwise::apps::portfolio::Workspace;
 
@@ -1332,10 +1536,19 @@ fn independent_figma_pin_covers_protected_and_excluded_people_across_deliveries(
     let pinned = format!("scheduled_roster_sha256='{pin}'\n{profile}");
     guarded[0].1 = &pinned;
     assert!(load(&guarded).scheduled(day).is_ok());
+    let offer = "[billing]\nmodel='per_assignment'\ncurrency='USD'\nmonthly_price_cents={full=2000,dev=900,collab=300}";
+    let comparison = load(&guarded).compare_pricing(day, "first", offer).unwrap();
+    assert_eq!(comparison.proposed.totals.excluded, 1);
+    assert_eq!(
+        comparison.proposed.totals.currencies["USD"].current_monthly_cents,
+        2900
+    );
+    assert!(comparison.difference.is_none());
     let changed = policy.replace("'Core'", "'Design'");
     guarded[1].1 = &changed;
     let drift = load(&guarded);
     assert!(drift.audit(day).is_ok());
+    assert!(drift.compare_pricing(day, "first", offer).is_err());
     let check = drift.check_schedule(day, schedule).unwrap();
     assert_eq!(check.profiles["first"], InputStatus::RosterMismatch);
     assert_eq!(

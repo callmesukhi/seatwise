@@ -704,6 +704,20 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             command: Some(ContractCommand::TrueUp { app, peaks, export }),
         } => apps::invoices::true_up(ui, app, peaks, export.as_deref()),
         Command::Contracts {
+            command:
+                Some(ContractCommand::Compare {
+                    profile,
+                    terms,
+                    json,
+                    export,
+                }),
+        } => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("contracts compare uses the saved profile, not --config".into());
+            }
+            apps::portfolio::compare_terms(ui, profile, terms, *json, export.as_deref())
+        }
+        Command::Contracts {
             command: Some(ContractCommand::List { json, export }),
         } => apps::contracts(ui, *json, export.as_deref()),
         Command::Contracts { command: None } => apps::contracts(ui, false, None),

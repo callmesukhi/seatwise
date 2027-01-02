@@ -11,6 +11,7 @@ pub(crate) mod handoff;
 mod history;
 mod notices;
 mod ownership;
+pub(crate) mod pricing;
 mod proposals;
 mod quantities;
 mod readiness;
@@ -32,6 +33,7 @@ pub use history::{
 };
 pub use notices::{DecisionForecast, Notice, NoticeBand, Notices, RenewalOutlook};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
+pub use pricing::{ContractComparison, InvoiceAmounts, InvoiceForecast};
 pub use proposals::{Proposal, Review};
 pub(crate) use quantities::QuantityMember;
 pub use quantities::{
@@ -98,6 +100,18 @@ pub struct Mapped<'a> {
 }
 
 impl<'a> Mapped<'a> {
+    pub(crate) fn summary(&self, rows: &[Finding]) -> Summary {
+        summarize(
+            self.scope,
+            self.as_of,
+            self.policy,
+            rows,
+            self.contract,
+            self.usage,
+            self.agreement,
+        )
+    }
+
     /// Start an unpriced audit without linked subscriptions or grant evidence.
     pub fn new(scope: Scope<'a>, as_of: Date, inventory: &'a [u8], policy: &'a Policy) -> Self {
         Self {
@@ -179,6 +193,7 @@ type BySubscription<T> = BTreeMap<(String, String), Vec<T>>;
 type Baselines = BTreeMap<(String, String), Baseline>;
 
 enum Details<'a> {
+    Pricing(&'a mut pricing::Offer),
     Proposals(&'a mut BySubscription<Proposal>),
     FollowUps(&'a mut BySubscription<FollowUp>),
     Records(Scope<'a>, &'a mut Vec<serde_json::Value>),
@@ -210,18 +225,11 @@ fn evaluate(
         if let Some(check) = &mut checks {
             check.observe(m.scope, &m.policy.plan, rows, m.grants);
         }
-        let summary = summarize(
-            m.scope,
-            m.as_of,
-            m.policy,
-            rows,
-            m.contract,
-            m.usage,
-            m.agreement,
-        );
+        let summary = m.summary(rows);
         if let Some(details) = &mut details {
             let scope = (m.scope.application.to_owned(), m.scope.workspace.to_owned());
             match details {
+                Details::Pricing(offer) => offer.mapped(m, rows),
                 Details::Proposals(book) => {
                     book.insert(scope, rows.iter().filter_map(Proposal::mapped).collect());
                 }
@@ -307,7 +315,7 @@ fn evaluate(
                                 rows.filter_map(|(n, r)| FollowUp::figma(*n, r)).collect(),
                             );
                         }
-                        Details::Records(..) | Details::Quantities(..) => {}
+                        Details::Records(..) | Details::Quantities(..) | Details::Pricing(_) => {}
                         Details::Baselines(_) | Details::Archive(_) => {
                             return Err(at("Figma requires separate approvals"));
                         }
@@ -318,6 +326,9 @@ fn evaluate(
         };
         subscriptions
             .push(figma(f.workspace, &summary).map_err(|_| "Figma costs exceed supported amount")?);
+        if let Some(Details::Pricing(offer)) = &mut details {
+            offer.people(f.workspace, summary)?;
+        }
     }
     let (version, _) = report_versions(subscriptions.iter());
     let totals = totals(subscriptions.iter(), version).map_err(EvaluationError::totals)?;

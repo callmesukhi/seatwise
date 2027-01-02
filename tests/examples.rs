@@ -1924,6 +1924,15 @@ fn saved_workspace_requires_the_named_addon_even_if_its_scope_exists() {
         ("extra.csv", &extra),
     ];
     let saved = workspace(&files).unwrap();
+    let offer = "[contract]\nmodel='per_assignment'\ncurrency='USD'\ntiers.pro.monthly_cents=2000";
+    let result = saved.compare_pricing(day, "base", offer).unwrap();
+    assert_eq!(result.invoice_profiles, ["base"]);
+    assert_eq!(result.proposed.totals.reviews, 1);
+    assert_eq!(result.proposed.totals.changes, 0);
+    assert_eq!(
+        result.proposed.totals.currencies["USD"].next_month_savings_cents,
+        0
+    );
     assert!(
         saved.sources("base").unwrap()[0]
             .roster
@@ -1938,7 +1947,36 @@ fn saved_workspace_requires_the_named_addon_even_if_its_scope_exists() {
     assert_eq!(follow_ups.cases["base"][0].record(), 2);
     assert!(follow_ups.cases["assistant"].is_empty());
     assert!(saved.preview(day, &[("base", &[2])]).is_err());
+    let rates = "[contract]\nmodel='per_assignment'\ncurrency='USD'\n\
+        tiers.copilot.monthly_cents=1000\nmeters.calls={basis='consumption',included=20,block_size=5,block_cents=70}";
+    let metered = format!("usage='separate.csv'\n{addon}\n{rates}");
+    files[1].1 = &metered;
+    let separate = workspace(&files).unwrap();
+    assert!(separate.audit(day).is_err());
+    assert!(separate.compare_pricing(day, "assistant", rates).is_err());
+    assert_eq!(
+        separate
+            .compare_pricing(day, "base", offer)
+            .unwrap()
+            .proposed
+            .totals,
+        result.proposed.totals
+    );
+    let usage = "application,workspace,month,meter,basis,units\n\
+        microsoft-365-copilot,ai,2026-11,calls,consumption,21\n";
+    let addon_only = workspace(&[base, files[1], files[3], ("separate.csv", usage)]).unwrap();
+    let quote = addon_only.compare_pricing(day, "assistant", rates).unwrap();
+    assert_eq!(quote.invoice_profiles, ["assistant"]);
+    assert_eq!(quote.current.cost.unwrap().monthly_cents, 1070);
+    assert!(addon_only.compare_pricing(day, "base", offer).is_err());
+    files[1].1 = addon;
     files[1].0 = "seatwise.d/renamed.toml";
+    assert!(
+        workspace(&files)
+            .unwrap()
+            .compare_pricing(day, "base", offer)
+            .is_err()
+    );
     assert!(workspace(&files).unwrap().audit(day).is_err());
     assert!(workspace(&files).unwrap().review(day).is_err());
     let blocked = workspace(&files)
@@ -2070,6 +2108,24 @@ fn portfolio_ownership_checks_every_claim_before_returning_results() {
     assert!(conflict.contains("inconsistent grant snapshots") && !conflict.contains('@'));
     let omitted = check(&west.replace("grants='west.csv'", ""), "").unwrap_err();
     assert!(omitted.contains("incomplete grant coverage") && !omitted.contains('@'));
+    let offer = "[contract]\nmodel='per_assignment'\ncurrency='USD'\ntiers.pro.monthly_cents=2000";
+    let price_east = |grants: &str| {
+        workspace(&[
+            ("seatwise.d/east.toml", east),
+            ("seatwise.d/west.toml", west),
+            (
+                "incoming/people-2026-12-20.csv",
+                "email,license\nlee@example.com,pro\n",
+            ),
+            ("east.csv", &complete),
+            ("west.csv", grants),
+        ])
+        .unwrap()
+        .compare_pricing(day, "east", offer)
+    };
+    assert_eq!(price_east(&complete).unwrap().proposed.totals.audited, 1);
+    let conflict = price_east(&format!("{header}{b}")).unwrap_err();
+    assert!(conflict.contains("inconsistent grant snapshots") && !conflict.contains('@'));
 }
 
 #[test]

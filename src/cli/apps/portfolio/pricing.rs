@@ -1,16 +1,151 @@
 //! Compare an edited contract with the saved one, keeping assignments fixed.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, Inventory, InventoryWindow, Profile, Result, Summary, Terminal, consolidate,
+    Coverage, Inventory, InventoryWindow, Profile, Result, Summary, Terminal, consolidate, decimal,
     decision_counts, display_costs, evaluate_bytes, profiles, summarize, today,
 };
+use crate::apps::portfolio::{Mapped, document::ReviewId, pricing::Offer};
 use crate::cli::apps::{
-    Agreement, Agreements, display_selection_estimate, parse_profile, read_usage,
+    Agreement, Agreements, display_selection_estimate, display_top_up, display_usage,
+    evaluate_assignments, parse_profile, read_usage,
 };
+
+pub(in crate::cli) fn compare_terms(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    path: &Path,
+    json: bool,
+    export: Option<&Path>,
+) -> Result<()> {
+    let bytes = super::read_artifact(path, "proposed terms", 1)?;
+    let terms = std::str::from_utf8(&bytes).map_err(|_| "expected UTF-8 pricing TOML")?;
+    let settings = crate::cli::apps::billing_profiles()?;
+    let mut offer = Offer::parse(&settings, key, terms)?;
+    let mut coverage = Coverage {
+        check_dependencies: true,
+        ..Coverage::default()
+    };
+    let mut members = Vec::new();
+    let day = today();
+    for (name, (profile, agreement)) in &settings {
+        if !offer.includes(name) {
+            continue;
+        }
+        coverage.checks.track_roster(profile, false);
+        let inventory = Inventory::read(profile, day, InventoryWindow::Historical)
+            .map_err(|(_, error)| format!("profile {name}: {error}"))?;
+        let date = inventory.as_of;
+        let bytes = inventory.bytes.as_slice();
+        if let Some(policy) = &profile.policy {
+            coverage.check(name, profile, profile.account.as_deref(), date, bytes)?;
+            let mut digest = ReviewId::new(profile, date, agreement.as_ref())?;
+            let (evaluated, grants) =
+                evaluate_assignments(profile, bytes, date, &mut coverage, &mut digest)?;
+            coverage.checks.observe(
+                profile.scope(),
+                &policy.plan,
+                &evaluated.rows,
+                grants.as_ref(),
+            );
+            if offer.bills(name) {
+                let usage = read_usage(profile)?;
+                let member = Mapped {
+                    contract: profile.contract.as_ref(),
+                    usage: usage.as_deref(),
+                    agreement: agreement.as_ref(),
+                    ..Mapped::new(profile.scope(), date, bytes, policy)
+                };
+                members.push(member.summary(&evaluated.rows));
+                offer.mapped(&member, &evaluated.rows);
+            }
+        } else {
+            let audit = super::FigmaAudit::load(
+                name,
+                profile,
+                &inventory.path,
+                date,
+                bytes,
+                &mut coverage,
+            )?;
+            members.push(super::figma(&profile.workspace, &audit.report.summary)?);
+            offer.people(&profile.workspace, audit.report.summary)?;
+        }
+    }
+    coverage.checks.validate().map_err(|(_, message)| message)?;
+    let report = offer.finish(&members)?;
+    if let Some(path) = export {
+        super::export_json(path, &report)?;
+    }
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
+    }
+    let counts = &report.current.totals;
+    writeln!(
+        ui.out,
+        "{key} [{}] | {} UTC | invoice profiles: {} | {} audited | {} | {} excluded | {} quarantined",
+        report.table,
+        report.as_of,
+        report.invoice_profiles.join(", "),
+        counts.audited,
+        decision_counts(counts.changes, counts.reviews, counts.keeps),
+        counts.excluded,
+        counts.quarantined
+    )?;
+    if report.activity_gaps {
+        writeln!(ui.out, "Incomplete activity coverage.")?;
+    }
+    if report.peak_charges_excluded {
+        writeln!(
+            ui.out,
+            "Peak charges excluded. `seatwise contracts true-up` uses saved terms only."
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "All proposals, not approved changes. Savings are relative to each scenario's own bill."
+    )?;
+    for (label, forecast) in [("Current", &report.current), ("Proposed", &report.proposed)] {
+        writeln!(ui.out, "{label} pricing:")?;
+        if let Some(reason) = &forecast.limitation {
+            writeln!(ui.out, "No invoice estimate: {reason}")?;
+        } else if let Some(cost) = &forecast.cost {
+            writeln!(
+                ui.out,
+                "  After proposals: {} {} next month | {} {} per year at renewal",
+                cost.currency,
+                decimal(cost.next_month_cents),
+                cost.currency,
+                decimal(cost.renewal_annual_cents)
+            )?;
+            display_costs(ui, &forecast.totals)?;
+            display_usage(ui, &cost.currency, forecast.usage.as_ref())?;
+            display_top_up(ui, &cost.currency, forecast.prorated_top_up_cents)?;
+        }
+    }
+    if let Some(diff) = report.difference {
+        writeln!(
+            ui.out,
+            "Proposed terms ({}): {} per month before seat changes | {} next month and {} per year at renewal after proposals.",
+            diff.currency,
+            super::bill_change(-diff.monthly_cents),
+            super::bill_change(-diff.next_month_cents),
+            super::bill_change(-diff.renewal_annual_cents)
+        )?;
+    } else if report.current.limitation.is_none() && report.proposed.limitation.is_none() {
+        writeln!(
+            ui.out,
+            "Different currencies. No conversion or cost difference calculated."
+        )?;
+    }
+    writeln!(ui.out, "No terms saved or licenses changed.")?;
+    Ok(())
+}
 
 #[derive(Default, PartialEq)]
 pub(in crate::cli::apps) struct PricingInputs {

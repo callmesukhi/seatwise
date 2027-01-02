@@ -6915,6 +6915,31 @@ fn workspace_portfolios_recheck_both_editions_before_reporting_or_reviewing() {
     assert_eq!(totals["currencies"]["USD"]["current_monthly_cents"], 3400);
     assert!(!text(&output.stdout).contains('@') && !text(&output.stdout).contains("C123"));
 
+    let offer = "[contract]\nmodel='per_assignment'\ncurrency='USD'\ntiers.business-standard.monthly_cents=1500";
+    let compare = || {
+        run(&[
+            "contracts",
+            "compare",
+            "office",
+            "--terms",
+            "offer.toml",
+            "--json",
+        ])
+    };
+    fs::write(
+        file("offer.toml"),
+        format!("{offer}\ntiers.extra.monthly_cents=1200"),
+    )
+    .unwrap();
+    assert!(!compare().status.success());
+    fs::write(file("offer.toml"), offer).unwrap();
+    let result: Value = serde_json::from_slice(&compare().stdout).unwrap();
+    assert_eq!(result["proposed"]["audited"], 1);
+    assert_eq!(
+        result["proposed"]["currencies"]["USD"]["current_monthly_cents"],
+        1500
+    );
+    assert_eq!(result["difference"]["monthly_cents"], 300);
     let field = fs::read_to_string(file("field.csv")).unwrap();
     for invalid in [
         field.replace("102", "101"),
@@ -6924,6 +6949,9 @@ fn workspace_portfolios_recheck_both_editions_before_reporting_or_reviewing() {
         ),
     ] {
         fs::write(file("field.csv"), invalid).unwrap();
+        let refused = compare();
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty() && !text(&refused.stderr).contains('@'));
         let failed = run(&[
             "report",
             "--all",
@@ -11450,8 +11478,46 @@ fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
     assert_ne!(suite["roster_pin"], pin);
     assert_ne!(suite["mapped_pin"], pin);
     assert_eq!(suite["mapped_pin"], assistant["mapped_pin"]);
-    fs::write(&linked, format!("scheduled_roster_sha256='{pin}'\n{addon}")).unwrap();
+    let pinned = format!("scheduled_roster_sha256='{pin}'\n{addon}");
+    let metered = format!(
+        "usage='separate.csv'\n{pinned}\n[contract]\nmodel='per_assignment'\ncurrency='USD'\n\
+         tiers.copilot.monthly_cents=1000\nmeters.calls={{basis='consumption',included=20,block_size=5,block_cents=70}}"
+    );
+    fs::write(&linked, &metered).unwrap();
+    fs::write(dir.0.join("offer.toml"), "[contract]\nmodel='per_assignment'\ncurrency='USD'\ntiers.pro.monthly_cents=2500\ntiers.basic.monthly_cents=500").unwrap();
+    let compare = || {
+        run(&[
+            "contracts",
+            "compare",
+            "training",
+            "--terms",
+            "offer.toml",
+            "--json",
+        ])
+    };
+    let quote: serde_json::Value = serde_json::from_slice(&compare().stdout).unwrap();
+    assert_eq!(quote["invoice_profiles"], serde_json::json!(["training"]));
+    assert_eq!(quote["proposed"]["cost"]["monthly_cents"], 5000);
+    assert_eq!(quote["proposed"]["audited"], 2);
+    assert_eq!(quote["proposed"]["reviews"], 1);
+    assert_eq!(quote["proposed"]["changes"], 1);
+    let rates = &metered[metered.find("[contract]").unwrap()..];
+    fs::write(dir.0.join("addon.toml"), rates).unwrap();
+    let missing = run(&[
+        "contracts",
+        "compare",
+        "assistant",
+        "--terms",
+        "addon.toml",
+        "--json",
+    ]);
+    assert!(!missing.status.success() && missing.stdout.is_empty());
+    assert!(text(&missing.stderr).contains("metered usage statement"));
+    fs::write(&linked, &pinned).unwrap();
     fs::write(&path, extra.replace("u1,LEE@", "u2,jo@")).unwrap();
+    let refused = compare();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
     let blocked = run(&[
         "app",
         "check",
@@ -15417,6 +15483,194 @@ tiers.standard = { monthly_cents = 3000 }
         .unwrap();
     }
     dir
+}
+
+#[test]
+fn contract_comparison_prices_the_whole_invoice_and_preserves_private_inputs() {
+    use serde_json::{Value, json};
+
+    let dir = shared_agreement("compare-shared");
+    let path = |file: &str| dir.0.join(file);
+    let files = [
+        "seatwise.d/east.toml",
+        "seatwise.d/west.toml",
+        "seatwise.d/agreements/suite.toml",
+        "east.csv",
+        "west.csv",
+    ];
+    let saved = files.map(|file| fs::read(path(file)).unwrap());
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let workspace = seatwise::apps::portfolio::Workspace::from_files(
+        files.into_iter().zip(saved.iter().map(Vec::as_slice)),
+    )
+    .unwrap();
+    let offer = "[contract]\ncurrency='USD'\nmodel='prepaid'\n\
+        tiers.pro={monthly_cents=2500,purchased=3}\ntiers.basic={monthly_cents=500,purchased=0}";
+    fs::write(path("offer.toml"), offer).unwrap();
+    let args = ["contracts", "compare", "east", "--terms", "offer.toml"];
+    let run = |extra: &[&str]| run_in(&dir.0, &[&args[..], extra].concat());
+    let output = run(&["--json", "--export", "quote.json"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report,
+        serde_json::to_value(workspace.compare_pricing(today, "east", offer).unwrap()).unwrap()
+    );
+    let exported = fs::read(path("quote.json")).unwrap();
+    assert_eq!(report, serde_json::from_slice::<Value>(&exported).unwrap());
+    assert_eq!(report["kind"], "contract_comparison");
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["invoice_profiles"], json!(["east", "west"]));
+    assert_eq!(
+        report["current"]["currencies"]["USD"]["current_monthly_cents"],
+        9500
+    );
+    assert_eq!(
+        report["proposed"]["currencies"]["USD"]["current_monthly_cents"],
+        11000
+    );
+    assert_eq!(
+        report["difference"],
+        json!({
+            "currency":"USD","monthly_cents":1500,"next_month_cents":1200,"renewal_annual_cents":0
+        })
+    );
+    let screen = text(&run(&[]).stdout);
+    assert!(screen.contains("15.00 more per month") && screen.contains("12.00 more next month"));
+    for private in ["@", ".csv", "offer.toml", "review_id", "records"] {
+        assert!(!screen.contains(private) && !report.to_string().contains(private));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(path("quote.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+    }
+    let failed = run(&["--json", "--export", "quote.json"]);
+    assert!(!failed.status.success() && failed.stdout.is_empty());
+    let wrong_config = run(&["--config", "another.toml", "--json"]);
+    assert!(!wrong_config.status.success() && wrong_config.stdout.is_empty());
+    assert_eq!(fs::read(path("quote.json")).unwrap(), exported);
+    assert_eq!(saved, files.map(|file| fs::read(path(file)).unwrap()));
+    assert_eq!(fs::read_dir(path("seatwise.d")).unwrap().count(), 3);
+    for invalid in [
+        offer.replace("USD", "EUR"),
+        format!("{offer}\nfixed_monthly_cents=1"),
+        format!("[policy]\ndays=5\n{offer}"),
+        format!("account='unwanted'\n{offer}"),
+        format!("{offer}\nunknown=true"),
+        format!("{offer}\n{offer}"),
+        format!("{offer}\n#{}", "x".repeat(1024 * 1024)),
+    ] {
+        fs::write(path("offer.toml"), &invalid).unwrap();
+        assert!(workspace.compare_pricing(today, "east", &invalid).is_err());
+        let rejected = run(&["--json", "--export", "invalid.json"]);
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty() && !path("invalid.json").exists());
+    }
+    for unavailable in [
+        offer.replace("tiers.basic", "tiers.spare"),
+        offer.replace("500,purchased=0", "2800,purchased=0"),
+    ] {
+        fs::write(path("offer.toml"), unavailable).unwrap();
+        let report: Value = serde_json::from_slice(&run(&["--json"]).stdout).unwrap();
+        assert_eq!(report["proposed"]["currencies"], json!({}));
+        assert_eq!(report["proposed"]["without_estimate"], 2);
+        assert!(report["proposed"]["limitation"].is_string() && report["difference"].is_null());
+    }
+    fs::write(
+        path("offer.toml"),
+        offer.replace("purchased=3", "purchased=4"),
+    )
+    .unwrap();
+    let shared = format!(
+        "{}\n[commitment]\ntiers=['custom/east/pro','gong/west/standard']\nmaximum=4",
+        text(&saved[2])
+    );
+    fs::write(path(files[2]), shared).unwrap();
+    let blocked: Value = serde_json::from_slice(&run(&["--json"]).stdout).unwrap();
+    assert_eq!(
+        blocked["proposed"]["agreements"]["suite"]["above_cap"],
+        true
+    );
+    assert!(blocked["difference"].is_null());
+    fs::write(
+        path(files[1]),
+        text(&saved[1]).replace(&today.to_string(), &today.yesterday().unwrap().to_string()),
+    )
+    .unwrap();
+    let failed = run(&["--json"]);
+    assert!(!failed.status.success() && failed.stdout.is_empty());
+    assert!(text(&failed.stderr).contains("same UTC"));
+}
+
+#[test]
+fn contract_comparison_keeps_figma_policy_and_distinguishes_missing_from_free() {
+    use serde_json::Value;
+
+    let dir = Workspace::new("compare-figma");
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    fs::write(dir.0.join("seatwise.d/design.toml"),
+        "version=1\napplication='figma'\nworkspace='studio'\nconfig='policy.toml'\ncsv='people.csv'\nas_of='2026-12-20'").unwrap();
+    fs::copy("examples/people.sample.csv", dir.0.join("people.csv")).unwrap();
+    let policy = dir.0.join("policy.toml");
+    fs::write(&policy, "figma_plan='organization'").unwrap();
+    let run = |terms: &str| {
+        fs::write(dir.0.join("offer.toml"), terms).unwrap();
+        run_in(
+            &dir.0,
+            &[
+                "contracts",
+                "compare",
+                "design",
+                "--terms",
+                "offer.toml",
+                "--json",
+            ],
+        )
+    };
+    let first: Value = serde_json::from_slice(&run(PREPAID).stdout).unwrap();
+    assert!(first["difference"].is_null() && first["current"]["limitation"].is_string());
+    assert_eq!(
+        first["proposed"]["currencies"]["USD"]["current_monthly_cents"],
+        22600
+    );
+    assert_eq!(
+        first["proposed"]["currencies"]["USD"]["next_month_savings_cents"],
+        -1000
+    );
+    assert_eq!(
+        fs::read_to_string(&policy).unwrap(),
+        "figma_plan='organization'"
+    );
+    fs::write(&policy, PREPAID).unwrap();
+    let free = "[billing]\nmodel='per_assignment'\ncurrency='USD'\nmonthly_price_cents={full=0,dev=0,collab=0}";
+    let quote: Value = serde_json::from_slice(&run(free).stdout).unwrap();
+    assert_eq!(quote["difference"]["monthly_cents"], -22600);
+    assert_eq!(quote["difference"]["next_month_cents"], -23600);
+    assert_eq!(quote["proposed"]["changes"], quote["current"]["changes"]);
+    let insufficient: Value =
+        serde_json::from_slice(&run(&PREPAID.replace("full = 8", "full = 1")).stdout).unwrap();
+    assert!(insufficient["proposed"]["limitation"].is_string());
+    assert!(insufficient["difference"].is_null());
+    for invalid in [
+        format!("{DIRECT}\n{PREPAID}"),
+        PREPAID.replace("USD", "usd"),
+        free.replace("per_assignment", "prepaid"),
+    ] {
+        let failed = run(&invalid);
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+    }
+    assert_eq!(fs::read_to_string(policy).unwrap(), PREPAID);
 }
 
 #[test]

@@ -207,6 +207,7 @@ pub struct ScheduledAudit {
 
 enum Run<'a> {
     Audit,
+    Pricing(&'a mut super::pricing::Offer, &'a mut ScheduleChecks),
     Scheduled(Option<Date>, &'a mut ScheduleChecks),
     Preview(BTreeMap<&'a str, &'a [usize]>, Option<Details<'a>>),
     Review(Details<'a>, Option<&'a mut BTreeMap<String, String>>),
@@ -564,20 +565,9 @@ impl<'a> Workspace<'a> {
         let scope = profile.scope();
         let inbox = profile.grant_inbox.as_deref();
         let grants = source.read_export(Some(scope), date, inbox, |path, _| self.file(path))?;
-        let mut index = Authorities::default();
-        let mut seen = BTreeSet::from([(source, inbox, date)]);
-        for (p, _) in self.profiles.values() {
-            let Some(other) = &p.grants else { continue };
-            let other_day = p.coverage_day(date, |dir| {
-                Ok(self
-                    .latest_delivery(relative(dir), today)?
-                    .map(|(day, _)| day))
-            })?;
-            let dir = p.grant_inbox.as_deref();
-            if seen.insert((other, dir, other_day)) {
-                index.record(&other.read_export(None, other_day, dir, |path, _| self.file(path))?);
-            }
-        }
+        let index = self.other_authorities(today, date, |_, p, day| {
+            p.grants.as_ref() == Some(source) && p.grant_inbox.as_deref() == inbox && day == date
+        })?;
         index.check(scope, Some(&grants))?;
         Ok(DirectoryInputs {
             profile,
@@ -585,6 +575,31 @@ impl<'a> Workspace<'a> {
             policy,
             grants,
         })
+    }
+
+    // A separate export can still claim the subscription under review.
+    // Check it without requiring the other application's roster or billing.
+    fn other_authorities(
+        &self,
+        today: Date,
+        date: Date,
+        included: impl Fn(&str, &Profile, Date) -> bool,
+    ) -> Result<Authorities, &'static str> {
+        let mut index = Authorities::default();
+        let mut seen = BTreeSet::new();
+        for (key, (p, _)) in &self.profiles {
+            let Some(other) = &p.grants else { continue };
+            let other_day = p.coverage_day(date, |dir| {
+                Ok(self
+                    .latest_delivery(relative(dir), today)?
+                    .map(|(day, _)| day))
+            })?;
+            let dir = p.grant_inbox.as_deref();
+            if !included(key, p, other_day) && seen.insert((other, dir, other_day)) {
+                index.record(&other.read_export(None, other_day, dir, |path, _| self.file(path))?);
+            }
+        }
+        Ok(index)
     }
 
     /// Join a collector or native file from [`Self::sources`] to a trusted roster
@@ -786,6 +801,27 @@ impl<'a> Workspace<'a> {
     /// Supply all Figma policies to check the effective subscription scope.
     pub fn contract_register(&self) -> Result<super::ContractRegister<'_>, &'static str> {
         super::ContractRegister::from_profiles(&self.profiles, |path| self.figma_config(path))
+    }
+
+    /// Compare replacement `[contract]`, Figma `[billing]` or shared `[agreement]`
+    /// pricing TOML for one profile. Shared offers require the existing ID and
+    /// currency, both monthly amounts and any proposed quantity commitment.
+    /// Use the saved invoice group, meter readings, inventories and all proposals.
+    /// Fixed inventories may be historical. Supply every invoice member's evidence
+    /// plus linked add-ons, same-account editions and configured grant exports.
+    /// Unrelated inventories and other invoices' usage statements are not required.
+    /// No terms are saved.
+    pub fn compare_pricing(
+        &self,
+        today: Date,
+        key: &str,
+        terms: &str,
+    ) -> Result<super::ContractComparison, String> {
+        let mut offer = super::pricing::Offer::parse(&self.profiles, key, terms)?;
+        let mut checks = ScheduleChecks::default();
+        let portfolio = self.evaluate(today, Run::Pricing(&mut offer, &mut checks))?;
+        checks.validate().map_err(|(_, message)| message)?;
+        Ok(offer.finish(&portfolio.subscriptions)?)
     }
 
     /// Private inputs for [`crate::apps::contracts::invoices::reconcile`] or
@@ -1158,7 +1194,7 @@ impl<'a> Workspace<'a> {
         } else if inventories.len() != profiles.len() {
             Err(CheckBlocker::Inputs)
         } else {
-            match self.evaluate_inputs(&inventories, Run::Scheduled(expected, &mut checks)) {
+            match self.evaluate_inputs(today, &inventories, Run::Scheduled(expected, &mut checks)) {
                 Ok(portfolio) => {
                     let report = self.summary_document(portfolio, today)?;
                     for (key, entry) in report.reports {
@@ -1511,7 +1547,8 @@ impl<'a> Workspace<'a> {
         let mut inventories = Inventories::new();
         for (key, (p, _)) in &self.profiles {
             let window = match run {
-                Run::Audit | Run::Review(_, None) => InventoryWindow::Historical,
+                Run::Pricing(ref offer, _) if !offer.includes(key) => continue,
+                Run::Audit | Run::Review(_, None) | Run::Pricing(..) => InventoryWindow::Historical,
                 Run::Scheduled(expected, _) => p.scheduled_window(expected),
                 Run::Preview(..) | Run::Review(_, Some(_)) => InventoryWindow::Fresh {
                     expected: None,
@@ -1523,7 +1560,7 @@ impl<'a> Workspace<'a> {
                 .map_err(|(_, e)| format!("profile {key}: {e}"))?;
             inventories.insert(key, input);
         }
-        self.evaluate_inputs(&inventories, run)
+        self.evaluate_inputs(today, &inventories, run)
             .map_err(|error| match self.failed_profile(&error) {
                 Some(key) => format!("profile {key}: {}", error.message),
                 None => error.message.to_owned(),
@@ -1532,20 +1569,29 @@ impl<'a> Workspace<'a> {
 
     fn evaluate_inputs(
         &self,
+        today: Date,
         inventories: &Inventories<'_>,
         run: Run<'_>,
     ) -> Result<Portfolio, EvaluationError> {
         let (selected, details, mut ids, mut checks) = match run {
             Run::Audit => (None, None, None, None),
+            Run::Pricing(offer, checks) => {
+                (None, Some(Details::Pricing(offer)), None, Some(checks))
+            }
             Run::Scheduled(_, checks) => (None, None, None, Some(checks)),
             Run::Preview(records, details) => (Some(records), details, None, None),
             Run::Review(rows, ids) => (None, Some(rows), ids, None),
         };
         let mut mapped = Vec::new();
         let mut people = Vec::new();
-        for (key, (p, terms)) in &self.profiles {
+        let mut external = None;
+        for (&key, &(as_of, inventory)) in inventories {
+            let (p, terms) = self.profiles.get(key).ok_or("unknown inventory profile")?;
+            let price = match &details {
+                Some(Details::Pricing(offer)) => offer.bills(key),
+                _ => true,
+            };
             let at = |message| EvaluationError::at(p.scope(), message);
-            let (as_of, inventory) = inventories[key.as_str()];
             if let Some(check) = &mut checks {
                 check.track_roster(p, false);
                 let policy = p
@@ -1560,7 +1606,7 @@ impl<'a> Workspace<'a> {
             }
             let records = selected
                 .as_ref()
-                .map(|s| s.get(key.as_str()).copied().unwrap_or_default());
+                .map(|s| s.get(key).copied().unwrap_or_default());
             if let Some(path) = &p.config {
                 let mut config = self.figma_config(path).map_err(at)?;
                 if let Some(directory) = &p.figma_directory {
@@ -1576,7 +1622,7 @@ impl<'a> Workspace<'a> {
                 }
                 if let Some(ids) = &mut ids {
                     ids.insert(
-                        key.clone(),
+                        key.to_owned(),
                         ReviewId::figma(key, p, as_of, self.file(path)?, &config, inventory)?,
                     );
                 }
@@ -1590,6 +1636,16 @@ impl<'a> Workspace<'a> {
             let grants = self
                 .grants(p, as_of, inventory, binding.as_mut(), checks.as_deref_mut())
                 .map_err(at)?;
+            if let Some(Details::Pricing(offer)) = &details {
+                let index = match &external {
+                    Some(index) => index,
+                    None => external.insert(
+                        self.other_authorities(today, as_of, |k, _, _| offer.includes(k))
+                            .map_err(at)?,
+                    ),
+                };
+                index.check(p.scope(), grants.as_ref()).map_err(at)?;
+            }
             for (addon, link) in &p.required_by {
                 let (dependent, _) = self
                     .profiles
@@ -1597,7 +1653,9 @@ impl<'a> Workspace<'a> {
                     .ok_or_else(|| at("missing linked add-on profile"))?;
                 p.dependent_policy(link, dependent).map_err(at)?;
                 if let Some(id) = &mut binding {
-                    let (stamp, bytes) = inventories[addon.as_str()];
+                    let &(stamp, bytes) = inventories
+                        .get(addon.as_str())
+                        .ok_or_else(|| at("missing linked inventory"))?;
                     if dependent.requires_directory_check() {
                         self.grants(dependent, stamp, bytes, Some(id), None)
                             .map_err(at)?;
@@ -1614,18 +1672,19 @@ impl<'a> Workspace<'a> {
             let usage = p
                 .usage
                 .as_ref()
+                .filter(|_| price)
                 .map(|path| self.file(path))
                 .transpose()
                 .map_err(at)?;
             if let (Some(ids), Some(binding)) = (&mut ids, binding) {
-                ids.insert(key.clone(), binding.finish(usage, inventory));
+                ids.insert(key.to_owned(), binding.finish(usage, inventory));
             }
             let policy = p.policy.as_ref().ok_or("expected a mapped policy")?;
             let entry = Mapped {
                 selected: records,
-                contract: p.contract.as_ref(),
+                contract: p.contract.as_ref().filter(|_| price),
                 usage,
-                agreement: terms.as_ref(),
+                agreement: terms.as_ref().filter(|_| price),
                 ..Mapped::new(p.scope(), as_of, inventory, policy)
             };
             mapped.push((entry, grants, links));
