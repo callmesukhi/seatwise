@@ -1934,6 +1934,59 @@ fn saved_reader_comparison_binds_both_exports_to_the_original_assignments() {
 }
 
 #[test]
+fn reader_coverage_separates_missing_dates_from_protection_differences() {
+    use seatwise::apps::{ConnectorExports, ReaderCoverage, portfolio::Workspace};
+
+    let profile = b"version=1\napplication='miro'\nworkspace='boards'\naccount='42'\n\
+        [policy]\nplan='enterprise-flp'\ncoverage_days=90\nsignals=['last_miro_activity','last_active']";
+    let host = Workspace::from_files([("seatwise.d/art.toml", profile.as_slice())]).unwrap();
+    let fields = "account,user_id,email,license,assigned_on,protected,last_active";
+    let mut roster = format!("{fields}\n");
+    let mut reference = format!("{fields},seatwise_app,seatwise_as_of,last_miro_activity\n");
+    let mut candidate = reference.clone();
+    for (id, left, right, added) in [
+        (101, "2026-01-30", "2026-01-30", true),
+        (102, "2026-01-30", "2026-01-28", true),
+        (103, "2026-01-30", "", false),
+        (104, "", "2026-01-30", false),
+        (105, "", "", false),
+    ] {
+        let seat = format!("42,{id},test{id}@example.com,full,2025-01-01");
+        roster.push_str(&format!("{seat},false,\n"));
+        reference.push_str(&format!("{seat},false,,miro,2026-01-31,{left}\n"));
+        candidate.push_str(&format!("{seat},{added},,miro,2026-01-31,{right}\n"));
+    }
+    let (replay, coverage) = host
+        .replay_connector_with_coverage(
+            "art",
+            roster.as_bytes(),
+            ConnectorExports::Files {
+                format: "api",
+                period: None,
+                licenses: None,
+                reference: reference.as_bytes(),
+                candidate: candidate.as_bytes(),
+            },
+            "2026-01-31".parse().unwrap(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        coverage,
+        Some(ReaderCoverage {
+            same_date: 1,
+            different_dates: 1,
+            reference_only: 1,
+            candidate_only: 1,
+            both_unknown: 1,
+            protection_changes: 2,
+        })
+    );
+    assert_eq!(replay.json()["changed_assignments"], 4);
+    assert!(!replay.comparison.matches());
+}
+
+#[test]
 fn native_to_reader_requires_verified_copilot_logins_and_current_assignments() {
     use seatwise::apps::{
         ConnectorComparison, NativeReport, Source, SourceKind, portfolio::Workspace,

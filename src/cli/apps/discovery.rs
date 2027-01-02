@@ -675,6 +675,7 @@ fn comparison(
         candidate,
         show_reference_pin,
         expect_reference_pin,
+        reader_coverage: false,
         json: false,
     }))
 }

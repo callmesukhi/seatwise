@@ -2393,6 +2393,30 @@ For example, a protected Miro member's `last_miro_activity` moving from January 
 
 Use the same application, account, profile and frozen vendor evidence. Check the workspace independently: reader files carry the account, application and date but no workspace key. Both files must preserve the original roster columns in order, then append `seatwise_app`, `seatwise_as_of` and the reader's activity column. CSV quoting, line endings and row order can differ. Seatwise matches by `user_id` and license and checks every original field after roster trimming. A reader may add protection only where that adapter allows it. Dropping protection, changing independent activity, omitting a tier or inventing an invalid report date fails even when both files agree. A pinned collector profile cannot use this path.
 
+#### Distinguish agreement from missing dates
+
+Two blank dates match, but neither is evidence of inactivity. For both `api` and `native-to-api`, task **31** and text output show the counts below automatically. To include them in a script, add `--reader-coverage` to `--json`:
+
+```sh
+seatwise app compare-connector boards --format api --as-of 2026-01-31 \
+  --roster boards.csv --reference checked.csv --candidate candidate.csv \
+  --reader-coverage --json
+```
+
+`connector_comparison` v3 adds a `reader_coverage` object. These five counts add up to `assignments` (including protected seats), not distinct people:
+
+| Field | Reader signal after normalization |
+|---|---|
+| `same_date` | Both supplied the same known UTC date. |
+| `different_dates` | Both supplied a date, but the dates differ. |
+| `reference_only` | Only the trusted source supplied a date. |
+| `candidate_only` | Only the candidate supplied a date. |
+| `both_unknown` | Neither supplied a usable date for this assignment. |
+
+`protection_changes` is a separate, overlapping count. A date difference and a protection change on one assignment count only once toward `changed_assignments`. Missing dates on both sides alone do not change `matches` or the exit code. These counts describe only the compared signal, not independent roster activity or the completeness of vendor reporting.
+
+Without `--reader-coverage`, JSON remains v1 or v2. In v3, [reference pins and candidate digests](#pin-a-connector-reference) are still included only when requested. The additional counts don't change the pin.
+
 ### Compare a vendor report with a saved reader
 
 Use **31 > Native report vs saved app fetch CSV** to check the reader against a separate vendor export without connecting to the vendor. `seatwise app check PROFILE --json` includes `reader_reference` only when the profile offers a reader with a comparable native report. Start with that format's **roster for both collections**, including any extra identity fields. Don't add fields to a previously saved reader file to make it match.

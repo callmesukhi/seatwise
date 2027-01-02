@@ -18,8 +18,8 @@ use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
 use crate::apps::verification::{ProviderHandoff, Snapshot, snapshot::DirectoryMode};
 use crate::apps::{
-    ConnectorComparison, ConnectorExports, ConnectorInput, ConnectorReplay, Profile, Source,
-    SourceKind,
+    ConnectorComparison, ConnectorExports, ConnectorInput, ConnectorReplay, Profile,
+    ReaderCoverage, Source, SourceKind,
     evidence::Policy,
     grants::{
         Authorities, DirectComparison, EntraGroupComparison, EntraRoles, Grants, GroupComparison,
@@ -633,6 +633,22 @@ impl<'a> Workspace<'a> {
         date: Date,
         expected_reference: Option<&str>,
     ) -> Result<ConnectorReplay, &'static str> {
+        let (replay, _) =
+            self.replay_connector_with_coverage(key, roster, exports, date, expected_reference)?;
+        Ok(replay)
+    }
+
+    /// Like [`Self::replay_connector`], with counts of known and missing observations
+    /// for `api` and `native-to-api`. Other comparisons return `None` for coverage.
+    /// Equal exports can have no known activity dates.
+    pub fn replay_connector_with_coverage(
+        &self,
+        key: &str,
+        roster: &[u8],
+        exports: ConnectorExports<'_>,
+        date: Date,
+        expected_reference: Option<&str>,
+    ) -> Result<(ConnectorReplay, Option<ReaderCoverage>), &'static str> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
         exports.replay(profile, roster, date, expected_reference)
     }

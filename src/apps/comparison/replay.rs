@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    CATALOG_VERSION, ConnectorComparison, ConnectorInput, Profile, SourceKind, collector, graph,
-    schema,
+    CATALOG_VERSION, ConnectorComparison, ConnectorInput, Profile, ReaderCoverage, SourceKind,
+    collector, graph, schema,
 };
 
 /// Two offline exports from one frozen source. Keep the trusted side independent.
@@ -87,12 +87,16 @@ impl ConnectorExports<'_> {
         profile: &Profile,
         roster: &[u8],
         date: Date,
-    ) -> Result<ConnectorComparison, &'static str> {
+    ) -> Result<(ConnectorComparison, Option<ReaderCoverage>), &'static str> {
         let (format, period, licenses, reference, candidate) = match *self {
             Self::Directory {
                 reference,
                 candidate,
-            } => return profile.compare_directory(roster, reference, candidate, date),
+            } => {
+                return profile
+                    .compare_directory(roster, reference, candidate, date)
+                    .map(|result| (result, None));
+            }
             Self::Files {
                 format,
                 period,
@@ -104,55 +108,59 @@ impl ConnectorExports<'_> {
         if licenses.is_some() != (format == graph::SUITE_USAGE) {
             return Err("use --licenses only with --format microsoft-usage");
         }
-        if format == schema::BOUND_FLAT.key || format == SourceKind::Api.key() {
-            if period.is_some() {
-                return Err("omit --period for grants and saved reader comparisons");
-            }
-            return if format == schema::BOUND_FLAT.key {
-                profile.compare_connector(
-                    ConnectorInput::BoundFlat,
-                    roster,
-                    reference,
-                    candidate,
-                    date,
-                )
-            } else {
-                profile.compare_reader(roster, reference, candidate, date, None)
-            };
+        let api = format == SourceKind::Api.key();
+        if (api || format == schema::BOUND_FLAT.key) && period.is_some() {
+            return Err("omit --period for grants and saved reader comparisons");
         }
-        let period = period.ok_or("provide --period for report comparisons")?;
-        if let Some(licenses) = licenses {
-            return profile.compare_microsoft_usage(
+        let report_period = || period.ok_or("provide --period for report comparisons");
+        if api || format == ConnectorComparison::NATIVE_TO_API {
+            let native_period = if api { None } else { Some(report_period()?) };
+            let (comparison, coverage) = profile.compare_reader_with_coverage(
+                roster,
+                reference,
+                candidate,
+                date,
+                native_period,
+            )?;
+            return Ok((comparison, Some(coverage)));
+        }
+        if format == schema::BOUND_FLAT.key {
+            let comparison = profile.compare_connector(
+                ConnectorInput::BoundFlat,
+                roster,
+                reference,
+                candidate,
+                date,
+            )?;
+            return Ok((comparison, None));
+        }
+        let period = report_period()?;
+        let comparison = if let Some(licenses) = licenses {
+            profile.compare_microsoft_usage(
                 roster,
                 licenses,
                 [reference, candidate],
                 date,
                 period,
-            );
-        }
-        match format {
-            ConnectorComparison::NATIVE_TO_API => {
-                profile.compare_reader(roster, reference, candidate, date, Some(period))
-            }
-            collector::UPGRADE => {
-                profile.compare_collector_upgrade(roster, reference, candidate, date, period)
-            }
-            _ => {
-                let kind = profile
-                    .sources()?
-                    .into_iter()
-                    .map(|s| s.kind)
-                    .find(|kind| kind.key() == format)
-                    .ok_or("choose a compatible connector format for this profile")?;
-                profile.compare_connector(
-                    ConnectorInput::Report { kind, period },
-                    roster,
-                    reference,
-                    candidate,
-                    date,
-                )
-            }
-        }
+            )?
+        } else if format == collector::UPGRADE {
+            profile.compare_collector_upgrade(roster, reference, candidate, date, period)?
+        } else {
+            let kind = profile
+                .sources()?
+                .into_iter()
+                .map(|s| s.kind)
+                .find(|kind| kind.key() == format)
+                .ok_or("choose a compatible connector format for this profile")?;
+            profile.compare_connector(
+                ConnectorInput::Report { kind, period },
+                roster,
+                reference,
+                candidate,
+                date,
+            )?
+        };
+        Ok((comparison, None))
     }
 
     pub(crate) fn replay(
@@ -161,7 +169,7 @@ impl ConnectorExports<'_> {
         roster: &[u8],
         date: Date,
         expected: Option<&str>,
-    ) -> Result<ConnectorReplay, &'static str> {
+    ) -> Result<(ConnectorReplay, Option<ReaderCoverage>), &'static str> {
         if date > crate::people::today() {
             return Err("use a non-future export date");
         }
@@ -231,13 +239,15 @@ impl ConnectorExports<'_> {
         if expected.is_some_and(|pin| !reference_pin.eq_ignore_ascii_case(pin)) {
             return Err("connector reference changed; recheck the frozen inputs and policy");
         }
-        Ok(ConnectorReplay {
-            comparison: self.compare(profile, roster, date)?,
+        let (comparison, coverage) = self.compare(profile, roster, date)?;
+        let replay = ConnectorReplay {
+            comparison,
             reference_pin,
             reference_checked: expected.is_some(),
             candidate_sha256,
             as_of: date,
             period,
-        })
+        };
+        Ok((replay, coverage))
     }
 }

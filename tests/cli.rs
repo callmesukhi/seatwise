@@ -4367,6 +4367,12 @@ fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs()
     let upgrade = |options: &[&str]| compare("signals-v1-to-v2", "candidate.csv", options);
     let same = upgrade(&period);
     assert!(same.status.success(), "{}", text(&same.stderr));
+    let invalid = upgrade(&["--period", "120", "--reader-coverage"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(
+        invalid.stdout.is_empty()
+            && text(&invalid.stderr).contains("--format api or native-to-api")
+    );
     let summary: serde_json::Value = serde_json::from_slice(&same.stdout).unwrap();
     assert_eq!(
         summary,
@@ -4492,6 +4498,32 @@ fn saved_reader_comparison_finds_evidence_drift_hidden_by_equal_audit_totals() {
     let invalid = compare("candidate.csv", &["--json"]);
     assert_eq!(invalid.status.code(), Some(1));
     assert!(invalid.stdout.is_empty() && !text(&invalid.stderr).contains('@'));
+    let unknown = saved.replace("2026-01-30", "");
+    fs::write(&candidate, &unknown).unwrap();
+    fs::write(dir.0.join("reference.csv"), &unknown).unwrap();
+    let blank = compare("candidate.csv", &[]);
+    assert!(blank.status.success());
+    let message = text(&blank.stdout);
+    assert!(
+        message.contains("1 unknown on both") && message.contains("do not establish inactivity")
+    );
+    let covered = compare("candidate.csv", &["--json", "--reader-coverage"]);
+    assert!(covered.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&covered.stdout).unwrap(),
+        serde_json::json!({
+            "kind":"connector_comparison","version":3,"catalog_version":seatwise::apps::CATALOG_VERSION,
+            "format":"api","assignments":1,"changed_assignments":0,"matches":true,
+            "reader_coverage":{"same_date":0,"different_dates":0,"reference_only":0,
+                "candidate_only":0,"both_unknown":1,"protection_changes":0}
+        })
+    );
+    assert_eq!(
+        compare("candidate.csv", &["--reader-coverage"])
+            .status
+            .code(),
+        Some(2)
+    );
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 4);
 }
 
@@ -4577,6 +4609,21 @@ fn native_to_api_checks_outreach_pages_and_prints_only_aggregate_differences() {
     let options = ["--period", "120", "--json"];
     let same = compare(&options);
     assert!(same.status.success(), "{}", text(&same.stderr));
+    let captured = compare(&["--period", "120", "--json", "--show-reference-pin"]);
+    let replay: serde_json::Value = serde_json::from_slice(&captured.stdout).unwrap();
+    assert_eq!(replay["version"], 2);
+    assert!(replay.get("reader_coverage").is_none());
+    let pin = replay["reference_pin"].as_str().unwrap();
+    let with_coverage = || {
+        compare(&[
+            "--period",
+            "120",
+            "--json",
+            "--reader-coverage",
+            "--expect-reference-pin",
+            pin,
+        ])
+    };
     assert_eq!(compare(&[]).status.code(), Some(2));
     assert_eq!(
         compare(&["--period", "120", "--licenses", "users.json"])
@@ -4600,6 +4647,18 @@ fn native_to_api_checks_outreach_pages_and_prints_only_aggregate_differences() {
     assert!(
         text(&human.stdout).contains("1 changed between native report and saved reader output")
     );
+    let coverage = with_coverage();
+    assert_eq!(coverage.status.code(), Some(3));
+    let result: serde_json::Value = serde_json::from_slice(&coverage.stdout).unwrap();
+    assert_eq!(result["version"], 3);
+    assert_eq!(result["reader_coverage"]["different_dates"], 1);
+    assert_eq!(result["reference_pin"], pin);
+    assert_eq!(result["reference_checked"], true);
+    assert_ne!(result["candidate_sha256"], replay["candidate_sha256"]);
+    fs::write(dir.0.join("users.json"), format!("{report}\n")).unwrap();
+    let drift = with_coverage();
+    assert_eq!(drift.status.code(), Some(1));
+    assert!(drift.stdout.is_empty() && !text(&drift.stderr).contains(pin));
     fs::write(dir.0.join("users.json"), report.replace("user-a", "user-b")).unwrap();
     let invalid = compare(&options);
     assert_eq!(invalid.status.code(), Some(1));

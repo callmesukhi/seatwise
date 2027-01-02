@@ -943,6 +943,12 @@ def check_evidence(directory, binary, run):
                           "format": "native-to-api", "assignments": len(dates),
                           "changed_assignments": changed, "matches": not changed}:
                 raise SystemExit(f"Unexpected reader comparison or identity disclosure for {profile}")
+            coverage = json.loads(run(*command, "--reader-coverage", expected=3 if changed else 0))
+            known = sum(bool(value) for value in dates.values())
+            if coverage != {**result, "version": 3, "reader_coverage": {
+                    "same_date": known - changed, "different_dates": 0, "reference_only": changed,
+                    "candidate_only": 0, "both_unknown": len(dates) - known, "protection_changes": 0}}:
+                raise SystemExit(f"Reader date coverage differs from the source assignments for {profile}")
 
     plans = json.loads(run("app", "plans", "miro", "--json"))
     selected = json.loads(run("app", "plans", "miro", "--plan", "enterprise-flp", "--json"))

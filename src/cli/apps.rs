@@ -670,6 +670,9 @@ pub struct CompareConnector {
     /// Require the original reference pin. Only the candidate may change.
     #[arg(long, value_name = "SHA256")]
     expect_reference_pin: Option<String>,
+    /// Include date coverage and protection differences in JSON for api or native-to-api.
+    #[arg(long, requires = "json")]
+    reader_coverage: bool,
     /// Print only aggregate comparison JSON.
     #[arg(long)]
     json: bool,
@@ -712,6 +715,12 @@ impl CompareConnector {
         if self.as_of > crate::people::today() {
             return Err("use a non-future export date".into());
         }
+        if self.reader_coverage
+            && self.format != SourceKind::Api.key()
+            && self.format != apps::ConnectorComparison::NATIVE_TO_API
+        {
+            return Err("--reader-coverage requires --format api or native-to-api".into());
+        }
         if self.licenses.is_some() != (self.format == apps::graph::SUITE_USAGE) {
             return Err("use --licenses only with --format microsoft-usage".into());
         }
@@ -749,15 +758,16 @@ impl CompareConnector {
             }
         };
         if self.show_reference_pin || self.expect_reference_pin.is_some() {
-            let replay = exports.replay(
+            let (replay, coverage) = exports.replay(
                 profile,
                 &roster,
                 self.as_of,
                 self.expect_reference_pin.as_deref(),
             )?;
-            self.display(ui, &replay.comparison, Some(&replay))
+            self.display(ui, &replay.comparison, Some(&replay), coverage)
         } else {
-            self.display(ui, &exports.compare(profile, &roster, self.as_of)?, None)
+            let (comparison, coverage) = exports.compare(profile, &roster, self.as_of)?;
+            self.display(ui, &comparison, None, coverage)
         }
     }
 
@@ -766,14 +776,17 @@ impl CompareConnector {
         ui: &mut Terminal<'_>,
         result: &apps::ConnectorComparison,
         replay: Option<&apps::ConnectorReplay>,
+        coverage: Option<apps::ReaderCoverage>,
     ) -> Result<ExitCode> {
         use apps::ConnectorComparison;
         if self.json {
-            writeln!(
-                ui.out,
-                "{}",
-                replay.map_or_else(|| result.json(), apps::ConnectorReplay::json)
-            )?;
+            let mut report = replay.map_or_else(|| result.json(), apps::ConnectorReplay::json);
+            if self.reader_coverage {
+                report["version"] = 3.into();
+                report["reader_coverage"] =
+                    serde_json::to_value(coverage.ok_or("expected reader coverage")?)?;
+            }
+            writeln!(ui.out, "{report}")?;
         } else {
             match *result {
                 ConnectorComparison::Report {
@@ -808,6 +821,21 @@ impl CompareConnector {
                         "{} | {assignments} assignments | {changed_authorities} changed authorities | candidate reconciled: {candidate_reconciled}",
                         self.format
                     )?;
+                }
+            }
+            if let Some(c) = coverage {
+                writeln!(
+                    ui.out,
+                    "Activity dates: {} same, {} different, {} reference only, {} candidate only, {} unknown on both.\nProtection changes: {} (may overlap date differences).",
+                    c.same_date,
+                    c.different_dates,
+                    c.reference_only,
+                    c.candidate_only,
+                    c.both_unknown,
+                    c.protection_changes
+                )?;
+                if c.both_unknown > 0 {
+                    writeln!(ui.out, "Matching blanks do not establish inactivity.")?;
                 }
             }
             if let Some(replay) = replay {

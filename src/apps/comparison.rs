@@ -15,6 +15,24 @@ use grants::{Grants, schema};
 mod replay;
 pub use replay::{ConnectorExports, ConnectorReplay};
 
+/// Reader-supplied activity dates by assignment, including protected tiers.
+/// The first five counts partition the roster. Protection differences overlap.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct ReaderCoverage {
+    /// Both sides supplied the same date.
+    pub same_date: usize,
+    /// Both sides supplied dates, but the dates differ.
+    pub different_dates: usize,
+    /// Only the independently checked reference supplied a date.
+    pub reference_only: usize,
+    /// Only the candidate supplied a date.
+    pub candidate_only: usize,
+    /// Neither side supplied a usable date. This does not establish inactivity.
+    pub both_unknown: usize,
+    /// Assignments with different resulting protection flags, regardless of date.
+    pub protection_changes: usize,
+}
+
 /// File format and coverage shared by both connector outputs.
 #[derive(Clone, Copy, Debug)]
 pub enum ConnectorInput {
@@ -181,6 +199,19 @@ impl Profile {
         date: Date,
         native_period: Option<u32>,
     ) -> Result<ConnectorComparison, &'static str> {
+        let (comparison, _) =
+            self.compare_reader_with_coverage(roster, reference, candidate, date, native_period)?;
+        Ok(comparison)
+    }
+
+    fn compare_reader_with_coverage(
+        &self,
+        roster: &[u8],
+        reference: &[u8],
+        candidate: &[u8],
+        date: Date,
+        native_period: Option<u32>,
+    ) -> Result<(ConnectorComparison, ReaderCoverage), &'static str> {
         let policy = self.policy.as_ref().ok_or("use a mapped reader profile")?;
         let adapter = Adapter::for_policy(
             &self.application,
@@ -285,11 +316,26 @@ impl Profile {
             return Err(invalid);
         }
         let after = read(candidate)?;
-        Ok(ConnectorComparison::Report {
+        let mut coverage = ReaderCoverage::default();
+        let mut changed_assignments = 0;
+        for ((left, was_protected), (right, now_protected)) in before.into_iter().zip(after) {
+            let protection_changed = was_protected != now_protected;
+            changed_assignments += usize::from(left != right || protection_changed);
+            coverage.protection_changes += usize::from(protection_changed);
+            match (left, right) {
+                (Some(left), Some(right)) if left == right => coverage.same_date += 1,
+                (Some(_), Some(_)) => coverage.different_dates += 1,
+                (Some(_), None) => coverage.reference_only += 1,
+                (None, Some(_)) => coverage.candidate_only += 1,
+                (None, None) => coverage.both_unknown += 1,
+            }
+        }
+        let comparison = ConnectorComparison::Report {
             format,
             assignments: rows.len(),
-            changed_assignments: before.iter().zip(&after).filter(|(a, b)| a != b).count(),
-        })
+            changed_assignments,
+        };
+        Ok((comparison, coverage))
     }
 
     fn compare_grants(
