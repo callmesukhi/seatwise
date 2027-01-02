@@ -1740,6 +1740,7 @@ fn write_roster(ui: &mut Terminal<'_>, source: &apps::Source<'_>, out: &Path) ->
     if !can_export_roster(source) {
         return Err("rename formula-like mapped headers before exporting a roster".into());
     }
+    portfolio::delivery::check_export(out)?;
     let headers = source.roster.iter().chain(&source.roster_activity);
     write_csv_header(out, "assignment roster", headers.copied())?;
     writeln!(
@@ -3320,6 +3321,7 @@ fn import(
         }
         ImportTarget::File(path) => {
             let csv = prepare(&load(profile)?)?;
+            portfolio::delivery::check_export(path)?;
             write_private_file(path, "activity CSV", |mut f| {
                 f.write_all(&csv)?;
                 f.sync_all()?;
@@ -3892,6 +3894,8 @@ fn prompt_new_file(
                 ui.out,
                 "Choose a new .{extension} file. Existing files won't be replaced."
             )?;
+        } else if let Err(reason) = portfolio::delivery::check_export(path) {
+            writeln!(ui.out, "{reason}")?;
         } else {
             return Ok(Some(answer));
         }

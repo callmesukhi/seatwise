@@ -5096,6 +5096,8 @@ seatwise audit --all --scheduled --export reports/new.json
 
 Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. Prepare [independent grant files for that day](#keep-assignments-by-inventory-date) and deliver linked add-ons before their bases.
 
+`app roster`, `app template`, `app import --out` and `app fetch --out` won't write `people-*.csv` in any configured inventory inbox. Those names are for delivery, not drafts. You can still export a dated file in a separate directory.
+
 If several editions share a [Google Workspace customer](#combine-editions-for-one-google-customer) or [Microsoft 365 tenant](#combine-e3-and-e5-in-one-tenant), deliver the native `google-workspace` or `microsoft-licenses` inventory for each edition. Check `seatwise app list --setup` first. A plain CSV or login-only reader cannot fill the day's slot. For Google, [individual Directory lookups with local Licensing pages](#complete-a-workspace-edition-with-directory-lookups) also qualify.
 
 Deliver those editions **one at a time**. Seatwise compares IDs and normalized email addresses against other editions whose saved CSV or latest inbox delivery is for that day. A conflict leaves the slot open for a corrected file. An empty inbox or a different date doesn't establish overlap or block rollover. Run `seatwise app check --all` after the final delivery to check the combined dates and identities.

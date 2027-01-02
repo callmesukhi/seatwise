@@ -15,6 +15,30 @@ use crate::people::{delivery_date, fresh_export, today};
 
 const STAGE: &str = ".seatwise-delivery.tmp";
 
+// Pickup treats even a malformed people-*.csv name as a delivery error.
+pub(in crate::cli::apps) fn check_export(path: &Path) -> Result<()> {
+    if !path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| name.starts_with("people-") && name.ends_with(".csv"))
+    {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    for (_, p) in profiles()? {
+        if let Some(dir) = p.inbox {
+            if dir.try_exists()? && dir.canonicalize()? == parent {
+                return Err("people-*.csv is reserved for inbox delivery. Export outside the inbox or explicitly deliver a completed inventory.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
     let csv = loop {
         let Some(csv) = super::super::prompt_file(

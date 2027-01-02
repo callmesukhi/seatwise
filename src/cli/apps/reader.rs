@@ -166,6 +166,7 @@ impl<'a> Reader<'a> {
                 if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
                     return Err("use a new .csv output path".into());
                 }
+                delivery::check_export(out)?;
                 None
             }
             Destination::FirstInventory => {
@@ -312,6 +313,7 @@ impl<'a> Reader<'a> {
             writeln!(ui.out, "{message}")?;
             return Ok(());
         };
+        delivery::check_export(out)?;
         write_private_file(out, "enriched roster", |mut f| {
             f.write_all(&csv)?;
             f.sync_all()?;
@@ -1399,6 +1401,29 @@ pub(super) mod tests {
             "{err}"
         );
         fs::write(roster, ROSTER).unwrap();
+        let blocked = reader
+            .fetch_with(
+                &mut ui,
+                roster,
+                day,
+                Destination::File(Path::new(&file)),
+                None,
+                || panic!("reserved delivery path opened credentials"),
+            )
+            .unwrap_err();
+        assert!(blocked.to_string().contains("reserved for inbox delivery"));
+        let future = format!("other/people-{day}.csv");
+        fs::create_dir("other").unwrap();
+        let peer = "seatwise.d/peer.toml";
+        let drift = reader
+            .fetch_with(&mut ui, roster, day, Destination::File(Path::new(&future)), None, || {
+                fs::write(peer, "version=1\napplication='custom'\nworkspace='peer'\ninbox='other'\n[policy]")?;
+                copilot_read(day, &requests)
+            })
+            .unwrap_err();
+        assert!(drift.to_string().contains("reserved for inbox delivery"));
+        assert!(!Path::new(&future).exists());
+        fs::remove_file(peer).unwrap();
         let out = Path::new("enriched.csv");
         for (source, changed, reason) in [
             (

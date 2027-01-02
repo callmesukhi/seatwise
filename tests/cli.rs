@@ -19951,6 +19951,32 @@ fn collector_delivery_requires_a_valid_join_and_a_dedicated_fresh_inbox() {
     }
     assert!(!dir.0.join("extra.csv").exists());
     let deliver = || import(&day, "signals.csv", &["--deliver"]);
+    for path in [
+        format!("incoming/./people-{day}.csv"),
+        "incoming/people-bad.csv".into(),
+    ] {
+        let blocked = import(&day, "signals.csv", &["--out", &path]);
+        assert_eq!(blocked.status.code(), Some(1));
+        assert!(text(&blocked.stderr).contains("reserved for inbox delivery"));
+        assert!(!dir.0.join(path).exists());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&inbox, dir.0.join("alias")).unwrap();
+        let path = format!("alias/people-{day}.csv");
+        assert_eq!(
+            import(&day, "signals.csv", &["--out", &path]).status.code(),
+            Some(1)
+        );
+        fs::remove_file(dir.0.join("alias")).unwrap();
+    }
+    let separate = format!("people-{day}.csv");
+    assert!(
+        import(&day, "signals.csv", &["--out", &separate])
+            .status
+            .success()
+    );
+    fs::remove_file(dir.0.join(separate)).unwrap();
     fs::write(&report_file, report.replace(&day, "2023-01-01")).unwrap();
     assert_eq!(
         import("2023-01-01", "signals.csv", &["--deliver"])
