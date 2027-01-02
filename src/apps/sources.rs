@@ -315,14 +315,20 @@ impl Profile {
     }
 
     pub(crate) fn sources(&self) -> Result<Vec<Source<'_>>, &'static str> {
+        let mut sources = self.comparison_sources()?;
+        if self.application == "salesforce" && self.salesforce_domain.is_none() {
+            sources.retain(|source| source.kind != SourceKind::Api);
+        }
+        Ok(sources)
+    }
+
+    // Saved evidence can be compared offline after a live endpoint is removed.
+    pub(crate) fn comparison_sources(&self) -> Result<Vec<Source<'_>>, &'static str> {
         let policy = self
             .policy
             .as_ref()
             .ok_or("use the Figma People workflow")?;
         let mut sources = self.scope().sources(policy)?;
-        if self.application == "salesforce" && self.salesforce_domain.is_none() {
-            sources.retain(|source| source.kind != SourceKind::Api);
-        }
         for source in &mut sources {
             if (self.requires_directory_check()
                 || !self.required_by.is_empty()

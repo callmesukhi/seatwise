@@ -140,7 +140,7 @@ impl Profile {
         date: Date,
         period: u32,
     ) -> Result<Vec<Option<Date>>, &'static str> {
-        let sources = self.sources()?;
+        let sources = self.comparison_sources()?;
         let source = Source::reader_reference(&sources)
             .ok_or("no comparable native report and reader for this profile")?;
         if source.kind == SourceKind::Native(super::NativeReport::GithubCopilot) {

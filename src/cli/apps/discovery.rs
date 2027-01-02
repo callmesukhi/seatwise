@@ -231,7 +231,7 @@ fn comparison(
         writeln!(ui.out, "Use a mapped profile, not a Figma People export.")?;
         return Ok(None);
     }
-    let sources = profile.sources()?;
+    let sources = profile.comparison_sources()?;
     let mut options: Vec<_> = sources
         .iter()
         .filter(|s| matches!(s.kind, SourceKind::Collector | SourceKind::Native(_)))
@@ -701,6 +701,11 @@ mod tests {
                 && screen.contains("candidate app fetch CSV")
         );
         assert!(!screen.contains("Optional service_events") && !screen.contains("C123"));
+        let offline = "version=1\napplication='salesforce'\nworkspace='crm'\naccount='00D000000000001EAA'\n\
+            [policy]\nplan='enterprise'\nsignals=['last_login','last_active']\nlicenses.salesforce.inactive='review'";
+        let (_, screen) = choose(offline, "\n");
+        assert!(screen.contains("Native report vs saved app fetch CSV (offline)"));
+        assert!(!screen.contains("00D000000000001EAA"));
     }
 
     #[test]

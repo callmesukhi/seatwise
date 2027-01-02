@@ -8267,6 +8267,7 @@ fn salesforce_reader_requires_explicit_domain_and_complete_license_bindings() {
         roster.replacen(",salesforce,", ",platform,", 1),
         roster.replacen("100000000000001AAA", "100000000000002AAA", 1),
         roster.replace("100000000000001AAA", "not-an-id"),
+        roster.replace("100000000000001AAA", "100000000000001AAA "),
         roster.replace(org, "00D000000000002EAA"),
     ] {
         fs::write(&path, bad).unwrap();
@@ -8402,6 +8403,7 @@ fn salesforce_user_export_corroborates_base_licenses_and_only_flags_inactivity()
         roster.replace("00BAAQ", "00BAAA"),
         roster.replace("last_active", "other"),
         roster.replace("salesforce_license_id", "other"),
+        roster.replace("100000000000001AAA", " 100000000000001AAA"),
         roster.replacen(",salesforce,", ",other,", 1),
     ] {
         assert!(!import(&bad, users).status.success() && !output.exists());

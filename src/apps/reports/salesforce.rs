@@ -83,9 +83,7 @@ pub(in crate::apps) fn bindings<'a>(
     policy: &Policy,
     date: Date,
 ) -> Result<BTreeMap<&'a str, (String, Option<Date>)>> {
-    let mut input = csv::ReaderBuilder::new()
-        .trim(csv::Trim::All)
-        .from_reader(roster);
+    let mut input = evidence::inventory_reader(roster);
     let fields = input.headers().map_err(|_| "invalid roster")?;
     let license = column(fields, "salesforce_license_id")?;
     let assigned = column(fields, &policy.assigned)?;
@@ -99,7 +97,10 @@ pub(in crate::apps) fn bindings<'a>(
             .user_id
             .as_deref()
             .ok_or("missing Salesforce user ID")?;
-        bindings.insert(user, (id.to_owned(), evidence::date(&row[assigned], date)));
+        bindings.insert(
+            user,
+            (id.to_owned(), evidence::date(row[assigned].trim(), date)),
+        );
     }
     Ok(bindings)
 }

@@ -1607,6 +1607,31 @@ fn salesforce_saved_evidence_rechecks_license_mapping_and_pins_the_reader_host()
     let other_domain = settings.replace("example-crm", "another");
     let changed = workspace(&other_domain, &saved);
     assert!(compare(&changed, Some(&original.reference_pin)).is_err());
+    let cleared = settings.replace("salesforce_domain='example-crm'\n", "");
+    let offline = workspace(&cleared, &saved);
+    assert!(
+        offline.collection_plan().unwrap().profiles["crm"]
+            .api_signal
+            .is_none()
+    );
+    assert!(compare(&offline, Some(&original.reference_pin)).is_err());
+    let users = b"Id,Email,IsActive,HasUserVerifiedEmail,Profile.UserLicenseId,Profile.UserLicense.Status,LastLoginDate\n\
+        00500000000000BAAQ,jo@example.com,true,true,100000000000001AAA,Active,\n\
+        005000000000001AAA,lee@example.com,true,true,100000000000001AAA,Active,2025-03-01T01:00:00Z\n";
+    let replay = |candidate: &str| {
+        offline.compare_native_to_reader(
+            "crm",
+            roster.as_bytes(),
+            users,
+            candidate.as_bytes(),
+            day,
+            90,
+        )
+    };
+    assert!(replay(&saved).unwrap().matches());
+    let drift = saved.replace("2026-01-31,\n", "2026-01-31,2026-01-30\n");
+    assert_eq!(replay(&drift).unwrap().json()["changed_assignments"], 1);
+    assert!(replay(&saved.replace("2025-03-10", "2025-03-11")).is_err());
     for bad in [
         saved.replace("salesforce_license_id", "another"),
         saved.replacen("100000000000001AAA", "100000000000002AAA", 1),

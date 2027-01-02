@@ -2253,7 +2253,9 @@ Use the same application, account, profile and frozen vendor evidence. Check the
 
 ### Compare a vendor report with a saved reader
 
-Use **31 > Native report vs saved app fetch CSV** to check the reader against a separate vendor export without connecting to the vendor. `seatwise app check PROFILE --json` includes `reader_reference` only when the profile supports a comparable native report. Start with that format's **roster for both collections**, including any extra identity fields. Don't add fields to a previously saved reader file to make it match.
+Use **31 > Native report vs saved app fetch CSV** to check the reader against a separate vendor export without connecting to the vendor. `seatwise app check PROFILE --json` includes `reader_reference` only when the profile offers a reader with a comparable native report. Start with that format's **roster for both collections**, including any extra identity fields. Don't add fields to a previously saved reader file to make it match.
+
+For Salesforce, you can still compare saved files after removing the My Domain label. This doesn't enable live reads. A pin recorded with the previous host will no longer match. To verify that pin, use the original trusted profile for the offline comparison.
 
 For example, keep the [Outreach](#outreach-unlocked-seats) roster `seats.csv`, counted `users.json` pages and a separate `app fetch` result `current.csv` from the same snapshot. Use the original UTC date and verified coverage, not today's date or the age of the oldest sign-in:
 
