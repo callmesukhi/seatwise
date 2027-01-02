@@ -201,7 +201,7 @@ struct Reading {
 }
 
 /// Charges held constant in all seat scenarios. Not a second source of savings.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UsageCosts {
     /// Complete calendar month preceding the inventory date.
@@ -283,7 +283,7 @@ impl Tier {
 }
 
 /// Per-tier counts. Capacity is not an invoice reduction.
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Stock {
     /// Assigned now, including retained and review-only grants.
@@ -524,6 +524,39 @@ impl Contract {
                 _ => stock.projected += 1,
             }
         }
+        self.price_inventory(inventory, usage)
+    }
+
+    // Vary one reviewed movement without re-reading a roster for every quantity.
+    // Assigned stock and metered charges always come from the same priced audit.
+    pub(super) fn with_held_changes(
+        &self,
+        accepted: &Projection,
+        source: &str,
+        target: Option<&str>,
+        held: usize,
+    ) -> Result<Projection, &'static str> {
+        let mut inventory = accepted.inventory.clone();
+        let stock = inventory.get_mut(source).ok_or("unknown source license")?;
+        stock.projected = stock
+            .projected
+            .checked_add(held)
+            .ok_or("invalid source quantity")?;
+        if let Some(target) = target {
+            let stock = inventory.get_mut(target).ok_or("unknown destination")?;
+            stock.projected = stock
+                .projected
+                .checked_sub(held)
+                .ok_or("invalid destination quantity")?;
+        }
+        self.price_inventory(inventory, accepted.usage.clone())
+    }
+
+    fn price_inventory(
+        &self,
+        mut inventory: BTreeMap<String, Stock>,
+        usage: Option<UsageCosts>,
+    ) -> Result<Projection, &'static str> {
         let mut current = SeatCost::default();
         let mut next = SeatCost::default();
         let mut unchanged = SeatCost::default();

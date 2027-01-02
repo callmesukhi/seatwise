@@ -328,6 +328,31 @@ The exported [manual bundle](#review-proposals-without-activity-dates) contains 
 
 In the terminal, use **14** to save a mapped proposal audit and skip selection with Enter. Choose **24** (`?` shows all tasks), enter that audit and leave the decision sheet path blank to create a pending sheet. Run **24** again with the completed copy to preview and optionally save a bundle. Seatwise rechecks the files and evidence after the preview. Enter at the bundle prompt cancels the export.
 
+### Compare accepted quantities
+
+More changes can mean a smaller reduction at renewal. To find out where that happens, choose **24**, enter the original proposal audit, then `:quantities`, the complete returned decision sheet and a `profile:license` pair. Use the **source** license key, not the destination. To require a specific response digest:
+
+```sh
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json \
+  --sheet-sha256 RESPONSE_SHA256 --preview --quantities sample:pro
+```
+
+Seatwise rechecks the full audit and prices **one invoice** for every count from zero to the number of accepted changes on that tier. Other accepted changes stay fixed, including those on the same invoice. Pending and declined assignments stay put. A shared invoice needs all members on the same inventory date. If any quantity cannot be priced, including an allocation cap violation, the comparison stops rather than ranking partial results.
+
+For the [sample contract](#contracts-and-deadlines) with both Pro downgrades accepted, the current bill is USD 109 per month:
+
+| Pro to Basic | Next month's reduction | Annual reduction at renewal | Annual gain over zero changes |
+|---:|---:|---:|---:|
+| 0 | USD 0 | USD 270 | USD 0 |
+| 1 | USD 0 | USD 432 | USD 162 |
+| 2 | -USD 4.50 | USD 378 | USD 108 |
+
+One downgrade uses the spare Basic seat. The second requires a new Basic seat without lowering the Pro minimum. **Added vs zero** isolates this tier's effect from unused capacity and other selections. **Prepaid top-ups** counts additional destination seats needed after all modeled changes, not a currency amount.
+
+The screen shows zero, the accepted count and the best options. `--json` returns `decision_quantity_preview` v1 with decision counts and digests, plus every `comparison.estimates` row in currency hundredths. `best_renewal_quantity` maximizes annual renewal savings, breaking ties by higher next-month savings, then fewer changes. `best_without_increase` uses the same ranking but excludes bills above today's monthly cost. It is `null` if no quantity qualifies. These are estimates, not confirmed savings. Don't add results across tiers: they may draw on the same stock or commitment.
+
+At least one accepted movement on the requested mapped tier is required. Sheets with any accepted access loss are ineligible. For mixed reviews, add `--hold-figma`; Figma remains unchanged and its separate bill is outside this comparison. This preview never chooses people, edits the sheet or exports a worklist. If you want a different selection, review the specific cases separately and obtain a new response and digest before export.
+
 ### Check a reply without the workspace
 
 Keep the exact sheet you sent, even if it already had some decisions. Compare a returned copy before forwarding it or resuming a review. Choose **25**, enter `:check`, or run:

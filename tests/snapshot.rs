@@ -6,6 +6,55 @@ use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
+fn reviewed_quantities_find_the_spare_seat_without_choosing_a_person() {
+    use seatwise::apps::portfolio::Workspace;
+
+    let day = "2026-12-20".parse().unwrap();
+    let workspace = Workspace::from_files([
+        (
+            "seatwise.d/training.toml",
+            include_bytes!("../examples/custom.toml").as_slice(),
+        ),
+        (
+            "examples/licenses.sample.csv",
+            include_bytes!("../examples/licenses.sample.csv").as_slice(),
+        ),
+    ])
+    .unwrap();
+    let mut review = workspace.decision_template(day).unwrap();
+    let compare = |sheet: &DecisionSheet| {
+        workspace.compare_quantities(day, &review.audit_json, sheet, "training", "pro")
+    };
+    assert!(compare(&review.sheet).is_err());
+    review
+        .sheet
+        .record("training", 3, Decision::Accepted, Some("case-3"))
+        .unwrap();
+    assert_eq!(compare(&review.sheet).unwrap().estimates.len(), 2);
+    review
+        .sheet
+        .record("training", 2, Decision::Accepted, Some("case-2"))
+        .unwrap();
+    let original = review.sheet.to_json().unwrap();
+    let report = compare(&review.sheet).unwrap();
+    assert_eq!(report.best_renewal_quantity, 1);
+    assert_eq!(report.best_without_increase, Some(1));
+    assert_eq!(report.current_monthly_cents, 10900);
+    assert_eq!(report.estimates.len(), 3);
+    for (option, (renewal, extra, next, purchases)) in report.estimates.iter().zip([
+        (27000, 0, 0, 0),
+        (43200, 16200, 0, 0),
+        (37800, 10800, -450, 1),
+    ]) {
+        assert_eq!(option.renewal_annual_savings_cents, renewal);
+        assert_eq!(option.incremental_annual_savings_cents, extra);
+        assert_eq!(option.next_month_savings_cents, next);
+        assert_eq!(option.destination_purchases, purchases);
+    }
+    assert_eq!(review.sheet.to_json().unwrap(), original);
+}
+
+#[test]
 fn okta_group_checks_one_tier_across_independently_paged_members_and_accounts() {
     use seatwise::apps::portfolio::Workspace;
 

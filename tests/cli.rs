@@ -11913,6 +11913,20 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     assert!(text(&acknowledged.stdout).contains("access loss: separate review required"));
     let pin = sha256(&fs::read(dir.0.join("external.json")).unwrap());
     let reviewed = ["--decisions", "external.json", "--sheet-sha256", &pin];
+    let quantities = [
+        &reviewed[..],
+        &["--preview", "--quantities", "training:pro"],
+    ]
+    .concat();
+    let refused = review_all(&quantities);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert!(text(&refused.stderr).contains("accepted access loss"));
+    assert_eq!(
+        review_all(&[&quantities[..], &["--include-access-loss"]].concat())
+            .status
+            .code(),
+        Some(2)
+    );
     let grouped = [&reviewed[..], &["--preview", "--by-application"]].concat();
     let refused = review_all(&grouped);
     assert!(!refused.status.success() && refused.stdout.is_empty());
@@ -14274,6 +14288,135 @@ fn offline_reply_checks_pin_both_files_and_disclose_only_counts() {
     }
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
     assert_eq!(fs::read_to_string(dir.0.join("sent.json")).unwrap(), sent);
+}
+
+#[test]
+fn quantity_preview_reprices_the_whole_invoice_and_never_exports_a_worklist() {
+    use seatwise::apps::portfolio::decisions::Decision;
+    use serde_json::Value;
+
+    let dir = shared_agreement("review-quantities");
+    let run = |extra: &[&str]| {
+        run_in(
+            &dir.0,
+            &[
+                &[
+                    "review",
+                    "--all",
+                    "--from",
+                    "audit.json",
+                    "--decisions",
+                    "reply.json",
+                ][..],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/west.toml",
+            "seatwise.d/east.toml",
+            "seatwise.d/agreements/suite.toml",
+            "west.csv",
+            "east.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let mut request = saved.decision_template(day).unwrap();
+    fs::write(dir.0.join("audit.json"), &request.audit_json).unwrap();
+    request
+        .sheet
+        .record("east", 2, Decision::Accepted, Some("case-7"))
+        .unwrap();
+    let (bytes, pin) = request.sheet.export().unwrap();
+    fs::write(dir.0.join("reply.json"), &bytes).unwrap();
+    let flags = [
+        "--preview",
+        "--quantities",
+        "east:pro",
+        "--sheet-sha256",
+        &pin,
+    ];
+    let screen = run(&flags);
+    assert!(screen.status.success(), "{}", text(&screen.stderr));
+    assert!(
+        text(&screen.stdout)
+            .contains("Best renewal quantity: 1 | without increasing next month's bill: 0")
+    );
+    let result = run(&[&flags[..], &["--json"]].concat());
+    let preview: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let report = &preview["comparison"];
+    assert_eq!(preview["decisions"]["sheet_sha256"], pin);
+    assert_eq!(preview["decisions"]["pending"], 1);
+    let offline = saved
+        .compare_quantities(day, &request.audit_json, &request.sheet, "east", "pro")
+        .unwrap();
+    assert_eq!(report, &serde_json::to_value(offline).unwrap());
+    assert_eq!(report["subscriptions"], 2);
+    assert_eq!(report["current_monthly_cents"], 9500);
+    assert_eq!(
+        report["estimates"][0]["renewal_annual_savings_cents"],
+        24000
+    );
+    // The shared spend floor absorbs all but USD 2/month of the tier difference.
+    assert_eq!(
+        report["estimates"][1]["incremental_annual_savings_cents"],
+        2400
+    );
+    assert_eq!(report["estimates"][1]["next_month_savings_cents"], -500);
+    for private in ["case-7", "suite", "east", "west", "@", "last_active"] {
+        assert!(!text(&result.stdout).contains(private));
+        assert!(!text(&screen.stdout).contains(private));
+    }
+    for extra in [
+        &["--quantities", "east:pro", "--export", "not-saved.json"][..],
+        &["--quantities", "east:pro", "--preview", "--by-application"],
+        &[
+            "--quantities",
+            "east:pro",
+            "--preview",
+            "--notice-within",
+            "90",
+        ],
+    ] {
+        assert_eq!(run(extra).status.code(), Some(2));
+    }
+    for tier in ["east", "east:basic", "west:standard", "missing:pro"] {
+        let result = run(&["--preview", "--quantities", tier]);
+        assert!(!result.status.success() && result.stdout.is_empty());
+    }
+    assert!(!dir.0.join("not-saved.json").exists());
+    assert_eq!(fs::read(dir.0.join("reply.json")).unwrap(), bytes);
+
+    request
+        .sheet
+        .record("west", 2, Decision::Accepted, Some("case-8"))
+        .unwrap();
+    fs::write(dir.0.join("reply.json"), request.sheet.to_json().unwrap()).unwrap();
+    let stale = run(&flags);
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    let tied = saved
+        .compare_quantities(day, &request.audit_json, &request.sheet, "east", "pro")
+        .unwrap();
+    assert_eq!(tied.best_renewal_quantity, 0);
+    assert_eq!(tied.estimates[1].incremental_annual_savings_cents, 0);
+    let west = saved
+        .compare_quantities(day, &request.audit_json, &request.sheet, "west", "standard")
+        .unwrap();
+    assert_eq!(west.best_renewal_quantity, 1);
+    assert_eq!(west.estimates[0].next_month_savings_cents, -500);
+    assert_eq!(west.estimates[1].next_month_savings_cents, 2200);
+    fs::write(dir.0.join("west.csv"), b"").unwrap();
+    let changed = run(&flags[..3]);
+    assert!(!changed.status.success() && changed.stdout.is_empty());
 }
 
 #[test]
@@ -17485,6 +17628,21 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
         json!({"subscriptions":1,"proposals":native.len()})
     );
     assert_eq!(output["scenarios"]["figma"]["seat_transitions"], json!([]));
+    let quantities = |tier| {
+        review(&[
+            "--decisions",
+            "combined.json",
+            "--preview",
+            "--quantities",
+            tier,
+            "--json",
+        ])
+    };
+    let comparison: Value = serde_json::from_slice(&quantities("training:pro").stdout).unwrap();
+    assert_eq!(comparison["decisions"], output["decisions"]);
+    assert_eq!(comparison["comparison"]["current_monthly_cents"], 10900);
+    let refused = quantities("figma:full");
+    assert!(!refused.status.success() && refused.stdout.is_empty());
     let grouped = review(&[
         "--decisions",
         "combined.json",

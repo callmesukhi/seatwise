@@ -16,9 +16,10 @@ use super::{
     Coverage, Current, Disclosure, Handoff, Result, Selection, Terminal, bundle, current_entry,
     export_json, portfolio, snapshot, summarize, worklist,
 };
+use crate::apps::contracts::Contract;
 use crate::apps::evidence::retain_proposals;
 use crate::apps::portfolio::{
-    PORTFOLIO_LIMIT, Proposal,
+    PORTFOLIO_LIMIT, Proposal, QuantityComparison,
     decisions::{Decision, DecisionSheet, Item, Movement},
 };
 use crate::cli::managed::{hex_digest, read_artifact};
@@ -104,7 +105,9 @@ pub(super) enum Capture<'a> {
 }
 
 enum Mode<'a> {
-    Review,
+    Review {
+        quantity_profile: Option<&'a str>,
+    },
     Snapshot {
         middleware: bool,
         capture: Capture<'a>,
@@ -232,8 +235,25 @@ enum Output<'a> {
         json: bool,
         within: u16,
     },
+    Quantities {
+        json: bool,
+        profile: String,
+        license: String,
+    },
     Export(&'a Path),
     Guided,
+}
+
+fn quantities(value: &str, json: bool) -> Result<Output<'static>> {
+    let (profile, license) = value
+        .split_once(':')
+        .filter(|(key, tier)| crate::apps::valid_key(key) && crate::apps::valid_key(tier))
+        .ok_or("expected profile:license for a mapped source tier")?;
+    Ok(Output::Quantities {
+        json,
+        profile: profile.into(),
+        license: license.into(),
+    })
 }
 
 enum FigmaScope {
@@ -263,12 +283,13 @@ pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Resu
             replies: Replies::parse(&options.collect_decisions)?,
         },
         (false, Some(path)) => Output::Export(path),
-        (false, None) if options.preview => match options.notice_within {
-            Some(within) => Output::Outlook {
+        (false, None) if options.preview => match (options.notice_within, &options.quantities) {
+            (_, Some(tier)) => quantities(tier, options.json)?,
+            (Some(within), None) => Output::Outlook {
                 json: options.json,
                 within,
             },
-            None => Output::Preview {
+            (None, None) => Output::Preview {
                 json: options.json,
                 by_application: options.by_application,
             },
@@ -330,6 +351,9 @@ fn process(
         if sheet.audit_sha256() != summary.audit_sha256 {
             return Err(MISMATCH.into());
         }
+        if matches!(output, Output::Quantities { .. }) && sheet.counts().accepted_access_loss > 0 {
+            return Err("quantity comparisons exclude sheets with accepted access loss".into());
+        }
         if matches!(figma, FigmaScope::Prompt)
             && sheet
                 .items()
@@ -353,6 +377,7 @@ fn process(
         pending,
         scenarios,
         worklists,
+        quantity_contract,
         ..
     } = recheck(
         ui,
@@ -360,7 +385,12 @@ fn process(
         sheet.as_ref(),
         include_access_loss,
         &mut summary,
-        Mode::Review,
+        Mode::Review {
+            quantity_profile: match &output {
+                Output::Quantities { profile, .. } => Some(profile),
+                _ => None,
+            },
+        },
     )?;
     let guided_path;
     let path = match output {
@@ -400,6 +430,29 @@ fn process(
             by_application,
         } => {
             return portfolio::preview(ui, &scenarios, json, by_application, Some(&summary));
+        }
+        Output::Quantities {
+            json,
+            profile,
+            license,
+        } => {
+            let selected = scenarios
+                .get(profile.as_str())
+                .ok_or("profile not in this audit")?;
+            let report = QuantityComparison::checked(
+                &profile,
+                &license,
+                sheet.as_ref().ok_or(MISMATCH)?,
+                &quantity_contract.ok_or("expected a mapped profile with a contract")?,
+                &selected.summary,
+                scenarios.values().map(|s| &s.summary),
+            )?;
+            if super::today() != review_day {
+                return Err(
+                    "UTC day changed during review; recheck the audit and inventories".into(),
+                );
+            }
+            return portfolio::display_quantities(ui, &summary, &report, json);
         }
         Output::Outlook { json, within } => {
             if super::today() != review_day {
@@ -514,6 +567,7 @@ struct Checked<'a> {
     scenarios: BTreeMap<&'a str, portfolio::Scenario>,
     worklists: BTreeMap<&'a str, Value>,
     profiles: BTreeMap<String, snapshot::Entry>,
+    quantity_contract: Option<Contract>,
 }
 
 fn recheck<'a>(
@@ -530,7 +584,7 @@ fn recheck<'a>(
     for (key, entry) in &audit.reports {
         let previous = serde_json::to_value(entry)?;
         let (profile, date, current) =
-            if !matches!(mode, Mode::Review) && entry.summary.application != "figma" {
+            if !matches!(mode, Mode::Review { .. }) && entry.summary.application != "figma" {
                 let profile = super::load(key)?;
                 let date = super::parse_date(&entry.summary.as_of)?;
                 let bytes = snapshot::current_roster(&profile, date, super::today())?;
@@ -656,6 +710,9 @@ fn recheck<'a>(
             key.as_str(),
             portfolio::Scenario::new(projection, &evaluation.rows),
         );
+        if matches!(mode, Mode::Review { quantity_profile: Some(target) } if target == key) {
+            checked.quantity_contract = profile.contract;
+        }
     }
     audit.check_totals(index + summary.figma_held.as_ref().map_or(0, |h| h.proposals))?;
     if sheet.is_some_and(|sheet| sheet.items().len() != index) {
@@ -708,28 +765,36 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
         }
     } else {
         let response = ui.prompt(
-            "External decision sheet JSON, :apps by application, :outlook by notice deadline, or Enter for a pending sheet:",
+            "External decision sheet JSON, :apps by application, :outlook by notice deadline, :quantities by tier, or Enter for a pending sheet:",
         )?;
-        let (response, output) = if matches!(response.as_str(), ":apps" | ":outlook") {
-            let path = ui.prompt("Complete returned decision sheet JSON (Enter to cancel):")?;
-            if path.is_empty() {
-                return Ok(());
-            }
-            let output = if response == ":outlook" {
-                Output::Outlook {
-                    json: false,
-                    within: portfolio::notice_window(ui, "today UTC")?,
+        let (response, output) =
+            if matches!(response.as_str(), ":apps" | ":outlook" | ":quantities") {
+                let path = ui.prompt("Complete returned decision sheet JSON (Enter to cancel):")?;
+                if path.is_empty() {
+                    return Ok(());
                 }
+                let output = if response == ":quantities" {
+                    let tier = ui
+                        .prompt("Profile and source license (profile:license, Enter to cancel):")?;
+                    if tier.is_empty() {
+                        return Ok(());
+                    }
+                    quantities(&tier, false)?
+                } else if response == ":outlook" {
+                    Output::Outlook {
+                        json: false,
+                        within: portfolio::notice_window(ui, "today UTC")?,
+                    }
+                } else {
+                    Output::Preview {
+                        json: false,
+                        by_application: true,
+                    }
+                };
+                (path, output)
             } else {
-                Output::Preview {
-                    json: false,
-                    by_application: true,
-                }
+                (response, Output::Guided)
             };
-            (path, output)
-        } else {
-            (response, Output::Guided)
-        };
         if !response.is_empty() {
             return process(
                 ui,

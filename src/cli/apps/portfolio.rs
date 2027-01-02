@@ -25,8 +25,8 @@ use crate::apps::{
     evidence::{Action, Finding, Outcome},
     portfolio::{
         ApplicationHistory, ApplicationOverview, CostChange, Costs, History, InputStatus,
-        PortfolioOwnership, Prepaid, Proposal, RenewalOutlook, ScheduleChecks, ScheduleGuard,
-        Totals, Trend,
+        PortfolioOwnership, Prepaid, Proposal, QuantityComparison, RenewalOutlook, ScheduleChecks,
+        ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -1064,6 +1064,82 @@ pub(super) fn notice_window(ui: &mut Terminal<'_>, anchor: &str) -> Result<u16> 
     Ok(days
         .parse()
         .map_err(|_| "enter a whole number of days from 0 to 65535")?)
+}
+
+pub(super) fn display_quantities(
+    ui: &mut Terminal<'_>,
+    decisions: &super::handoff::decisions::Summary,
+    report: &QuantityComparison,
+    json: bool,
+) -> Result<()> {
+    if json {
+        #[derive(Serialize)]
+        struct Preview<'a> {
+            kind: &'static str,
+            version: u8,
+            decisions: &'a super::handoff::decisions::Summary,
+            comparison: &'a QuantityComparison,
+        }
+        let preview = Preview {
+            kind: "decision_quantity_preview",
+            version: 1,
+            decisions,
+            comparison: report,
+        };
+        writeln!(ui.out, "{}", serde_json::to_string(&preview)?)?;
+        return Ok(());
+    }
+    decisions.display(ui)?;
+    writeln!(
+        ui.out,
+        "{} | {} {}{} | {} UTC | subscriptions on invoice: {}\nCurrent monthly cost: {} {}. Other accepted changes stay fixed.",
+        report.application,
+        report.action.key(),
+        report.license,
+        report
+            .target
+            .as_ref()
+            .map_or_else(String::new, |t| format!(" -> {t}")),
+        report.as_of,
+        report.subscriptions,
+        report.currency,
+        decimal(report.current_monthly_cents)
+    )?;
+    writeln!(
+        ui.out,
+        "Estimated reductions ({}), negative amounts are costs:\nChanges   Next month   Annual renewal   Added vs zero   Prepaid top-ups",
+        report.currency
+    )?;
+    for option in &report.estimates {
+        if option.quantity == 0
+            || option.quantity + 1 == report.estimates.len()
+            || option.quantity == report.best_renewal_quantity
+            || Some(option.quantity) == report.best_without_increase
+        {
+            writeln!(
+                ui.out,
+                "{:>7}   {:>10}   {:>14}   {:>13}   {:>14}",
+                option.quantity,
+                decimal(option.next_month_savings_cents),
+                decimal(option.renewal_annual_savings_cents),
+                decimal(option.incremental_annual_savings_cents),
+                option.destination_purchases
+            )?;
+        }
+    }
+    writeln!(
+        ui.out,
+        "Best renewal quantity: {} | without increasing next month's bill: {}",
+        report.best_renewal_quantity,
+        report
+            .best_without_increase
+            .map_or_else(|| "none".to_owned(), |n| n.to_string())
+    )?;
+    writeln!(
+        ui.out,
+        "Preview only. No people selected or decisions changed."
+    )?;
+    Ok(())
 }
 
 pub(super) fn decision_outlook(

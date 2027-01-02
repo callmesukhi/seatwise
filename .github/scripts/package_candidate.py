@@ -2441,6 +2441,15 @@ def check_agreement(directory, run):
     if (reviewed["decisions"]["pending"] != 1 or accepted["contracts"] != 1 or accepted["subscriptions"] != 2
             or accepted["currencies"] != held["currencies"] or "suite" in json.dumps(reviewed)):
         raise SystemExit("Reviewed outlook must reprice only East but keep both members on one invoice")
+    quantities = json.loads(run(*decisions, "--decisions", reply.name, "--preview", "--quantities", "east:pro",
+                                 "--sheet-sha256", hashlib.sha256(reply.read_bytes()).hexdigest(), "--json"))
+    options = quantities["comparison"]
+    held_tier, moved = options["estimates"]
+    if (quantities["decisions"] != reviewed["decisions"] or options["subscriptions"] != 2
+            or options["best_renewal_quantity"] != 1 or options["best_without_increase"] != 0
+            or held_tier["renewal_annual_savings_cents"] != 24000 or moved["incremental_annual_savings_cents"] != 12000
+            or moved["destination_purchases"] != 1 or moved["next_month_savings_cents"] != -500):
+        raise SystemExit("Quantity comparison lost the shared spend floor or the Basic purchase")
     with (directory / "paid.csv").open("a", encoding="ascii") as invoices:
         invoices.write("agreement,suite,2025-02,USD,19000,16000,true\n")
     run("contracts", "reconcile", "--invoices", "paid.csv", "--export", "joint-invoices.json")

@@ -650,6 +650,38 @@ impl<'a> Workspace<'a> {
         ))
     }
 
+    /// Recheck the full proposal audit and decision sheet, then vary only the
+    /// accepted changes for one mapped profile and source tier. Requires a priced
+    /// invoice and no accepted access loss. Figma always stays unchanged. Verify
+    /// the response independently; these estimates do not change the sheet.
+    pub fn compare_quantities(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        sheet: &super::decisions::DecisionSheet,
+        key: &str,
+        license: &str,
+    ) -> Result<super::QuantityComparison, String> {
+        let portfolio = self.preview_decisions(today, audit_json, sheet, false)?;
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        let selected = portfolio
+            .subscriptions
+            .iter()
+            .find(|s| s.application == profile.application && s.workspace == profile.workspace)
+            .ok_or("missing subscription")?;
+        Ok(super::QuantityComparison::checked(
+            key,
+            license,
+            sheet,
+            profile
+                .contract
+                .as_ref()
+                .ok_or("expected a mapped profile with a contract")?,
+            selected,
+            portfolio.subscriptions.iter(),
+        )?)
+    }
+
     /// Audit every saved subscription. Fixed exports may be historical; inboxes
     /// require a delivery on the supplied UTC day or the preceding day.
     pub fn audit(&self, today: Date) -> Result<Portfolio, String> {

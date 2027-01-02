@@ -11,6 +11,7 @@ mod history;
 mod notices;
 mod ownership;
 mod proposals;
+mod quantities;
 mod readiness;
 mod totals;
 mod workspace;
@@ -27,6 +28,7 @@ pub use history::{
 pub use notices::{DecisionForecast, Notice, NoticeBand, Notices, RenewalOutlook};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
+pub use quantities::{QuantityComparison, QuantityEstimate};
 use readiness::EvaluationError;
 pub(crate) use readiness::ScheduleChecks;
 pub use readiness::{CheckBlocker, InputStatus, MappedPin, Schedule, SchedulePins, ScheduledCheck};

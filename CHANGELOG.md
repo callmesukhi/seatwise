@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare accepted quantities](docs/applications.md#compare-accepted-quantities) with `review --all --decisions ... --preview --quantities PROFILE:LICENSE`, **24** then `:quantities`, or `Workspace::compare_quantities`. Find the best renewal count with and without a next-month bill increase, without picking people or editing decisions.
 - [Recheck Okta or Entra before routing](docs/applications.md#recheck-okta-or-entra-before-routing) with `--before-provider JSON --before-provider-sha256 PIN` on `app group-review` or `app direct-review`, guided **27 > 21/22**, or `Workspace::provider_review`. The optional check requires the original guarded workspace and leaves existing routing and replay formats unchanged.
 - [Require an independent report during collection](docs/applications.md#require-a-report-during-collection) with `app fetch --require-report FILE --period DAYS` or **13 > 4 > 5/6**. Check the roster and report offline before using the live reader. Disagreement blocks totals, private CSVs and inbox delivery.
 - [Compare Okta assignment groups](docs/applications.md#compare-okta-assignment-groups) with `app ownership PROFILE --okta-groups MAP_TOML REPORT_JSON`, task **20** then `:okta-groups`, or `Workspace::compare_okta_groups`. Check linked accounts as well as groups, members and mapped tiers. Setting **19**, `--saved-groups` and `Workspace::compare_saved_group_assignments` support both Okta and Entra.
