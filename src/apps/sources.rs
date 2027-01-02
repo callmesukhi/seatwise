@@ -170,33 +170,55 @@ pub struct Source<'a> {
 
 impl Source<'_> {
     /// Native reference for a saved comparison or guarded fetch, given one profile's
-    /// complete sources. Use this source's roster for both collections.
+    /// complete sources. Use this source's roster for both collections. Check
+    /// the actual coverage with [`Self::check_reader_period`] before comparing.
     pub fn reader_reference(sources: &[Self]) -> Option<&Self> {
         let reader = sources.iter().find(|s| s.kind == SourceKind::Api)?;
         sources.iter().find(|s| {
-            matches!(
-                s.kind,
+            let comparable = match s.kind {
+                // Standalone Claude imports accept other ranges. A pair must
+                // cover exactly the reader's fixed window, even for null dates.
+                SourceKind::Native(NativeReport::Claude) => s
+                    .periods
+                    .as_ref()
+                    .is_some_and(|p| p.accepts(super::usage::CLAUDE_DAYS)),
                 SourceKind::Native(
                     NativeReport::Outreach
-                        | NativeReport::Salesforce
-                        | NativeReport::Clickup
-                        | NativeReport::Zendesk
-                        | NativeReport::SlackActivity
-                        | NativeReport::GoogleWorkspace
-                        | NativeReport::GithubCopilot
-                )
-            ) && s.supplied.len() == 1
+                    | NativeReport::Salesforce
+                    | NativeReport::Clickup
+                    | NativeReport::Zendesk
+                    | NativeReport::SlackActivity
+                    | NativeReport::GoogleWorkspace
+                    | NativeReport::GithubCopilot,
+                ) => s.history == reader.history,
+                _ => false,
+            };
+            comparable
+                && s.supplied.len() == 1
                 && s.supplied == reader.supplied
-                && s.history == reader.history
                 && s.roster_activity == reader.roster_activity
         })
+    }
+
+    /// Validate a native reference period, which may be narrower than the
+    /// range supported for a standalone file import.
+    pub fn check_reader_period(&self, days: u32) -> Result<(), &'static str> {
+        if self.kind == SourceKind::Native(NativeReport::Claude)
+            && days != super::usage::CLAUDE_DAYS
+        {
+            return Err("use exactly 180 days for a Claude reader comparison");
+        }
+        if !self.periods.as_ref().is_some_and(|p| p.accepts(days)) {
+            return Err("use a report period matching the source coverage requirements");
+        }
+        Ok(())
     }
 }
 
 impl Adapter<'_> {
     pub(crate) fn evidence_date(&self) -> EvidenceDate {
         match self {
-            Self::Gong(_) => EvidenceDate::CompletedDay,
+            Self::Claude(_) | Self::Gong(_) => EvidenceDate::CompletedDay,
             Self::Zoom(_) | Self::SlackEnterprise(_) => EvidenceDate::Yesterday,
             Self::MicrosoftCopilot(_) => EvidenceDate::Refresh,
             _ => EvidenceDate::Today,
@@ -598,7 +620,7 @@ impl Scope<'_> {
                 true,
                 match reader {
                     Adapter::Zoom(_) => Some("licensed"),
-                    Adapter::Outreach(_) => Some("seat"),
+                    Adapter::Claude(_) | Adapter::Outreach(_) => Some("seat"),
                     Adapter::Zendesk(_) => Some("agent"),
                     _ => None,
                 },

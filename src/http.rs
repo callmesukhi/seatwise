@@ -31,6 +31,15 @@ pub(crate) fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
+pub(crate) fn api_key(token: &str) -> Option<HeaderValue> {
+    if !valid_token(token) {
+        return None;
+    }
+    let mut header = HeaderValue::from_str(token).ok()?;
+    header.set_sensitive(true);
+    Some(header)
+}
+
 pub(crate) fn authorization(scheme: &str, token: &str) -> Option<HeaderValue> {
     if !valid_token(token) {
         return None;

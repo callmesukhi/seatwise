@@ -655,7 +655,8 @@ impl<'a> Workspace<'a> {
 
     /// Compare an independent native report with a saved `app fetch` CSV for
     /// the same UTC snapshot. Use [`Source::reader_reference`] to select the
-    /// common roster, report format and coverage period. No vendor requests.
+    /// common roster and report format, then [`Source::check_reader_period`]
+    /// to check the required coverage. No vendor requests.
     /// Excludes Workspace service events and pending GitHub Copilot cancellations.
     pub fn compare_native_to_reader(
         &self,

@@ -2533,6 +2533,7 @@ fn plan_dates_match_eligible_readers_and_native_rosters_before_setup() {
                 continue;
             }
             let account = match app.collection {
+                Collection::Mapped if app.id == "claude" => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
                 Collection::Mapped if app.id == "salesforce" => "00D000000000001EAA",
                 Collection::Directory => "C123",
                 Collection::AccessLogs if row.plan == "enterprise-plus" => "E77",
@@ -5386,6 +5387,63 @@ fn claude_enterprise_reconciles_capacity_but_only_reviews_dated_inactivity() {
     policy.licenses.get_mut("seat").unwrap().inactive = Action::Review;
     policy.signals.pop();
     assert!(scope.validate_policy(&policy).is_err());
+}
+
+#[test]
+fn claude_saved_reader_requires_the_same_completed_180_days_even_for_missing_dates() {
+    use seatwise::apps::{Source, SourceKind, find};
+
+    let app = find("claude").unwrap();
+    for plan in ["team", "enterprise", "unknown"] {
+        assert!(app.capabilities(plan).api_signal.is_none());
+    }
+    let (roster, report) = documented_evidence("### Claude Enterprise activity");
+    let settings = "version=1\napplication='claude'\nworkspace='work'\naccount='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'\n\
+                    [policy]\nplan='enterprise-usage'\ncoverage_days=180\nlicenses.seat.inactive='review'\n\
+                    signals=['last_claude_activity','last_other_use']";
+    let host = workspace(&[("seatwise.d/work.toml", settings)]).unwrap();
+    let sources = host.sources("work").unwrap();
+    let native = Source::reader_reference(&sources).unwrap();
+    assert!(native.check_reader_period(180).is_ok());
+    assert!(native.check_reader_period(181).is_err());
+    assert!(native.periods.as_ref().unwrap().accepts(181));
+    let mut lines = roster.lines();
+    let mut saved = format!(
+        "{},seatwise_app,seatwise_as_of,last_claude_activity\n",
+        lines.next().unwrap()
+    );
+    for (line, activity) in lines.zip(["", "2026-12-20", "2026-07-03", "2026-06-24", ""]) {
+        saved.push_str(&format!("{line},claude,2026-12-20,{activity}\n"));
+    }
+    let compare = |report: &str, csv: &str, days| {
+        host.compare_native_to_reader(
+            "work",
+            roster.as_bytes(),
+            report.as_bytes(),
+            csv.as_bytes(),
+            jiff::civil::date(2026, 12, 20),
+            days,
+        )
+    };
+    assert!(compare(report, &saved, 180).unwrap().matches());
+    let earlier = report.replacen("2026-06-24", "2026-06-23", 1);
+    assert!(compare(&earlier, &saved, 181).is_err());
+    let changed = saved.replace("2026-07-03", "");
+    assert_eq!(
+        compare(report, &changed, 180).unwrap().json()["changed_assignments"],
+        1
+    );
+    assert!(compare(report, &saved.replace("2026-06-24", "2026-06-23"), 180).is_err());
+    let long = format!("{settings}\ndays=181");
+    let host = workspace(&[("seatwise.d/work.toml", &long)]).unwrap();
+    let sources = host.sources("work").unwrap();
+    assert!(
+        sources
+            .iter()
+            .any(|s| matches!(s.kind, SourceKind::Native(_)))
+    );
+    assert!(!sources.iter().any(|s| s.kind == SourceKind::Api));
+    assert!(Source::reader_reference(&sources).is_none());
 }
 
 #[test]

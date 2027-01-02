@@ -83,7 +83,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Enrolled users, reservations and available licenses](docs/applications.md#lastpass-company-licenses) | LastPass Teams, Business and Business Max (review only) |
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
-| [Enterprise Analytics range pages and a counted seat roster](docs/applications.md#claude-enterprise-activity) | Claude single-tier Enterprise (review only); mapped CSV for Team and other Enterprise plans |
+| [Enterprise Analytics](docs/applications.md#claude-enterprise-activity) from saved pages or an optional 180-day reader, plus a counted seat roster | Claude single-tier Enterprise (review only); mapped CSV for Team and other Enterprise plans |
 | [Compare aggregate contract quantities](docs/applications.md#compare-contract-quantities) without user profiles or savings estimates | CrowdStrike Falcon and Jamf devices, Workday employee counts and Flex Credits |
 | Operator-supplied named-seat evidence and rules | Custom applications |
 
@@ -126,7 +126,7 @@ The collector can [check your request](docs/applications.md#check-a-collector-re
 
 **Setting up portfolio audits?** Choose [**`:use`**](docs/applications.md#save-the-first-inventory) at the one-time path prompt in **2** to copy a Figma People export or completed mapped CSV, or at the output prompt in **13** after an import or activity read. Review the totals and date. Enter declines the save. If you confirm, **3** can use the private snapshot immediately. This never replaces a saved CSV or inbox.
 
-Before switching readers, [compare two saved `app fetch` outputs](docs/applications.md#compare-saved-reader-output) offline with **31** or `app compare-connector PROFILE --format api`. A changed activity date or protection flag can leave audit totals unchanged. For ClickUp Enterprise, Outreach, Salesforce, Slack Enterprise+, GitHub Copilot, Google Workspace and Zendesk, you can also [check one saved read against a vendor report](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) with `--format native-to-api`.
+Before switching readers, [compare two saved `app fetch` outputs](docs/applications.md#compare-saved-reader-output) offline with **31** or `app compare-connector PROFILE --format api`. A changed activity date or protection flag can leave audit totals unchanged. For Claude single-tier Enterprise, ClickUp Enterprise, Outreach, Salesforce, Slack Enterprise+, GitHub Copilot, Google Workspace and Zendesk, you can also [check one saved read against a vendor report](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) with `--format native-to-api`.
 
 For repeat comparisons, [pin the reviewed reference](docs/applications.md#pin-a-connector-reference) with `--show-reference-pin`, then require it with `--expect-reference-pin SHA256`. This catches changes to the common roster or policy even when both outputs still match.
 

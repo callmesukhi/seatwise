@@ -359,7 +359,7 @@ pub enum AppCommand {
         /// Trusted inventory including stable user_id values. Live ClickUp and Zendesk reads send those IDs to the vendor.
         #[arg(long)]
         roster: PathBuf,
-        /// UTC inventory date (today, yesterday for Zoom or Slack Enterprise+, a completed day for Gong, or the Microsoft Copilot refresh date).
+        /// UTC inventory date (today, yesterday for Zoom or Slack Enterprise+, a completed day for Claude or Gong, or the Microsoft Copilot refresh date).
         #[arg(long,value_parser=parse_date)]
         as_of: Date,
         /// Require the reader to agree with this original native report. See `app check PROFILE`.
@@ -2269,9 +2269,14 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         }
         if let Some(source) = apps::Source::reader_reference(&sources) {
             let format = roster_key(source.kind);
+            let period = if source.kind == SourceKind::Native(NativeReport::Claude) {
+                "180"
+            } else {
+                "DAYS"
+            };
             writeln!(
                 ui.out,
-                "Compare the {format} report with a saved app fetch CSV offline: seatwise app compare-connector {key} --format native-to-api. Use the {format} starter roster for both and supply --period for the report.\nTo require agreement during app fetch, add --require-report FILE --period DAYS. Start with --check-only."
+                "Compare the {format} report with a saved app fetch CSV offline: seatwise app compare-connector {key} --format native-to-api. Use the {format} starter roster for both and supply --period for the report.\nTo require agreement during app fetch, add --require-report FILE --period {period}. Start with --check-only."
             )?;
         }
         if p.collector_spec_sha256.is_some() {
@@ -2300,6 +2305,14 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             writeln!(
                 ui.out,
                 "Optional reader configured. Permissions and upstream ownership not verified."
+            )?;
+        } else if sources
+            .iter()
+            .any(|s| s.kind == SourceKind::Native(NativeReport::Claude))
+        {
+            writeln!(
+                ui.out,
+                "The Claude reader covers 180 days. Use an offline import for longer activity windows."
             )?;
         } else if profile.salesforce_domain.is_none()
             && sources

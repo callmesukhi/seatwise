@@ -5,7 +5,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use super::collector;
 use super::evidence::{self, Policy};
-use super::reports::{column, salesforce, zendesk};
+use super::reports::{claude, column, salesforce, zendesk};
 use crate::config::ObjectId;
 
 #[cfg(feature = "cli")]
@@ -92,7 +92,12 @@ impl SalesforceDomain {
     }
 }
 
+// Saved app fetch inventories imply a fixed range, unlike offline imports.
+pub(crate) const CLAUDE_DAYS: u32 = 180;
+pub(super) const CLAUDE_PAGE_SIZE: usize = 100;
+
 pub(crate) enum Adapter<'a> {
+    Claude(&'a str),
     Google(&'a str),
     Slack(&'a str),
     SlackEnterprise(&'a str),
@@ -235,6 +240,19 @@ impl<'a> Adapter<'a> {
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
             Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
             Collection::MondayUsers if numeric_id(account) => Self::Monday(account),
+            Collection::Mapped if app == "claude" => {
+                if !crate::user::lowercase_uuid(account)
+                    || !application
+                        .fixed_signals(&p.plan)
+                        .is_some_and(|s| p.signals == s)
+                    || p.window_for("last_claude_activity") > CLAUDE_DAYS
+                {
+                    return Err(
+                        "use the lowercase Claude organization UUID, both catalog signals and at most 180 days for last_claude_activity",
+                    );
+                }
+                Self::Claude(account)
+            }
             Collection::Mapped if app == "clickup" && numeric_id(account) => Self::Clickup(account),
             Collection::Mapped if app == "zendesk" && zendesk::subdomain(account) => {
                 if p.signals != application.signals {
@@ -308,6 +326,7 @@ impl<'a> Adapter<'a> {
 
     pub(crate) fn signal(&self) -> &'static str {
         match self {
+            Self::Claude(_) => "last_claude_activity",
             Self::Google(_) | Self::Salesforce(_) => "last_login",
             Self::Slack(_) => "last_access",
             Self::SlackEnterprise(_) => "last_read_or_post",
@@ -325,6 +344,7 @@ impl<'a> Adapter<'a> {
 
     pub(crate) fn event_period(&self) -> Option<u32> {
         match self {
+            Self::Claude(_) => Some(CLAUDE_DAYS),
             Self::Copilot(_) => Some(COPILOT_RETENTION),
             Self::Gong(_) => Some(GONG_PERIOD),
             Self::SlackEnterprise(_) => Some(super::reports::slack_activity::DAYS),
@@ -334,7 +354,8 @@ impl<'a> Adapter<'a> {
 
     pub(super) fn account(&self) -> &'a str {
         match self {
-            Self::Google(a)
+            Self::Claude(a)
+            | Self::Google(a)
             | Self::Miro(a)
             | Self::Monday(a)
             | Self::Zoom(a)
@@ -353,6 +374,7 @@ impl<'a> Adapter<'a> {
 
     fn application(&self) -> &'static str {
         match self {
+            Self::Claude(_) => "claude",
             Self::Google(_) => "google-workspace",
             Self::Slack(_) | Self::SlackEnterprise(_) => "slack",
             Self::Gitlab(_) => "gitlab",
@@ -402,6 +424,9 @@ impl<'a> Adapter<'a> {
         input: &'r [u8],
         as_of: Date,
     ) -> Result<(csv::Reader<&'r [u8]>, Vec<evidence::Finding>)> {
+        if matches!(self, Self::Claude(_)) {
+            claude::check_period(as_of, CLAUDE_DAYS)?;
+        }
         let mut csv = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .from_reader(input);
@@ -435,6 +460,7 @@ impl<'a> Adapter<'a> {
         if matches!(
             self,
             Self::Gitlab(_)
+                | Self::Claude(_)
                 | Self::MicrosoftCopilot(_)
                 | Self::Copilot(_)
                 | Self::Miro(_)
@@ -451,6 +477,7 @@ impl<'a> Adapter<'a> {
         }
         for &id in ids.keys() {
             let valid = match self {
+                Self::Claude(_) => super::membership::claude_id(id),
                 Self::MicrosoftCopilot(_) => ObjectId::try_from(id.to_owned())?.as_str() == id,
                 Self::Gitlab(_)
                 | Self::Copilot(_)
@@ -487,6 +514,9 @@ impl<'a> Adapter<'a> {
         if matches!(self, Self::Zendesk(_)) && rows.len() > 100 * zendesk::BATCH_SIZE {
             return Err("over 10,000 Zendesk agents; import all saved responses offline instead");
         }
+        if matches!(self, Self::Claude(_)) && rows.len() > 100 * CLAUDE_PAGE_SIZE {
+            return Err("over 10,000 Claude members; import a complete offline report instead");
+        }
         Ok(())
     }
 
@@ -522,9 +552,13 @@ impl<'a> Adapter<'a> {
         if matches!(self, Self::SlackEnterprise(_)) {
             super::reports::slack_activity::completed(as_of)?;
         }
+        if matches!(self, Self::Claude(_)) {
+            claude::check_period(as_of, CLAUDE_DAYS)?;
+        }
         if matches!(
             self,
             Self::Zoom(_)
+                | Self::Claude(_)
                 | Self::Outreach(_)
                 | Self::Salesforce(_)
                 | Self::SlackEnterprise(_)

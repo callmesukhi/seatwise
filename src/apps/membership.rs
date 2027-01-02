@@ -667,6 +667,11 @@ impl Membership {
     }
 }
 
+pub(super) fn claude_id(id: &str) -> bool {
+    id.strip_prefix("user_")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 pub(super) fn apollo_id(id: &str) -> bool {
     nonzero_hex_id(id, 24)
 }
@@ -1102,9 +1107,7 @@ impl Population {
             Membership::Claude => {
                 if get("product_scope") != plan
                     || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
-                    || !get("user_id").strip_prefix("user_").is_some_and(|id| {
-                        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
-                    })
+                    || !claude_id(get("user_id"))
                 {
                     return Err(
                         "confirm single-tier Claude Enterprise, snapshot date and tagged user IDs",

@@ -131,7 +131,7 @@ pub(crate) fn agent(
             move |request: Request<SendBody<'_>>, _: MiddlewareNext<'_>| {
                 assert_eq!(request.uri().scheme_str(), Some("https"));
                 assert_eq!(request.uri().authority().unwrap().as_str(), host);
-                let header = if host.ends_with(".jumpcloud.com") {
+                let header = if host.ends_with(".jumpcloud.com") || host == "api.anthropic.com" {
                     "x-api-key"
                 } else {
                     "Authorization"

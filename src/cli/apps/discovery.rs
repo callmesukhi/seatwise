@@ -595,7 +595,12 @@ fn comparison(
     // Saved reader exports need not satisfy today's live collection window.
     let (period, as_of) = loop {
         let (period, rule) = if let Some((source, prompt)) = report {
-            let Some(days) = super::prompt_period(ui, prompt, source, graph_usage)? else {
+            let days = if native_to_api {
+                prompt_reader_period(ui, prompt, source)?
+            } else {
+                super::prompt_period(ui, prompt, source, graph_usage)?
+            };
+            let Some(days) = days else {
                 return Ok(None);
             };
             (Some(days), source.date)
@@ -875,6 +880,20 @@ pub(super) fn application(ui: &mut Terminal<'_>) -> Result<Option<&'static Appli
     }
 }
 
+pub(super) fn prompt_reader_period(
+    ui: &mut Terminal<'_>,
+    prompt: &str,
+    source: &Source<'_>,
+) -> Result<Option<u32>> {
+    while let Some(days) = super::prompt_period(ui, prompt, source, false)? {
+        match source.check_reader_period(days) {
+            Ok(()) => return Ok(Some(days)),
+            Err(reason) => writeln!(ui.out, "{reason}.")?,
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn show_reader_reference(ui: &mut Terminal<'_>, source: &Source<'_>) -> Result<()> {
     writeln!(
         ui.out,
@@ -883,6 +902,12 @@ pub(super) fn show_reader_reference(ui: &mut Terminal<'_>, source: &Source<'_>) 
     )?;
     super::show_source_fields(ui, source)?;
     match source.kind {
+        SourceKind::Native(NativeReport::Claude) => {
+            writeln!(
+                ui.out,
+                "For reader comparisons use exactly 180 completed UTC days."
+            )?;
+        }
         SourceKind::Native(NativeReport::GithubCopilot) => {
             writeln!(ui.out, "Every pending_cancellation must be false.")?;
         }

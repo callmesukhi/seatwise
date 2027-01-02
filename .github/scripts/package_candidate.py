@@ -1436,6 +1436,19 @@ def check_evidence(directory, binary, run):
             or summary["changes"] or summary["reviews"] != 2 or summary["keeps"] != 3
             or summary["opportunities"]["inactive"] != 1 or summary["billing"] is not None):
         raise SystemExit("Unexpected Claude Enterprise capacity, activity, charges or disclosure")
+    preflight = ("app", "fetch", "claude", "--roster", "claude-seats.csv", "--check-only",
+                 "--as-of", "2026-12-20", "--require-report", report.name)
+    checked = run(*preflight, "--period", "180")
+    if ("5 assignments checked locally" not in checked or "No credential read" not in checked
+            or any(key in checked for key in ("@", organization, "user_Example", "2026-07-03"))):
+        raise SystemExit("Unexpected Claude reader preflight or identity disclosure")
+    check_reader_reference("claude", "claude", "claude-seats.csv", report.name, 180,
+                           {"user_ExampleA": "", "user_ExampleB": "2026-12-20",
+                            "user_ExampleC": "2026-07-03", "user_ExampleD": "2026-06-24", "user_ExampleE": ""})
+    pages["starting_date"] = "2026-06-23"
+    report.write_text(json.dumps(pages), encoding="ascii")
+    run(*preflight, "--period", "181", expected=1)
+    pages["starting_date"] = "2026-06-24"
     pages["pages"].pop()
     report.write_text(json.dumps(pages), encoding="ascii")
     run(*command, "--out", "partial-claude.csv", expected=1)

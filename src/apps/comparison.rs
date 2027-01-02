@@ -143,6 +143,7 @@ impl Profile {
         let sources = self.comparison_sources()?;
         let source = Source::reader_reference(&sources)
             .ok_or("no comparable native report and reader for this profile")?;
+        source.check_reader_period(period)?;
         if source.kind == SourceKind::Native(super::NativeReport::GithubCopilot) {
             // Cancellation masks the activity CSV date, but not the seats API date.
             let pending = column(headers, "pending_cancellation")?;

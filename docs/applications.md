@@ -1914,7 +1914,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v78 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v79 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2410,6 +2410,7 @@ Seatwise runs the native import in memory. The reference must be the **original 
 
 | `reader_reference` | Evidence and limits |
 |---|---|
+| [`claude`](#claude-enterprise-activity) | Single-tier `enterprise-usage` only. Compare unfiltered per-user rollups for exactly 180 completed UTC days, including explicit nulls. Keep the counts and `last_other_use` independent. |
 | [`clickup`](#clickup-workspace-members) | Enterprise seats and Get User snapshot. Check every standard member and compare the UTC Last Active date. Neither a matching date nor stable counts prove Workspace work. |
 | [`outreach`](#outreach-unlocked-seats) | Complete unlocked-user pages. Compare `currentSignInAt` by GUID and email, not the previous sign-in. |
 | [`salesforce`](#salesforce-base-licenses) | Active User SOQL CSV and REST query for the same production organization. Compare normalized `LastLoginDate` for every base assignment. Keep `salesforce_license_id` and independent `last_active` on the roster. |
@@ -2480,7 +2481,7 @@ pat@example.com,seat,2026-01-10,false,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,user_
 rae@example.com,seat,2026-01-10,false,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,user_ExampleE,2026-12-20,enterprise-usage,active,user,false,5,2,20,2026-12-20,2026-09-01
 ```
 
-Have an authorized collector retrieve [List User Activity](https://platform.claude.com/docs/en/api/organization/analytics/users/list) (`GET /v1/organizations/analytics/users`) outside Seatwise. Use an [Enterprise Analytics key](https://platform.claude.com/docs/en/manage-claude/analytics-api) with `read:analytics`, not a Console key. Request the complete organization without `filter[]`, `group_by[]` or single-day `date`. Start on or after 2026-01-01. The range covers up to 366 completed UTC days; `ending_date` is **exclusive**, one day after `--as-of`. Allow for reporting lag and revisions. A 90-day window requires at least 91 days of history to observe an older date.
+**Offline import.** Have an authorized collector retrieve [List User Activity](https://platform.claude.com/docs/en/api/organization/analytics/users/list) (`GET /v1/organizations/analytics/users`) outside Seatwise. Use an [Enterprise Analytics key](https://platform.claude.com/docs/en/manage-claude/analytics-api) with `read:analytics`, not a Console key. Request the complete organization without `filter[]`, `group_by[]` or single-day `date`. Start on or after 2026-01-01. The range covers up to 366 completed UTC days; `ending_date` is **exclusive**, one day after `--as-of`. Allow for reporting lag and revisions. A 90-day window requires at least 91 days of history to observe an older date.
 
 Save only this **Seatwise capture format** as `activity.json`. The collector records `organization_id`, the request bounds and each request's `page` (null first). Retain each response's `next_page` (null last) and only the fields shown for each individual. Seatwise checks the chain, bounds and exact roster match, not the origin of the file or what was actually requested. Don't supply keys, conversations, raw metrics or spend reports. If the API omits `last_activity_date`, or the populations differ, investigate and use mapped evidence instead of editing the result to fit.
 
@@ -2512,6 +2513,21 @@ seatwise audit --app claude joined.csv --as-of 2026-12-20
 Of 20 purchased seats, five are assigned and two reserved for invitations, leaving 13 available. The example keeps three seats: one protected owner and two people with recent use. Two need review. Pat has two old dates; Rae's null Analytics date means insufficient evidence, not inactivity. The importer writes `last_claude_activity` only for reported days in the range. A recent date in either source can retain a seat when the other is blank. Never substitute the start date for missing evidence.
 
 This profile makes **no change proposals or savings estimates**. Assigning no seat preserves membership but blocks access. Provisioning may assign a seat again. Releasing an assignment does not reduce the annual purchase; confirm renewal terms and usage charges separately.
+
+**Optional live reader (experimental).** Use the same roster with `app fetch`. It reads exactly **180 completed UTC days** ending on the roster day. The earliest possible `--as-of` is 2026-06-29. For a longer activity cutoff use an offline report or mapped evidence. At a cutoff of 180 days the reader can show recent use or unknowns, not inactivity. Dates before the current assignment cannot establish use of that seat.
+
+First run the offline check. For a live read, the primary owner must enable Analytics and create a dedicated key in claude.ai with [only `read:analytics`](https://platform.claude.com/docs/en/manage-claude/enterprise-admin-api-key-scopes). That scope can also read cost reports; Seatwise requests only user activity. Never use a Console Admin key or a key with membership or write scopes. Verify the scopes yourself. Use the hidden `app login` prompt, not a file or command argument.
+
+```sh
+seatwise app fetch claude --roster seats.csv --as-of 2026-12-20 --check-only
+seatwise app login claude
+seatwise app fetch claude --roster seats.csv --as-of 2026-12-20 --out reader.csv
+seatwise app logout claude
+```
+
+Replace the example roster and date before connecting. Add `--require-report activity.json --period 180` to the check and fetch to [require agreement](#require-a-report-during-collection) with a separate minimized capture. Both ranges must match even when the observed dates are identical. A check alone never contacts the API.
+
+Only the explicit live fetch sends the key (`x-api-key`, `anthropic-version: 2026-10-21`) to `https://api.anthropic.com/v1/organizations/analytics/users`. It requests the whole organization, not individual roster IDs. Each page must return exactly one matching [`anthropic-organization-id`](https://platform.claude.com/docs/en/api/overview) header. Missing headers, grouped results, absent `last_activity_date`, cursor errors or any difference in the set of ID and email pairs stop collection. Investigate rather than dropping users. Limits: 100 pages of up to 100 users, 10 MiB per response and 64 MiB in total. The CSV retains the roster, application, date and `last_claude_activity`, not the other API metrics.
 
 ### ChatGPT workspace analytics
 
@@ -4849,7 +4865,7 @@ After the vendor responds, Seatwise rechecks the profile settings, exact roster 
 
 Use **Check a roster offline without a token** or `--check-only` instead of `--out` before login. This checks the inventory date, mapped headers, account and stable identity relationships. It reports the number of assignments missing independent activity, not names or dates. Missing activity values remain unknown. It neither opens the credential store nor writes a file. A live fetch repeats these checks before reading the token. Neither operation establishes that the roster is complete, grants are safe or the evidence covers the policy window.
 
-Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports), [Slack Enterprise+](#slack-enterprise-member-activity) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the independent activity columns shown by `app check PROFILE`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
+Replace the fictional account and dates. Use today's UTC inventory except for [Claude Enterprise](#claude-enterprise-activity), [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports), [Slack Enterprise+](#slack-enterprise-member-activity) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the independent activity columns shown by `app check PROFILE`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
 
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Ordinary fetches check returned customer and email, protect administrative, suspended and archived accounts and append `last_login`. Bulk logins may be inaccurate. This read does not send roster IDs or establish paid membership.
 - [Slack Enterprise+](#slack-enterprise-member-activity): use `--account E...` and an organization user token with `admin.analytics:read` for yesterday's member snapshot. This does not use workspace access logs or billing flags.

@@ -89,7 +89,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 78;
+pub const CATALOG_VERSION: u32 = 79;
 
 pub(crate) fn people_plan(key: &str) -> Option<crate::FigmaPlan> {
     use crate::FigmaPlan::{Enterprise, Organization, Professional};

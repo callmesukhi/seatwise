@@ -923,9 +923,9 @@ impl Application {
                 }),
             ),
             Collection::Mapped if membership == Some(Membership::Claude) => (
-                Unsupported,
+                Conditional,
                 Some(
-                    "Offline Enterprise Analytics range pages require read:analytics and last_activity_date. Verify unfiltered individual results and delayed or excluded use. Never give Seatwise an API key.",
+                    "Enterprise Analytics: last_activity_date enabled and a dedicated claude.ai key with only read:analytics, not a Console key. The optional reader requires 180 completed UTC days, the organization ID on every page and an exact roster match. Verify delayed or excluded use independently.",
                 ),
             ),
             Collection::Mapped if membership == Some(Membership::Postman) => (

@@ -9734,8 +9734,14 @@ fn claude_single_tier_discovery_requires_an_organization_and_independent_use() {
     assert!(!text(&check.stdout).contains(account));
     let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
     let sources = info["sources"].as_array().unwrap();
-    assert!(!sources.iter().any(|s| s["kind"] == "api"));
+    assert_eq!(info["reader_reference"], "claude");
+    let reader = sources.iter().find(|s| s["kind"] == "api").unwrap();
     let native = sources.iter().find(|s| s["format"] == "claude").unwrap();
+    for field in ["roster", "roster_activity", "supplied", "date", "license"] {
+        assert_eq!(reader[field], native[field], "{field}");
+    }
+    assert_eq!(reader["history"]["first_stale_period"], 180);
+    assert_eq!(reader["history"]["maximum_days"], 180);
     assert_eq!(native["date"], "completed_day");
     assert_eq!(native["history"]["first_stale_period"], 91);
     assert_eq!(native["periods"]["range"]["maximum"], 366);

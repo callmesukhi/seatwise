@@ -11,7 +11,7 @@ use crate::UserEmail;
 
 pub(super) const MAX_DAYS: u32 = 366;
 
-pub(super) fn check_period(end: Date, period: u32) -> Result<()> {
+pub(in crate::apps) fn check_period(end: Date, period: u32) -> Result<()> {
     let available = (end - jiff::civil::date(2026, 1, 1)).get_days();
     if end >= crate::people::today() || i64::from(available) + 1 < i64::from(period) {
         return Err(
@@ -54,11 +54,34 @@ struct Activity {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct User {
+pub(in crate::apps) struct User {
     #[serde(rename = "type")]
     kind: String,
     id: String,
     email_address: String,
+}
+
+impl User {
+    pub(in crate::apps) fn observation(
+        self,
+        last: Option<String>,
+        start: Date,
+        end: Date,
+    ) -> Result<(String, UserEmail, Option<Date>)> {
+        if self.kind != "user" {
+            return Err("expected individual Claude users, not groups");
+        }
+        let email =
+            UserEmail::parse(&self.email_address).map_err(|_| "invalid Claude user email")?;
+        let day = last
+            .map(|value| {
+                super::evidence::date(&value, end)
+                    .filter(|&day| day >= start)
+                    .ok_or("invalid Claude activity date or outside the requested UTC range")
+            })
+            .transpose()?;
+        Ok((self.id, email, day))
+    }
 }
 
 fn snapshot(bytes: &[u8]) -> Result<Report> {
@@ -112,21 +135,9 @@ pub(super) fn parse(
             }
         }
         for row in page.data {
-            if row.user.kind != "user" {
-                return Err("expected individual Claude users, not groups");
-            }
-            let email = UserEmail::parse(&row.user.email_address)
-                .map_err(|_| "invalid Claude user email")?;
-            let day = row
-                .last_activity_date
-                .map(|value| {
-                    super::evidence::date(&value, end)
-                        .filter(|&day| day >= start)
-                        .ok_or("invalid Claude activity date or outside the requested UTC range")
-                })
-                .transpose()?;
+            let (id, email, day) = row.user.observation(row.last_activity_date, start, end)?;
             let usage = Usage {
-                id: Some(row.user.id),
+                id: Some(id),
                 dates: vec![day],
             };
             if users.insert(email, usage).is_some() {

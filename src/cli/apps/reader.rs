@@ -76,6 +76,7 @@ impl<'a> Reader<'a> {
                 service: "seatwise.app.activity",
                 account: credential_account,
                 label: match profile.application.as_str() {
+                    "claude" => "Claude Enterprise read:analytics only (claude.ai, not Console)",
                     "clickup" => "ClickUp OAuth access",
                     "zendesk" => "Zendesk users:read OAuth access",
                     "salesforce" => "Salesforce OAuth access",
@@ -178,7 +179,9 @@ impl<'a> Reader<'a> {
             Destination::Check | Destination::Audit => None,
         };
         let read_roster = || -> Result<Vec<u8>> {
-            if matches!(adapter, Adapter::Zendesk(_)) {
+            if matches!(adapter, Adapter::Claude(_)) {
+                read_artifact(roster, "trusted Claude roster", 64)
+            } else if matches!(adapter, Adapter::Zendesk(_)) {
                 read_artifact(roster, "trusted Zendesk roster", 64)
             } else if matches!(reference, Some(Report::GoogleLicenses { .. })) {
                 read_artifact(roster, "trusted Workspace roster", 64)
@@ -232,7 +235,12 @@ impl<'a> Reader<'a> {
             super::warn_event_limit(ui, days, self.policy.window_for(adapter.signal()))?;
         }
         if matches!(destination, Destination::Check) {
-            if matches!(adapter, Adapter::Clickup(_)) {
+            if matches!(adapter, Adapter::Claude(_)) {
+                writeln!(
+                    ui.out,
+                    "Live fetch requires a dedicated read:analytics key, 180 completed UTC days of organization-wide Claude Analytics and a matching organization ID on every page. The roster stays local."
+                )?;
+            } else if matches!(adapter, Adapter::Clickup(_)) {
                 writeln!(
                     ui.out,
                     "ClickUp fetch requires {} read requests: two seat counts and one per member. Each member ID is sent to ClickUp.",
@@ -422,11 +430,10 @@ impl<'a> Reader<'a> {
             let Some(path) = prompt_file(ui, prompt, None)? else {
                 return Ok(());
             };
-            let Some(days) = super::prompt_period(
+            let Some(days) = super::discovery::prompt_reader_period(
                 ui,
                 "Actual report coverage in days (Enter to cancel):",
                 native,
-                false,
             )?
             else {
                 return Ok(());
@@ -456,8 +463,15 @@ impl<'a> Reader<'a> {
             EvidenceDate::Refresh => "UTC Graph refresh and inventory date",
             _ => "Today's UTC inventory date",
         };
-        let Some(as_of) = prompt_evidence_date(ui, source.date, label)? else {
-            return Ok(());
+        let as_of = loop {
+            let Some(day) = prompt_evidence_date(ui, source.date, label)? else {
+                return Ok(());
+            };
+            if let Err(reason) = check_date(&adapter, day) {
+                writeln!(ui.out, "{reason}.")?;
+                continue;
+            }
+            break day;
         };
         if matches!(choice, "4" | "5" | "7") {
             return self.fetch(ui, &roster, as_of, Destination::Check, reference);
@@ -488,7 +502,12 @@ impl<'a> Reader<'a> {
         if google {
             return self.fetch(ui, &roster, as_of, destination, reference);
         }
-        if matches!(adapter, Adapter::Clickup(_)) {
+        if matches!(adapter, Adapter::Claude(_)) {
+            writeln!(
+                ui.out,
+                "This uses the saved read:analytics key to read 180 days of activity for the entire Claude organization. The roster stays local. No licenses change."
+            )?;
+        } else if matches!(adapter, Adapter::Clickup(_)) {
             writeln!(
                 ui.out,
                 "This uses the saved OAuth token to read seat counts and sends each member ID to ClickUp. No licenses change."
@@ -531,6 +550,9 @@ impl<'a> Reader<'a> {
 }
 
 fn check_date(adapter: &Adapter<'_>, as_of: Date) -> Result<()> {
+    if matches!(adapter, Adapter::Claude(_)) {
+        return Ok(NativeReport::Claude.check_window(as_of, crate::apps::usage::CLAUDE_DAYS)?);
+    }
     let rule = adapter.evidence_date();
     if rule.allows_collection(as_of, today()) {
         return Ok(());
@@ -953,6 +975,93 @@ pub(super) mod tests {
             assert!(!text.contains("assignments:"));
             assert!(
                 text.contains("1 audited") && !text.contains('@') && !text.contains("sample-kit")
+            );
+        });
+    }
+
+    #[test]
+    fn claude_checks_range_and_consent_before_reading_and_rejects_partial_delivery() {
+        reader_workspace("claude-reader", || {
+            use crate::figma::mock::{Requests, agent, response};
+            use serde_json::json;
+
+            let org = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+            let day = today().yesterday().unwrap();
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            fs::write(
+                "seatwise.d/ai.toml",
+                format!(
+                    "version=1\napplication='claude'\nworkspace='ai'\naccount='{org}'\ninbox='incoming'\n\
+                     [policy]\nplan='enterprise-usage'\ncoverage_days=180\nlicenses.seat.inactive='review'\n\
+                     signals=['last_claude_activity','last_other_use']"
+                ),
+            ).unwrap();
+            let profile = super::super::load("ai").unwrap();
+            let reader = Reader::new("ai", &profile).unwrap();
+            let roster = Path::new("paid.csv");
+            let input = format!(
+                "account,user_id,email,license,protected,assigned_on,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,pending_invites,purchased_seats,activity_through,last_other_use\n\
+                 {org},user_A,lee@example.com,seat,false,2026-01-01,{day},enterprise-usage,active,user,false,1,1,20,{day},\n"
+            );
+            fs::write(roster, &input).unwrap();
+            let answers =
+                format!("6\npaid.csv\n181\n180\npaid.csv\n2026-06-28\n{day}\n:deliver\n\n");
+            let mut input_bytes = answers.as_bytes();
+            let mut screen = Vec::new();
+            let mut ui = Terminal {
+                input: Some(&mut input_bytes),
+                out: &mut screen,
+                color: false,
+            };
+            reader.guided(&mut ui, Ok(None)).unwrap();
+            let offline = || panic!("unexpected credential access");
+            reader
+                .fetch_with(&mut ui, roster, day, Destination::Check, None, offline)
+                .unwrap();
+            for invalid in [
+                input.replace("last_other_use", "last_login"),
+                input.replace("user_A", "user_"),
+                input.replace("active,user", "active,admin"),
+            ] {
+                fs::write(roster, invalid).unwrap();
+                assert!(
+                    reader
+                        .fetch_with(&mut ui, roster, day, Destination::Inbox, None, offline)
+                        .is_err()
+                );
+            }
+            fs::write(roster, input).unwrap();
+            let requests = Requests::default();
+            for complete in [false, true] {
+                let result = reader.fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
+                    let mut reply = response(200, json!({
+                        "data":[{"user":{"type":"user","id":"user_A","email_address":"lee@example.com"},
+                        "distinct_user_count":null,"last_activity_date":day.to_string(),"ignored":"raw-metric"}],
+                        "next_page":null
+                    })).unwrap();
+                    if complete {
+                        reply.headers_mut().insert("anthropic-organization-id",org.parse().unwrap());
+                    }
+                    Ok((agent("api.anthropic.com","sample",[Ok(reply)],&requests),zeroize::Zeroizing::new("sample".into())))
+                });
+                if complete {
+                    result.unwrap();
+                } else {
+                    assert!(result.unwrap_err().to_string().contains("organization ID"));
+                    assert!(fs::read_dir("incoming").unwrap().next().is_none());
+                }
+            }
+            let csv = fs::read_to_string(format!("incoming/people-{day}.csv")).unwrap();
+            assert!(
+                csv.ends_with(&format!(",claude,{day},{day}\n")) && !csv.contains("raw-metric")
+            );
+            let text = String::from_utf8(screen).unwrap();
+            assert!(text.contains("use exactly 180 days") && text.contains("2026-01-01"));
+            assert!(text.contains("entire Claude organization") && text.contains("[y/N]"));
+            assert!(text.contains("Cancelled. No credential read or vendor contacted."));
+            assert!(
+                !text.contains('@') && !text.contains("raw-metric") && !text.contains("user_A")
             );
         });
     }

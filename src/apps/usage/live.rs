@@ -18,6 +18,7 @@ use crate::apps::{
 use crate::config::ObjectId;
 use crate::{UserEmail, http};
 
+mod claude;
 mod clickup;
 mod gong;
 mod google;
@@ -580,8 +581,13 @@ impl Roster<'_> {
         if matches!(adapter, Adapter::Clickup(_)) && token.starts_with("pk_") {
             return Err("use a ClickUp OAuth access token, not a personal token");
         }
-        let auth = http::authorization("Bearer", token).ok_or("invalid application credential")?;
+        let auth = match adapter {
+            Adapter::Claude(_) => http::api_key(token),
+            _ => http::authorization("Bearer", token),
+        }
+        .ok_or("invalid application credential")?;
         let users = match adapter {
+            Adapter::Claude(a) => claude::fetch(agent, &auth, a, &self)?,
             Adapter::Google(a) => {
                 let directory = google(agent, &auth, a, as_of)?;
                 if self.reference.is_some() {
