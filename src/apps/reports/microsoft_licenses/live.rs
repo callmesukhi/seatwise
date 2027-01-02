@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ureq::Agent;
 
-use super::{BTreeSet, Date, Finding, Result, Units, enabled_user_sku, parse, sku};
+use super::{BTreeSet, Date, Finding, Result, Units, enabled_user_sku, inventory, reconcile, sku};
 use crate::apps::graph::live::{BASE, Client, MAX_PAGES, PAGES, Page, RESPONSE, cursor};
 use crate::apps::{NativeReport, Profile, SourceKind};
 use crate::config::ObjectId;
@@ -143,22 +143,12 @@ impl<'a> SuiteReader<'a> {
     }
 
     pub(crate) fn prepare<'r>(&'r self, roster: &'r [u8], day: Date) -> Result<Prepared<'r>> {
-        self.profile.check_mapped_headers(roster)?;
-        let mut csv = csv::ReaderBuilder::new()
-            .trim(csv::Trim::Headers)
-            .from_reader(roster);
-        let fields = csv.headers().map_err(|_| "invalid roster")?;
-        let format = NativeReport::MicrosoftLicenses;
-        format.check_original(fields)?;
-        let policy = self.profile.policy.as_ref().ok_or("missing suite policy")?;
-        let scope = self.profile.scope();
-        let inventory = scope.evaluate_inventory(roster, policy, day, None)?;
+        let inventory = inventory(self.profile, roster, day)?;
         let enabled = inventory.microsoft_365.ok_or(COUNT)?.enabled_units;
         let people = inventory.rows;
         if !(1..=50_000).contains(&people.len()) {
             return Err(SIZE);
         }
-        format.supplied(scope, policy, fields, &people)?;
         Ok(Prepared {
             reader: self,
             roster,
@@ -279,7 +269,7 @@ impl Prepared<'_> {
         if report.len() > 64 * 1024 * 1024 {
             return Err(SIZE);
         }
-        parse(
+        reconcile(
             &report,
             self.roster,
             &self.people,

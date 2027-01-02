@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::civil::Date;
 use serde::Deserialize;
 
-use super::{Finding, Result, Usage, column, evidence};
+use super::{Finding, NativeReport, Result, Usage, column, evidence};
+use crate::apps::{ConnectorComparison, Profile, collector};
 use crate::{UserEmail, user::lowercase_uuid};
 
 pub(in crate::apps) fn sku(plan: &str) -> Option<(&'static str, &'static str)> {
@@ -127,6 +128,18 @@ struct User {
     license_assignment_states: Vec<Assignment>,
 }
 
+impl User {
+    fn services(self) -> BTreeMap<Option<String>, Vec<String>> {
+        self.license_assignment_states
+            .into_iter()
+            .map(|mut path| {
+                path.disabled_plans.sort_unstable();
+                (path.assigned_by_group, path.disabled_plans)
+            })
+            .collect()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Assignment {
@@ -156,6 +169,52 @@ fn snapshot(report: &[u8]) -> Result<Snapshot> {
     serde_json::from_slice(report).map_err(|_| INVALID)
 }
 
+// The roster records only whether any service was disabled. Compare the actual
+// plan IDs per grant before discarding that detail for the joined inventory.
+pub(in crate::apps) fn compare(
+    profile: &Profile,
+    roster: &[u8],
+    reference: &[u8],
+    candidate: &[u8],
+    date: Date,
+    period: u32,
+) -> Result<ConnectorComparison> {
+    let policy = profile.policy.as_ref().ok_or("missing suite policy")?;
+    if policy.collector_spec_sha256.is_some() {
+        return Err(collector::PIN_REQUIRED);
+    }
+    let format = NativeReport::MicrosoftLicenses;
+    super::validate(profile.scope(), policy, format, period)?;
+    let people = inventory(profile, roster, date)?.rows;
+    let tenant = profile
+        .account
+        .as_deref()
+        .ok_or("missing Microsoft 365 tenant ID")?;
+    let read = |report| reconcile(report, roster, &people, &policy.plan, tenant, date);
+    let before = read(reference)?.into_iter().map(User::services);
+    let after = read(candidate)?.into_iter().map(User::services);
+    Ok(ConnectorComparison::Report {
+        format: format.key(),
+        assignments: people.len(),
+        changed_assignments: before.zip(after).filter(|(a, b)| a != b).count(),
+    })
+}
+
+fn inventory(profile: &Profile, roster: &[u8], day: Date) -> Result<evidence::Evaluated> {
+    profile.check_mapped_headers(roster)?;
+    let mut csv = csv::ReaderBuilder::new()
+        .trim(csv::Trim::Headers)
+        .from_reader(roster);
+    let fields = csv.headers().map_err(|_| "invalid roster")?;
+    let format = NativeReport::MicrosoftLicenses;
+    format.check_original(fields)?;
+    let policy = profile.policy.as_ref().ok_or("missing suite policy")?;
+    let scope = profile.scope();
+    let inventory = scope.evaluate_inventory(roster, policy, day, None)?;
+    format.supplied(scope, policy, fields, &inventory.rows)?;
+    Ok(inventory)
+}
+
 pub(super) fn parse(
     report: &[u8],
     roster: &[u8],
@@ -164,6 +223,31 @@ pub(super) fn parse(
     account: &str,
     date: Date,
 ) -> Result<BTreeMap<UserEmail, Usage>> {
+    let users = reconcile(report, roster, people, plan, account, date)?;
+    Ok(people
+        .iter()
+        .zip(users)
+        .map(|(person, user)| {
+            (
+                person.email.clone(),
+                Usage {
+                    id: Some(user.id),
+                    dates: Vec::new(),
+                },
+            )
+        })
+        .collect())
+}
+
+// Return users in trusted roster order, independent of directory page order.
+fn reconcile(
+    report: &[u8],
+    roster: &[u8],
+    people: &[Finding],
+    plan: &str,
+    account: &str,
+    date: Date,
+) -> Result<Vec<User>> {
     let export = snapshot(report)?;
     let product = export.sku;
     let units = product.prepaid_units;
@@ -193,7 +277,7 @@ pub(super) fn parse(
     let account_enabled = column(fields, "account_enabled")?;
     let disabled = column(fields, "services_disabled")?;
     let sources = column(fields, "assignment_paths")?;
-    let mut users = BTreeMap::new();
+    let mut users = Vec::with_capacity(people.len());
     for (row, person) in csv.records().zip(people) {
         let row = row.map_err(|_| "invalid Microsoft 365 roster")?;
         let id = person.user_id.as_deref().ok_or("missing Entra user ID")?;
@@ -209,7 +293,7 @@ pub(super) fn parse(
         }
         let mut expected = paths(&row[sources])?;
         let mut any_disabled = false;
-        for assignment in user.license_assignment_states {
+        for assignment in &user.license_assignment_states {
             let path = match assignment.assigned_by_group.as_deref() {
                 Some(group) if lowercase_uuid(group) => group,
                 Some(_) => return Err("expected a lowercase assigning group GUID or null"),
@@ -234,13 +318,10 @@ pub(super) fn parse(
         if !expected.is_empty() || row[disabled] != any_disabled.to_string() {
             return Err("match every assignment path and disabled-service flag to the roster");
         }
-        users.insert(
-            person.email.clone(),
-            Usage {
-                id: Some(user.id),
-                dates: Vec::new(),
-            },
-        );
+        users.push(user);
+    }
+    if !by_id.is_empty() {
+        return Err("incomplete Microsoft 365 roster");
     }
     Ok(users)
 }

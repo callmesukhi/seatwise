@@ -4507,6 +4507,36 @@ fn microsoft_suite_import_validates_every_assignment_before_writing() {
         serde_json::from_slice::<serde_json::Value>(&checked.stdout).unwrap()["matches"],
         true
     );
+    let capture = run(&[compare.as_slice(), &["--show-reference-pin"]].concat());
+    let saved: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
+    let pin = saved["reference_pin"].as_str().unwrap();
+    let changed = report.replace("40000000-", "40000001-");
+    fs::write(dir.join("candidate.json"), &changed).unwrap();
+    let replay = [compare.as_slice(), &["--expect-reference-pin", pin]].concat();
+    let drift = run(&replay);
+    assert_eq!(drift.status.code(), Some(3));
+    assert!(drift.stderr.is_empty());
+    let data: serde_json::Value = serde_json::from_slice(&drift.stdout).unwrap();
+    assert_eq!(data["reference_checked"], true);
+    assert_eq!(data["matches"], false);
+    assert_eq!(data["assignments"], 5);
+    assert_eq!(data["changed_assignments"], 1);
+    for private in [
+        tenant,
+        "20000000-",
+        "30000000-",
+        "40000000-",
+        "40000001-",
+        "@",
+    ] {
+        assert!(!text(&drift.stdout).contains(private));
+    }
+    fs::write(dir.join("reference.json"), changed).unwrap();
+    let blocked = run(&replay);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(blocked.stdout.is_empty() && text(&blocked.stderr).contains("reference changed"));
+    fs::write(dir.join("reference.json"), report).unwrap();
+    fs::write(dir.join("candidate.json"), report).unwrap();
     assert!(run(&import).status.success());
     let audit = run(&[
         "audit",

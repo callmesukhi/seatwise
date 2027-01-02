@@ -4555,6 +4555,55 @@ const SUITE_PROFILE: &str = "version=1\napplication='microsoft-365'\nworkspace='
         signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']";
 
 #[test]
+fn microsoft_suite_compares_disabled_services_per_grant_and_counts_each_holder_once() {
+    use seatwise::apps::{ConnectorInput, NativeReport, SourceKind};
+    use serde_json::{Value, json};
+    let settings = workspace(&[("seatwise.d/office.toml", SUITE_PROFILE)]).unwrap();
+    let roster = SUITE_ROSTER.replace(
+        "direct+30000000-0000-0000-0000-000000000001,false,",
+        "direct+30000000-0000-0000-0000-000000000001,true,",
+    );
+    let mut reference: Value = serde_json::from_str(SUITE_REPORT).unwrap();
+    let a = "40000000-0000-0000-0000-000000000001";
+    let b = "40000000-0000-0000-0000-000000000002";
+    reference["users"][0]["licenseAssignmentStates"][0]["disabledPlans"] = json!([a, b]);
+    let compare = |candidate: &Value, period| {
+        settings.compare_connector(
+            "office",
+            ConnectorInput::Report {
+                kind: SourceKind::Native(NativeReport::MicrosoftLicenses),
+                period,
+            },
+            roster.as_bytes(),
+            &serde_json::to_vec(&reference).unwrap(),
+            &serde_json::to_vec(candidate).unwrap(),
+            jiff::civil::date(2026, 12, 20),
+        )
+    };
+    let mut candidate = reference.clone();
+    candidate["users"].as_array_mut().unwrap().reverse();
+    let paths = &mut candidate["users"][4]["licenseAssignmentStates"];
+    paths.as_array_mut().unwrap().reverse();
+    paths[1]["disabledPlans"] = json!([b, a]);
+    assert!(compare(&candidate, 120).unwrap().matches());
+    assert!(compare(&candidate, 30).is_err());
+    candidate["users"][0]["licenseAssignmentStates"][0]["disabledPlans"] = json!([b]);
+    assert_eq!(
+        compare(&candidate, 120).unwrap().json()["changed_assignments"],
+        1
+    );
+    let paths = &mut candidate["users"][4]["licenseAssignmentStates"];
+    paths[0]["disabledPlans"] = json!([b, a]);
+    paths[1]["disabledPlans"] = json!([]);
+    assert_eq!(
+        compare(&candidate, 120).unwrap().json()["changed_assignments"],
+        2
+    );
+    candidate["users"][4]["licenseAssignmentStates"][0]["disabledPlans"] = json!([b, b]);
+    assert!(compare(&candidate, 120).is_err());
+}
+
+#[test]
 fn microsoft_suite_compares_normalized_graph_activity_for_every_licensed_principal() {
     let settings = workspace(&[("seatwise.d/office.toml", SUITE_PROFILE)]).unwrap();
     let blank = SUITE_ROSTER.replace("2026-09-01,2026-09-02,2026-09-03,2026-09-04,", ",,,,");

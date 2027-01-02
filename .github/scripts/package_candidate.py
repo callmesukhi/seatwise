@@ -1671,6 +1671,16 @@ def check_evidence(directory, binary, run):
     if (directory / "reconciled.csv").exists():
         raise SystemExit("Incomplete Microsoft 365 assignment paths produced an inventory")
     run(*check, "--report", report)
+    comparison = ("app", "compare-connector", "productivity", "--format", "microsoft-licenses",
+                  "--roster", "suite-users.csv", "--as-of", "2026-12-20", "--period", "120",
+                  "--reference", report, "--json", "--candidate")
+    run(*comparison, "partial.json", expected=1)
+    changed = json.loads((directory / report).read_bytes())
+    changed["users"][4]["licenseAssignmentStates"][0]["disabledPlans"] = ["40000000-0000-0000-0000-000000000099"]
+    (directory / "changed-plan.json").write_text(json.dumps(changed), encoding="ascii")
+    drift = run(*comparison, "changed-plan.json", expected=3)
+    if json.loads(drift)["changed_assignments"] != 1 or any(s in drift for s in ("@", tenant, "40000000-")):
+        raise SystemExit("Missed or disclosed a protected user's changed Microsoft service")
     usage = "examples/microsoft-365.usage.csv"
     roster = (directory / "suite-users.csv").read_text(encoding="ascii")
     blank = roster.replace("2026-09-01,2026-09-02,2026-09-03,2026-09-04,", ",,,,")

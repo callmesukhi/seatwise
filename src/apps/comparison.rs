@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use super::{
     CATALOG_VERSION, EvidenceDate, Profile, Source, SourceKind, collector, evidence, grants, graph,
-    reports::column, usage::Adapter,
+    reports::{NativeReport, column, microsoft_licenses},
+    usage::Adapter,
 };
 use grants::{Grants, schema};
 
@@ -38,7 +39,8 @@ pub enum ConnectorComparison {
         format: &'static str,
         /// Assignments including protected and retained rows.
         assignments: usize,
-        /// Assignments where at least one normalized field differs.
+        /// Assignments where at least one normalized field differs, including
+        /// disabled service plans per assignment path for Microsoft 365 licenses.
         changed_assignments: usize,
     },
     /// Complete bound-flat grant snapshots, with a reconciled reference.
@@ -433,6 +435,10 @@ impl Profile {
         date: Date,
     ) -> Result<ConnectorComparison, &'static str> {
         match input {
+            ConnectorInput::Report {
+                kind: SourceKind::Native(NativeReport::MicrosoftLicenses),
+                period,
+            } => microsoft_licenses::compare(self, roster, reference, candidate, date, period),
             ConnectorInput::Report { kind, period } => {
                 if !matches!(
                     kind,
