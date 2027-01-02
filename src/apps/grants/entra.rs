@@ -265,6 +265,7 @@ pub(super) fn read_assignments(
                 Entitlement {
                     tier: tiers[&observed.assignments[&group].app_role_id].clone(),
                     application_user: None,
+                    okta_status: None,
                     grant: Some(group),
                 },
             );
@@ -279,6 +280,7 @@ pub(super) fn read_assignments(
                 Entitlement {
                     tier: tiers[&grant.app_role_id].clone(),
                     application_user: None,
+                    okta_status: None,
                     grant: Some(grant.id),
                 },
             );

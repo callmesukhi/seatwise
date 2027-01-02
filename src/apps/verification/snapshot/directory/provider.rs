@@ -1,11 +1,11 @@
 //! Check independent provider evidence at capture and after synchronization.
 
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{Baseline, Directory, SCOPE, Snapshot, distinct_ids, hex_digest};
 use crate::apps::evidence::Owner;
-use crate::apps::grants::ProviderAssignments;
+pub use crate::apps::grants::ProviderOutcomes;
+use crate::apps::grants::{ProviderAssignments, ProviderReference};
 use crate::apps::verification::Phase;
 use crate::people::parse_export_date;
 
@@ -24,38 +24,6 @@ pub struct ProviderEvidence<'a> {
     pub after: &'a [u8],
     /// Digest of the exact post-change report.
     pub after_sha256: &'a str,
-}
-
-/// Per-principal and separate group binding counts for one provider export.
-#[derive(Debug, Default, Serialize)]
-pub struct ProviderOutcomes {
-    /// Original principals with the expected assignments and account links.
-    pub matched: usize,
-    /// Original principals reported with conflicting assignments or links.
-    pub differs: usize,
-    /// Snapshot principals absent from this export.
-    pub missing: usize,
-    /// Provider principals outside the original population.
-    pub unexpected: usize,
-    /// Wrong tier, or a changed Entra assignment ID or Okta group priority.
-    pub changed_groups: usize,
-    /// Original groups not reported, including emptied groups.
-    pub missing_groups: usize,
-    /// Additional groups, even if empty.
-    pub unexpected_groups: usize,
-}
-
-impl ProviderOutcomes {
-    /// All people and group bindings agree with the expected state.
-    pub fn reconciled(&self) -> bool {
-        self.matched > 0
-            && self.differs == 0
-            && self.missing == 0
-            && self.unexpected == 0
-            && self.changed_groups == 0
-            && self.missing_groups == 0
-            && self.unexpected_groups == 0
-    }
 }
 
 impl Directory {
@@ -129,16 +97,14 @@ impl Snapshot {
         if !distinct_ids(directory.subjects.keys()) {
             return Err(SCOPE);
         }
-        if evidence.map.len() > 1024 * 1024
-            || evidence.before.len() > 16 * 1024 * 1024
-            || evidence.after.len() > 16 * 1024 * 1024
-        {
-            return Err("maximum provider map 1 MiB and each report 16 MiB");
+        ProviderReference {
+            map: evidence.map,
+            map_sha256: evidence.map_sha256,
+            reference: evidence.before,
+            reference_sha256: evidence.before_sha256,
         }
-        if hex_digest(Sha256::digest(evidence.map)) != evidence.map_sha256
-            || hex_digest(Sha256::digest(evidence.before)) != evidence.before_sha256
-            || hex_digest(Sha256::digest(evidence.after)) != evidence.after_sha256
-        {
+        .check_inputs(evidence.after)?;
+        if hex_digest(Sha256::digest(evidence.after)) != evidence.after_sha256 {
             return Err("provider map or report differs from its independently retained SHA-256");
         }
         let read = |day, report: &[u8]| {

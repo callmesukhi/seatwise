@@ -118,6 +118,8 @@ For [Entra collection](applications.md#collect-direct-entra-app-roles), intercep
 
 For [Entra assignment groups](applications.md#compare-entra-assignment-groups), swap two members without changing totals. Expect exit 3 and two different groups. Restore membership and change a group's role in both Graph views. Expect one role discrepancy. A contradiction between the two views, shared use, nested membership or an unchecked service principal population must stop the comparison.
 
+For [independent provider reports](applications.md#compare-independent-provider-reports), keep all members unchanged. Replace one Entra group assignment in both directions or change one Okta group priority. Expect two matched users but one changed group and exit 3 in the examples. Repeat with an empty group. Changing the pinned map or reference must stop comparison even when both reports now agree.
+
 With [required group evidence](applications.md#require-entra-group-evidence-for-audits), repeat the swap. `--saved-groups` must show the same counts, while ordinary ownership, delivery, reviews and scheduled forecasts must stop. A passing comparison of an alternate report must not unblock the saved one. Removing the requirement must invalidate the scheduled settings pin.
 
 For [direct Okta app users](applications.md#compare-direct-okta-app-users), swap the two linked account IDs without changing either tier. Expect exit 3 with two account mismatches. Restore the links and change just the protected person's tier. Expect one tier mismatch. Refuse group assignments and unsynchronized users rather than filtering them out.

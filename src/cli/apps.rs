@@ -221,6 +221,8 @@ pub enum AppCommand {
     CheckCollector(Box<CheckCollector>),
     /// Check assignment exports offline without a profile or roster. Exit 3 for blockers or drift.
     CheckGrants(Box<grants::Preflight>),
+    /// Compare two saved Entra or Okta assignment reports offline. Exit 3 on drift.
+    CompareProvider(Box<grants::CompareProvider>),
     /// Collect direct Okta app users with okta.apps.read. Only --out or --deliver contacts Okta.
     OktaUsers(directory_reader::Options),
     /// Collect direct Entra app roles with Graph read access. Only --out or --deliver contacts Graph.
@@ -2721,6 +2723,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         Some(AppCommand::CompareConnector(args)) => return args.run(ui, &load(&args.profile)?),
         Some(AppCommand::CheckCollector(args)) => args.run(ui),
         Some(AppCommand::CheckGrants(args)) => return args.run(ui),
+        Some(AppCommand::CompareProvider(args)) => return args.run(ui),
         Some(AppCommand::OktaUsers(args)) => args.run(ui, directory_reader::Provider::Okta),
         Some(AppCommand::EntraRoles(args)) => args.run(ui, directory_reader::Provider::Entra),
         Some(AppCommand::MicrosoftLicenses(args)) => args.run(ui),

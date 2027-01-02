@@ -580,6 +580,27 @@ The `grant_export_comparison` v1 result reports scoped `assignments`, `reference
 
 Exit **0** (`passed: true`) requires no differences or blockers. Exit **3** means investigate drift or blockers, even the same blocker on both sides. Invalid inputs return **1** without a comparison. Separate paths don't prove independent collection. Two exports can omit the same dependency. The administrator still needs to [reconcile ownership](#compare-assignment-owners) against the application inventory.
 
+### Compare independent provider reports
+
+Use **21** then `:provider` or `app compare-provider` to check a new exporter against a trusted one. Run both on the same frozen input. Directory CSVs cannot show every provider detail: replacing an Entra group's app-role assignment can leave the group, members and tier unchanged.
+
+Use the same minimized v1 JSON format for both files: [Entra app roles](#compare-direct-entra-app-roles), [Entra groups](#compare-entra-assignment-groups), [Okta app users](#compare-direct-okta-app-users) or [Okta groups](#compare-okta-assignment-groups). Independently confirm coverage, application account, subscription, directory, role mappings and UTC date. Keep the reviewed TOML map and original JSON private. Retain their exact lowercase SHA-256 digests separately, **before** receiving the candidate. Never calculate the expected values from the new delivery.
+
+```sh
+seatwise app compare-provider --as-of 2026-12-20 \
+  --map art-map.toml --map-sha256 REVIEWED_MAP_SHA256 \
+  --reference art-groups.json --reference-sha256 TRUSTED_REPORT_SHA256 \
+  --candidate new-groups.json --json
+```
+
+The offline check needs no profile, roster or credentials. It uses the pinned map (up to 1 MiB) and reference to select the scope and format. Both complete reports (up to 16 MiB each) must pass the same validation. The reference must include at least one principal. Ordering, pagination boundaries and JSON formatting may differ in the candidate.
+
+`provider_report_comparison` v1 returns aggregate `counts` only. Each directory user counts once as `matched`, `differs`, `missing` or `unexpected` relative to the reference. Compare tiers, membership, Entra direct assignment IDs, and Okta account links and app-user statuses. `changed_groups`, `missing_groups` and `unexpected_groups` separately cover **all** assignment groups, even empty ones. An assigned tier, Entra assignment ID or Okta priority change counts once per group.
+
+Exit **0** means `reconciled: true`. Exit **3** means valid reports differ. For example, replace `link-A` in both directions in the Entra group candidate: both users still match but `changed_groups` is 1. Replacing it in only one direction is inconsistent and returns **1** without counts, as do invalid pins or dates.
+
+Matching reports cannot prove independent collection, detect shared omissions or establish continuing access. Okta app users have no immutable assignment ID here. Still [check ownership](#compare-assignment-owners) against the roster and directory exports. This comparison never approves changes or replaces [replay after a downgrade](#replay-independent-provider-reports).
+
 ### Middleware reviews with stable identities
 
 An email address can be reassigned. The original `flat` format can check the email and license, but cannot detect a recycled address or a switch to another vendor account. Use `bound-flat` instead when your source independently supplies the exact application account and user IDs. Do not copy these from the roster to manufacture a match.
@@ -1028,7 +1049,7 @@ Save the minimized Seatwise `entra_groups` v1 envelope as `art-groups.json` (16 
 
 Run `seatwise app ownership art --entra-groups art-map.toml art-groups.json --json` or choose **20**, then `:entra-groups`. The example matches both users. `entra_group_comparison` v1 counts each user once: `matched`, `different_group` (even if the role also changed), `different_role`, `missing` or `unexpected`. `missing_groups` and `unexpected_groups` count group IDs separately, including empty groups. Missing and unexpected are relative to the directory CSVs.
 
-Exit 3 means valid evidence disagrees. Wait for replication and reconcile before proceeding. Invalid evidence, mixed assignments, inconsistent grant directions, nested, dynamic, synced or shared groups and overlapping users fail without a summary (exit 1). This comparison checks supplied files only. It cannot authenticate an export, prove isolation or effective access, detect a replaced assignment with the same group and role in both Graph views, or approve a change. It runs during audits only if you [require group evidence](#require-entra-group-evidence-for-audits). It never replaces independent before and after observations.
+Exit 3 means valid evidence disagrees. Wait for replication and reconcile before proceeding. Invalid evidence, mixed assignments, inconsistent grant directions, nested, dynamic, synced or shared groups and overlapping users fail without a summary (exit 1). This comparison checks supplied files only. It cannot authenticate an export, prove isolation or effective access, or approve a change. To detect a replaced assignment with the same group and role in both Graph views, [compare two provider reports](#compare-independent-provider-reports). The CSV check runs during audits only if you [require group evidence](#require-entra-group-evidence-for-audits). It never replaces independent before and after observations.
 
 ### Require Entra group evidence for audits
 

@@ -9,8 +9,7 @@ use serde::Serialize;
 use super::{Result, Terminal, check_directory, prompt_artifacts, read_artifact, today};
 use crate::apps::middleware::receiver::ReceiverJournal;
 use crate::apps::verification::{
-    GroupOverlap, Outcomes, ProviderEvidence, ProviderOutcomes, ProviderReplay, Replay,
-    ReplaySummary,
+    GroupOverlap, Outcomes, ProviderEvidence, ProviderReplay, Replay, ReplaySummary,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
@@ -426,8 +425,8 @@ impl Options {
                 )?;
             }
             if let Some((before, after)) = &provider {
-                display_provider(ui, "before", before)?;
-                display_provider(ui, "after", after)?;
+                super::super::grants::display_provider(ui, "before", before)?;
+                super::super::grants::display_provider(ui, "after", after)?;
                 let verdict = if exact {
                     "all evidence agrees"
                 } else {
@@ -468,21 +467,6 @@ impl Options {
             ExitCode::from(3)
         })
     }
-}
-
-fn display_provider(ui: &mut Terminal<'_>, stage: &str, c: &ProviderOutcomes) -> Result<()> {
-    writeln!(
-        ui.out,
-        "Provider {stage}: {} matched | {} differ | {} missing | {} unexpected | groups: {} changed, {} missing, {} unexpected",
-        c.matched,
-        c.differs,
-        c.missing,
-        c.unexpected,
-        c.changed_groups,
-        c.missing_groups,
-        c.unexpected_groups
-    )?;
-    Ok(())
 }
 
 fn display(ui: &mut Terminal<'_>, app: &str, scope: &str, c: &Outcomes) -> Result<()> {

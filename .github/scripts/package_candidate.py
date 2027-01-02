@@ -340,9 +340,38 @@ def write_group_example(directory, guide, provider, key, assignments):
     return report
 
 
+def check_provider_comparison(directory, run, key, reference, field, replacement):
+    mapping = directory / f"{key}-map.toml"
+    candidate = directory / f"{key}-candidate.json"
+    original = reference.read_text(encoding="ascii")
+    report = json.loads(original)
+    day = report.get("roles", report)["as_of"]
+    args = ("app", "compare-provider", "--as-of", day, "--map", mapping.name,
+            "--map-sha256", hashlib.sha256(mapping.read_bytes()).hexdigest(),
+            "--reference", reference.name, "--json", "--reference-sha256")
+    pinned = (*args, hashlib.sha256(reference.read_bytes()).hexdigest(), "--candidate")
+    run(*pinned, reference.name, expected=1)
+    report["groups"].reverse()
+    candidate.write_bytes(json.dumps(report).encode("ascii"))
+    expected = {"kind": "provider_report_comparison", "version": 1, "reconciled": True,
+                "counts": {"matched": 2, "differs": 0, "missing": 0, "unexpected": 0,
+                           "changed_groups": 0, "missing_groups": 0, "unexpected_groups": 0}}
+    if json.loads(run(*pinned, candidate.name)) != expected:
+        raise SystemExit("Group ordering must not affect provider agreement")
+    candidate.write_text(original.replace(field, replacement), encoding="ascii")
+    expected["counts"]["changed_groups"] = 1
+    expected["reconciled"] = False
+    if json.loads(run(*pinned, candidate.name, expected=3)) != expected:
+        raise SystemExit("Expected a changed provider group binding without membership drift")
+    if run(*args, "0" * 64, "--candidate", candidate.name, expected=1):
+        raise SystemExit("Invalid provider reference must not return counts")
+    candidate.unlink()
+
+
 def check_entra_groups(directory, run, guide):
     write_direct_example(directory, guide, "Entra app roles", "art", "art-roles.csv", "art-graph.json")
     report = write_group_example(directory, guide, "Entra", "art", "art-roles.csv")
+    check_provider_comparison(directory, run, "art", report, "link-A", "link-C")
     args = ("app", "ownership", "art", "--entra-groups", "art-map.toml", report.name, "--json")
     expected = {"matched": 2, "different_group": 0, "different_role": 0, "missing": 0,
                 "unexpected": 0, "missing_groups": 0, "unexpected_groups": 0}
@@ -414,6 +443,7 @@ def check_okta_groups(directory, run, guide):
     guide = guide.replace("2026-12-20", today)
     write_direct_example(directory, guide, "Okta app users", "desk", "desk-grants.csv", "desk-users.json")
     path = write_group_example(directory, guide, "Okta", "desk", "desk-grants.csv")
+    check_provider_comparison(directory, run, "desk", path, '"priority":1', '"priority":2')
     args = ("app", "ownership", "desk", "--okta-groups", "desk-map.toml", path.name, "--json")
     expected = {"matched": 2, "different_account": 0, "different_group": 0, "different_tier": 0,
                 "missing": 0, "unexpected": 0, "missing_groups": 0, "unexpected_groups": 0}

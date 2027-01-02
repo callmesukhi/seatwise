@@ -243,6 +243,7 @@ pub(super) fn read_assignments(
             Entitlement {
                 tier: tiers[&user.profile.1].clone(),
                 application_user: Some(user.external_id),
+                okta_status: Some(user.status),
                 grant,
             },
         );

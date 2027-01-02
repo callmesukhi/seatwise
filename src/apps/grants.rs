@@ -22,6 +22,7 @@ pub use entra::{EntraGroupComparison, EntraRoles};
 pub(crate) use okta::OktaReader;
 pub use okta::{OktaGroupComparison, OktaUsers};
 pub(super) use provider::ProviderAssignments;
+pub use provider::{ProviderOutcomes, ProviderReference};
 pub(crate) use snapshots::Authorities;
 use snapshots::Records;
 

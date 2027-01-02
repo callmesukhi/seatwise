@@ -9545,6 +9545,112 @@ const ENTRA_GROUPS: &str = "### Compare Entra assignment groups";
 const OKTA_EXAMPLE: &str = "### Compare direct Okta app users";
 const OKTA_GROUPS: &str = "### Compare Okta assignment groups";
 
+#[test]
+fn provider_reports_compare_personal_grants_account_links_and_group_bindings_without_a_roster() {
+    use seatwise::apps::grants::ProviderReference;
+    let day = jiff::civil::date(2026, 12, 20);
+    let entra = documented_block("Save `art-map.toml`", "```toml");
+    let okta = documented_block("Save `desk-map.toml`", "```toml");
+    for (map, section, from, to, group) in [
+        (entra, ENTRA_EXAMPLE, "grant-B", "new-grant", false),
+        (entra, ENTRA_GROUPS, "link-A", "new-link", true),
+        (okta, OKTA_EXAMPLE, "desk-2", "desk-3", false),
+        (okta, OKTA_EXAMPLE, "PROVISIONED", "ACTIVE", false),
+        (okta, OKTA_GROUPS, "\"priority\":1", "\"priority\":2", true),
+    ] {
+        let original = documented_block(section, "```json");
+        let pinned = ProviderReference {
+            map: map.as_bytes(),
+            map_sha256: &digest(map),
+            reference: original.as_bytes(),
+            reference_sha256: &digest(original),
+        };
+        let compact: serde_json::Value = serde_json::from_str(original).unwrap();
+        assert!(
+            pinned
+                .compare(day, compact.to_string().as_bytes())
+                .unwrap()
+                .reconciled()
+        );
+        let changed = original.replace(from, to);
+        let counts = pinned.compare(day, changed.as_bytes()).unwrap();
+        assert!(!counts.reconciled());
+        assert_eq!(
+            (counts.matched, counts.differs, counts.changed_groups),
+            if group { (2, 0, 1) } else { (1, 1, 0) }
+        );
+        assert!(
+            pinned
+                .compare(day, original.replace("2026-12-20", "2026-12-19").as_bytes())
+                .is_err()
+        );
+        assert!(
+            ProviderReference {
+                reference: changed.as_bytes(),
+                ..pinned
+            }
+            .compare(day, changed.as_bytes())
+            .is_err()
+        );
+        assert!(
+            ProviderReference {
+                map: format!("{map}\n").as_bytes(),
+                ..pinned
+            }
+            .compare(day, original.as_bytes())
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn provider_reports_count_empty_groups_and_reject_inconsistent_or_mixed_inputs() {
+    use seatwise::apps::grants::ProviderReference;
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let map = documented_block("Save `art-map.toml`", "```toml");
+    let mut graph: Value = serde_json::from_str(documented_block(ENTRA_GROUPS, "```json")).unwrap();
+    graph["groups"][0]["pages"][0]["value"] = json!([]);
+    graph["groups"][0]["total"] = json!(0);
+    let original = graph.to_string();
+    let pinned = ProviderReference {
+        map: map.as_bytes(),
+        map_sha256: &digest(map),
+        reference: original.as_bytes(),
+        reference_sha256: &digest(&original),
+    };
+    let compare = |candidate: &str| pinned.compare(day, candidate.as_bytes());
+    assert!(compare(documented_block(ENTRA_EXAMPLE, "```json")).is_err());
+    assert!(compare(&original.replacen("link-A", "new-link", 1)).is_err());
+    let counts = compare(&original.replace("link-A", "new-link")).unwrap();
+    assert_eq!((counts.matched, counts.changed_groups), (1, 1));
+    assert!(!counts.reconciled());
+    let counts = compare(&original.replace("cccccccc-", "99999999-")).unwrap();
+    assert_eq!(
+        (counts.matched, counts.missing, counts.unexpected),
+        (0, 1, 1)
+    );
+    let counts = compare(&original.replace("eeeeeeee-", "99999999-")).unwrap();
+    assert_eq!(
+        (
+            counts.matched,
+            counts.missing_groups,
+            counts.unexpected_groups
+        ),
+        (1, 1, 1)
+    );
+    graph["groups"][1]["pages"][0]["value"] = json!([]);
+    graph["groups"][1]["total"] = json!(0);
+    let empty = graph.to_string();
+    assert_eq!(compare(&empty).unwrap().missing, 1);
+    let empty_reference = ProviderReference {
+        reference: empty.as_bytes(),
+        reference_sha256: &digest(&empty),
+        ..pinned
+    };
+    assert!(empty_reference.compare(day, empty.as_bytes()).is_err());
+}
+
 fn group_csvs() -> [&'static str; 5] {
     directory_csvs(GROUP_EXAMPLE)
 }

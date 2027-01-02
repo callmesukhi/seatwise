@@ -194,6 +194,8 @@ For [exporter-side checks](docs/applications.md#check-an-assignment-export-befor
 
 For a [roster-free comparison](docs/applications.md#compare-assignment-exports-without-a-roster), call `reference.compare_export(&candidate, scope, expected)?` before attaching impact checks. `ExportComparison::passed()` requires unchanged authority fingerprints and no blockers on either side. Its `json()` matches `app check-grants --reference ... --json`.
 
+For [two complete provider reports](docs/applications.md#compare-independent-provider-reports), use `seatwise::apps::grants::ProviderReference { map, map_sha256, reference, reference_sha256 }.compare(date, candidate)?`. Supply a nonfuture UTC date and the independently retained pins. Check `ProviderOutcomes::reconciled()` rather than just the number of matched principals: an empty group's binding can change. This uses the receipt replay parsers without a workspace or live connection.
+
 The [connector example](docs/applications.md#check-a-custom-connector) is shared by the extracted CLI and `check_connector` in the offline client. Preserve roster ordering, protected subjects and missing signals. Test a group that grants another entitlement outside the local workspace, not just an isolated happy path.
 
 `tests/snapshot.rs` replays a previous CLI's joined `signals-v1` inventory and reviewed `grants-v1` ownership pin in the independent host. The package rehearsal checks the same joined CSV bytes. The mixed-directory fixture also freezes a pin calculated independently: a directory grant binds the upstream subject while `bound-flat` binds the application user. Add a separately versioned fixture for incompatible formats; don't regenerate the old expectations with the code being tested.
