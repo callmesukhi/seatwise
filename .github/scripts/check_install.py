@@ -37,6 +37,11 @@ WORKSHOP_OUTPUTS = {
     "collector.json": "76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7",
     "blank-v2.csv": "888490ba0c8bd5329938673fbdf49e54d12b9d5ad35359e5f02702b9fc6d5383",
 }
+# Compact, key-sorted discovery documents from 262d44e, independent of the catalog.
+CONNECTOR_FORMATS = {
+    "collector-formats": "68dde725fd28aa446433f04fd562bde2a5292ccee780fbbf2162c15d4f71f902",
+    "grant-formats": "cf55b810d37cbd332f6409a16c5dce66d64d702fa98e320b19f699396b37ee89",
+}
 # LF copies with only the protected activity date or assignment ID changed.
 CHANGED_CANDIDATES = {
     "activity": "7a2894264f69db54bb819367b9c2730528271e020823ff9d0505bfdce7b4905f",
@@ -140,6 +145,7 @@ def connector_evidence(version, catalog):
 
     evidence = {
         "catalog_version": catalog, "assignments": 4, "outputs": WORKSHOP_OUTPUTS,
+        "formats": CONNECTOR_FORMATS,
         "activity_reference": reference("signals-v1-to-v2", 120, "connector.signals.csv"),
         "grants_reference": reference("bound-flat", None, "connector.grants.csv"),
         "changed_assignments": 1, "changed_authorities": 1, "substitutions_refused": 2,
@@ -156,15 +162,23 @@ def connector_evidence(version, catalog):
 
 
 def check_connectors(installed, workspace, env, version, files):
-    (workspace / "seatwise.d").mkdir(parents=True)
+    def app(*args, **kwargs):
+        return run(installed, workspace, env, "app", *args, **kwargs)
+
+    workspace.mkdir()
+    for command, digest in CONNECTOR_FORMATS.items():
+        description = checked_object(app(command, "--json"))
+        data = json.dumps(description, sort_keys=True, separators=(",", ":")).encode("ascii")
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"Connector format contract changed: {command}")
+    if any(workspace.iterdir()):
+        raise ValueError("Connector discovery wrote files before setup")
+    (workspace / "seatwise.d").mkdir()
     (workspace / "examples").mkdir()
     profile = workspace / "seatwise.d/workshop.toml"
     profile.write_bytes(files["connector.toml"])
     for name, data in files.items():
         (workspace / "examples" / name).write_bytes(data)
-
-    def app(*args, **kwargs):
-        return run(installed, workspace, env, "app", *args, **kwargs)
 
     catalog = checked_object(app("check", "workshop", "--json"))["catalog_version"]
     evidence = connector_evidence(version, catalog)
@@ -478,7 +492,7 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
         counts, providers, protected = check_upgrade(
             Path(temp).resolve(), candidate, pin, previous, old_pin, people, provider_files)
     return {
-        "kind": "installation_rehearsal", "version": 6, "os": sys.platform,
+        "kind": "installation_rehearsal", "version": 7, "os": sys.platform,
         "machine": platform.machine(), "revision": revision, "candidate": version,
         "binary_sha256": pin.lower(), "baseline": "0.2.0", "baseline_sha256": old_pin.lower(),
         "audit": counts, "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},

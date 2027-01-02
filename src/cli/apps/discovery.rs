@@ -308,20 +308,12 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
 }
 
 pub(super) fn collector_formats(ui: &mut Terminal<'_>, json: bool) -> Result<()> {
-    let formats = collector::formats();
     if json {
-        let report = serde_json::json!({
-            "kind": "collector_formats", "version": 1, "formats": formats,
-            "assignment_key": ["user_id", "license"],
-            "period": "continuous_days_through_as_of",
-            "activity_order": ["ordinary_in_policy_order", "distinct_premium_and_bundled_sorted"],
-            "utc_date": "YYYY-MM-DD", "unknown_date": "",
-        });
-        writeln!(ui.out, "{report}")?;
+        writeln!(ui.out, "{}", collector::formats_json())?;
         return Ok(());
     }
     writeln!(ui.out, "External activity CSVs | Fixed columns in order")?;
-    for layout in formats {
+    for layout in collector::formats() {
         writeln!(
             ui.out,
             "  {}: {}",

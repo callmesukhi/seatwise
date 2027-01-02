@@ -2089,6 +2089,7 @@ fn assignment_templates_are_private_and_do_not_require_a_working_profile() {
     let schema = run(&["app", "grant-formats", "--json"]);
     assert!(schema.status.success(), "{}", text(&schema.stderr));
     let report: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+    assert_eq!(report, seatwise::apps::grants::schema::formats_json());
     let files = report["files"].as_array().unwrap();
     let write =
         |key: &str, file: &str| run(&["app", "grant-formats", "--template", key, "--out", file]);
@@ -10881,6 +10882,7 @@ fn collector_formats_are_public_but_profile_columns_determine_eligibility() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(output.stderr.is_empty());
     let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data, seatwise::apps::collector::formats_json());
     assert_eq!(data["kind"], "collector_formats");
     assert_eq!(data["version"], 1);
     let layouts = data["formats"].as_array().unwrap();

@@ -35,19 +35,7 @@ pub(super) fn inputs(profile: &Profile) -> serde_json::Value {
 
 pub(super) fn formats(ui: &mut Terminal<'_>, json: bool) -> Result<()> {
     if json {
-        let routes: BTreeMap<_, _> = schema::DIRECTORY_OWNERS
-            .iter()
-            .copied()
-            .chain([Owner::Direct, Owner::DirectScim, Owner::Middleware])
-            .map(|owner| (owner, schema::flat_routes(owner)))
-            .collect();
-        let report = json!({
-            "kind":"assignment_inputs", "version":1, "format":schema::FORMAT,
-            "files":schema::FILES, "directory_owners":schema::DIRECTORY_OWNERS,
-            "directory_kinds":schema::DIRECTORY_KINDS,
-            "flat_routes":routes, "indirect":schema::INDIRECT,
-        });
-        writeln!(ui.out, "{report}")?;
+        writeln!(ui.out, "{}", schema::formats_json())?;
         return Ok(());
     }
     writeln!(

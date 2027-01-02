@@ -594,6 +594,8 @@ seatwise app grant-formats --template group-links --out links.csv
 
 These are normalized Seatwise inputs for mapped applications, not native vendor exports. The `assignment_inputs` JSON (version 1) identifies `grants-v1` independently of the catalog. Read `files[].key`, `columns` and `trim`. Use UTF-8 CSV with each listed header once, in any order, no additional columns and **no version column**. Only `flat` trims surrounding whitespace. Use `YYYY-MM-DD` UTC dates and `true` or `false` for booleans. Empty templates cannot establish coverage or confirm a change.
 
+An offline Rust host can read this same document with `seatwise::apps::grants::schema::formats_json()`. Check the document kind, version and format before selecting a file by key. Each input stream is limited to 64 MiB. Keep any stricter combined limits when checking several files together.
+
 `flat_routes` maps owners to compatible manual grant kinds. `directory_owners` and `directory_kinds` describe separate exports. `indirect` identifies kinds that always require investigation. Compatibility doesn't establish exclusive control or authorize changes. Use `app check PROFILE --json` to see the configured `grant_inputs.files` keys without paths. An empty list means no independent grants were configured, not that no grants exist. Observations are separate from profile settings. For a checklist tied to a specific selection, use [`verify --template`](#compare-the-outcome-of-manual-work) instead.
 
 ### Check an assignment export before sharing it
@@ -2172,6 +2174,8 @@ For [Claude Team](https://support.claude.com/en/articles/12004354-purchase-and-m
 ### Compare collector formats
 
 Run `seatwise app collector-formats` before setup, or enter `:formats` at the profile prompt in task **13**. `seatwise app collector-formats --json` describes this build's external activity protocols without reading a profile, inventory or credentials. These are not native vendor files. Figma uses the separate People workflow.
+
+`seatwise::apps::collector::formats_json()` returns the same document in the offline Rust library. As with [assignment files](#assignment-connector-files), stop on an unknown document version or unsupported format. Discovery does not verify a subscription, authenticate an export or grant permission to collect data or change access.
 
 Read `kind: "collector_formats"`, `version: 1` independently of the application catalog. Select `formats[]` by `format`. Each `fixed_columns` array gives the exact ordered prefix, **not** the full header. `assignment_key` identifies one row per `user_id` and `license`. Repeat the scope, UTC inventory day and `period` (continuous days through `as_of`) unchanged on every row. For `activity_order`, append ordinary columns in policy order, then the distinct premium and bundled columns sorted together. Use the indicated UTC date format and `unknown_date` (an empty field) when evidence is missing.
 

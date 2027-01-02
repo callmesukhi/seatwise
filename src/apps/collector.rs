@@ -91,6 +91,18 @@ pub fn formats() -> [Format; 2] {
     })
 }
 
+/// The `collector_formats` v1 document printed by `app collector-formats --json`.
+/// This describes the interchange, not a subscription's eligible sources or full header.
+pub fn formats_json() -> serde_json::Value {
+    json!({
+        "kind": "collector_formats", "version": 1, "formats": formats(),
+        "assignment_key": ["user_id", "license"],
+        "period": "continuous_days_through_as_of",
+        "activity_order": ["ordinary_in_policy_order", "distinct_premium_and_bundled_sorted"],
+        "utc_date": "YYYY-MM-DD", "unknown_date": "",
+    })
+}
+
 pub(super) fn columns<'a>(signals: &[&'a str], bound: bool) -> Vec<&'a str> {
     FIELDS
         .into_iter()

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Discover [activity](docs/applications.md#compare-collector-formats) and [assignment](docs/applications.md#assignment-connector-files) formats from Rust without the CLI. Both JSON descriptions are unchanged. [Installation evidence v7](docs/releasing.md#rehearse-on-a-clean-machine) now requires both format digests before release checksums can be prepared.
 - Run [`seatwise home`](docs/install.md#open-your-home-workspace) or choose `:home` in the application menu to create or reopen the installer's private workspace after confirmation. Scripts still use the current directory.
 - Terminal forecasts distinguish savings from unused capacity, accepted changes and all proposals. Correct an invalid comparison export path without repeating the review.
 - [Workspace settings](docs/applications.md) now require regular UTF-8 files up to 1 MiB each, matching the Figma policy replay limit. Guided editing checks the serialized replacement before saving.

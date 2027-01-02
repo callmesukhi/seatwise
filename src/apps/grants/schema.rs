@@ -2,6 +2,7 @@
 //! columns, not vendor export layouts or permission to change a grant.
 //! Each CSV stream, including observation evidence, is limited to 64 MiB.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -246,6 +247,22 @@ pub const DIRECTORY_KINDS: &[GrantKind] =
 
 /// Flat grants that never establish an actionable route.
 pub const INDIRECT: &[GrantKind] = &[GrantKind::Dynamic, GrantKind::Inherited];
+
+/// The `assignment_inputs` v1 document printed by `app grant-formats --json`.
+/// Routes describe compatible evidence, not authority to change a grant.
+pub fn formats_json() -> serde_json::Value {
+    let routes: BTreeMap<_, _> = DIRECTORY_OWNERS
+        .iter()
+        .copied()
+        .chain([Owner::Direct, Owner::DirectScim, Owner::Middleware])
+        .map(|owner| (owner, flat_routes(owner)))
+        .collect();
+    serde_json::json!({
+        "kind": "assignment_inputs", "version": 1, "format": FORMAT,
+        "files": FILES, "directory_owners": DIRECTORY_OWNERS,
+        "directory_kinds": DIRECTORY_KINDS, "flat_routes": routes, "indirect": INDIRECT,
+    })
+}
 
 /// Potential manual routes for flat grants. A compatible pair still needs
 /// identity, dependency, scope, activity and policy checks.

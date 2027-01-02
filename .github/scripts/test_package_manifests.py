@@ -25,6 +25,14 @@ from verify_download import archive_name
 
 
 class InstallationRehearsal(unittest.TestCase):
+    def test_changed_format_is_refused_before_loading_the_workshop(self):
+        with TemporaryDirectory() as temp, patch.object(check_install, "run") as run:
+            workspace = Path(temp) / "workshop"
+            run.return_value = '{"kind":"collector_formats","version":1,"formats":[]}'
+            with self.assertRaisesRegex(ValueError, "contract changed: collector-formats"):
+                check_install.check_connectors("seatwise", workspace, {}, "1.2.3", {})
+            self.assertFalse(any(workspace.iterdir()))
+
     def test_both_pins_revision_sidecar_and_sample_are_required_before_running_anything(self):
         with TemporaryDirectory() as temp, patch.object(check_install, "run") as run:
             directory = Path(temp)
@@ -244,7 +252,7 @@ class PackageDrafts(unittest.TestCase):
                 "os": host, "machine": machine, "revision": self.revision, "candidate": self.version,
                 "binary_sha256": hashlib.sha256(self.headers[target] + bytes(8192)).hexdigest(),
                 "baseline": "0.2.0", "baseline_sha256": baseline, "kind": "installation_rehearsal",
-                "version": 6, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
+                "version": 7, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
                 "protected_reports": {
                     "summary": "11d497a76aa2f799a1b29caf62397834e795e09c8a450cfa47bfadbc5d1ad83e",
                     "records": "8362f9a22bf0d309c603a8066c066c70010ef4a59f24b314847d1323204327d9",
@@ -256,6 +264,10 @@ class PackageDrafts(unittest.TestCase):
                 },
                 "connectors": {
                     "catalog_version": 74, "assignments": 4, "outputs": check_install.WORKSHOP_OUTPUTS,
+                    "formats": {
+                        "collector-formats": "68dde725fd28aa446433f04fd562bde2a5292ccee780fbbf2162c15d4f71f902",
+                        "grant-formats": "cf55b810d37cbd332f6409a16c5dce66d64d702fa98e320b19f699396b37ee89",
+                    },
                     "activity_reference": "e1492f40ee49393ca6a3288069d2198b4cd9afef584da7eb2852e4b5302bdab1",
                     "grants_reference": "c59a144b9b573a3e44821ca9b5ce247b662f628e51ebac09b346b1b4bffbc114",
                     "comparisons": {
@@ -289,7 +301,7 @@ class PackageDrafts(unittest.TestCase):
         extra.unlink()
         for key, value in [("baseline_sha256", "a" * 64), ("binary_sha256", "b" * 64),
                            ("revision", self.revision[:12] + "0" * 28), ("candidate", "1.2.4"),
-                           ("machine", "arm64"), ("os", "darwin"), ("version", True), ("version", 5)]:
+                           ("machine", "arm64"), ("os", "darwin"), ("version", True), ("version", 6)]:
             result = json.loads(original)
             result[key] = value
             receipt.write_text(json.dumps(result), encoding="ascii")
@@ -299,6 +311,13 @@ class PackageDrafts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
         legacy = json.loads(original)
+        legacy["connectors"].pop("formats")
+        for version in [7, 6]:
+            legacy["version"] = version
+            receipt.write_text(json.dumps(legacy), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "rehearsal"):
+                self.prepare()
+        legacy = json.loads(original)
         for level in ("summary", "records"):
             changed = json.loads(original)
             changed["protected_reports"][level] = "a" * 64
@@ -306,14 +325,14 @@ class PackageDrafts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rehearsal"):
                 self.prepare()
         legacy.pop("protected_reports")
-        for version in [6, 5]:
+        for version in [7, 5]:
             legacy["version"] = version
             receipt.write_text(json.dumps(legacy), encoding="ascii")
             with self.assertRaisesRegex(ValueError, "rehearsal"):
                 self.prepare()
         legacy = json.loads(original)
         legacy["connectors"].pop("comparisons")
-        for version in [6, 4]:
+        for version in [7, 4]:
             legacy["version"] = version
             receipt.write_text(json.dumps(legacy), encoding="ascii")
             with self.assertRaisesRegex(ValueError, "rehearsal"):
@@ -338,7 +357,7 @@ class PackageDrafts(unittest.TestCase):
         receipt.write_bytes(original.replace(b'"preserved_upgrade": true', b'"preserved_upgrade": false'))
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
-        receipt.write_bytes(original.replace(b'"version": 6', b'"version": 6,"version": 1'))
+        receipt.write_bytes(original.replace(b'"version": 7', b'"version": 7,"version": 1'))
         with self.assertRaisesRegex(ValueError, "Duplicate field"):
             self.prepare()
         for key, value in [("ownership_pin", "a" * 64), ("blocked", 1), ("audited", 3), ("reinstalled", 1)]:

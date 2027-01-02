@@ -2757,6 +2757,64 @@ fn connector_streams_cannot_hide_excess_bytes_after_valid_records() {
 }
 
 #[test]
+fn offline_format_discovery_matches_the_frozen_workshop_exports() {
+    use seatwise::apps::{collector, grants::schema};
+
+    let activity = collector::formats_json();
+    let grants = schema::formats_json();
+    let layout = activity["formats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layout| layout["format"] == "signals-v2")
+        .unwrap();
+    let fields = layout["fixed_columns"].as_array().unwrap();
+    let header = include_str!("../examples/connector.signals-v2.csv")
+        .lines()
+        .next()
+        .unwrap();
+    assert!(
+        header
+            .split(',')
+            .take(fields.len())
+            .eq(fields.iter().map(|f| f.as_str().unwrap()))
+    );
+    assert_eq!(
+        fields.last().unwrap(),
+        &layout["specification"]["sha256_column"]
+    );
+
+    let bound = grants["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["key"] == "bound-flat")
+        .unwrap();
+    let mut records = include_str!("../examples/connector.grants.csv").lines();
+    let headers: Vec<_> = records.next().unwrap().split(',').collect();
+    assert!(
+        bound["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap())
+            .eq(headers.iter().copied())
+    );
+    let column = |name| headers.iter().position(|&field| field == name).unwrap();
+    for row in records {
+        let values: Vec<_> = row.split(',').collect();
+        let routes = &grants["flat_routes"][values[column("owner")]];
+        assert!(
+            routes
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| kind == values[column("kind")])
+        );
+    }
+}
+
+#[test]
 fn collector_upgrade_compares_all_dates_but_never_relaxes_a_reviewed_mapping() {
     use seatwise::apps::{ConnectorComparison, collector, portfolio::Workspace};
 
