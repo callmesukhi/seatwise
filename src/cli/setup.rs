@@ -73,7 +73,10 @@ pub(super) fn create(ui: &mut Terminal<'_>, path: &Path, start: Start) -> Result
             _ => connections::configure(ui, &mut policy)?,
         };
         rules(ui, &mut policy)?;
-        billing(ui, &mut policy)?;
+        ui.step("\n[4/5] Pricing and capacity")?;
+        if let Some(terms) = billing(ui, "no estimates")? {
+            policy["billing"] = terms;
+        }
         ui.step("\n[5/5] Validate configuration")?;
         let (_, config) = encode(&policy)?;
         writeln!(
@@ -281,19 +284,24 @@ fn rules(ui: &mut Terminal<'_>, policy: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn billing(ui: &mut Terminal<'_>, policy: &mut Value) -> Result<()> {
-    ui.step("\n[4/5] Pricing and capacity")?;
+pub(super) fn billing(ui: &mut Terminal<'_>, skip: &str) -> Result<Option<Value>> {
     let model = match number(
         ui,
-        "Billing: 1 no estimates, 2 prepaid, 3 per assignment",
+        &format!("Billing: 1 {skip}, 2 prepaid, 3 per assignment"),
         Some(1),
         1..=3,
     )? {
-        1 => return Ok(()),
+        1 => return Ok(None),
         2 => "prepaid",
         _ => "per_assignment",
     };
-    let currency = required(ui, "Three-letter currency (e.g. USD):")?.to_ascii_uppercase();
+    let currency = loop {
+        let code = required(ui, "Three-letter currency (e.g. USD):")?.to_ascii_uppercase();
+        if code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()) {
+            break code;
+        }
+        writeln!(ui.out, "  Enter three letters, for example USD.")?;
+    };
     let mut billing = json!({"model": model, "currency": currency});
     for (key, label) in [
         (
@@ -315,6 +323,5 @@ fn billing(ui: &mut Terminal<'_>, policy: &mut Value) -> Result<()> {
         "  {} {model}  |  View is free. Reusable seats are not mid-term refunds.",
         currency.escape_debug()
     )?;
-    policy["billing"] = billing;
-    Ok(())
+    Ok(Some(billing))
 }

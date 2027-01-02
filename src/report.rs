@@ -309,30 +309,12 @@ impl Summary {
             group
         }));
         seats.reverse();
-        let quarantined = people.quarantined().len();
-        let limitation = if quarantined > 0 {
-            Some("Incomplete inventory: quarantined records are missing. No capacity or cost estimates.".into())
-        } else {
-            config.billing().and_then(|billing| {
-                seats.iter().find_map(|row| {
-                    let purchased = billing.purchased(row.seat)? as usize;
-                    (purchased < row.assigned).then(|| format!(
-                        "{}: {} assigned exceeds {purchased} purchased. Check billing.purchased before estimating capacity or costs.",
-                        row.seat, row.assigned
-                    ))
-                })
-            })
-        };
-        let billing = config
-            .billing()
-            .filter(|_| limitation.is_none())
-            .map(|billing| estimate(billing, &mut seats));
         Self {
             as_of: as_of.to_string(),
             mapping_version: MAPPING_VERSION,
             audited: records.len(),
             excluded: people.rows().len() - records.len(),
-            quarantined,
+            quarantined: people.quarantined().len(),
             changes: targets.len(),
             reviews,
             keeps: records.len() - targets.len() - reviews,
@@ -347,10 +329,39 @@ impl Summary {
                 })
                 .collect(),
             seats,
-            billing,
-            limitation,
+            billing: None,
+            limitation: None,
             activity_gaps: people.header().activity_gaps().next().is_some(),
         }
+        .with_billing(config.billing())
+    }
+
+    /// Reprice the same inventory and decisions without reading new evidence.
+    /// Pass `None` to remove estimates. Check [`Self::limitation`] before using
+    /// the result: incomplete inventory or insufficient stock still blocks pricing.
+    #[must_use]
+    pub fn with_billing(mut self, terms: Option<&Billing>) -> Self {
+        for row in &mut self.seats {
+            row.monthly_price_cents = None;
+            row.capacity = None;
+        }
+        self.limitation = if self.quarantined > 0 {
+            Some("Incomplete inventory: quarantined records are missing. No capacity or cost estimates.".into())
+        } else {
+            terms.and_then(|billing| {
+                self.seats.iter().find_map(|row| {
+                    let purchased = billing.purchased(row.seat)? as usize;
+                    (purchased < row.assigned).then(|| format!(
+                        "{}: {} assigned exceeds {purchased} purchased. Check billing.purchased before estimating capacity or costs.",
+                        row.seat, row.assigned
+                    ))
+                })
+            })
+        };
+        self.billing = terms
+            .filter(|_| self.limitation.is_none())
+            .map(|billing| estimate(billing, &mut self.seats));
+        self
     }
 }
 
@@ -517,6 +528,46 @@ mod tests {
                     .all(|row| row.capacity.is_none())
             );
         }
+    }
+
+    #[test]
+    fn repricing_rechecks_stock_and_never_reuses_previous_capacity() {
+        let assigned = Config::from_toml_str(ASSIGNED).unwrap();
+        let short = Config::from_toml_str(&PREPAID.replace("full = 8", "full = 6")).unwrap();
+        let summary = run(PEOPLE, PREPAID).summary.with_billing(short.billing());
+        assert!(
+            summary
+                .limitation
+                .as_ref()
+                .unwrap()
+                .contains("7 assigned exceeds 6 purchased")
+        );
+        assert!(summary.billing.is_none());
+        assert!(
+            summary
+                .seats
+                .iter()
+                .all(|r| r.monthly_price_cents.is_none() && r.capacity.is_none())
+        );
+        let json = |s: Summary| serde_json::to_value(s).unwrap();
+        let expected = json(run(PEOPLE, ASSIGNED).summary);
+        assert_eq!(json(summary.with_billing(assigned.billing())), expected);
+        assert_eq!(
+            json(
+                run(PEOPLE, PREPAID)
+                    .summary
+                    .with_billing(assigned.billing())
+            ),
+            expected
+        );
+        assert_eq!(
+            json(run(PEOPLE, PREPAID).summary.with_billing(None)),
+            json(run(PEOPLE, "").summary)
+        );
+        let incomplete = run(&format!("{PEOPLE}\nshort,row"), "")
+            .summary
+            .with_billing(assigned.billing());
+        assert!(incomplete.billing.is_none() && incomplete.limitation.is_some());
     }
 
     #[test]

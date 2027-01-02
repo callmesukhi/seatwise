@@ -195,6 +195,44 @@ def check_figma_setup(directory, binary):
             if b"@" in output or (profiles / "figma.toml").read_bytes() != previous:
                 raise SystemExit("Figma setup disclosed identities or changed the original profile")
 
+        original = policy.read_bytes()
+        editor = [*command, "edit", "west"]
+        terms = b"4\n2\nusd\n2450\n1000\n500\n8\n2\n2\n"
+        prompt = b"Back up and replace this Figma policy?"
+
+        def change_policy(_):
+            policy.write_bytes(original + b"# concurrent edit\n")
+            return b"y\n"
+
+        status, output = terminal_confirmation(workspace, editor, terms + b"n\n", prompt, change_policy)
+        if (status != 1 or b"settings changed during editing" not in output
+                or policy.read_bytes() != original + b"# concurrent edit\n" or list(workspace.glob("*.bak"))):
+            raise SystemExit("Expected Figma pricing to stop on a concurrent edit")
+        before = policy.read_bytes()
+        inventory = source.read_bytes()
+
+        def change_people(preview):
+            if b"USD 226.00" not in preview or b"Immediate invoice savings" not in preview or b"@" in preview:
+                raise SystemExit("Expected an aggregate prepaid forecast before saving")
+            source.write_bytes(inventory + b"\n")
+            return b"y\n"
+
+        status, output = terminal_confirmation(workspace, editor, terms + b"y\n", prompt, change_people)
+        if (status != 1 or b"preview pricing again" not in output
+                or policy.read_bytes() != before or list(workspace.glob("*.bak"))):
+            raise SystemExit("Expected pricing to stop on a changed People export")
+        source.write_bytes(inventory)
+        status, output = terminal_confirmation(workspace, editor, terms + b"y\n", prompt, lambda _: b"y\n")
+        backup, = workspace.glob("west.*.bak")
+        if (status or b"@" in output or backup.read_bytes() != before
+                or any(p.stat().st_mode & 0o777 != 0o600 for p in (policy, backup))):
+            raise SystemExit("Expected a private Figma policy and exact backup")
+        run_isolated(command[0], workspace, env, "audit", "--app", "west", "--export", "priced.json")
+        priced = json.loads((workspace / "priced.json").read_bytes())
+        if (priced["changes"] != 2 or priced["billing"]["current_monthly_cents"] != 22600
+                or priced["billing"]["immediate_savings_cents"] != 0):
+            raise SystemExit("Pricing changed protected decisions or claimed a prepaid refund")
+
 
 def check_first_inventory(directory, binary):
     with TemporaryDirectory(prefix="seatwise inventory ") as temp:

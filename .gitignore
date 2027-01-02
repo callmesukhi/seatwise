@@ -26,4 +26,6 @@ request-*.json
 !/tests/fixtures/**/*.csv
 /seatwise.toml
 /seatwise.figma.*.toml
+/*.toml.tmp
+/*.[0-9]*.bak
 seatwise.d/

@@ -75,7 +75,7 @@ const COMMON: &[Task] = &[
     (
         "10",
         "Edit subscription settings",
-        "Change inventory, policy, owner or pricing",
+        "Change inventory, policy, owner or pricing, including local Figma billing",
     ),
 ];
 const EVIDENCE: &[Task] = &[
@@ -1269,6 +1269,103 @@ mod tests {
             assert!(screen.contains("Profile west uses the same policy"));
             assert!(screen.contains("Added Figma as east"));
             assert!(load("east").unwrap().account.is_none());
+        });
+    }
+
+    #[test]
+    fn guided_figma_pricing_preserves_protections_and_refuses_shared_policies() {
+        use std::{fs, path::Path};
+
+        super::super::reader::tests::reader_workspace("figma-billing", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            fs::write(
+                "incoming/team.csv",
+                include_str!("../../../examples/people.sample.csv"),
+            )
+            .unwrap();
+            let settings = "version=1\napplication='figma'\nworkspace='west'\nconfig='west.toml'\n\
+                            csv='incoming/team.csv'\nas_of='2026-12-20'\n";
+            let policy = "# Keep this note\nfigma_plan='organization'\n[policies]\n\
+                          protected_users=['casey@example.com']\nminimum_seat_by_department={'Sales.A'='Dev'}";
+            fs::write("seatwise.d/west.toml", settings).unwrap();
+            fs::write("west.toml", policy).unwrap();
+            let backups = || {
+                fs::read_dir(".")
+                    .unwrap()
+                    .map(|f| f.unwrap().path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "bak"))
+                    .map(|p| fs::read_to_string(p).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let prepaid = "10\nwest\n4\n2\ninvalid-currency\nusd\n2450\n1000\n500\n8\n2\n2\n";
+            let screen = run_home(&format!("{prepaid}y\n\n\n")).unwrap();
+            assert!(screen.contains("Enter three letters") && !screen.contains("invalid-currency"));
+            assert!(
+                screen.contains("Proposed: USD") && screen.contains("Full: 2450 | purchased 8")
+            );
+            assert!(screen.contains("USD 226.00") && screen.contains("Immediate invoice savings"));
+            assert!(!screen.contains('@') && !screen.contains("Sales.A"));
+            assert_eq!(fs::read_to_string("west.toml").unwrap(), policy);
+            assert!(backups().is_empty());
+            let screen = run_home(&format!("{prepaid}\ny\n5\n\n")).unwrap();
+            assert!(screen.contains("Full: 2450 cents/month | purchased 8"));
+            let priced = fs::read_to_string("west.toml").unwrap();
+            assert!(priced.starts_with(policy));
+            assert_eq!(backups(), [policy]);
+            assert!(
+                run_home(&format!("{prepaid}\n"))
+                    .unwrap()
+                    .contains("No pricing changes")
+            );
+            assert_eq!(backups().len(), 1);
+
+            let screen = run_home("10\nwest\n4\n3\neur\n1250\n600\n0\ny\ny\n5\n\n").unwrap();
+            assert!(screen.contains("Current: USD") && screen.contains("Proposed: EUR"));
+            let (old, new) = screen.split_once("Proposed pricing:").unwrap();
+            assert!(old.contains("USD 226.00") && !new.contains("USD 226.00"));
+            assert!(new.contains("Pay-per-assignment estimate") && new.contains("EUR 99.50"));
+            let updated = crate::Config::load(Path::new("west.toml")).unwrap();
+            let billing = updated.billing().unwrap();
+            assert_eq!(billing.purchased(crate::Seat::Full), None);
+            assert_eq!(billing.monthly_price_cents(crate::Seat::Collab), 0);
+            assert_eq!(
+                updated.policies(),
+                crate::Config::from_toml_str(policy).unwrap().policies()
+            );
+            assert_eq!(
+                fs::read_to_string("seatwise.d/west.toml").unwrap(),
+                settings
+            );
+            assert!(backups().contains(&priced));
+
+            fs::write("incoming/other.toml", policy).unwrap();
+            fs::write(
+                "seatwise.d/west.toml",
+                settings.replace("west.toml", "incoming/other.toml"),
+            )
+            .unwrap();
+            let error = run_home("10\nwest\n4\n").unwrap_err();
+            assert!(error.to_string().contains("in the working directory"));
+            fs::write("seatwise.d/west.toml", settings).unwrap();
+            #[cfg(unix)]
+            {
+                fs::hard_link("west.toml", "alias.toml").unwrap();
+                let error = run_home("10\nwest\n4\n").unwrap_err();
+                assert!(error.to_string().contains("hard links"));
+                fs::remove_file("alias.toml").unwrap();
+            }
+            let shared = settings
+                .replace("workspace='west'", "workspace='east'")
+                .replace("west.toml", "./west.toml");
+            fs::write("seatwise.d/east.toml", shared).unwrap();
+            let error = run_home("10\nwest\n4\n").unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("profile east uses the same Figma policy")
+            );
+            assert_eq!(backups().len(), 2);
         });
     }
 

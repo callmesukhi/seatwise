@@ -1,11 +1,13 @@
-//! Review a new Figma subscription against its own policy and People evidence.
+//! Connect Figma subscriptions and manage their local policies.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{Application, Profile, Result, Terminal};
+use crate::Seat;
 use crate::cli::{
     activity::latest_delivery,
     apps::{self, figma_tenant, portfolio::Coverage, setup},
@@ -13,6 +15,7 @@ use crate::cli::{
     managed::read_artifact,
     parse_config, review,
 };
+use crate::config::Billing;
 
 fn choose_policy(
     ui: &mut Terminal<'_>,
@@ -89,6 +92,12 @@ pub(in crate::cli::apps) fn configure(
         config.mode(),
         config.billing().map_or("not configured", |b| b.currency())
     )?;
+    if config.billing().is_none() {
+        writeln!(
+            ui.out,
+            "For a separate local policy, add pricing later with `seatwise app edit {key}`, setting 4."
+        )?;
+    }
     writeln!(
         ui.out,
         "Protected users: {} | protected groups: {} | department minimums: {}",
@@ -144,6 +153,168 @@ pub(in crate::cli::apps) fn configure(
         return Err("Figma evidence changed during setup; review it again".into());
     }
     Ok(true)
+}
+
+fn editable_policy(key: &str, path: &Path) -> Result<PathBuf> {
+    let policy = path.canonicalize()?;
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_file()
+        || policy.extension().is_none_or(|ext| ext != "toml")
+        || policy.parent() != Some(Path::new(".").canonicalize()?.as_path())
+    {
+        return Err("edit pricing only in a regular .toml policy in the working directory".into());
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
+        return Err("use a dedicated Figma policy without hard links".into());
+    }
+    for (other_key, other) in apps::profiles()? {
+        let Some(other_path) = other.config else {
+            continue;
+        };
+        if other_key != key
+            && other_path.canonicalize().map_err(|_| {
+                format!(
+                    "cannot check the Figma policy for {other_key}; verify its path before editing"
+                )
+            })? == policy
+        {
+            return Err(format!(
+                "profile {other_key} uses the same Figma policy; separate the policies before changing pricing"
+            )
+            .into());
+        }
+    }
+    Ok(policy)
+}
+
+fn show_pricing(ui: &mut Terminal<'_>, label: &str, terms: &Billing) -> Result<()> {
+    writeln!(
+        ui.out,
+        "{label}: {} | {:?} | monthly rates in hundredths",
+        terms.currency(),
+        terms.model()
+    )?;
+    for seat in Seat::ALL.into_iter().rev().filter(|s| s.is_paid()) {
+        write!(ui.out, "  {seat}: {}", terms.monthly_price_cents(seat))?;
+        if let Some(count) = terms.purchased(seat) {
+            write!(ui.out, " | purchased {count}")?;
+        }
+        writeln!(ui.out)?;
+    }
+    Ok(())
+}
+
+fn pricing_audit(key: &str, profile: &Profile) -> Result<apps::portfolio::FigmaAudit> {
+    let (file, day) =
+        inventory(profile)?.ok_or("no current People export for the pricing preview")?;
+    let bytes = read_artifact(&file, "Figma People CSV", 64)?;
+    let mut coverage = Coverage::default();
+    coverage.checks.track_roster(profile, false);
+    let audit = apps::portfolio::FigmaAudit::load(key, profile, &file, day, &bytes, &mut coverage)?;
+    coverage.checks.validate().map_err(|(_, message)| message)?;
+    Ok(audit)
+}
+
+pub(super) fn edit_pricing(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    profile: &Profile,
+    settings: &Path,
+    original: &str,
+) -> Result<()> {
+    let file = profile.config.as_deref().ok_or("missing Figma policy")?;
+    let policy = editable_policy(key, file)?;
+    let text = config_text(&policy)?;
+    let config = parse_config(&text, &file.to_string_lossy())?;
+    figma_tenant(&config, profile.account.as_deref())?;
+    profile.check_figma_activity(&config)?;
+    writeln!(
+        ui.out,
+        "Policy: {}. Pricing also applies to standalone audits using this file.",
+        file.to_string_lossy().escape_debug()
+    )?;
+    if let Some(terms) = config.billing() {
+        show_pricing(ui, "Current", terms)?;
+    } else {
+        writeln!(ui.out, "Current: no billing configured.")?;
+    }
+    let Some(terms) = setup::billing(ui, "cancel without changes")? else {
+        return Ok(());
+    };
+    let mut document: toml::Table =
+        toml::from_str(&text).map_err(|_| "cannot read the Figma policy for editing")?;
+    document.insert("billing".into(), toml::Value::try_from(&terms)?);
+    let updated = if config.billing().is_none() {
+        let section = toml::to_string_pretty(&serde_json::json!({"billing": terms}))?;
+        format!("{text}\n{section}")
+    } else {
+        toml::to_string_pretty(&document)?
+    };
+    let proposed = parse_config(&updated, "proposed Figma policy")?;
+    if toml::from_str::<toml::Table>(&updated).as_ref() != Ok(&document) {
+        return Err("cannot preserve the other Figma policy settings".into());
+    }
+    if proposed.billing() == config.billing() {
+        writeln!(ui.out, "No pricing changes.")?;
+        return Ok(());
+    }
+    let new_terms = proposed.billing().ok_or("missing proposed pricing")?;
+    show_pricing(ui, "Proposed", new_terms)?;
+    let reviewed = if profile.inventory_source().is_some()
+        && ui.confirm(
+            "Preview costs using the saved People export and evidence?",
+            false,
+        )? {
+        let audit = pricing_audit(key, profile)?;
+        if config_text(&policy)? != text {
+            return Err("settings changed during editing; reload before retrying".into());
+        }
+        let summary = audit.report.summary;
+        writeln!(
+            ui.out,
+            "All proposals for {key} on {} UTC, not approved changes.",
+            summary.as_of
+        )?;
+        if config.billing().is_some() {
+            writeln!(ui.out, "Current pricing:")?;
+            review::financials(ui, &summary)?;
+        }
+        writeln!(ui.out, "Proposed pricing:")?;
+        review::summary(ui, &summary.with_billing(Some(new_terms)))?;
+        Some(audit.review_id)
+    } else {
+        None
+    };
+    if config.billing().is_some() {
+        writeln!(
+            ui.out,
+            "All billing terms will be replaced. Only the backup retains comments and formatting."
+        )?;
+    }
+    writeln!(ui.out, "No licenses will change.")?;
+    if !ui.confirm("Back up and replace this Figma policy?", false)? {
+        return Ok(());
+    }
+    if !settings.symlink_metadata()?.is_file()
+        || fs::read_to_string(settings)? != original
+        || editable_policy(key, file)? != policy
+        || config_text(&policy)? != text
+    {
+        return Err("settings changed during editing; reload before retrying".into());
+    }
+    if let Some(id) = reviewed {
+        if pricing_audit(key, profile)?.review_id != id {
+            return Err("Figma evidence or policy changed; preview pricing again".into());
+        }
+    }
+    let backup = super::backup_and_save(&policy, &text, Some(&updated))?;
+    writeln!(
+        ui.out,
+        "Saved pricing. Original policy: {}. Recheck scheduled settings and re-audit before review.",
+        backup.to_string_lossy().escape_debug()
+    )?;
+    Ok(())
 }
 
 fn inventory(profile: &Profile) -> Result<Option<(PathBuf, Date)>> {

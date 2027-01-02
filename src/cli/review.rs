@@ -281,7 +281,7 @@ fn decisions(ui: &mut Terminal<'_>, s: &Summary, can_select: bool) -> io::Result
     Ok(())
 }
 
-fn financials(ui: &mut Terminal<'_>, s: &Summary) -> io::Result<()> {
+pub(super) fn financials(ui: &mut Terminal<'_>, s: &Summary) -> io::Result<()> {
     let accent = ui.style(AnsiColor::Cyan);
     let warn = ui.style(AnsiColor::Yellow);
     if let Some(reason) = &s.limitation {

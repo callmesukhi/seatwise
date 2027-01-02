@@ -23,7 +23,7 @@ Before a scheduled audit, use `:days` or `seatwise app list --scheduled` to [mat
 
 For scripts, `seatwise app add figma --name design --config seatwise.toml` registers an existing policy. Run `seatwise audit --app design people.csv --as-of YYYY-MM-DD` with your People CSV and its UTC export date. Each profile in `seatwise.d/` uses paths relative to the working directory. Supply `--csv FILE --as-of YYYY-MM-DD` or `--inbox DIR` when adding a profile to save a default source. Override both the CSV and its date together. Existing Figma commands continue to work without profiles.
 
-Use `app edit design` setting **3** to [require a verified Figma directory and optional file activity](docs/applications.md#save-figma-evidence). Single and portfolio audits then use the same evidence, including scheduled runs.
+Use `seatwise app edit design` setting **3** to [require a verified Figma directory and optional file activity](docs/applications.md#save-figma-evidence). Single and portfolio audits then use the same evidence, including scheduled runs. Choose **4** to [add or replace Figma pricing](docs/applications.md#update-a-subscription) in a dedicated local policy.
 
 ## Choose an application
 

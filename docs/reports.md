@@ -42,7 +42,7 @@ For named department totals, add `--directory directory.csv --departments` to an
 
 Without `[billing]` there are no price estimates. Use a complete export for the population covered by the contract. The starting inventory counts **all accepted rows**, even excluded guests. The projection assumes every proposed move and leaves all other seats unchanged. If any records are quarantined or assignments exceed purchases in any tier, Seatwise withholds capacity and cost estimates but still makes recommendations.
 
-To try the calculation, add this table to a **copy** of the [example policy](../examples/seatwise.toml). These are fictional amounts, not Figma prices:
+For a named Figma profile, use [subscription setting 4](applications.md#update-a-subscription) to compare rates against the saved export before saving. In Rust, `summary.with_billing(config.billing())` recalculates the financials without reevaluating the decisions. To try the calculation manually, add this table to a **copy** of the [example policy](../examples/seatwise.toml). These are fictional amounts, not Figma prices:
 
 ```toml
 [billing]

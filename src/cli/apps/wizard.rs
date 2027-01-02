@@ -1052,7 +1052,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         )?;
         writeln!(
             ui.out,
-            "  3  Configure verified directory and optional Activity Logs evidence"
+            "  3  Configure verified directory and optional Activity Logs evidence\n  4  Set up or replace pricing in an unshared local Figma policy"
         )?;
     }
     writeln!(
@@ -1153,6 +1153,9 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 Some(p.max_changes as u32),
                 1..=500,
             )? as usize;
+        }
+        "4" if profile.config.is_some() => {
+            return figma::edit_pricing(ui, key, &profile, path, &original);
         }
         "4" if profile
             .policy
