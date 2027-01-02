@@ -69,7 +69,9 @@ seatwise audit
 
 ### Guided setup
 
-When you **connect Figma from the application menu** without a policy, choose your plan first. Professional lacks the [required People export](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests), so setup stops without writing files. Organization and `unknown` go straight to offline audit settings. Only commercial Enterprise offers live setup, still off by default. A known edition is saved as `figma_plan` even for an offline audit. Existing policies are reused. Standalone `seatwise init` starts at step 1.
+When you **connect Figma from the application menu**, choose a profile key, then a policy. Enter uses the displayed path (`seatwise.toml` by default) or starts setup there if it's missing. Type `:file` to choose another trusted policy, including a v0.2.0 policy, `:new` to create `seatwise.figma.PROFILE.toml` in the working directory, or `-` to cancel. Existing files are never overwritten.
+
+For a new policy, choose your plan. Professional lacks the [required People export](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests), so setup stops without writing files. Organization and `unknown` go straight to offline audit settings. Only commercial Enterprise offers live setup, still off by default. A known edition is saved as `figma_plan` even for an offline audit. Standalone `seatwise init` starts at step 1.
 
 1. Press Enter for **audit only**, or choose Figma Direct, an identity provider or [hybrid ownership](approvals.md#hybrid-ownership). Live setup requires commercial Enterprise and the Figma SAML tenant ID. For hybrid, enter distinct owner keys, for example `figma,okta`.
 2. Map existing assignments by ID. Enter the four group IDs for Okta or Entra, or leave them for discovery. [Comparison-only directories](providers.md) need four group or role IDs up front. List direct owners and each hybrid population by **native Figma user ID**. Empty lists allow no changes; don't rename groups or guess who owns an assignment.
@@ -78,6 +80,8 @@ When you **connect Figma from the application menu** without a policy, choose yo
 5. Review the local settings. Each connection defaults to **stay offline**. Only an explicit check reads saved credentials or prompts privately to save or replace them. Checks read live group mappings where applicable and Figma inventory. Figma GET Users can bind accounts to SCIM. Confirm discovered group IDs only after reviewing the assignments. Saved tokens remain in the OS store even if you cancel the file. Read access doesn't prove safe changes.
 
 Confirm file creation. Every new policy starts with dry run and administrator protection on, upgrades and downgrades off. If you deferred mapping, use `seatwise okta groups` or `seatwise entra groups` after login and review the returned IDs before adding them to the policy.
+
+Connecting a profile is a separate decision. Review the plan, management mode, billing currency and protection counts. Provide the People export and optional [independent evidence](applications.md#save-figma-evidence) for a local preview, or skip the inventory to set it up later. **Enter at the final save prompt declines the profile.** A policy you already created stays available for `:file`.
 
 At the audit prompts enter `people.csv` and the actual export date, not today's date or the last activity date. You can audit historical data. [Scheduled audits](reports.md#schedule-an-offline-audit), saving live review plans and applying changes require an export from today or yesterday UTC.
 

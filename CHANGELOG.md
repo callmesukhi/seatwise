@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Connect Figma](docs/first-audit.md#guided-setup) with a chosen policy, preview local People evidence and confirm the profile separately. Guided setup checks for duplicate tenants and exports before saving. The [upgrade rehearsal](docs/releasing.md#rehearse-on-a-clean-machine) also checks v0.2.0 directory protections and prepaid decisions.
 - [Protect renewal alerts](docs/applications.md#protect-a-renewal-schedule) against missing subscriptions and changed deadlines with `renewals --show-notice-pin` and `--expect-notice-pin`, guided task **6** or `Workspace::renewals_with_pin`.
 - Choose **3** in the [installer](docs/install.md#install-the-verified-cli-for-your-user) to create or reopen a workspace in your home folder. Both actions require confirmation.
 - `contracts list` identifies policy tiers missing from an existing rate table. Use [subscription setting 5](docs/applications.md#update-a-subscription) to add a confirmed rate without replacing other pricing or renewal terms.

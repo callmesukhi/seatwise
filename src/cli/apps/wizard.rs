@@ -14,6 +14,7 @@ use crate::apps::grants::DirectoryCheck;
 use crate::apps::{Application, Collection, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
+pub(super) mod figma;
 mod mapping;
 
 pub(super) fn choose_plan(
@@ -803,7 +804,7 @@ fn rebind(
     if !valid_key(&workspace) || workspace == profile.workspace {
         return Err("choose a new lowercase workspace key, distinct from the original".into());
     }
-    let mut replacement = super::new_profile(app, workspace, None);
+    let mut replacement = super::new_profile(app, workspace);
     if !configure(ui, app, &mut replacement)? {
         return Ok(());
     }
@@ -1568,14 +1569,10 @@ pub(super) fn first_inventory_target(
         if profile.scope().shares_edition_account(other.scope()) {
             coverage.check_sibling_edition(&other, date)?;
         } else if other.application == profile.application {
-            let account = other.account.as_deref();
-            if let Some(file) = &other.config {
-                coverage.check_subscription(
-                    &other,
-                    super::figma_tenant(&super::load_config(file)?, account)?,
-                )?;
+            if other.config.is_some() {
+                figma::include_other(&mut coverage, &other, true)?;
             } else {
-                coverage.check_subscription(&other, account)?;
+                coverage.check_subscription(&other, other.account.as_deref())?;
             }
         }
     }
@@ -1603,17 +1600,7 @@ pub(super) fn first_inventory(
                     display: Option<&mut Terminal<'_>>|
      -> Result<String> {
         if profile.config.is_some() {
-            let audit =
-                super::portfolio::FigmaAudit::load(key, &profile, &csv, date, bytes, coverage)?;
-            if audit.report.summary.quarantined != 0 {
-                return Err(
-                    "resolve quarantined People records before saving the inventory".into(),
-                );
-            }
-            if let Some(ui) = display {
-                crate::cli::review::summary(ui, &audit.report.summary)?;
-            }
-            Ok(audit.review_id)
+            figma::preview(display, key, &profile, &csv, date, bytes, coverage)
         } else if let Some(ui) = display {
             profile.check_mapped_headers(bytes)?;
             let (_, evaluation) = super::audit_summary(ui, &profile, bytes, date, coverage)?;
@@ -1687,7 +1674,7 @@ pub(super) fn backup_and_save(
     })
 }
 
-pub(super) fn figma_sources(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
+fn figma_sources(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     writeln!(
         ui.out,
         "A saved directory requires a verified Figma ID for every person on the People export date."
@@ -2363,7 +2350,7 @@ mod tests {
     #[test]
     fn subscription_previews_leave_no_policy_and_distinguish_reader_from_proposals() {
         let app = crate::apps::find("miro").unwrap();
-        let mut profile = super::super::new_profile(app, "boards".into(), None);
+        let mut profile = super::super::new_profile(app, "boards".into());
         let mut screen = Vec::new();
         let mut input = &b"?enterprise\n?Enterprise-FLP\n-\n"[..];
         let mut ui = Terminal {
@@ -2979,7 +2966,7 @@ mod tests {
         assert_eq!(contract.tiers["sales"].purchased, Some(3));
         assert!(contract.tiers["view-only"].unlimited);
         assert_eq!(contract.tiers["view-only"].purchased, None);
-        let mut profile = super::super::new_profile(app, "sales".into(), None);
+        let mut profile = super::super::new_profile(app, "sales".into());
         profile.policy = Some(policy);
         profile.contract = Some(contract);
         profile.validate().unwrap();

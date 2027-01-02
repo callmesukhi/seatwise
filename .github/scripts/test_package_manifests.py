@@ -244,7 +244,11 @@ class PackageDrafts(unittest.TestCase):
                 "os": host, "machine": machine, "revision": self.revision, "candidate": self.version,
                 "binary_sha256": hashlib.sha256(self.headers[target] + bytes(8192)).hexdigest(),
                 "baseline": "0.2.0", "baseline_sha256": baseline, "kind": "installation_rehearsal",
-                "version": 5, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
+                "version": 6, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
+                "protected_reports": {
+                    "summary": "11d497a76aa2f799a1b29caf62397834e795e09c8a450cfa47bfadbc5d1ad83e",
+                    "records": "8362f9a22bf0d309c603a8066c066c70010ef4a59f24b314847d1323204327d9",
+                },
                 "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
                 "provider_schedule": {
                     "ownership_pin": "108d576d9284960e63d2150d381028a4af82e8713ba752df657336947d518716",
@@ -285,7 +289,7 @@ class PackageDrafts(unittest.TestCase):
         extra.unlink()
         for key, value in [("baseline_sha256", "a" * 64), ("binary_sha256", "b" * 64),
                            ("revision", self.revision[:12] + "0" * 28), ("candidate", "1.2.4"),
-                           ("machine", "arm64"), ("os", "darwin"), ("version", True), ("version", 4)]:
+                           ("machine", "arm64"), ("os", "darwin"), ("version", True), ("version", 5)]:
             result = json.loads(original)
             result[key] = value
             receipt.write_text(json.dumps(result), encoding="ascii")
@@ -295,8 +299,21 @@ class PackageDrafts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
         legacy = json.loads(original)
+        for level in ("summary", "records"):
+            changed = json.loads(original)
+            changed["protected_reports"][level] = "a" * 64
+            receipt.write_text(json.dumps(changed), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "rehearsal"):
+                self.prepare()
+        legacy.pop("protected_reports")
+        for version in [6, 5]:
+            legacy["version"] = version
+            receipt.write_text(json.dumps(legacy), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "rehearsal"):
+                self.prepare()
+        legacy = json.loads(original)
         legacy["connectors"].pop("comparisons")
-        for version in [5, 4]:
+        for version in [6, 4]:
             legacy["version"] = version
             receipt.write_text(json.dumps(legacy), encoding="ascii")
             with self.assertRaisesRegex(ValueError, "rehearsal"):
@@ -321,7 +338,7 @@ class PackageDrafts(unittest.TestCase):
         receipt.write_bytes(original.replace(b'"preserved_upgrade": true', b'"preserved_upgrade": false'))
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
-        receipt.write_bytes(original.replace(b'"version": 5', b'"version": 5,"version": 1'))
+        receipt.write_bytes(original.replace(b'"version": 6', b'"version": 6,"version": 1'))
         with self.assertRaisesRegex(ValueError, "Duplicate field"):
             self.prepare()
         for key, value in [("ownership_pin", "a" * 64), ("blocked", 1), ("audited", 3), ("reinstalled", 1)]:

@@ -417,7 +417,7 @@ mod tests {
         let custom = crate::apps::find("custom").unwrap();
         let configure = |window: &str, coverage: u32| {
             let mut screen = Vec::new();
-            let mut profile = apps::new_profile(custom, "trial".into(), None);
+            let mut profile = apps::new_profile(custom, "trial".into());
             let input = format!(
                 "team\n\n:csv\nexamples/licenses.sample.csv\n2026-12-20\n\
                  1\n2\n4\n3\n5\ny\n\n\ny\ny\n365\n\n\n\ny\n\
@@ -493,7 +493,7 @@ mod tests {
                     color: false,
                 },
                 app,
-                &mut apps::new_profile(app, "trial".into(), None),
+                &mut apps::new_profile(app, "trial".into()),
             )
             .unwrap();
             assert!(!kept);
@@ -549,7 +549,7 @@ mod tests {
         let custom = crate::apps::find("custom").unwrap();
         for confirm in ["y", ""] {
             let mut screen = Vec::new();
-            let mut profile = apps::new_profile(custom, "trial".into(), None);
+            let mut profile = apps::new_profile(custom, "trial".into());
             let input = format!("{answers}\n{confirm}\n");
             let kept = super::super::configure(
                 &mut Terminal {
@@ -574,7 +574,7 @@ mod tests {
             );
             assert_eq!(profile.as_of.as_deref(), Some("2026-12-20"));
         }
-        let mut profile = apps::new_profile(custom, "trial".into(), None);
+        let mut profile = apps::new_profile(custom, "trial".into());
         let input = answers.replace("last_premium", "typo\n7") + "\ny\n";
         let mut screen = Vec::new();
         let kept = super::super::configure(

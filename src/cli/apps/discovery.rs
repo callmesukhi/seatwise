@@ -17,7 +17,7 @@ const START: &[Task] = &[
     (
         "1",
         "Connect an application",
-        "Add a profile or map a custom CSV with :csv",
+        "Add a profile, choose a Figma policy with :file or :new, or map a custom CSV with :csv",
     ),
     (
         "0",
@@ -1176,6 +1176,103 @@ mod tests {
     }
 
     #[test]
+    fn guided_figma_checks_the_chosen_policy_and_people_before_creating_a_profile() {
+        use std::{fs, path::Path};
+
+        super::super::reader::tests::reader_workspace("figma-policy", || {
+            let people = include_str!("../../../examples/people.sample.csv");
+            let policy = "figma_plan='enterprise'\nmode='figma_direct'\n\
+                [figma_direct]\ntenant_id='123456'\nallowed_user_ids=[]\n\
+                [policies]\nprotected_users=['casey@example.com']\n";
+            fs::write("seatwise.toml", "mode='audit_only'").unwrap();
+            fs::write("old.toml", policy).unwrap();
+            fs::create_dir("incoming").unwrap();
+            fs::write("incoming/team.csv", people).unwrap();
+            fs::write("bad.toml", "secret='do-not-display'").unwrap();
+            let screen = run_home("1\nfigma\n1\nstudio\n:file\nbad.toml\n-\n\n").unwrap();
+            assert!(screen.contains("invalid configuration") && !screen.contains("do-not-display"));
+            assert!(!Path::new("seatwise.d").exists());
+            let connect = "1\nfigma\n1\nstudio\n:file\nmissing.toml\nold.toml\nincoming/team.csv\n2026-12-20\n\n";
+            let screen = run_home(&format!("{connect}\n\n")).unwrap();
+            assert!(screen.contains("File not found") && screen.contains("Profile not saved"));
+            assert!(
+                screen.contains("enterprise | figma_direct")
+                    && screen.contains("Protected users: 1")
+            );
+            assert!(
+                screen.contains("12 audited")
+                    && !screen.contains('@')
+                    && !screen.contains("123456")
+            );
+            assert!(!Path::new("seatwise.d").exists());
+
+            let screen = run_home(&format!("{connect}y\n3\n\n")).unwrap();
+            assert!(screen.contains("audited assignments: 12 | proposals: 2"));
+            let saved = load("studio").unwrap();
+            assert_eq!(saved.config.as_deref(), Some(Path::new("old.toml")));
+            assert_eq!(saved.account.as_deref(), Some("123456"));
+            assert_eq!(fs::read_to_string("old.toml").unwrap(), policy);
+            assert_eq!(fs::read_to_string("incoming/team.csv").unwrap(), people);
+
+            fs::write("copy.csv", people).unwrap();
+            for (input, reason) in [
+                (":file\nold.toml\n\n\n", "duplicate subscription"),
+                ("\ncopy.csv\n2026-12-20\n\n", "duplicate inventory"),
+            ] {
+                let err = run_home(&format!("1\nfigma\n1\nwest\n{input}")).unwrap_err();
+                assert!(err.to_string().contains(reason), "{err}");
+                assert!(!Path::new("seatwise.d/west.toml").exists());
+            }
+        });
+    }
+
+    #[test]
+    fn guided_figma_can_start_a_separate_policy_and_refuses_a_shared_empty_inbox() {
+        use std::{fs, path::Path};
+
+        super::super::reader::tests::reader_workspace("figma-multi", || {
+            fs::write("seatwise.toml", "figma_plan='enterprise'").unwrap();
+            fs::create_dir_all("incoming/west").unwrap();
+            let connect = "1\nfigma\n1\nwest\n:new\n";
+            let dedicated = Path::new("seatwise.figma.west.toml");
+            let screen = run_home(&format!("{connect}professional\n\n")).unwrap();
+            assert!(screen.contains("Cannot connect") && !dedicated.exists());
+            let screen = run_home(&format!(
+                "{connect}organization\n{}\n\n\n\n",
+                "\n".repeat(9)
+            ))
+            .unwrap();
+            assert!(screen.contains("Profile not saved") && !Path::new("seatwise.d").exists());
+            assert_eq!(
+                crate::Config::load(dedicated).unwrap().figma_plan(),
+                Some(crate::FigmaPlan::Organization)
+            );
+            let screen = run_home(&format!(
+                "{connect}:file\nseatwise.figma.west.toml\n:inbox\nincoming/west\n\ny\n\n"
+            ))
+            .unwrap();
+            assert!(
+                screen.contains("already exists")
+                    && screen.contains("Evidence has not been verified")
+            );
+            assert_eq!(load("west").unwrap().config.as_deref(), Some(dedicated));
+            let error = run_home("1\nfigma\n1\neast\n\n:inbox\n./incoming/west\n\n").unwrap_err();
+            assert!(error.to_string().contains("separate inbox"));
+            assert_eq!(
+                fs::read_to_string("seatwise.toml").unwrap(),
+                "figma_plan='enterprise'"
+            );
+            assert!(!Path::new("seatwise.d/east.toml").exists());
+            let screen =
+                run_home("1\nfigma\n1\neast\n:file\n./seatwise.figma.west.toml\n\n\ny\n\n")
+                    .unwrap();
+            assert!(screen.contains("Profile west uses the same policy"));
+            assert!(screen.contains("Added Figma as east"));
+            assert!(load("east").unwrap().account.is_none());
+        });
+    }
+
+    #[test]
     fn guided_audit_uses_a_one_time_csv_unless_explicitly_saved() {
         use std::fs;
         use std::path::Path;
@@ -1259,7 +1356,21 @@ mod tests {
                 screen.contains("12 audited") && screen.contains("Portfolio audit not started")
             );
 
-            fs::write("seatwise.d/other.toml", settings.replace("design", "other")).unwrap();
+            fs::write(
+                "seatwise.d/other.toml",
+                format!(
+                    "{}csv='incoming/people.csv'\nas_of='2026-12-20'\n",
+                    settings.replace("design", "other")
+                ),
+            )
+            .unwrap();
+            assert!(
+                run_home(copy)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("duplicate inventory")
+            );
+            assert!(!destination.exists());
             fs::write(
                 "policy.toml",
                 "figma_plan='enterprise'\nmode='figma_direct'\n\

@@ -98,7 +98,7 @@ def roster_pin(output):
     return pins[0]
 
 
-def terminal_confirmation(directory, command, initial, prompt, reply):
+def terminal_confirmation(directory, command, initial, prompt, reply, *, timeout=20):
     import select
     import time
 
@@ -114,10 +114,11 @@ def terminal_confirmation(directory, command, initial, prompt, reply):
                 os.write(master, initial)
             output = bytearray()
             answered = False
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + timeout
             while process.poll() is None or select.select([master], [], [], 0)[0]:
                 if time.monotonic() >= deadline:
-                    raise SystemExit("Timed out waiting for terminal confirmation or exit")
+                    phase = "exit after" if answered else "prompt"
+                    raise SystemExit(f"Timed out after {timeout}s waiting for {phase} {prompt!r}")
                 if not select.select([master], [], [], 0.1)[0]:
                     continue
                 output.extend(os.read(master, 4096))
@@ -143,14 +144,56 @@ def check_first_workspace(directory, binary):
         home = Path(temp)
         folder = home / "Seatwise Workspace"
         command = [directory / binary, "install", "--welcome"]
+        # Match the portable install timeout: the launcher verifies the archive,
+        # the staged binary and the archive again before starting the child CLI.
         status, output = terminal_confirmation(
-            home, command, b"3\n\n3\ny\n", b"Enter to quit:", lambda _: b"\n3\n\n\n")
+            home, command, b"3\n\n3\ny\n", b"Enter to quit:", lambda _: b"\n3\n\n\n", timeout=60)
         if (status != 0 or output.count(b"Create and open this empty folder?") != 2
                 or output.count(b"Open this existing folder?") != 1
                 or output.count(b"Seatwise / Applications") != 1 or b"No profiles yet" not in output
                 or folder.is_symlink() or folder.stat().st_mode & 0o777 != 0o700
                 or list(folder.iterdir())):
             raise SystemExit("Expected one confirmed private workspace and no automatic reopening")
+
+
+def check_figma_setup(directory, binary):
+    with TemporaryDirectory(prefix="seatwise subscriptions ") as temp:
+        workspace = Path(temp)
+        env, _ = environment(workspace)
+        command = [directory / binary, "app"]
+        people = (directory / "examples/people.sample.csv").read_bytes()
+        (workspace / "people.csv").write_bytes(people)
+        run_isolated(command[0], workspace, env, "init", "--defaults")
+        run_isolated(command[0], workspace, env, "app", "add", "figma", "--config", "seatwise.toml",
+                     "--csv", "people.csv", "--as-of", "2026-12-20")
+        profiles = workspace / "seatwise.d"
+        previous = (profiles / "figma.toml").read_bytes()
+        policy = workspace / "west.toml"
+        source = workspace / "west.csv"
+        answers = b"1\nfigma\n1\nwest\n:file\nwest.toml\nwest.csv\n2026-12-20\n\n"
+        for case in ("policy", "inventory", "confirm"):
+            policy.write_bytes(b"figma_plan='organization'\n[policies]\nprotected_users=['casey@west.example.com']\n")
+            source.write_bytes(people.replace(b"@example.", b"@west.example."))
+
+            def reply(preview):
+                if (b"organization | audit_only" not in preview or b"2  Proposed changes" not in preview
+                        or b"@" in preview):
+                    raise SystemExit("Expected an aggregate preview with the selected Figma policy")
+                if case == "policy":
+                    policy.write_bytes(policy.read_bytes() + b"\n")
+                if case == "inventory":
+                    source.write_bytes(source.read_bytes() + b"\n")
+                return b"y\n3\n\n"
+
+            status, output = terminal_confirmation(
+                workspace, command, answers, b"Save Figma profile west with this policy?", reply)
+            if case == "confirm":
+                if status or b"subscriptions: 2 | audited assignments: 24 | proposals: 5" not in output:
+                    raise SystemExit("Expected two independently evaluated Figma subscriptions")
+            elif status != 1 or b"changed during setup" not in output or (profiles / "west.toml").exists():
+                raise SystemExit(f"Figma setup accepted a changed {case}")
+            if b"@" in output or (profiles / "figma.toml").read_bytes() != previous:
+                raise SystemExit("Figma setup disclosed identities or changed the original profile")
 
 
 def check_first_inventory(directory, binary):
@@ -3501,6 +3544,7 @@ def smoke_test(directory, binary, version):
         raise SystemExit("Unexpected version in candidate archive")
     if os.name == "posix":
         check_first_workspace(directory, binary)
+        check_figma_setup(directory, binary)
         check_first_inventory(directory, binary)
     check_native_receipt(directory, run)
     pool = json.loads(run("app", "jetbrains-usage", "examples/jetbrains.sample.csv",

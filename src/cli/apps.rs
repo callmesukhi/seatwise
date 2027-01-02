@@ -4528,40 +4528,27 @@ fn connect(ui: &mut Terminal<'_>, config: &Path, app: &apps::Application) -> Res
             break key;
         }
     };
-    let figma = app.collection == apps::Collection::People;
-    if figma && !config.try_exists()? {
-        let Some(edition) = wizard::choose_plan(ui, app, "unknown")? else {
-            return Ok(false);
-        };
-        let plan = match edition.as_str() {
-            "unknown" => None,
-            key => Some(apps::people_plan(key).ok_or("unsupported Figma plan")?),
-        };
-        if !setup::create(ui, config, setup::Start::Subscription(plan))? {
-            return Ok(false);
-        }
-    }
-    let mut profile = new_profile(app, key.clone(), figma.then(|| config.to_owned()));
-    if !figma {
-        if !wizard::configure(ui, app, &mut profile)? {
-            return Ok(false);
-        }
+    let mut profile = new_profile(app, key.clone());
+    let configured = if app.collection == apps::Collection::People {
+        wizard::figma::configure(ui, app, &key, &mut profile, config)?
     } else {
-        wizard::source(ui, &mut profile)?;
-        wizard::figma_sources(ui, &mut profile)?;
+        wizard::configure(ui, app, &mut profile)?
+    };
+    if !configured {
+        return Ok(false);
     }
     save(ui, &key, &profile)?;
     Ok(true)
 }
 
-fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBuf>) -> Profile {
+fn new_profile(app: &apps::Application, workspace: String) -> Profile {
     Profile {
         version: 1,
         application: app.id.to_owned(),
         workspace,
         account: None,
         salesforce_domain: None,
-        config,
+        config: None,
         figma_directory: None,
         figma_activity: None,
         policy: None,

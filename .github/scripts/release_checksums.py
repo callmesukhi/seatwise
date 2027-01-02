@@ -8,7 +8,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from check_install import PROVIDER_PIN, SAMPLE_COUNTS, checked_object, connector_evidence
+from check_install import PROTECTED_REPORTS, PROVIDER_PIN, SAMPLE_COUNTS, checked_object, connector_evidence
 from verify_archive import reviewed_files, source_version, verify
 from verify_download import MAC_ARM, MAC_INTEL, LINUX, WINDOWS, TARGETS, checksums, regular, require_release
 
@@ -56,9 +56,10 @@ def prepare(directory, revision, evidence):
         _, digest, _, binary = verify(directory, revision, target, sources, pin["archive_sha256"])
         host, machine = HOSTS[target]
         expected = {
-            "kind": "installation_rehearsal", "version": 5, "os": host, "machine": machine,
+            "kind": "installation_rehearsal", "version": 6, "os": host, "machine": machine,
             "revision": revision, "candidate": version, "binary_sha256": binary,
             "baseline": "0.2.0", "baseline_sha256": pin["baseline_sha256"], "audit": SAMPLE_COUNTS,
+            "protected_reports": PROTECTED_REPORTS,
             "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
             "connectors": connectors,
             "provider_schedule": {"ownership_pin": PROVIDER_PIN, "blocked": 2, "audited": 4, "reinstalled": True},

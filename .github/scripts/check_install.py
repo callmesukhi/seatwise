@@ -19,6 +19,11 @@ BASELINE = "fa7a88445b5ed92648a5b6d87fd1fd788bedf433"
 # The v0.2.0 synthetic People export, with LF line endings.
 SAMPLE_SHA256 = "f3179dc771e4b19021d0c0318bbe84495a2d7d8cc5be30e092acc7bed6b2874f"
 SAMPLE_COUNTS = {"audited": 12, "changes": 3, "reviews": 4, "keeps": 5, "quarantined": 0}
+# Canonical JSON from the pinned v0.2.0 CLI, using the synthetic directory and prepaid policy below.
+PROTECTED_REPORTS = {
+    "summary": "11d497a76aa2f799a1b29caf62397834e795e09c8a450cfa47bfadbc5d1ad83e",
+    "records": "8362f9a22bf0d309c603a8066c066c70010ef4a59f24b314847d1323204327d9",
+}
 # Frozen workshop inputs from 4b0fa26, normalized to LF on every platform.
 WORKSHOP = {
     "connector.toml": "b7f29fc0cb8fd89f52bc89407b6475ee56fee6bd19d076ac3f177bfcfbdbd031",
@@ -308,6 +313,31 @@ def check_provider_schedule(directory, run, files):
     return {"ownership_pin": pins["ownership_pin"], "blocked": blocked, "audited": totals["audited"]}
 
 
+def protected_workspace(folder, people):
+    folder.mkdir()
+    (folder / "people.csv").write_bytes(people)
+    (folder / "studio.toml").write_text("""version = 1
+mode = "audit_only"
+figma_plan = "organization"
+[policies]
+protected_groups = ["On call"]
+minimum_seat_by_department = { Engineering = "Dev" }
+[billing]
+model = "prepaid"
+currency = "USD"
+monthly_price_cents = { full = 2450, dev = 1000, collab = 500 }
+purchased = { full = 8, dev = 2, collab = 2 }
+""", encoding="ascii")
+    names = "avery blake casey devon emery finley gray harper indy jules kai lee".split()
+    rows = ["as_of,email,figma_user_id,email_verified,department,groups"]
+    for user_id, name in enumerate(names, 100):
+        domain = "example.net" if name == "harper" else "example.com"
+        department = "Engineering" if name == "emery" else "Studio"
+        groups = "On call" if name == "casey" else "-"
+        rows.append(f"2026-12-20,{name}@{domain},{user_id},true,{department},{groups}")
+    (folder / "directory.csv").write_text("\n".join(rows) + "\n", encoding="ascii")
+
+
 def check_upgrade(home, candidate, pin, previous, old_pin, people, provider_files):
     env, installed = environment(home)
     workspace = home / "existing workspace"
@@ -320,13 +350,26 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people, provider_file
     def cli(*args):
         return run(installed, workspace, env, *args)
 
-    def audit(label, *args):
+    def audit(label, *args, folder=workspace):
         results = {}
         for level in ("summary", "records"):
             name = f"{label}-{level}.json"
-            cli("audit", *args, "--report-details", level, "--export", name)
-            results[level] = json.loads((workspace / name).read_bytes())
+            run(installed, folder, env, "audit", *args, "--report-details", level, "--export", name)
+            results[level] = checked_object((folder / name).read_bytes())
         return results
+
+    studio = workspace / "protected"
+    policy = ["--config", "studio.toml"]
+
+    def protected_audit(label, *args):
+        reports = audit(label, *args, "--departments", folder=studio)
+        digests = {
+            k: hashlib.sha256(json.dumps(v, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            for k, v in reports.items()
+        }
+        if digests != PROTECTED_REPORTS:
+            raise ValueError(f"Protected Figma decisions or prepaid terms changed during {label}")
+        return digests
 
     if cli("--version").strip() != "seatwise 0.2.0":
         raise ValueError("Expected the pinned v0.2.0 upgrade baseline")
@@ -336,7 +379,10 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people, provider_file
     counts = {k: before["summary"][k] for k in SAMPLE_COUNTS}
     if counts != SAMPLE_COUNTS:
         raise ValueError("Unexpected baseline audit results")
-    originals = {p: p.read_bytes() for p in workspace.iterdir()}
+    protected_workspace(studio, people)
+    direct = [*sample, *policy, "--directory", "directory.csv"]
+    protected = protected_audit("before", *direct)
+    originals = {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
     backup = installed.with_name("seatwise.previous" + installed.suffix)
     run(candidate, workspace, env, "install", "--upgrade-from", old_pin)
     check_file(installed, pin)
@@ -346,10 +392,17 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people, provider_file
     cli("app", "add", "figma", "--config", "seatwise.toml", "--csv", *sample)
     if audit("named", "--app", "figma") != before:
         raise ValueError("Named Figma profile changed the previous results")
+    protected_audit("after", *direct)
+    run(installed, studio, env, "app", "add", "figma", "--name", "design", *policy,
+        "--figma-directory", "directory.csv", "--csv", *sample)
+    protected_audit("named", "--app", "design")
     cli("history", "--report", "before-summary.json", "--dashboard", "history.html")
-    html = (workspace / "history.html").read_text(encoding="utf-8")
-    if "2026-12-20" not in html or "example.com" in html:
-        raise ValueError("Unexpected dashboard for the previous summary")
+    run(installed, studio, env, "history", "--report", "before-summary.json", "--dashboard", "history.html")
+    for folder in (workspace, studio):
+        html = (folder / "history.html").read_text(encoding="utf-8").lower()
+        if "2026-12-20" not in html or any(
+                s in html for s in ("example.com", "example.net", "engineering", "studio", "on call")):
+            raise ValueError("Unexpected dashboard for the previous summary")
 
     directory = workspace / "provider schedule"
     (directory / "seatwise.d").mkdir(parents=True)
@@ -370,6 +423,7 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people, provider_file
     check_file(backup, old_pin)
     if audit("reinstalled", "--app", "figma") != before:
         raise ValueError("Reinstall changed the existing subscription's results")
+    protected_audit("reinstalled", "--app", "design")
     restored = checked_object(provider("app", "check", "--all", "--expect-ownership-pin", PROVIDER_PIN, "--json"))
     if restored["ready"] is not True or restored["ownership_pin"] is not None:
         raise ValueError("Reinstall did not preserve the reviewed provider schedule")
@@ -378,10 +432,11 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people, provider_file
     run(candidate, workspace, env, "install", "--remove", pin,
         refusal="installed executable no longer matches this archive")
     check_file(installed, old_pin)
+    protected_audit("rollback", *direct)
     if backup.exists() or audit("rollback", *sample) != before or any(
             p.read_bytes() != data for p, data in originals.items()):
         raise ValueError("Rollback did not restore the previous installation and data")
-    return counts, evidence
+    return counts, evidence, protected
 
 
 def rehearse(directory, version, revision, pin, previous, old_pin, sample):
@@ -420,14 +475,14 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
         if any(installed.parent.iterdir()):
             raise ValueError("Fresh removal left installation files behind")
     with TemporaryDirectory(prefix="seatwise upgrade ") as temp:
-        counts, providers = check_upgrade(Path(temp).resolve(), candidate, pin, previous, old_pin, people,
-                                          provider_files)
+        counts, providers, protected = check_upgrade(
+            Path(temp).resolve(), candidate, pin, previous, old_pin, people, provider_files)
     return {
-        "kind": "installation_rehearsal", "version": 5, "os": sys.platform,
+        "kind": "installation_rehearsal", "version": 6, "os": sys.platform,
         "machine": platform.machine(), "revision": revision, "candidate": version,
         "binary_sha256": pin.lower(), "baseline": "0.2.0", "baseline_sha256": old_pin.lower(),
         "audit": counts, "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
-        "connectors": connectors, "provider_schedule": providers,
+        "connectors": connectors, "provider_schedule": providers, "protected_reports": protected,
     }
 
 
