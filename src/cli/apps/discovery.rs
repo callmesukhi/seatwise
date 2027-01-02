@@ -372,11 +372,20 @@ pub(super) fn check_collector(ui: &mut Terminal<'_>) -> Result<()> {
     .run(ui)
 }
 
-pub(super) fn compare_connector(ui: &mut Terminal<'_>) -> Result<()> {
-    let key = ui.prompt("Mapped profile key (Enter to cancel):")?;
-    if key.is_empty() {
+pub(super) fn compare_connector(
+    ui: &mut Terminal<'_>,
+    entries: &[(String, Profile)],
+) -> Result<()> {
+    let Some(key) = eligible_profile(
+        ui,
+        entries,
+        &[],
+        |p| p.policy.is_some(),
+        "No mapped profiles. Connect a mapped application with task 1.",
+    )?
+    else {
         return Ok(());
-    }
+    };
     let profile = load(&key)?;
     if let Some(args) = comparison(ui, key, &profile)? {
         if args.run(ui, &profile)? == std::process::ExitCode::SUCCESS {
@@ -627,11 +636,25 @@ pub(super) fn profile(
     entries: &[(String, Profile)],
     shortcuts: &[(&str, &str)],
 ) -> Result<Option<String>> {
+    eligible_profile(
+        ui,
+        entries,
+        shortcuts,
+        |_| true,
+        "No saved profiles. Choose 1 at home to connect an application.",
+    )
+}
+
+pub(super) fn eligible_profile(
+    ui: &mut Terminal<'_>,
+    entries: &[(String, Profile)],
+    shortcuts: &[(&str, &str)],
+    eligible: impl Fn(&Profile) -> bool,
+    empty: &str,
+) -> Result<Option<String>> {
+    let entries: Vec<_> = entries.iter().filter(|(_, p)| eligible(p)).collect();
     if entries.is_empty() {
-        writeln!(
-            ui.out,
-            "No saved profiles. Choose 1 at home to connect an application."
-        )?;
+        writeln!(ui.out, "{empty}")?;
         if shortcuts.is_empty() {
             return Ok(None);
         }
@@ -641,6 +664,7 @@ pub(super) fn profile(
     loop {
         let matches: Vec<_> = entries
             .iter()
+            .copied()
             .filter(|(key, profile)| {
                 query.split_whitespace().all(|word| {
                     key.contains(word)
@@ -681,8 +705,11 @@ pub(super) fn profile(
         for (key, label) in shortcuts {
             writeln!(ui.out, "  {key}  {label}")?;
         }
-        let choice =
-            ui.prompt("Number or profile key, ?words to filter, ? to reset, Enter to cancel:")?;
+        let choice = ui.prompt(if entries.is_empty() {
+            "Shortcut above or Enter to cancel:"
+        } else {
+            "Number or profile key, ?words to filter, ? to reset, Enter to cancel:"
+        })?;
         match choice.as_str() {
             "" => return Ok(None),
             ":n" if end < matches.len() => start = end,
@@ -702,10 +729,14 @@ pub(super) fn profile(
                         return Ok(Some(matches[n - 1].0.clone()));
                     }
                 }
-                writeln!(
-                    ui.out,
-                    "Choose a displayed number or a matching profile key."
-                )?;
+                if entries.is_empty() {
+                    writeln!(ui.out, "Choose a listed shortcut or press Enter.")?;
+                } else {
+                    writeln!(
+                        ui.out,
+                        "Choose a displayed number or a matching profile key."
+                    )?;
+                }
             }
         }
     }
@@ -873,6 +904,154 @@ mod tests {
         );
         assert!(screen.contains("1  west | Figma | studio-west | inbox"));
         assert!(!screen.contains("private") && !screen.contains("sensitive-path"));
+    }
+
+    #[test]
+    fn guided_tasks_filter_before_reading_private_inputs_and_allow_cancellation() {
+        use std::fs;
+        use std::path::Path;
+
+        super::super::reader::tests::reader_workspace("guided-eligible", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let home = |input: &str| {
+                let mut answers = input.as_bytes();
+                let mut out = Vec::new();
+                super::super::home(
+                    &mut Terminal {
+                        input: Some(&mut answers),
+                        out: &mut out,
+                        color: false,
+                    },
+                    Path::new("seatwise.toml"),
+                )
+                .unwrap();
+                assert!(answers.is_empty());
+                String::from_utf8(out).unwrap()
+            };
+            fs::write(
+                "seatwise.d/design.toml",
+                "version=1\napplication='figma'\nworkspace='design'\nconfig='private.toml'",
+            )
+            .unwrap();
+            let screen = home("31\n12\n29\n20\n:saved\n20\n*\n13\ndesign\n:formats\n\n");
+            for message in [
+                "No mapped profiles",
+                "No peak true-ups",
+                "No inventory inboxes",
+                "No independent grants",
+                "No saved direct checks",
+                "Check Figma separately",
+                "Choose a listed shortcut",
+                "External activity CSVs",
+            ] {
+                assert!(screen.contains(message), "{message}");
+            }
+            let terms = include_str!("../../../examples/custom.toml");
+            fs::write(
+                "seatwise.d/ordinary.toml",
+                terms.replace("sample", "ordinary"),
+            )
+            .unwrap();
+            fs::write(
+                "seatwise.d/annual.toml",
+                format!(
+                    "{terms}\n[contract.true_up]\nstart='2024-01-01'\nfrequency='annual'\n\
+                 tiers.pro={{opening=5,annual_cents=21600}}\n"
+                ),
+            )
+            .unwrap();
+            fs::write(
+                "peaks.csv",
+                "application,workspace,currency,start,end_exclusive,license,peak\n\
+                custom,sample,USD,2024-01-01,2025-01-01,pro,7\n",
+            )
+            .unwrap();
+            fs::write(
+                "seatwise.d/sales.toml",
+                "version=1\napplication='custom'\nworkspace='sales'\n\
+                inbox='private-inbox'\n[policy]\nlicenses.pro.inactive='review'",
+            )
+            .unwrap();
+            let day = crate::people::today();
+            let screen = home(&format!(
+                "31\ndesign\n?ordinary\n1\n\n\
+                 29\nordinary\n1\npeaks.csv\n2001-01-01\n\n\
+                 29\nsales\npeaks.csv\n{day}\n\n\
+                 12\nordinary\n1\n\n12\nannual\nmissing.csv\npeaks.csv\nincoming/charge.json\n\n"
+            ));
+            assert_eq!(screen.matches("Choose a displayed number").count(), 3);
+            assert!(screen.contains("Compare two exports") && screen.contains("1  sales |"));
+            assert!(screen.contains("today or yesterday") && screen.contains("CSV not found"));
+            assert!(screen.contains("estimated term-to-date overage USD 432.00"));
+            assert!(!screen.contains("private-") && !screen.contains("private.toml"));
+            assert!(!Path::new("private-inbox").exists());
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read("incoming/charge.json").unwrap()).unwrap();
+            assert_eq!(report["profile"], "annual");
+            assert_eq!(report["estimated_charge_cents"], 43200);
+        });
+    }
+
+    #[test]
+    fn ownership_shortcuts_filter_by_provider_and_guard_without_opening_maps() {
+        let entry = |key: &str, owner: &str, guard: &str| {
+            let mut text = format!(
+                "version=1\napplication='custom'\nworkspace='{key}'\naccount='hidden-{key}'\n\
+                 grants={{assignments='hidden.csv',memberships='members.csv'}}\n\
+                 [policy]\nowner='{owner}'\nlicenses.pro.inactive='review'\n"
+            );
+            if !guard.is_empty() {
+                text.push_str(&format!(
+                    "[{guard}]\nmap='hidden.toml'\nmap_sha256='{}'\nreport='private.json'\n",
+                    "a".repeat(64)
+                ));
+            }
+            (key.to_string(), Profile::parse(key, &text).unwrap())
+        };
+        let entries = [
+            entry("desk", "okta", "direct_check"),
+            entry("art", "entra", "group_check"),
+            entry("mixed", "hybrid", ""),
+        ];
+        for (shortcut, expected) in [
+            (":okta-read", vec!["desk"]),
+            (":entra-read", vec![]),
+            (":saved", vec!["desk"]),
+            (":saved-groups", vec!["art"]),
+            (":okta", vec!["desk", "mixed"]),
+            (":okta-groups", vec!["mixed"]),
+            (":entra", vec!["mixed"]),
+            (":entra-groups", vec!["art", "mixed"]),
+        ] {
+            let answers = format!("?nothing\n{shortcut}\n\n");
+            let mut input = answers.as_bytes();
+            let mut output = Vec::new();
+            super::super::grants::guided_ownership(
+                &mut Terminal {
+                    input: Some(&mut input),
+                    out: &mut output,
+                    color: false,
+                },
+                &entries,
+            )
+            .unwrap();
+            let screen = String::from_utf8(output).unwrap();
+            let (_, results) = screen
+                .rsplit_once("Collect direct Okta assignments")
+                .unwrap();
+            for (key, _) in &entries {
+                assert_eq!(
+                    results.contains(&format!("  {key} |")),
+                    expected.contains(&key.as_str()),
+                    "{shortcut}: {results}"
+                );
+            }
+            if expected.is_empty() {
+                assert!(results.contains("No pinned direct Entra maps"));
+            }
+            assert!(!screen.contains("hidden") && !screen.contains("private.json"));
+        }
     }
 
     #[test]

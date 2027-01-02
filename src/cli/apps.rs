@@ -2778,7 +2778,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     }
                     _ => return Err("provide one map and one report for a single directory".into()),
                 };
-                return ownership(ui, key, csv.as_deref(), *as_of, *json, check);
+                return ownership(ui, load(key)?, csv.as_deref(), *as_of, *json, check);
             }
             if !all
                 || *saved_direct
@@ -3495,9 +3495,19 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "28" => {
                 let _ = portfolio::check_all(ui, false, portfolio::ScheduleFiles::default())?;
             }
-            "29" => portfolio::delivery::guided(ui)?,
+            "29" => {
+                if let Some(key) = discovery::eligible_profile(
+                    ui,
+                    &entries,
+                    &[],
+                    |p| p.inbox.is_some(),
+                    "No inventory inboxes. Choose 10, setting 1 to configure an inbox.",
+                )? {
+                    portfolio::delivery::guided(ui, &key)?;
+                }
+            }
             "30" => guided_jetbrains(ui)?,
-            "31" => discovery::compare_connector(ui)?,
+            "31" => discovery::compare_connector(ui, &entries)?,
             "10" => {
                 if let Some(key) = discovery::profile(ui, &entries, &[])? {
                     wizard::edit(ui, &key)?;
@@ -3511,13 +3521,15 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "34" => super::history::batches::guided(ui)?,
             "35" => handoff::submit::guided(ui)?,
             "13" => {
-                if let Some(key) = discovery::profile(
+                if let Some(key) = discovery::eligible_profile(
                     ui,
                     &entries,
                     &[
                         (":formats", "Compare collector CSV formats"),
                         (":collector", "Check a signals-v2 request or response"),
                     ],
+                    |p| p.policy.is_some(),
+                    "No mapped profiles. Connect one with task 1 or audit a Figma People CSV with task 2.",
                 )? {
                     guided_import(ui, key)?;
                 }
@@ -3532,87 +3544,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 }
             }
             "16" | "19" => invoices::guided(ui, choice == "19")?,
-            "20" => {
-                writeln!(
-                    ui.out,
-                    "  Saved checks: :saved (direct) or :saved-groups (groups)\n  Separate files: :entra, :entra-groups, :okta or :okta-groups\n  Collect direct assignments: :entra-read or :okta-read"
-                )?;
-                let key = ui.prompt("Profile with independent grants, * for all, or a check above (Enter to cancel):")?;
-                if key == ":okta-read" {
-                    directory_reader::guided(ui, directory_reader::Provider::Okta)?;
-                } else if key == ":entra-read" {
-                    directory_reader::guided(ui, directory_reader::Provider::Entra)?;
-                } else if matches!(key.as_str(), ":saved" | ":saved-groups") {
-                    let check = if key == ":saved" {
-                        grants::Check::SavedDirect
-                    } else {
-                        grants::Check::SavedGroups
-                    };
-                    let profile =
-                        ui.prompt("Profile with the required IdP check (Enter to cancel):")?;
-                    if !profile.is_empty() {
-                        let _ = ownership(ui, &profile, None, None, false, check)?;
-                    }
-                } else if matches!(
-                    key.as_str(),
-                    ":entra" | ":entra-groups" | ":okta" | ":okta-groups"
-                ) {
-                    let prompts = if key == ":okta-groups" {
-                        ui.step("Dedicated static Okta groups only. Include all assignments, members and linked app users. Enter cancels.")?;
-                        [
-                            "Profile key:",
-                            "Reviewed Okta profile map TOML:",
-                            "Complete Okta groups JSON:",
-                        ]
-                    } else if key == ":entra-groups" {
-                        ui.step("Dedicated static Entra groups only. Include all app assignments and direct members. Enter cancels.")?;
-                        [
-                            "Profile key:",
-                            "Reviewed role map TOML:",
-                            "Complete Entra groups JSON:",
-                        ]
-                    } else if key == ":entra" {
-                        ui.step("Direct user grants only. Use saved Graph evidence, not Microsoft 365 licenses. Enter cancels.")?;
-                        [
-                            "Profile key:",
-                            "Reviewed role map TOML:",
-                            "Complete Entra app roles JSON:",
-                        ]
-                    } else {
-                        ui.step("Direct, synchronized app users only. Use a minimized export without credentials. Enter cancels.")?;
-                        [
-                            "Profile key:",
-                            "Reviewed Okta profile map TOML:",
-                            "Complete Okta app users JSON:",
-                        ]
-                    };
-                    if let Some([profile, map, report]) = handoff::prompt_artifacts(ui, prompts)? {
-                        let (map, report) = (Path::new(&map), Path::new(&report));
-                        let check = match key.as_str() {
-                            ":entra" => grants::Check::Entra(map, report),
-                            ":entra-groups" => grants::Check::EntraGroups(map, report),
-                            ":okta-groups" => grants::Check::OktaGroups(map, report),
-                            _ => grants::Check::Okta(map, report),
-                        };
-                        let _ = ownership(ui, &profile, None, None, false, check)?;
-                    }
-                } else if !key.is_empty() {
-                    let show_records =
-                        ui.confirm("Show CSV record numbers for unresolved assignments?", false)?;
-                    if key == "*" {
-                        let _ = portfolio::ownership_all(ui, false, show_records)?;
-                    } else {
-                        let _ = ownership(
-                            ui,
-                            &key,
-                            None,
-                            None,
-                            false,
-                            grants::Check::Owners(show_records),
-                        )?;
-                    }
-                }
-            }
+            "20" => grants::guided_ownership(ui, &entries)?,
             "21" => grants::guided(ui)?,
             "23" => {
                 let Some(key) = discovery::profile(ui, &entries, &[("*", "All profiles")])? else {
@@ -3631,18 +3563,32 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 }
             }
             "12" => {
-                let key = ui.prompt("Prepaid profile key (Enter to cancel):")?;
-                if !key.is_empty() {
-                    let peaks = ui.prompt("Peak statement CSV for completed periods:")?;
-                    let output =
-                        ui.prompt("New private estimate JSON path (Enter for screen only):")?;
-                    invoices::true_up(
-                        ui,
-                        &key,
-                        Path::new(&peaks),
-                        (!output.is_empty()).then(|| Path::new(&output)),
-                    )?;
-                }
+                let Some(key) = discovery::eligible_profile(
+                    ui,
+                    &entries,
+                    &[],
+                    |p| p.contract.as_ref().is_some_and(|c| c.true_up.is_some()),
+                    "No peak true-ups. Configure contract.true_up on a standalone prepaid profile.",
+                )?
+                else {
+                    continue;
+                };
+                let Some(peaks) = prompt_csv(
+                    ui,
+                    "Peak statement CSV for completed periods (Enter to cancel):",
+                    None,
+                )?
+                else {
+                    continue;
+                };
+                let output =
+                    ui.prompt("New private estimate JSON path (Enter for screen only):")?;
+                invoices::true_up(
+                    ui,
+                    &key,
+                    &peaks,
+                    (!output.is_empty()).then(|| Path::new(&output)),
+                )?;
             }
             _ => {
                 let key = if matches!(choice.as_str(), "2" | "4") {
@@ -3679,6 +3625,38 @@ fn portfolio_configured(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) ->
     Ok(true)
 }
 
+fn prompt_csv(
+    ui: &mut Terminal<'_>,
+    prompt: &str,
+    prepare_for: Option<&str>,
+) -> Result<Option<PathBuf>> {
+    loop {
+        let path = ui.prompt(prompt)?;
+        if path.is_empty() {
+            return Ok(None);
+        }
+        if let Some(key) = prepare_for.filter(|_| path == ":prepare") {
+            writeln!(
+                ui.out,
+                "Audit cancelled. Prepare evidence for {key}, then start a new audit."
+            )?;
+            guided_import(ui, key.to_owned())?;
+            return Ok(None);
+        }
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => return Ok(Some(PathBuf::from(path))),
+            Ok(_) => writeln!(ui.out, "Choose a CSV file, not a directory or device.")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                writeln!(
+                    ui.out,
+                    "CSV not found. Check the path or press Enter to cancel."
+                )?;
+            }
+            Err(e) => return Err(format!("cannot inspect CSV: {e}").into()),
+        }
+    }
+}
+
 fn guided_audit(
     ui: &mut Terminal<'_>,
     key: String,
@@ -3687,33 +3665,14 @@ fn guided_audit(
 ) -> Result<()> {
     let profile = load(&key)?;
     let one_off = if profile.inventory_source().is_none() {
-        let path = loop {
-            let path = ui.prompt(if profile.policy.is_some() {
-                "One-time inventory CSV path, :prepare for import options (Enter to cancel):"
-            } else {
-                "One-time Figma People CSV path (Enter to cancel):"
-            })?;
-            if path.is_empty() {
-                return Ok(());
-            }
-            if path == ":prepare" && profile.policy.is_some() {
-                writeln!(
-                    ui.out,
-                    "Audit cancelled. Prepare evidence for {key}, then start a new audit."
-                )?;
-                return guided_import(ui, key);
-            }
-            match fs::metadata(&path) {
-                Ok(meta) if meta.is_file() => break PathBuf::from(path),
-                Ok(_) => writeln!(ui.out, "Choose a CSV file, not a directory or device.")?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    writeln!(
-                        ui.out,
-                        "CSV not found. Check the path or press Enter to cancel."
-                    )?;
-                }
-                Err(e) => return Err(format!("cannot inspect inventory CSV: {e}").into()),
-            }
+        let prompt = if profile.policy.is_some() {
+            "One-time inventory CSV path, :prepare for import options (Enter to cancel):"
+        } else {
+            "One-time Figma People CSV path (Enter to cancel):"
+        };
+        let Some(path) = prompt_csv(ui, prompt, profile.policy.as_ref().map(|_| key.as_str()))?
+        else {
+            return Ok(());
         };
         let Some(date) = super::prompt_export_date(ui, true)? else {
             return Ok(());
@@ -4534,13 +4493,12 @@ fn write_json(path: &Path, report: &impl Serialize, max_mib: Option<u64>) -> Res
 
 fn ownership(
     ui: &mut Terminal<'_>,
-    key: &str,
+    profile: Profile,
     csv: Option<&Path>,
     date: Option<Date>,
     json: bool,
     check: grants::Check<'_>,
 ) -> Result<ExitCode> {
-    let profile = load(key)?;
     let policy = profile
         .policy
         .as_ref()

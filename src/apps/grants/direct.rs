@@ -145,12 +145,21 @@ impl DirectoryCheck {
     }
 
     pub(crate) fn eligible(profile: &Profile) -> bool {
+        Self::comparable(profile)
+            && profile
+                .policy
+                .as_ref()
+                .is_some_and(|p| matches!(p.owner, Owner::Okta | Owner::Entra))
+    }
+
+    pub(crate) fn comparable(profile: &Profile) -> bool {
         profile.account.is_some()
             && supports(&profile.application)
             && matches!(profile.grants, Some(Source::Directory { .. }))
-            && profile.policy.as_ref().is_some_and(|p| {
-                matches!(p.owner, Owner::Okta | Owner::Entra) && !p.licenses.is_empty()
-            })
+            && profile
+                .policy
+                .as_ref()
+                .is_some_and(|p| !p.licenses.is_empty())
     }
 
     pub(crate) fn validate(&self) -> Result<(), &'static str> {

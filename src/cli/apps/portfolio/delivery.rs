@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
 
-use super::{
-    Coverage, Inventory, Profile, ReportDetails, Result, Terminal, collect, parse_date, profiles,
-};
+use super::{Coverage, Inventory, Profile, ReportDetails, Result, Terminal, collect, profiles};
 use crate::cli::{
     activity::{latest_delivery, trusted_inbox},
     write_private_file_as,
@@ -17,21 +15,38 @@ use crate::people::{delivery_date, fresh_export, today};
 
 const STAGE: &str = ".seatwise-delivery.tmp";
 
-pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
-    let key = ui.prompt("Profile with a saved inbox (Enter to cancel):")?;
-    if key.is_empty() {
-        return Ok(());
-    }
-    let csv = ui.prompt("Completed inventory CSV outside the inbox (Enter to cancel):")?;
-    if csv.is_empty() {
-        return Ok(());
-    }
-    let date = parse_date(&ui.prompt("Actual UTC export date YYYY-MM-DD:")?)?;
+pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
+    let csv = loop {
+        let Some(csv) = super::super::prompt_csv(
+            ui,
+            "Completed inventory CSV outside the inbox (Enter to cancel):",
+            None,
+        )?
+        else {
+            return Ok(());
+        };
+        if csv.extension().is_some_and(|ext| ext == "csv") {
+            break csv;
+        }
+        writeln!(ui.out, "Supply a completed .csv inventory.")?;
+    };
+    let date = loop {
+        let Some(date) = crate::cli::prompt_export_date(ui, true)? else {
+            return Ok(());
+        };
+        if fresh_export(date, today()) {
+            break date;
+        }
+        writeln!(
+            ui.out,
+            "Deliver only an actual export from today or yesterday UTC."
+        )?;
+    };
     if ui.confirm(
         "Validate and copy the full private inventory for scheduled audits?",
         false,
     )? {
-        deliver(ui, &key, Path::new(&csv), date)?;
+        deliver(ui, key, &csv, date)?;
     }
     Ok(())
 }

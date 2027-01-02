@@ -18,7 +18,18 @@ If you skipped inventory during setup, use the **profile key** printed by `app a
 
 ### Find a saved subscription
 
-Choose **2** (audit), **4** (review), **9** (requirements), **10** (settings), **13** (import) or **23** (follow-ups). At the profile prompt, `?figma west` searches the profile key, workspace, application name, catalog key and category for both words. Type `?` to clear the filter or `:n` and `:p` to page. Enter a displayed number or a matching profile key, even if only one matches. Press Enter to return home. In **23**, `*` always means **all** profiles, not just the filtered list.
+Choose **2** (audit), **4** (review), **9** (requirements), **10** (settings) or **23** (follow-ups). At the profile prompt, `?figma west` searches the profile key, workspace, application name, catalog key and category for both words. Type `?` to clear the filter or `:n` and `:p` to page. Enter a displayed number or a matching profile key, even if only one matches. Press Enter to return home.
+
+These tasks use the same search but only list subscriptions with compatible settings:
+
+| Task | Required settings |
+|---|---|
+| **12** Estimate peak overages | A standalone prepaid contract with `contract.true_up`. Set the terms in **10**, setting **6**. |
+| **13** Prepare evidence or **31** Compare connector outputs | A mapped profile. Use **2** for Figma People. The `:formats` and `:collector` shortcuts in **13** also work without profiles. |
+| **20** Compare ownership | Independent grants (**10**, setting **11**). Provider shortcuts then filter by directory, assignment type and required checks. Direct readers need a pinned direct map. |
+| **29** Deliver an inventory | A saved inventory inbox (**10**, setting **1**). Supply an actual export from today or yesterday UTC. Press Enter at confirmation to leave the inbox unchanged. |
+
+Search checks settings, not the evidence files or credentials. In **20** and **23**, `*` always means the **whole portfolio**, not the filtered results. An individual ownership check accepts a one-time inventory. For `*` in **20**, every profile with grants needs a saved inventory source; mapped profiles without grants are reported separately.
 
 The inventory column shows the configured source, not whether the file exists or is current. If it's `not set`, a single-profile audit accepts a one-time CSV without changing settings. Press Enter at the path or date prompt to cancel without writing a report. For mapped applications, `:prepare` at the path prompt cancels the audit and opens that profile's import options. Start the audit again when the CSV is ready.
 

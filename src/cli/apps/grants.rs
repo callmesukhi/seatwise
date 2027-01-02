@@ -11,12 +11,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{FlatSource, Profile, ROOT, Result, Terminal, parse_date, path, profile_keys};
+use super::{
+    FlatSource, Profile, ROOT, Result, Terminal, directory_reader, discovery::eligible_profile,
+    handoff, parse_date, path, profile_keys,
+};
 use crate::apps::collector::Scope;
 use crate::apps::evidence::Owner;
 use crate::apps::grants::{
-    Authorities, DirectComparison, DirectoryFile, EntraGroupComparison, EntraRoles, ExportSummary,
-    GrantRecord, Grants, GroupComparison, OktaGroupComparison, OktaUsers, Ownership,
+    Authorities, DirectComparison, DirectoryCheck, DirectoryFile, EntraGroupComparison, EntraRoles,
+    ExportSummary, GrantRecord, Grants, GroupComparison, OktaGroupComparison, OktaUsers, Ownership,
     OwnershipRecords, ProviderHistory, ProviderOutcomes, ProviderReference, Source,
     read_grant_file, schema,
 };
@@ -692,6 +695,190 @@ pub(super) enum Check<'a> {
     EntraGroups(&'a Path, &'a Path),
     Okta(&'a Path, &'a Path),
     OktaGroups(&'a Path, &'a Path),
+}
+
+pub(super) fn guided_ownership(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<()> {
+    let Some(choice) = eligible_profile(
+        ui,
+        entries,
+        &[
+            ("*", "All profiles, including unconfigured subscriptions"),
+            (":saved", "Saved direct check"),
+            (":saved-groups", "Saved group check"),
+            (":entra", "Separate Entra app roles"),
+            (":entra-groups", "Separate Entra groups"),
+            (":okta", "Separate Okta app users"),
+            (":okta-groups", "Separate Okta groups"),
+            (":entra-read", "Collect direct Entra assignments"),
+            (":okta-read", "Collect direct Okta assignments"),
+        ],
+        |p| p.grants.is_some(),
+        "No independent grants. Choose 10, setting 11 to configure assignment evidence.",
+    )?
+    else {
+        return Ok(());
+    };
+    match choice.as_str() {
+        ":okta-read" => directory_reader::guided(ui, directory_reader::Provider::Okta, entries),
+        ":entra-read" => directory_reader::guided(ui, directory_reader::Provider::Entra, entries),
+        ":saved" | ":saved-groups" => {
+            let direct = choice == ":saved";
+            let Some(key) = eligible_profile(
+                ui,
+                entries,
+                &[],
+                |p| {
+                    if direct {
+                        p.direct_check.is_some()
+                    } else {
+                        p.group_check.is_some()
+                    }
+                },
+                if direct {
+                    "No saved direct checks. Configure direct_check first."
+                } else {
+                    "No saved group checks. Configure group_check first."
+                },
+            )?
+            else {
+                return Ok(());
+            };
+            guided_check(
+                ui,
+                &key,
+                if direct {
+                    Check::SavedDirect
+                } else {
+                    Check::SavedGroups
+                },
+            )
+        }
+        ":entra" | ":entra-groups" | ":okta" | ":okta-groups" => {
+            guided_provider(ui, entries, &choice)
+        }
+        "*" => {
+            if !entries.iter().any(|(_, p)| p.policy.is_some()) {
+                writeln!(
+                    ui.out,
+                    "Connect a mapped profile first. Check Figma separately with its provider workflow."
+                )?;
+                return Ok(());
+            }
+            if entries
+                .iter()
+                .any(|(_, p)| p.grants.is_some() && p.inventory_source().is_none())
+            {
+                writeln!(
+                    ui.out,
+                    "Ownership check not started. Save an inventory for each profile with grants (10, setting 1)."
+                )?;
+                return Ok(());
+            }
+            let records = confirm_records(ui)?;
+            let _ = super::portfolio::ownership_all(ui, false, records)?;
+            Ok(())
+        }
+        key => {
+            let records = confirm_records(ui)?;
+            guided_check(ui, key, Check::Owners(records))
+        }
+    }
+}
+
+fn confirm_records(ui: &mut Terminal<'_>) -> Result<bool> {
+    ui.confirm("Show CSV record numbers for unresolved assignments?", false)
+}
+
+fn guided_provider(
+    ui: &mut Terminal<'_>,
+    entries: &[(String, Profile)],
+    choice: &str,
+) -> Result<()> {
+    let (owner, groups, message, report) = match choice {
+        ":okta-groups" => (
+            Owner::Okta,
+            true,
+            "Dedicated static Okta groups only. Include all assignments, members and linked app users.",
+            "Complete Okta groups JSON:",
+        ),
+        ":entra-groups" => (
+            Owner::Entra,
+            true,
+            "Dedicated static Entra groups only. Include all app assignments and direct members.",
+            "Complete Entra groups JSON:",
+        ),
+        ":entra" => (
+            Owner::Entra,
+            false,
+            "Direct user grants only. Use saved Graph evidence, not Microsoft 365 licenses.",
+            "Complete Entra app roles JSON:",
+        ),
+        ":okta" => (
+            Owner::Okta,
+            false,
+            "Direct, synchronized app users only. Use a minimized export without credentials.",
+            "Complete Okta app users JSON:",
+        ),
+        _ => return Err("unknown directory comparison".into()),
+    };
+    let Some(key) = eligible_profile(
+        ui,
+        entries,
+        &[],
+        |p| {
+            DirectoryCheck::comparable(p)
+                && p.policy
+                    .as_ref()
+                    .is_some_and(|policy| policy.owner == Owner::Hybrid || policy.owner == owner)
+                && if groups {
+                    p.direct_check.is_none()
+                } else {
+                    p.group_check.is_none()
+                }
+        },
+        "No compatible profiles. Check the account, owner, directory grants and direct or group settings.",
+    )?
+    else {
+        return Ok(());
+    };
+    let map = if owner == Owner::Okta {
+        "Reviewed Okta profile map TOML:"
+    } else {
+        "Reviewed role map TOML:"
+    };
+    ui.step(&format!("{message} Enter cancels."))?;
+    let Some([map, report]) = handoff::prompt_artifacts(ui, [map, report])? else {
+        return Ok(());
+    };
+    let (map, report) = (Path::new(&map), Path::new(&report));
+    let check = match choice {
+        ":entra" => Check::Entra(map, report),
+        ":entra-groups" => Check::EntraGroups(map, report),
+        ":okta-groups" => Check::OktaGroups(map, report),
+        ":okta" => Check::Okta(map, report),
+        _ => return Err("unknown directory comparison".into()),
+    };
+    guided_check(ui, &key, check)
+}
+
+fn guided_check(ui: &mut Terminal<'_>, key: &str, check: Check<'_>) -> Result<()> {
+    let profile = super::load(key)?;
+    let input = if profile.inventory_source().is_none() {
+        let Some(csv) =
+            super::prompt_csv(ui, "One-time inventory CSV path (Enter to cancel):", None)?
+        else {
+            return Ok(());
+        };
+        let Some(date) = crate::cli::prompt_export_date(ui, true)? else {
+            return Ok(());
+        };
+        Some((csv, date))
+    } else {
+        None
+    };
+    let (path, date) = input.unzip();
+    let _ = super::ownership(ui, profile, path.as_deref(), date, false, check)?;
+    Ok(())
 }
 
 #[derive(Serialize)]

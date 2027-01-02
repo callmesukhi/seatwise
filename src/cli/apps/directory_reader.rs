@@ -331,14 +331,33 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(super) fn guided(ui: &mut Terminal<'_>, provider: Provider) -> Result<()> {
-    let key = ui.prompt(&format!(
-        "Profile with a pinned direct {} map (Enter to cancel):",
-        provider.name()
-    ))?;
-    if key.is_empty() {
+pub(super) fn guided(
+    ui: &mut Terminal<'_>,
+    provider: Provider,
+    entries: &[(String, Profile)],
+) -> Result<()> {
+    let owner = match provider {
+        Provider::Okta => Owner::Okta,
+        Provider::Entra => Owner::Entra,
+    };
+    let Some(key) = super::discovery::eligible_profile(
+        ui,
+        entries,
+        &[],
+        |p| {
+            p.direct_check.is_some()
+                && p.policy
+                    .as_ref()
+                    .is_some_and(|policy| policy.owner == owner)
+        },
+        &format!(
+            "No pinned direct {} maps. Choose 10, setting 18 to configure one.",
+            provider.name()
+        ),
+    )?
+    else {
         return Ok(());
-    }
+    };
     let reader = Reader::open(&key, provider)?;
     ui.step(&format!(
         "1 Check settings offline   2 Save read-only OAuth token   3 Read {}   4 Forget token",
@@ -650,6 +669,7 @@ mod okta_tests {
                     color: false,
                 },
                 Provider::Okta,
+                &crate::cli::apps::profiles().unwrap(),
             )
             .unwrap();
             assert!(

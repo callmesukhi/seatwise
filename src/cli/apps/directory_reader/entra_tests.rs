@@ -114,7 +114,12 @@ fn first_report_setup_pins_the_map_without_claiming_or_replacing_evidence() {
             out: &mut screen,
             color: false,
         };
-        guided(&mut ui, Provider::Entra).unwrap();
+        guided(
+            &mut ui,
+            Provider::Entra,
+            &crate::cli::apps::profiles().unwrap(),
+        )
+        .unwrap();
         assert!(!output.exists());
         reader
             .collect_with(
@@ -162,7 +167,12 @@ fn dated_provider_delivery_rechecks_the_destination_and_retains_earlier_files() 
             color: false,
         };
         crate::cli::apps::wizard::edit(&mut ui, "art").unwrap();
-        guided(&mut ui, Provider::Entra).unwrap();
+        guided(
+            &mut ui,
+            Provider::Entra,
+            &crate::cli::apps::profiles().unwrap(),
+        )
+        .unwrap();
         assert_eq!(fs::read_dir("incoming").unwrap().count(), 0);
         let reader = Reader::open("art", Provider::Entra).unwrap();
         let saved = || Destination::saved(&reader.profile).unwrap();
