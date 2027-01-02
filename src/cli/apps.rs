@@ -5057,7 +5057,29 @@ fn mapped_report(
 }
 
 fn decision_counts(changes: usize, reviews: usize, keeps: usize) -> String {
-    format!("proposals: {changes} | reviews: {reviews} | keeps: {keeps}")
+    ForecastBasis::Proposals.counts(changes, reviews, keeps)
+}
+
+#[derive(Clone, Copy)]
+enum ForecastBasis {
+    Proposals,
+    Accepted,
+    Unchanged,
+}
+
+impl ForecastBasis {
+    fn movements(self) -> Option<&'static str> {
+        match self {
+            Self::Proposals => Some("proposals"),
+            Self::Accepted => Some("accepted changes"),
+            Self::Unchanged => None,
+        }
+    }
+
+    fn counts(self, changes: usize, reviews: usize, keeps: usize) -> String {
+        let label = self.movements().unwrap_or("modeled changes");
+        format!("{label}: {changes} | reviews: {reviews} | keeps: {keeps}")
+    }
 }
 
 pub(super) fn export_json(path: &Path, report: &impl Serialize) -> Result<()> {
@@ -5485,25 +5507,40 @@ fn display_mapped_summary(
             o.overlicensed.map_or("unpriced".into(), |n| n.to_string())
         )?;
     }
-    display_estimate(ui, summary)
+    display_estimate(ui, summary, ForecastBasis::Proposals)
 }
 
 fn display_renewal_split(
     ui: &mut Terminal<'_>,
     currency: &str,
     split: crate::apps::contracts::RenewalSplit<impl Into<i128>>,
+    basis: ForecastBasis,
 ) -> Result<()> {
-    writeln!(
+    write!(
         ui.out,
-        "  Annual renewal breakdown | without assignment changes {currency} {} | from proposals {currency} {}",
+        "  Annual renewal breakdown | without assignment changes {currency} {}",
         super::export::decimal(split.without_changes_cents.into()),
-        super::export::decimal(split.from_changes_cents.into())
     )?;
+    if let Some(label) = basis.movements() {
+        write!(
+            ui.out,
+            " | from {label} {currency} {}",
+            super::export::decimal(split.from_changes_cents.into())
+        )?;
+    }
+    writeln!(ui.out)?;
     Ok(())
 }
 
-fn display_stock(ui: &mut Terminal<'_>, stock: &apps::contracts::Stock) -> Result<()> {
-    write!(ui.out, "    {} assigned after proposals", stock.projected)?;
+fn display_stock(
+    ui: &mut Terminal<'_>,
+    stock: &apps::contracts::Stock,
+    basis: ForecastBasis,
+) -> Result<()> {
+    write!(ui.out, "    {} assigned", stock.projected)?;
+    if let Some(label) = basis.movements() {
+        write!(ui.out, " after {label}")?;
+    }
     if let (Some(unused), Some(reusable)) = (stock.unused_now, stock.reusable_after) {
         write!(
             ui.out,
@@ -5515,8 +5552,12 @@ fn display_stock(ui: &mut Terminal<'_>, stock: &apps::contracts::Stock) -> Resul
     Ok(())
 }
 
-fn display_selection_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
-    display_estimate(ui, summary)?;
+fn display_selection_estimate(
+    ui: &mut Terminal<'_>,
+    summary: &Summary,
+    basis: ForecastBasis,
+) -> Result<()> {
+    display_estimate(ui, summary, basis)?;
     let bill = summary
         .billing
         .as_ref()
@@ -5525,14 +5566,14 @@ fn display_selection_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Resul
         for (tier, stock) in &bill.inventory {
             if stock.purchased.is_some() && stock.assigned != stock.projected {
                 writeln!(ui.out, "  {tier}: {} assigned now", stock.assigned)?;
-                display_stock(ui, stock)?;
+                display_stock(ui, stock, basis)?;
             }
         }
     }
     Ok(())
 }
 
-fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
+fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary, basis: ForecastBasis) -> Result<()> {
     if let Some(share) = &summary.agreement {
         writeln!(
             ui.out,
@@ -5551,7 +5592,7 @@ fn display_estimate(ui: &mut Terminal<'_>, summary: &Summary) -> Result<()> {
             super::export::decimal(b.renewal_annual_savings_cents.into())
         )?;
         if let Some(split) = b.renewal_split {
-            display_renewal_split(ui, &b.currency, split)?;
+            display_renewal_split(ui, &b.currency, split, basis)?;
         }
         display_usage(ui, &b.currency, b.usage.as_ref())?;
         if let Some(cents) = b.cost_avoidance_monthly_cents {

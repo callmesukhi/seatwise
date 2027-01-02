@@ -15812,6 +15812,10 @@ fn contract_comparison_prices_the_whole_invoice_and_preserves_private_inputs() {
     );
     let screen = text(&run(&[]).stdout);
     assert!(screen.contains("15.00 more per month") && screen.contains("12.00 more next month"));
+    assert!(screen.contains("from proposals USD"));
+    let retained = text(&run(&["--unchanged"]).stdout);
+    assert!(retained.contains("without assignment changes USD 240.00"));
+    assert!(!retained.contains("proposals"));
     let held: Value = serde_json::from_slice(&run(&["--unchanged", "--json"]).stdout).unwrap();
     assert_eq!(held["version"], 2);
     assert_eq!(held["unchanged"], true);
@@ -16759,6 +16763,17 @@ fn pooled_invoice_prices_selected_quantities_and_withholds_totals_above_the_cap(
         assert!(!run(&["contracts", "list"]).status.success(), "{invalid}");
     }
     configure(tiers, 4, 1200);
+    fs::write(
+        dir.0.join("offer.toml"),
+        "[agreement]\nid='suite'\ncurrency='USD'\nminimum_monthly_cents=0\nfixed_monthly_cents=500",
+    )
+    .unwrap();
+    let compare = ["contracts", "compare", "east", "--terms", "offer.toml"];
+    let all = text(&run(&compare).stdout);
+    assert!(all.contains("3 at renewal unchanged | 1 at renewal after proposals"));
+    let held = text(&run(&[&compare[..], &["--unchanged"]].concat()).stdout);
+    assert!(held.contains("4 now | 4 next month | 3 at renewal unchanged"));
+    assert!(!held.contains("at renewal after") && !held.contains("from proposals"));
     let listed = run(&["contracts", "list"]);
     assert!(text(&listed.stdout).contains("net shortfall 1200"));
     for file in ["pool.json", "pool.csv", "pool.html"] {
@@ -17474,8 +17489,11 @@ fn reviewed_offer_requires_the_complete_pinned_sheet_and_rechecks_declined_membe
     for private in ["case-42", "case-43", "@", "record", "review_id"] {
         assert!(!text(&result.stdout).contains(private));
     }
-    let screen = run(&flags);
-    assert!(text(&screen.stdout).contains("After accepted decisions only"));
+    let screen = text(&run(&flags).stdout);
+    assert!(screen.contains("After accepted decisions only"));
+    assert!(screen.contains("accepted changes: 1"));
+    assert!(screen.contains("from accepted changes USD 24.00"));
+    assert!(!screen.contains("proposals"));
     fs::write(path("reply.json"), &pending).unwrap();
     let held = run(&[&flags[..5], &[pending_pin.as_str(), "--json"]].concat());
     assert!(held.status.success(), "{}", text(&held.stderr));

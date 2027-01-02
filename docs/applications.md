@@ -5646,7 +5646,9 @@ The sample illustrates why the selection matters. With only the downgrade on rec
 
 `--json` prints `contract_comparison` v1 for all proposals, v2 with `unchanged: true` for retained assignments or v3 with `decisions` for a reviewed comparison. In v3, `decisions` contains the audit and sheet hashes, `figma_held` and workspace-wide `counts` (pending, declined, accepted and accepted with access loss, counted separately). These identify the inputs, not proof of approval. Only `invoice_profiles` contribute to the costs and change counts in `current` and `proposed`.
 
-`--export` creates a new private `.json` file without overwriting. Protect profile keys and financial details. Each forecast's `cost` gives full amounts in currency hundredths: `monthly_cents` before changes, `next_month_cents` for the modeled assignments and `renewal_annual_cents` for those assignments at renewal. Savings are relative to each forecast's own bill.
+`--export` creates a new private `.json` file without overwriting. In **37**, correct an occupied path, missing directory or wrong extension at the prompt, or press Enter for screen only. Protect profile keys and financial details. Each forecast's `cost` gives full amounts in currency hundredths: `monthly_cents` before changes, `next_month_cents` for the modeled assignments and `renewal_annual_cents` for those assignments at renewal. Savings are relative to each forecast's own bill.
+
+The terminal separates renewal savings available without moving anyone from the additional effect of all proposals or only accepted changes. With `--unchanged` it shows only the first amount and the corresponding pooled renewal quantity. Counts on the invoice exclude decisions on other bills.
 
 `difference` uses the same fields for **proposed cost minus saved cost**. Positive means the offer costs more. No currency conversion is performed.
 

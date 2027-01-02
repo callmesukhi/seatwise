@@ -321,7 +321,7 @@ impl Inventory {
                     writeln!(ui.out)?;
                 }
                 if let Some(stock) = summary.billing.as_ref().and_then(|b| b.inventory.get(key)) {
-                    apps::display_stock(ui, stock)?;
+                    apps::display_stock(ui, stock, apps::ForecastBasis::Proposals)?;
                 }
             }
             for (key, assigned) in self.shown_counts.iter().take(DISPLAY_TIERS) {

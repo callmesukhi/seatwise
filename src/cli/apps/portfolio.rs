@@ -20,8 +20,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Profile, ReportDetails, Result, Show, Summary, Terminal, audit_records, decision_counts,
-    evaluate_bytes, export_json, figma_tenant, load, parse_date, profiles, source, summarize,
+    ForecastBasis, Profile, ReportDetails, Result, Show, Summary, Terminal, audit_records,
+    decision_counts, evaluate_bytes, export_json, figma_tenant, load, parse_date, profiles, source,
+    summarize,
 };
 use crate::apps::{
     contracts::{AllocationLimit, agreement},
@@ -105,7 +106,15 @@ fn display<Level>(ui: &mut Terminal<'_>, portfolio: &Document<Level>) -> Result<
         t.excluded,
         t.quarantined
     )?;
-    display_costs(ui, t)
+    display_costs(ui, t, ForecastBasis::Proposals)
+}
+
+fn preview_basis(decisions: Option<&super::handoff::decisions::Summary>) -> ForecastBasis {
+    if decisions.is_some() {
+        ForecastBasis::Accepted
+    } else {
+        ForecastBasis::Proposals
+    }
 }
 
 #[derive(Serialize)]
@@ -224,6 +233,7 @@ pub(super) fn preview(
             "{unchanged} additional subscriptions included unchanged for shared billing only."
         )?;
     }
+    let basis = preview_basis(decisions);
     for (key, scenario) in scenarios {
         let s = &scenario.summary;
         writeln!(
@@ -268,7 +278,7 @@ pub(super) fn preview(
                 }
             }
         }
-        super::display_selection_estimate(ui, s)?;
+        super::display_selection_estimate(ui, s, basis)?;
     }
     if decisions.is_some() {
         writeln!(
@@ -280,7 +290,7 @@ pub(super) fn preview(
     } else {
         writeln!(ui.out, "Totals including unchanged agreement members:")?;
     }
-    display_costs(ui, &totals)?;
+    display_costs(ui, &totals, basis)?;
     writeln!(
         ui.out,
         "Preview only. No worklist saved or changes authorized."
@@ -386,10 +396,10 @@ fn preview_applications(
     if view.dashboard.is_some() {
         writeln!(ui.out, "Private selection forecast saved.")?;
     }
-    display_application_totals(ui, totals, &overview)
+    display_application_totals(ui, totals, &overview, preview_basis(decisions))
 }
 
-fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
+fn display_costs(ui: &mut Terminal<'_>, t: &Totals, basis: ForecastBasis) -> Result<()> {
     for (id, group) in &t.agreements {
         write!(
             ui.out,
@@ -406,11 +416,15 @@ fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
                 decimal(b.renewal_annual_savings_cents)
             )?;
             if let Some(pool) = &b.pool {
-                writeln!(
+                write!(
                     ui.out,
-                    "  Pooled billable seats: {} now | {} next month | {} at renewal unchanged | {} at renewal after proposals",
-                    pool.current, pool.next, pool.retained, pool.renewal
+                    "  Pooled billable seats: {} now | {} next month | {} at renewal unchanged",
+                    pool.current, pool.next, pool.retained
                 )?;
+                if let Some(label) = basis.movements() {
+                    write!(ui.out, " | {} at renewal after {label}", pool.renewal)?;
+                }
+                writeln!(ui.out)?;
             }
         } else if group.above_cap {
             writeln!(
@@ -424,7 +438,7 @@ fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
             )?;
         }
     }
-    display_currencies(ui, &t.currencies)?;
+    display_currencies(ui, &t.currencies, basis)?;
     if t.without_estimate > 0 {
         writeln!(
             ui.out,
@@ -435,7 +449,12 @@ fn display_costs(ui: &mut Terminal<'_>, t: &Totals) -> Result<()> {
     Ok(())
 }
 
-fn display_forecast(ui: &mut Terminal<'_>, currency: &str, c: &Costs) -> Result<()> {
+fn display_forecast(
+    ui: &mut Terminal<'_>,
+    currency: &str,
+    c: &Costs,
+    basis: ForecastBasis,
+) -> Result<()> {
     writeln!(
         ui.out,
         "{currency} ({} priced) | monthly {} | estimated next-month savings {} | potential annual renewal savings {}",
@@ -445,14 +464,18 @@ fn display_forecast(ui: &mut Terminal<'_>, currency: &str, c: &Costs) -> Result<
         decimal(c.renewal_annual_savings_cents)
     )?;
     if let Some(split) = c.renewal_split {
-        super::display_renewal_split(ui, currency, split)?;
+        super::display_renewal_split(ui, currency, split, basis)?;
     }
     Ok(())
 }
 
-fn display_currencies(ui: &mut Terminal<'_>, currencies: &BTreeMap<String, Costs>) -> Result<()> {
+fn display_currencies(
+    ui: &mut Terminal<'_>,
+    currencies: &BTreeMap<String, Costs>,
+    basis: ForecastBasis,
+) -> Result<()> {
     for (currency, c) in currencies {
-        display_forecast(ui, currency, c)?;
+        display_forecast(ui, currency, c, basis)?;
         if let Some(p) = &c.prepaid {
             writeln!(
                 ui.out,
@@ -972,7 +995,7 @@ fn collect_portfolio(
                 s.audited,
                 decision_counts(s.changes, s.reviews, s.keeps)
             )?;
-            super::display_estimate(screen, s)?;
+            super::display_estimate(screen, s, ForecastBasis::Proposals)?;
             if s.activity_gaps {
                 writeln!(screen.out, "Incomplete activity coverage.")?;
             }
@@ -1434,7 +1457,7 @@ pub(super) fn decision_outlook(
         ui.out,
         "Rechecked: {date} UTC | notice window: 0 to {within} days from recheck"
     )?;
-    display_bands(ui, report, "Overdue at recheck")?;
+    display_bands(ui, report, "Overdue at recheck", ForecastBasis::Accepted)?;
     writeln!(
         ui.out,
         "Preview only, not realized savings. No worklist saved or changes authorized."
@@ -1468,7 +1491,7 @@ pub(in crate::cli) fn outlook(
         ui.out,
         "Saved audit: {date} UTC | notice window: 0 to {within} days from audit"
     )?;
-    display_bands(ui, report, "Overdue at audit")?;
+    display_bands(ui, report, "Overdue at audit", ForecastBasis::Proposals)?;
     writeln!(
         ui.out,
         "Historical estimates, not realized savings. Check current terms before giving notice."
@@ -1476,7 +1499,12 @@ pub(in crate::cli) fn outlook(
     Ok(())
 }
 
-fn display_bands(ui: &mut Terminal<'_>, report: RenewalOutlook<'_>, overdue: &str) -> Result<()> {
+fn display_bands(
+    ui: &mut Terminal<'_>,
+    report: RenewalOutlook<'_>,
+    overdue: &str,
+    basis: ForecastBasis,
+) -> Result<()> {
     for (label, band) in [
         ("In window", report.in_window),
         (overdue, report.overdue),
@@ -1495,7 +1523,7 @@ fn display_bands(ui: &mut Terminal<'_>, report: RenewalOutlook<'_>, overdue: &st
                 write!(ui.out, " | first notice deadline: {first}")?;
             }
             writeln!(ui.out)?;
-            display_currencies(ui, &band.currencies)?;
+            display_currencies(ui, &band.currencies, basis)?;
         }
     }
     Ok(())
@@ -1555,23 +1583,24 @@ fn display_applications<Level>(
         p.reports.len(),
         overview.without_estimate
     )?;
-    display_application_totals(ui, &p.totals, overview)
+    display_application_totals(ui, &p.totals, overview, ForecastBasis::Proposals)
 }
 
 fn display_application_totals(
     ui: &mut Terminal<'_>,
     totals: &Totals,
     overview: &ApplicationOverview<'_>,
+    basis: ForecastBasis,
 ) -> Result<()> {
     writeln!(
         ui.out,
         "Portfolio: {} audited | {} | {} excluded | {} quarantined",
         totals.audited,
-        decision_counts(totals.changes, totals.reviews, totals.keeps),
+        basis.counts(totals.changes, totals.reviews, totals.keeps),
         totals.excluded,
         totals.quarantined
     )?;
-    display_currencies(ui, overview.currencies)?;
+    display_currencies(ui, overview.currencies, basis)?;
     for (key, a) in &overview.applications {
         write!(
             ui.out,
@@ -1586,7 +1615,7 @@ fn display_application_totals(
             "\n  {} assigned | {} audited | {} | {} excluded | {} quarantined",
             a.assigned,
             a.audited,
-            decision_counts(a.changes, a.reviews, a.keeps),
+            basis.counts(a.changes, a.reviews, a.keeps),
             a.excluded,
             a.quarantined
         )?;
@@ -1606,7 +1635,7 @@ fn display_application_totals(
         }
         for (code, c) in &a.currencies {
             write!(ui.out, "  ")?;
-            display_forecast(ui, code, c)?;
+            display_forecast(ui, code, c, basis)?;
         }
     }
     if !overview.cross_application.is_empty() {
@@ -1614,7 +1643,7 @@ fn display_application_totals(
             ui.out,
             "\nCross-application invoices (already in portfolio totals):"
         )?;
-        display_currencies(ui, &overview.cross_application)?;
+        display_currencies(ui, &overview.cross_application, basis)?;
     }
     writeln!(
         ui.out,

@@ -7,14 +7,16 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, Inventory, InventoryWindow, Profile, Result, Summary, Terminal, consolidate, decimal,
-    decision_counts, display_costs, evaluate_bytes, profiles, summarize, today,
+    Coverage, ForecastBasis, Inventory, InventoryWindow, Profile, Result, Summary, Terminal,
+    consolidate, decimal, decision_counts, display_costs, evaluate_bytes, profiles, summarize,
+    today,
 };
 use crate::apps::portfolio::{ContractComparison, Mapped, document::ReviewId, pricing::Offer};
 use crate::cli::apps::{
     Agreement, Agreements, Bindings, ROOT, billing_profiles, check_collection_profile, discovery,
     display_selection_estimate, display_top_up, display_usage, evaluate_assignments, handoff,
-    invoices::OfferDecisions, parse_profile, prompt_file, read_usage, saved_policy,
+    invoices::OfferDecisions, parse_profile, prompt_file, prompt_new_file, read_usage,
+    saved_policy,
 };
 use crate::cli::write_private_file;
 
@@ -267,8 +269,12 @@ pub(in crate::cli::apps) fn guided_offer(
         }
     };
     display_comparison(ui, &report)?;
-    let path = ui.prompt("New private comparison .json file (Enter for screen only):")?;
-    if !path.is_empty() {
+    if let Some(path) = prompt_new_file(
+        ui,
+        "New private comparison .json file (Enter for screen only):",
+        "json",
+        &[],
+    )? {
         super::export_json(Path::new(&path), &report)?;
         writeln!(ui.out, "Private cost comparison saved.")?;
     }
@@ -381,6 +387,13 @@ fn forecast(settings: &Bindings, mut offer: Offer) -> Result<ContractComparison>
 fn display_comparison(ui: &mut Terminal<'_>, report: &ContractComparison) -> Result<()> {
     let key = &report.profile;
     let counts = &report.current.totals;
+    let (basis, scenario) = if report.decisions.is_some() {
+        (ForecastBasis::Accepted, "After accepted decisions only")
+    } else if report.unchanged {
+        (ForecastBasis::Unchanged, "With current assignments")
+    } else {
+        (ForecastBasis::Proposals, "After proposals")
+    };
     writeln!(
         ui.out,
         "{key} [{}] | {} UTC | invoice profiles: {} | {} audited | {} | {} excluded | {} quarantined",
@@ -388,7 +401,7 @@ fn display_comparison(ui: &mut Terminal<'_>, report: &ContractComparison) -> Res
         report.as_of,
         report.invoice_profiles.join(", "),
         counts.audited,
-        decision_counts(counts.changes, counts.reviews, counts.keeps),
+        basis.counts(counts.changes, counts.reviews, counts.keeps),
         counts.excluded,
         counts.quarantined
     )?;
@@ -401,7 +414,7 @@ fn display_comparison(ui: &mut Terminal<'_>, report: &ContractComparison) -> Res
             "Peak charges excluded. `seatwise contracts true-up` uses saved terms only."
         )?;
     }
-    let scenario = if let Some(review) = &report.decisions {
+    if let Some(review) = &report.decisions {
         let c = &review.counts;
         writeln!(
             ui.out,
@@ -412,17 +425,14 @@ fn display_comparison(ui: &mut Terminal<'_>, report: &ContractComparison) -> Res
             writeln!(ui.out, "Figma assignments held unchanged.")?;
         }
         writeln!(ui.out, "Decision sheet SHA-256: {}", review.sheet_sha256)?;
-        "After accepted decisions only"
     } else if report.unchanged {
         writeln!(
             ui.out,
             "All assignments retained. Unused capacity may still be resized at renewal."
         )?;
-        "With current assignments"
     } else {
         writeln!(ui.out, "All proposals, not approved changes.")?;
-        "After proposals"
-    };
+    }
     writeln!(ui.out, "Savings are relative to each scenario's own bill.")?;
     for (label, forecast) in [("Current", &report.current), ("Proposed", &report.proposed)] {
         writeln!(ui.out, "{label} pricing:")?;
@@ -437,7 +447,7 @@ fn display_comparison(ui: &mut Terminal<'_>, report: &ContractComparison) -> Res
                 cost.currency,
                 decimal(cost.renewal_annual_cents)
             )?;
-            display_costs(ui, &forecast.totals)?;
+            display_costs(ui, &forecast.totals, basis)?;
             display_usage(ui, &cost.currency, forecast.usage.as_ref())?;
             display_top_up(ui, &cost.currency, forecast.prorated_top_up_cents)?;
         }
@@ -602,7 +612,7 @@ fn show(ui: &mut Terminal<'_>, label: &str, members: &[Summary]) -> Result<Optio
         if single.billing.is_none() && single.limitation.is_none() {
             writeln!(ui.out, "No pricing configured.")?;
         } else {
-            display_selection_estimate(ui, single)?;
+            display_selection_estimate(ui, single, ForecastBasis::Proposals)?;
         }
         return Ok(single
             .billing
@@ -639,7 +649,7 @@ fn show(ui: &mut Terminal<'_>, label: &str, members: &[Summary]) -> Result<Optio
         }
         return Ok(None);
     }
-    display_costs(ui, &totals)?;
+    display_costs(ui, &totals, ForecastBasis::Proposals)?;
     if totals.currencies.len() != 1 {
         return Ok(None);
     }

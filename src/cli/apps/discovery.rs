@@ -1201,16 +1201,23 @@ mod tests {
             assert!(output.contains("37  Compare contract offers"));
             assert!(!Path::new("cancel.offer.toml").exists());
             fs::write("bad.toml", "secret='never show me'").unwrap();
+            fs::write("used.json", "private").unwrap();
             let screen = run_home(
                 "37\ntraining\n3\nseatwise.d/bad.offer.toml\ncopy.offer.toml\ny\n\
-                 37\ntraining\n1\nmissing.toml\nbad.toml\ncopy.offer.toml\nheld.json\n\
-                 37\ntraining\n2\ncopy.offer.toml\n\n\n",
+                 37\ntraining\n1\nmissing.toml\nbad.toml\ncopy.offer.toml\n\
+                 missing/held.json\nheld.csv\nused.json\nheld.json\n\
+                 37\ntraining\n2\ncopy.offer.toml\nheld.json\n\n\n",
             )
             .unwrap();
             assert!(screen.contains("outside seatwise.d") && screen.contains("File not found"));
             assert!(screen.contains("Check the offer") && !screen.contains("never show me"));
             assert!(screen.contains("With current assignments: USD 109.00 next month"));
             assert!(screen.contains("After proposals: USD 113.50 next month"));
+            assert!(screen.contains("Choose an existing output directory"));
+            assert_eq!(screen.matches("Choose a new .json file").count(), 3);
+            assert_eq!(screen.matches("Private cost comparison saved.").count(), 1);
+            assert_eq!(fs::read_to_string("used.json").unwrap(), "private");
+            assert!(!Path::new("held.csv").exists());
             assert!(!screen.contains('@') && !Path::new("seatwise.d/bad.offer.toml").exists());
             let held: serde_json::Value =
                 serde_json::from_slice(&fs::read("held.json").unwrap()).unwrap();
