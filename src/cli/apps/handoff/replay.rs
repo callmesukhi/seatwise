@@ -9,7 +9,8 @@ use serde::Serialize;
 use super::{Result, Terminal, check_directory, prompt_artifacts, read_artifact, today};
 use crate::apps::middleware::receiver::ReceiverJournal;
 use crate::apps::verification::{
-    GroupOverlap, Outcomes, ProviderEvidence, ProviderReplay, Replay, ReplaySummary,
+    GroupOverlap, Outcomes, ProviderEvidence, ProviderHandoff, ProviderReplay, Replay,
+    ReplaySummary,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
@@ -34,10 +35,18 @@ struct ProviderInputs {
     /// Retained lowercase digest of the final provider report.
     #[arg(long, value_name = "SHA256", requires = "provider_map")]
     after_provider_sha256: Option<String>,
+    /// Also require the original provider handoff SHA-256 binding the routing, map and pre-change report.
+    #[arg(long, value_name = "SHA256", requires = "provider_map")]
+    provider_handoff_sha256: Option<String>,
 }
 
 impl ProviderInputs {
-    fn check(&self, replay: &Replay, summary: ReplaySummary) -> Result<ProviderReplay> {
+    fn check(
+        &self,
+        replay: &Replay,
+        summary: ReplaySummary,
+        review_sha256: &str,
+    ) -> Result<ProviderReplay> {
         let (
             Some(map),
             Some(map_sha256),
@@ -58,17 +67,22 @@ impl ProviderInputs {
                 "supply the provider map, both provider reports and their three digests".into(),
             );
         };
-        Ok(replay.with_provider(
-            summary,
-            ProviderEvidence {
-                map: &read_artifact(map, "provider map", 1)?,
-                map_sha256,
-                before: &read_artifact(before, "pre-change provider report", 16)?,
-                before_sha256,
-                after: &read_artifact(after, "post-change provider report", 16)?,
-                after_sha256,
-            },
-        )?)
+        let evidence = ProviderEvidence {
+            map: &read_artifact(map, "provider map", 1)?,
+            map_sha256,
+            before: &read_artifact(before, "pre-change provider report", 16)?,
+            before_sha256,
+            after: &read_artifact(after, "post-change provider report", 16)?,
+            after_sha256,
+        };
+        if let Some(handoff_sha256) = &self.provider_handoff_sha256 {
+            ProviderHandoff {
+                review_sha256: review_sha256.to_owned(),
+                handoff_sha256: handoff_sha256.clone(),
+            }
+            .check_binding(&evidence)?;
+        }
+        Ok(replay.with_provider(summary, evidence)?)
     }
 }
 
@@ -316,8 +330,14 @@ impl Options {
                     );
                 }
             };
+        let handoff = self.provider.provider_handoff_sha256.is_some();
         let (summary, provider, exact) = if provider {
-            let result = self.provider.check(&replay, summary)?;
+            let pin = self
+                .group_review_sha256
+                .as_deref()
+                .or(self.direct_review_sha256.as_deref())
+                .ok_or("missing checked routing digest")?;
+            let result = self.provider.check(&replay, summary, pin)?;
             let exact = result.exact_match();
             (
                 result.effective,
@@ -330,7 +350,7 @@ impl Options {
         if self.json {
             if let Some((before, after)) = &provider {
                 let mut report = serde_json::json!({
-                    "kind": "historical_receipt_replay", "version": 8, "exact_match": exact,
+                    "kind": "historical_receipt_replay", "version": if handoff { 9 } else { 8 }, "exact_match": exact,
                     "effective": summary, "before_provider": before, "after_provider": after,
                 });
                 let key = if direct {
@@ -339,6 +359,9 @@ impl Options {
                     "checked_group_review"
                 };
                 report[key] = true.into();
+                if handoff {
+                    report["checked_provider_handoff"] = true.into();
+                }
                 if overlap {
                     report["checked_group_overlap"] = true.into();
                 }
@@ -425,6 +448,12 @@ impl Options {
                 )?;
             }
             if let Some((before, after)) = &provider {
+                if handoff {
+                    writeln!(
+                        ui.out,
+                        "Reproduced the provider handoff from the checked routing, map and pre-change report."
+                    )?;
+                }
                 super::super::grants::display_provider(ui, "before", before)?;
                 super::super::grants::display_provider(ui, "after", after)?;
                 let verdict = if exact {
@@ -638,10 +667,30 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         evidence,
         Evidence::ProviderGroups | Evidence::ProviderDirect
     ) {
-        let Some([map, map_pin, before, before_pin, after, after_pin]) = prompt_artifacts(
+        let map = ui.prompt(
+            "Archived Okta or Entra map TOML (:handoff to require the provider handoff SHA-256):",
+        )?;
+        if map.is_empty() {
+            return Ok(());
+        }
+        let (map, handoff) = if map == ":handoff" {
+            let Some([pin, path]) = prompt_artifacts(
+                ui,
+                [
+                    "Independent provider handoff SHA-256:",
+                    "Archived Okta or Entra map TOML:",
+                ],
+            )?
+            else {
+                return Ok(());
+            };
+            (path, Some(pin))
+        } else {
+            (map, None)
+        };
+        let Some([map_pin, before, before_pin, after, after_pin]) = prompt_artifacts(
             ui,
             [
-                "Archived Okta or Entra map TOML:",
                 "Independently reviewed provider map SHA-256:",
                 "Pre-change provider report JSON from capture day:",
                 "Pre-change provider report SHA-256:",
@@ -653,6 +702,7 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
             return Ok(());
         };
         options.provider = ProviderInputs {
+            provider_handoff_sha256: handoff,
             provider_map: Some(map.into()),
             provider_map_sha256: Some(map_pin),
             before_provider: Some(before.into()),

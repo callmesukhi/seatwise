@@ -11459,7 +11459,7 @@ fn replay_provider_downgrade(okta: bool, groups: bool) {
     let original = adapt(&original.to_string());
     let observed = later(&adapt(&directory.to_string()));
     let route = |fresh: &str| {
-        host.provider_review(
+        host.provider_handoff(
             day,
             &parse(day),
             app.as_bytes(),
@@ -11480,8 +11480,13 @@ fn replay_provider_downgrade(okta: bool, groups: bool) {
                 .contains("changed since review")
         );
     }
-    let routing = route(&format!("{before}\n")).unwrap();
+    let fresh = format!("{before}\n");
+    let (routing, pins) = route(&fresh).unwrap();
     let review_pin = digest(serde_json::to_vec_pretty(&routing).unwrap());
+    assert_eq!(review_pin, pins.review_sha256);
+    let (same_route, other) = route(before).unwrap();
+    assert_eq!(same_route, routing);
+    assert_ne!(pins.handoff_sha256, other.handoff_sha256);
     let replay = |csv: &str| {
         let snapshot = parse(next);
         let comparison = if groups {
@@ -11546,6 +11551,32 @@ fn replay_provider_downgrade(okta: bool, groups: bool) {
         post["pages"][1]["value"][0]["appRoleId"] = json!("22222222-2222-2222-2222-222222222222");
     }
     let after = post.to_string();
+    let bound = |prior: &str, mapping: &str, post: &str, pins| {
+        replay(&actual).check_provider_handoff(
+            actual.as_bytes(),
+            observed.as_bytes(),
+            app.as_bytes(),
+            original.as_bytes(),
+            pins,
+            ProviderEvidence {
+                map: mapping.as_bytes(),
+                map_sha256: &digest(mapping),
+                before: prior.as_bytes(),
+                before_sha256: &digest(prior),
+                after: post.as_bytes(),
+                after_sha256: &digest(post),
+            },
+        )
+    };
+    assert!(bound(&fresh, map, &after, &pins).unwrap().exact_match());
+    assert!(!bound(&fresh, map, &stale, &pins).unwrap().exact_match());
+    for mismatch in [
+        bound(before, map, &after, &pins),
+        bound(&fresh, map, &after, &other),
+        bound(&fresh, &format!("{map}\n"), &after, &pins),
+    ] {
+        assert!(mismatch.unwrap_err().contains("provider handoff"));
+    }
     let check = |report: &str| run(&actual, before, report, &digest(map));
     let success = check(&after).unwrap();
     assert!(success.exact_match());
@@ -11554,6 +11585,7 @@ fn replay_provider_downgrade(okta: bool, groups: bool) {
         let updated = after.replace("PROVISIONED", "ACTIVE");
         assert_ne!(updated, after);
         assert!(check(&updated).unwrap().exact_match());
+        assert!(bound(&fresh, map, &updated, &pins).unwrap().exact_match());
     }
     assert_eq!(
         (

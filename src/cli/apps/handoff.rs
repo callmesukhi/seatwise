@@ -1559,23 +1559,28 @@ mod tests {
     #[test]
     fn guided_provider_replay_cancels_before_loading_evidence() {
         for option in ["24", "25"] {
-            let prompts = format!(
-                "{option}\nqueue\nsnapshot\npin\nreceipt\npin\nobserved\ndir\npin\napp\ndir\nmap\npin\nbefore\npin\nafter\n\n"
-            );
-            let mut input = prompts.as_bytes();
-            let mut out = Vec::new();
-            let mut ui = Terminal {
-                input: Some(&mut input),
-                out: &mut out,
-                color: false,
-            };
-            guided_verify(&mut ui, Check::Snapshot).unwrap();
-            assert!(input.is_empty());
-            assert!(
-                String::from_utf8(out)
-                    .unwrap()
-                    .contains("Post-change provider report SHA-256")
-            );
+            for (end, prompt) in [
+                (
+                    "map\npin\nbefore\npin\nafter\n\n",
+                    "Post-change provider report SHA-256",
+                ),
+                (":handoff\n\n", "Independent provider handoff SHA-256"),
+                (":handoff\npin\n\n", "Archived Okta or Entra map TOML:"),
+            ] {
+                let prompts = format!(
+                    "{option}\nqueue\nsnapshot\npin\nreceipt\npin\nobserved\ndir\npin\napp\ndir\n{end}"
+                );
+                let mut input = prompts.as_bytes();
+                let mut out = Vec::new();
+                let mut ui = Terminal {
+                    input: Some(&mut input),
+                    out: &mut out,
+                    color: false,
+                };
+                guided_verify(&mut ui, Check::Snapshot).unwrap();
+                assert!(input.is_empty());
+                assert!(String::from_utf8(out).unwrap().contains(prompt));
+            }
         }
     }
 

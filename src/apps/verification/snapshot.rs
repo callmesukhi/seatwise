@@ -29,6 +29,60 @@ const MIDDLEWARE: &str = "middleware_assignment_snapshot";
 const MISMATCH: &str = "snapshot does not match the original worklist, scope or dates";
 const MAX_SIZE: usize = 64 * 1024 * 1024;
 
+/// Independently retain these two digests when sharing provider-checked routing.
+/// Neither authenticates the source of the exports or authorizes a change.
+#[derive(Debug)]
+pub struct ProviderHandoff {
+    /// SHA-256 of the portable, pretty-printed group or direct review JSON.
+    pub review_sha256: String,
+    /// Separate v1 binding of that routing, the reviewed map and the fresh report.
+    pub handoff_sha256: String,
+}
+
+impl ProviderHandoff {
+    pub(crate) fn new(
+        review: &Value,
+        map_sha256: &str,
+        before_sha256: &str,
+    ) -> Result<Self, &'static str> {
+        let bytes =
+            serde_json::to_vec_pretty(review).map_err(|_| "cannot encode checked routing")?;
+        let review_sha256 = hex_digest(Sha256::digest(bytes));
+        Ok(Self {
+            handoff_sha256: Self::digest(&review_sha256, map_sha256, before_sha256),
+            review_sha256,
+        })
+    }
+
+    fn digest(review: &str, map: &str, before: &str) -> String {
+        // The checked review already binds the snapshot, capture day and both observations.
+        let mut hash = Sha256::new();
+        hash.update(b"seatwise-provider-handoff-v1\0");
+        hash.update(review);
+        hash.update(map);
+        hash.update(before);
+        hex_digest(hash.finalize())
+    }
+
+    pub(crate) fn check_binding(
+        &self,
+        evidence: &ProviderEvidence<'_>,
+    ) -> Result<(), &'static str> {
+        let review = self.review_sha256.to_ascii_lowercase();
+        if !valid_pin(&review)
+            || !valid_pin(evidence.map_sha256)
+            || !valid_pin(evidence.before_sha256)
+            || self.handoff_sha256
+                != Self::digest(&review, evidence.map_sha256, evidence.before_sha256)
+        {
+            return Err(
+                "routing, map or pre-change report differs from the provider handoff SHA-256",
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DecisionBinding {

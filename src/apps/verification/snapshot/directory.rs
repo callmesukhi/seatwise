@@ -36,14 +36,14 @@ pub(crate) enum DirectoryMode {
 impl DirectoryMode {
     // Reproduce the review ID with the original evidence first. Only the
     // second comparison may use a newly collected provider report.
-    pub(crate) fn require_provider_before<B: AsRef<[u8]>>(
+    pub(crate) fn require_provider_before<'a, B: AsRef<[u8]>>(
         self,
-        profile: &Profile,
+        profile: &'a Profile,
         grants: &Grants,
         inventory: &[u8],
         report: &[u8],
         read: impl FnMut(&Path, DirectoryFile) -> Result<B, &'static str>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<&'a str, &'static str> {
         let check = match self {
             Self::Groups => profile.group_check.as_ref(),
             Self::Direct => profile.direct_check.as_ref(),
@@ -75,7 +75,7 @@ impl DirectoryMode {
                 "provider bindings or status changed since review; reconcile and audit again",
             );
         }
-        Ok(())
+        Ok(&check.map_sha256)
     }
 }
 

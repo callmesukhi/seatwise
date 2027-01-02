@@ -133,7 +133,7 @@ const REVIEW: &[Task] = &[
     (
         "27",
         "Save or verify a pre-change assignment snapshot",
-        "Provider routing, group overlap, direct grants and receipt replay",
+        "Provider routing, group overlap, direct grants and receipt replay (:handoff for provider pins)",
     ),
     (
         "34",

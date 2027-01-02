@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, GroupOverlap, MAX_SIZE, ProviderEvidence, ProviderOutcomes, Receipts, Snapshot,
-    Status, hex_digest, parse_export_date,
+    Coverage, GroupOverlap, MAX_SIZE, ProviderEvidence, ProviderHandoff, ProviderOutcomes,
+    Receipts, Snapshot, Status, hex_digest, parse_export_date,
 };
 use crate::apps::middleware;
 use crate::apps::middleware::receiver::{Attempt, ReceiverJournal, Verified};
@@ -346,6 +346,29 @@ impl Replay {
             _ => return Err("provider replay requires a joint v7 or v8 receipt".into()),
         };
         self.with_provider(effective, evidence)
+    }
+
+    /// As [`Self::check_provider`], also requiring the exact map and pre-change
+    /// provider report bound to the independently retained handoff. A successful
+    /// replay can still report discrepancies. Check [`ProviderReplay::exact_match`].
+    pub fn check_provider_handoff(
+        &self,
+        application_csv: &[u8],
+        directory_json: &[u8],
+        before_application_csv: &[u8],
+        before_directory_json: &[u8],
+        pins: &ProviderHandoff,
+        evidence: ProviderEvidence<'_>,
+    ) -> Result<ProviderReplay, String> {
+        pins.check_binding(&evidence)?;
+        self.check_provider(
+            application_csv,
+            directory_json,
+            before_application_csv,
+            before_directory_json,
+            &pins.review_sha256,
+            evidence,
+        )
     }
 
     pub(crate) fn with_provider(

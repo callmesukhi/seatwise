@@ -17431,6 +17431,7 @@ fn direct_snapshot_matches_the_offline_host_and_requires_both_exports_for_routin
     assert!(saved.status.success(), "{}", text(&saved.stderr));
     let bytes = fs::read(&routing).unwrap();
     assert!(text(&saved.stdout).contains(&sha256(&bytes)));
+    assert!(!text(&saved.stdout).contains("Provider handoff"));
     assert!(!text(&saved.stdout).contains("principal-"));
     assert!(text(&bytes).contains("second-id"));
     for private in [

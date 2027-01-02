@@ -16,7 +16,7 @@ use super::{
 use crate::Config;
 use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
-use crate::apps::verification::{Snapshot, snapshot::DirectoryMode};
+use crate::apps::verification::{ProviderHandoff, Snapshot, snapshot::DirectoryMode};
 use crate::apps::{
     ConnectorComparison, ConnectorExports, ConnectorInput, ConnectorReplay, Profile, Source,
     SourceKind,
@@ -426,6 +426,7 @@ impl<'a> Workspace<'a> {
     /// Provider bindings and app-user statuses must still match the original report.
     /// The routing bytes retain the two-export format for replay. Keep the provider
     /// report and its lowercase SHA-256 separately. No access change is authorized.
+    /// Use [`Self::provider_handoff`] to retain a combined evidence pin as well.
     pub fn provider_review(
         &self,
         today: Date,
@@ -435,6 +436,29 @@ impl<'a> Workspace<'a> {
         before_provider: &[u8],
         provider_sha256: &str,
     ) -> Result<serde_json::Value, String> {
+        self.provider_handoff(
+            today,
+            snapshot,
+            before_app,
+            before_directory,
+            before_provider,
+            provider_sha256,
+        )
+        .map(|(routing, _)| routing)
+    }
+
+    /// Run [`Self::provider_review`] and return the same portable routing with
+    /// separate pins for the routing and its exact provider evidence. Record
+    /// both pins independently before handing the routing to an administrator.
+    pub fn provider_handoff(
+        &self,
+        today: Date,
+        snapshot: &Snapshot,
+        before_app: &[u8],
+        before_directory: &[u8],
+        before_provider: &[u8],
+        provider_sha256: &str,
+    ) -> Result<(serde_json::Value, ProviderHandoff), String> {
         let (key, original, mode) =
             snapshot.provider_binding(today, before_provider, provider_sha256)?;
         let mut ids = BTreeMap::new();
@@ -443,21 +467,23 @@ impl<'a> Workspace<'a> {
             return Err("the directory profile or its reviewed evidence changed".into());
         }
         let inputs = self.directory_inputs(key, today)?;
-        mode.require_provider_before(
+        let map_sha256 = mode.require_provider_before(
             inputs.profile,
             &inputs.grants,
             inputs.inventory,
             before_provider,
             |path, _| self.file(path),
         )?;
-        Ok(match mode {
+        let routing = match mode {
             DirectoryMode::Groups => {
                 snapshot.checked_group_review(today, before_app, before_directory)?
             }
             DirectoryMode::Direct => {
                 snapshot.checked_direct_review(today, before_app, before_directory)?
             }
-        })
+        };
+        let pins = ProviderHandoff::new(&routing, map_sha256, provider_sha256)?;
+        Ok((routing, pins))
     }
 
     pub(in crate::apps) fn reviewed_workflow_grants(

@@ -578,17 +578,22 @@ def check_provider_routing(directory, run, today, saved):
         raise SystemExit("Conflicting Okta evidence produced routing")
     output = run(*checked, *proof)
     portable = directory / "desk-portable.json"
-    run(*command, *observations, "--export", portable.name)
-    if route.read_bytes() != portable.read_bytes():
+    plain = run(*command, *observations, "--export", portable.name)
+    if route.read_bytes() != portable.read_bytes() or "Provider handoff" in plain:
         raise SystemExit("Provider check changed the portable routing format")
+    review_pin = hashlib.sha256(route.read_bytes()).hexdigest()
+    map_pin = hashlib.sha256((directory / "desk-map.toml").read_bytes()).hexdigest()
+    handoff = hashlib.sha256(b"seatwise-provider-handoff-v1\0" + (review_pin + map_pin + pin).encode("ascii")).hexdigest()
+    if f"Provider handoff SHA-256: {handoff}" not in output.splitlines():
+        raise SystemExit("Missing independent provider handoff digest")
     if ("provider exports match" not in output or hashlib.sha256(route.read_bytes()).hexdigest() not in output
             or any(s in output for s in ("@", "desk-1", "00uExample", "00gExample", pin))
             or any(s in route.read_text(encoding="ascii") for s in ("desk-2", "00uExampleB", pin))):
         raise SystemExit("Expected private single-person routing after independent Okta comparison")
-    check_provider_replay(directory, run, inputs, observations, route, proof, today)
+    check_provider_replay(directory, run, inputs, observations, route, proof, today, handoff)
 
 
-def check_provider_replay(directory, run, inputs, observations, route, proof, today):
+def check_provider_replay(directory, run, inputs, observations, route, proof, today, handoff):
     folder = directory / "desk-observed"
     folder.mkdir()
     (folder / "desk.csv").write_text(
@@ -622,6 +627,11 @@ def check_provider_replay(directory, run, inputs, observations, route, proof, to
     if (report["version"] != 8 or report["exact_match"] or not report["checked_group_review"]
             or report["effective"]["needs_review"] or report["after_provider"]["differs"] != 1):
         raise SystemExit("Retained provider membership must override a clean normalized comparison")
+    binding = ("--provider-handoff-sha256", handoff)
+    if run(*replay, *binding, expected=2):
+        raise SystemExit("Provider handoff without reports produced a summary")
+    if json.loads(run(*stale, *binding, expected=3)) != dict(report, version=9, checked_provider_handoff=True):
+        raise SystemExit("A valid handoff must not override stale final membership")
     final = json.loads(post.read_bytes())
     source, target = final["groups"]
     source["total"], target["total"] = 0, 2
@@ -636,6 +646,20 @@ def check_provider_replay(directory, run, inputs, observations, route, proof, to
             or report["after_provider"]["matched"] != 2
             or any(s in drift + result for s in ("@", "desk", "00uExample", "00gExample", "okta.com", proof[-1]))):
         raise SystemExit("Expected a private aggregate match after an independent group downgrade")
+    verified = (*check, "--after-provider-sha256", hashlib.sha256(post.read_bytes()).hexdigest())
+    if json.loads(run(*verified, *binding)) != dict(report, version=9, checked_provider_handoff=True):
+        raise SystemExit("Expected only the additional handoff check in v9")
+    if run(*verified, binding[0], proof[-1], expected=1):
+        raise SystemExit("A report digest cannot stand in for the handoff")
+    for flag in ("--provider-map", "--before-provider"):
+        replacement = list(verified)
+        path = directory / replacement[replacement.index(flag) + 1]
+        changed = directory / ("repinned-" + path.name)
+        changed.write_bytes(path.read_bytes() + b"\n")
+        replacement[replacement.index(flag) + 1] = changed.name
+        replacement[replacement.index(flag + "-sha256") + 1] = hashlib.sha256(changed.read_bytes()).hexdigest()
+        if json.loads(run(*replacement)) != report or run(*replacement, *binding, expected=1):
+            raise SystemExit("Re-pinned evidence must match v8 but fail the original handoff")
 
 
 def capture_directory(directory, run, guide, today, *, direct):

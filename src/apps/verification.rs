@@ -18,7 +18,9 @@ pub(crate) mod snapshot;
 pub use snapshot::replay::{
     ApplicationOutcomes, Outcomes, ProviderReplay, Replay, ReplaySummary, WorkflowReplay,
 };
-pub use snapshot::{Comparison, GroupOverlap, ProviderEvidence, ProviderOutcomes, Snapshot};
+pub use snapshot::{
+    Comparison, GroupOverlap, ProviderEvidence, ProviderHandoff, ProviderOutcomes, Snapshot,
+};
 
 /// Which original records to include in a template or outcome comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

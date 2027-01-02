@@ -16,7 +16,9 @@ use super::{
 };
 pub(super) use crate::apps::verification::snapshot::Entry;
 use crate::apps::verification::snapshot::{DecisionBinding, DirectoryMode, encode, parse_worklist};
-use crate::apps::verification::{Baseline, GroupOverlap, Snapshot as PinnedSnapshot};
+use crate::apps::verification::{
+    Baseline, GroupOverlap, ProviderHandoff, Snapshot as PinnedSnapshot,
+};
 use crate::apps::{grants::DirectoryFile, middleware};
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -64,6 +66,7 @@ impl DirectoryInputs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
 struct ProviderInputs {
     /// Fresh Okta or Entra report. Requires the original guarded workspace and both observations.
+    /// Retain the extra provider handoff SHA-256 separately for replay.
     #[arg(long, value_name = "JSON", requires_all = ["before_app", "before_directory", "before_provider_sha256"])]
     before_provider: Option<PathBuf>,
     /// Independently retained lowercase SHA-256 of the fresh provider report.
@@ -72,9 +75,14 @@ struct ProviderInputs {
 }
 
 impl ProviderInputs {
-    fn check(&self, snapshot: &PinnedSnapshot, day: Date) -> Result<bool> {
+    fn check(
+        &self,
+        snapshot: &PinnedSnapshot,
+        day: Date,
+        review: &Value,
+    ) -> Result<Option<ProviderHandoff>> {
         let (path, pin) = match (&self.before_provider, &self.before_provider_sha256) {
-            (None, None) => return Ok(false),
+            (None, None) => return Ok(None),
             (Some(path), Some(pin)) => (path, pin),
             _ => {
                 return Err(
@@ -93,7 +101,7 @@ impl ProviderInputs {
         if evaluation.id != original {
             return Err("the directory profile or its reviewed evidence changed".into());
         }
-        mode.require_provider_before(
+        let map_sha256 = mode.require_provider_before(
             &profile,
             evaluation
                 .grants
@@ -113,7 +121,7 @@ impl ProviderInputs {
                 coverage.grants.dependency(path, Some(kind), None)
             },
         )?;
-        Ok(true)
+        Ok(Some(ProviderHandoff::new(review, map_sha256, pin)?))
     }
 
     fn prompt(ui: &mut Terminal<'_>, required: bool) -> Result<Option<Self>> {
@@ -167,11 +175,7 @@ impl GroupReview {
                     &read_artifact(app, "pre-change application observations", 64)?,
                     &read_artifact(directory, "pre-change directory observations", 16)?,
                 )?,
-                if self.provider.check(&snapshot, day)? {
-                    "Application, directory and provider exports match. Retain the provider pin separately."
-                } else {
-                    "Both pre-change exports match the original assignments."
-                },
+                "Both pre-change exports match the original assignments.",
             ),
             (None, None) if self.provider == ProviderInputs::default() => (
                 snapshot.group_review(day)?,
@@ -179,7 +183,8 @@ impl GroupReview {
             ),
             _ => return Err("supply both --before-app and --before-directory".into()),
         };
-        save_review(ui, day, &self.export, &review, "Group", evidence)
+        let handoff = self.provider.check(&snapshot, day, &review)?;
+        save_review(ui, day, &self.export, &review, "Group", evidence, handoff)
     }
 
     pub(super) fn guided(ui: &mut Terminal<'_>, recheck: bool, provider: bool) -> Result<()> {
@@ -228,8 +233,15 @@ fn save_review(
     review: &Value,
     kind: &str,
     evidence: &str,
+    handoff: Option<ProviderHandoff>,
 ) -> Result<()> {
-    let pin = hex_digest(Sha256::digest(serde_json::to_vec_pretty(review)?));
+    let (pin, handoff_pin) = match handoff {
+        Some(pins) => (pins.review_sha256, Some(pins.handoff_sha256)),
+        None => (
+            hex_digest(Sha256::digest(serde_json::to_vec_pretty(review)?)),
+            None,
+        ),
+    };
     if today() != day {
         return Err("UTC date changed during directory review; stop and reassess".into());
     }
@@ -238,6 +250,12 @@ fn save_review(
         ui.out,
         "Private routing saved for one downgrade. {evidence} Recheck live grants and obtain separate approval. No changes applied.\n{kind} review SHA-256: {pin}"
     )?;
+    if let Some(pin) = handoff_pin {
+        writeln!(
+            ui.out,
+            "Application, directory and provider exports match. Retain both digests separately for replay.\nProvider handoff SHA-256: {pin}"
+        )?;
+    }
     Ok(())
 }
 
@@ -278,11 +296,8 @@ impl DirectReview {
             &self.export,
             &review,
             "Direct",
-            if self.provider.check(&snapshot, day)? {
-                "Application, directory and provider exports match. Retain the provider pin separately. In-place changes only."
-            } else {
-                "Both pre-change exports match. In-place changes only."
-            },
+            "Both pre-change exports match. In-place changes only.",
+            self.provider.check(&snapshot, day, &review)?,
         )
     }
 

@@ -642,10 +642,7 @@ fn directory_fixture() -> (&'static [u8], &'static [u8], &'static [u8]) {
     (work, before, app)
 }
 
-#[test]
-fn direct_directory_receipt_replays_a_stale_effective_tier_without_a_workspace() {
-    use seatwise::apps::verification::Replay;
-
+fn direct_fixture() -> (String, String, &'static [u8], &'static str, String) {
     // The same two seats, independently encoded as personal grants, not groups.
     let (work, original, app) = directory_fixture();
     let work = std::str::from_utf8(work)
@@ -665,7 +662,6 @@ fn direct_directory_receipt_replays_a_stale_effective_tier_without_a_workspace()
             r#""groups":{"basic":"group-basic","pro":"group-pro"}"#,
             r#""direct_grants":{"app-1":"grant-a","app-2":"grant-b"}"#,
         );
-    let pin = "014113fad7aaa15cf2c288132f0a1b66dfc815f9f2e42ec8608c9e35111840b9";
     let before = concat!(
         r#"{"kind":"directory_direct_observations","version":1,"#,
         r#""snapshot_sha256":"014113fad7aaa15cf2c288132f0a1b66dfc815f9f2e42ec8608c9e35111840b9","#,
@@ -678,14 +674,23 @@ fn direct_directory_receipt_replays_a_stale_effective_tier_without_a_workspace()
         r#""admin":false,"direct_only":true,"isolated":true,"grant_ids":["grant-b"],"#,
         r#""direct_licenses":["basic"],"effective_licenses":["basic"]}]}"#,
     );
-    let after = before.replace(
-        r#"["pro"],"effective_licenses":["pro"]"#,
-        r#"["basic"],"effective_licenses":["basic","pro"]"#,
-    );
     let seats = std::str::from_utf8(app)
         .unwrap()
         .replace("pro,false", "pro,true")
         .replacen("basic,true", "basic,false", 1);
+    (work, original, app, before, seats)
+}
+
+#[test]
+fn direct_directory_receipt_replays_a_stale_effective_tier_without_a_workspace() {
+    use seatwise::apps::verification::Replay;
+
+    let (work, original, app, before, seats) = direct_fixture();
+    let pin = "014113fad7aaa15cf2c288132f0a1b66dfc815f9f2e42ec8608c9e35111840b9";
+    let after = before.replace(
+        r#"["pro"],"effective_licenses":["pro"]"#,
+        r#"["basic"],"effective_licenses":["basic","pro"]"#,
+    );
     let day = "2026-12-20".parse().unwrap();
     let snapshot =
         Snapshot::parse_pinned(original.as_bytes(), pin, work.as_bytes(), None, day, day).unwrap();
@@ -727,6 +732,76 @@ fn direct_directory_receipt_replays_a_stale_effective_tier_without_a_workspace()
             .matched,
         1
     );
+}
+
+#[test]
+fn direct_handoff_reproduces_an_independent_provider_binding_without_a_workspace() {
+    use seatwise::apps::verification::{ProviderEvidence, ProviderHandoff, Replay};
+
+    let (work, original, app, before, seats) = direct_fixture();
+    let adapt = |input: &str| {
+        input
+            .replace("west", "example-studio.okta.com")
+            .replace("person-1", "00uFirst")
+            .replace("person-2", "00uSecond")
+    };
+    let original = adapt(&original);
+    let pin = "c5e4eade1ec4a8655b7b65c3d50a853c3e1f03975b0c188b1ddb03232fc48a70";
+    let before = adapt(before).replace(
+        "014113fad7aaa15cf2c288132f0a1b66dfc815f9f2e42ec8608c9e35111840b9",
+        pin,
+    );
+    let after = before.replace("[\"pro\"]", "[\"basic\"]");
+    let day = "2026-12-20".parse().unwrap();
+    let snapshot =
+        Snapshot::parse_pinned(original.as_bytes(), pin, work.as_bytes(), None, day, day).unwrap();
+    let (receipt, digest) = snapshot
+        .compare_direct(app, after.as_bytes())
+        .unwrap()
+        .export()
+        .unwrap();
+    let replay = Replay::parse_pinned(
+        original.as_bytes(),
+        pin,
+        work.as_bytes(),
+        &receipt,
+        &digest,
+        "2027-03-01".parse().unwrap(),
+    )
+    .unwrap();
+    let map = b"version=1\napplication='custom'\nworkspace='studio'\naccount='team42'\n\
+        domain='example-studio.okta.com'\napp_id='0oaStudio'\nattribute='edition'\n\
+        tiers.pro='Pro'\ntiers.basic='Basic'";
+    let prior = concat!(
+        r#"{"kind":"okta_app_users","version":1,"as_of":"2026-12-20","domain":"example-studio.okta.com","#,
+        r#""app":{"id":"0oaStudio","status":"ACTIVE"},"complete":true,"total":2,"pages":[{"has_more":false,"value":["#,
+        r#"{"id":"00uFirst","externalId":"app-1","scope":"USER","status":"ACTIVE","syncState":"SYNCHRONIZED","profile":{"edition":"Pro"}},"#,
+        r#"{"id":"00uSecond","externalId":"app-2","scope":"USER","status":"ACTIVE","syncState":"SYNCHRONIZED","profile":{"edition":"Basic"}}]}]}"#,
+    );
+    let post = prior.replace("\"Pro\"", "\"Basic\"");
+    // Frozen independently of the workspace emitter, including the v1 prefix and NUL.
+    let pins = ProviderHandoff {
+        review_sha256: "f03c0a3843d5434db9fb7b5c4c864b64f4884e758ab4a2bcaaad825a64aaab97".into(),
+        handoff_sha256: "6d66a72b872c008f78495e811c6b9e43e77f24d230272ea238d4bf182eb221a7".into(),
+    };
+    let result = replay
+        .check_provider_handoff(
+            app,
+            after.as_bytes(),
+            seats.as_bytes(),
+            before.as_bytes(),
+            &pins,
+            ProviderEvidence {
+                map,
+                map_sha256: "6b56302237ef25c4c91f493e64a79b5e52efed107f7f496ab3a21449563ef641",
+                before: prior.as_bytes(),
+                before_sha256: "fe1461fc7726ac63fcccbe4d5cf990d2ec8a2318ef4ce6e23b901e0e4b9b417b",
+                after: post.as_bytes(),
+                after_sha256: "6abd5121ec9467147be25814e4f5d2969d60f1d9b9055866383644bec38ba64a",
+            },
+        )
+        .unwrap();
+    assert!(result.exact_match());
 }
 
 #[test]
