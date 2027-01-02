@@ -3878,6 +3878,29 @@ fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs()
         let ok: serde_json::Value = serde_json::from_slice(&same.stdout).unwrap();
         assert_eq!(ok["matches"], true);
         assert_eq!(ok[field], 0);
+        let pinned = |extra: &[&str]| compare(format, "candidate.csv", &[options, extra].concat());
+        let capture = pinned(&["--show-reference-pin"]);
+        assert!(capture.status.success(), "{}", text(&capture.stderr));
+        let captured: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
+        let pin = captured["reference_pin"].as_str().unwrap();
+        let mut expected = ok.clone();
+        expected["version"] = 2.into();
+        expected["reference_checked"] = false.into();
+        expected["reference_pin"] = pin.into();
+        expected["seatwise_version"] = env!("CARGO_PKG_VERSION").into();
+        expected["as_of"] = "2026-01-31".into();
+        expected["period"] = serde_json::json!((!options.is_empty()).then_some(120));
+        expected["candidate_sha256"] = sha256(original.as_bytes()).into();
+        assert_eq!(captured, expected);
+        assert_eq!(
+            pinned(&["--show-reference-pin", "--expect-reference-pin", pin])
+                .status
+                .code(),
+            Some(2)
+        );
+        let invalid = pinned(&["--expect-reference-pin", "invalid"]);
+        assert_eq!(invalid.status.code(), Some(1));
+        assert!(invalid.stdout.is_empty());
         let wrong_period = if options.is_empty() { &period[..] } else { &[] };
         let rejected = compare(format, "candidate.csv", wrong_period);
         assert_eq!(rejected.status.code(), Some(1));
@@ -3893,6 +3916,23 @@ fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs()
         assert_eq!(result["matches"], false);
         assert_eq!(result[field], 1);
         assert_eq!(result["assignments"], 4);
+        let checked = pinned(&["--expect-reference-pin", &pin.to_uppercase()]);
+        assert_eq!(checked.status.code(), Some(3), "{}", text(&checked.stderr));
+        expected["reference_checked"] = true.into();
+        expected["matches"] = false.into();
+        expected[field] = 1.into();
+        expected["candidate_sha256"] =
+            sha256(original.replace(changed.0, changed.1).as_bytes()).into();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&checked.stdout).unwrap(),
+            expected
+        );
+        fs::copy(dir.0.join("candidate.csv"), dir.0.join("approved.csv")).unwrap();
+        assert!(pinned(&[]).status.success());
+        let blocked = pinned(&["--expect-reference-pin", pin]);
+        assert_eq!(blocked.status.code(), Some(1));
+        assert!(blocked.stdout.is_empty() && text(&blocked.stderr).contains("reference changed"));
+        fs::write(dir.0.join("approved.csv"), original).unwrap();
         for private in [
             "@",
             "app-9",
@@ -4454,6 +4494,18 @@ fn microsoft_usage_comparison_requires_shared_licenses_and_returns_only_counts()
     let full = ["--period", "180", "--licenses", "licenses.json"];
     let result = compare("microsoft-usage", &full);
     assert!(result.status.success(), "{}", text(&result.stderr));
+    let replay = |args: &[&str]| compare("microsoft-usage", &[&full[..], args].concat());
+    let capture = replay(&["--show-reference-pin"]);
+    let data: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
+    let pin = data["reference_pin"].as_str().unwrap();
+    let licenses = dir.join("licenses.json");
+    let original = fs::read(&licenses).unwrap();
+    fs::write(&licenses, [&original[..], b"\n"].concat()).unwrap();
+    assert!(replay(&[]).status.success());
+    let blocked = replay(&["--expect-reference-pin", pin]);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(blocked.stdout.is_empty() && text(&blocked.stderr).contains("reference changed"));
+    fs::write(&licenses, original).unwrap();
     fs::write(dir.join("new.csv"), usage.replacen("2026-09-01", "", 1)).unwrap();
     let result = compare("microsoft-usage", &full);
     assert_eq!(result.status.code(), Some(3));

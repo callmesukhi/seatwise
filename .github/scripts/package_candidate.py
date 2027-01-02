@@ -2803,12 +2803,26 @@ def check_connector(directory, run):
         candidate.write_text(reordered, encoding="ascii")
         if not json.loads(run(*args))["matches"]:
             raise SystemExit("A reordered connector export should match")
+        baseline = json.loads(run(*args, "--show-reference-pin"))
+        pin = baseline["reference_pin"]
+        if (baseline["version"] != 2 or baseline["reference_checked"] or not baseline["matches"]
+                or baseline["candidate_sha256"] != hashlib.sha256(candidate.read_bytes()).hexdigest()):
+            raise SystemExit("Missing connector reference or incorrect candidate digest")
         candidate.write_text(reordered.replace(*change), encoding="ascii")
-        drift = run(*args, expected=3)
+        guard = ("--expect-reference-pin", pin)
+        drift = run(*args, *guard, expected=3)
         result = json.loads(drift)
-        if (result["matches"] or result[field] != 1 or result["assignments"] != 4
+        if (not result["reference_checked"] or result["reference_pin"] != pin
+                or result["candidate_sha256"] != hashlib.sha256(candidate.read_bytes()).hexdigest()
+                or result["matches"] or result[field] != 1 or result["assignments"] != 4
                 or any(s in drift for s in ("@", "app-9", "demo-", "2025-", "replacement-3"))):
             raise SystemExit("Expected one private connector difference")
+        replacement = directory / "substitute.csv"
+        shutil.copyfile(candidate, replacement)
+        same = (*compare, "--reference", replacement.name, *options)
+        if not json.loads(run(*same))["matches"] or run(*same, *guard, expected=1):
+            raise SystemExit("Replacing both outputs must not pass a pinned comparison")
+        replacement.unlink()
     candidate.unlink()
 
     upgrade = (*compare, "--reference", signals, "--format", "signals-v1-to-v2", "--period", "120")

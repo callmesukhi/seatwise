@@ -637,6 +637,12 @@ pub struct CompareConnector {
         required_if_eq("format", apps::ConnectorComparison::NATIVE_TO_API)
     )]
     period: Option<u32>,
+    /// Show a pin for the reviewed reference, roster, policy and shared evidence.
+    #[arg(long, conflicts_with = "expect_reference_pin")]
+    show_reference_pin: bool,
+    /// Require the original reference pin. Only the candidate may change.
+    #[arg(long, value_name = "SHA256")]
+    expect_reference_pin: Option<String>,
     /// Print only aggregate comparison JSON.
     #[arg(long)]
     json: bool,
@@ -674,7 +680,7 @@ impl CompareConnector {
 
     fn run(&self, ui: &mut Terminal<'_>, profile: &Profile) -> Result<ExitCode> {
         use super::managed::read_artifact;
-        use apps::{ConnectorComparison, ConnectorInput, grants::schema};
+        use apps::{ConnectorExports, grants::schema};
 
         if self.as_of > crate::people::today() {
             return Err("use a non-future export date".into());
@@ -682,92 +688,67 @@ impl CompareConnector {
         if self.licenses.is_some() != (self.format == apps::graph::SUITE_USAGE) {
             return Err("use --licenses only with --format microsoft-usage".into());
         }
-        if self.period.is_some()
-            && (self.format == schema::BOUND_FLAT.key || self.format == schema::DIRECTORY)
-        {
+        if self.period.is_some() && self.format == schema::DIRECTORY {
             return Err("omit --period for grant comparisons".into());
-        }
-        if self.period.is_some() && self.format == roster_key(SourceKind::Api) {
-            return Err("omit --period for saved reader comparisons".into());
-        }
-        if self.period.is_none() && self.format == ConnectorComparison::NATIVE_TO_API {
-            return Err("provide --period for the native report".into());
         }
         if self.reference.canonicalize()? == self.candidate.canonicalize()? {
             return Err("provide separate reference and candidate paths".into());
         }
         let roster = read_artifact(&self.roster, "trusted roster", 64)?;
-        let result = if let Some(path) = &self.licenses {
-            profile.compare_microsoft_usage(
-                &roster,
-                &read_artifact(path, "Microsoft 365 license export", 64)?,
-                [
-                    &read_artifact(&self.reference, "reference Graph CSV", 64)?,
-                    &read_artifact(&self.candidate, "candidate Graph CSV", 64)?,
-                ],
-                self.as_of,
-                self.period
-                    .ok_or("provide --period for report comparisons")?,
-            )?
-        } else if self.format == roster_key(SourceKind::Api)
-            || self.format == ConnectorComparison::NATIVE_TO_API
-        {
-            profile.compare_reader(
-                &roster,
-                &read_artifact(&self.reference, "reference export", 64)?,
-                &read_artifact(&self.candidate, "candidate reader CSV", 64)?,
-                self.as_of,
-                self.period,
-            )?
-        } else if self.format == apps::collector::UPGRADE {
-            profile.compare_collector_upgrade(
-                &roster,
-                &read_artifact(&self.reference, "signals-v1 reference", 64)?,
-                &read_artifact(&self.candidate, "signals-v2 candidate", 64)?,
-                self.as_of,
-                self.period
-                    .ok_or("provide --period for report comparisons")?,
-            )?
-        } else if self.format == schema::DIRECTORY {
+        let (reference_dir, candidate_dir);
+        let (reference, candidate, licenses);
+        let exports = if self.format == schema::DIRECTORY {
             let inputs = profile.directory_inputs()?;
-            profile.compare_directory(
-                &roster,
-                &Self::read_directory(&self.reference, &inputs)?,
-                &Self::read_directory(&self.candidate, &inputs)?,
-                self.as_of,
-            )?
+            reference_dir = Self::read_directory(&self.reference, &inputs)?;
+            candidate_dir = Self::read_directory(&self.candidate, &inputs)?;
+            ConnectorExports::Directory {
+                reference: &reference_dir,
+                candidate: &candidate_dir,
+            }
         } else {
-            let input = if self.format == schema::BOUND_FLAT.key {
-                ConnectorInput::BoundFlat
-            } else {
-                let kind = profile
-                    .sources()?
-                    .into_iter()
-                    .map(|s| s.kind)
-                    .find(|&kind| {
-                        matches!(kind, SourceKind::Collector | SourceKind::BoundCollector | SourceKind::Native(_))
-                            && roster_key(kind) == self.format
-                    })
-                    .ok_or("use directory, bound-flat, api, native-to-api or a file import from `seatwise app check PROFILE`")?;
-                ConnectorInput::Report {
-                    kind,
-                    period: self
-                        .period
-                        .ok_or("provide --period for report comparisons")?,
-                }
-            };
-            profile.compare_connector(
-                input,
-                &roster,
-                &read_artifact(&self.reference, "reference export", 64)?,
-                &read_artifact(&self.candidate, "candidate export", 64)?,
-                self.as_of,
-            )?
+            licenses = self
+                .licenses
+                .as_ref()
+                .map(|path| read_artifact(path, "Microsoft 365 license export", 64))
+                .transpose()?;
+            reference = read_artifact(&self.reference, "reference export", 64)?;
+            candidate = read_artifact(&self.candidate, "candidate export", 64)?;
+            ConnectorExports::Files {
+                format: &self.format,
+                period: self.period,
+                licenses: licenses.as_deref(),
+                reference: &reference,
+                candidate: &candidate,
+            }
         };
-        if self.json {
-            writeln!(ui.out, "{}", result.json())?;
+        if self.show_reference_pin || self.expect_reference_pin.is_some() {
+            let replay = exports.replay(
+                profile,
+                &roster,
+                self.as_of,
+                self.expect_reference_pin.as_deref(),
+            )?;
+            self.display(ui, &replay.comparison, Some(&replay))
         } else {
-            match result {
+            self.display(ui, &exports.compare(profile, &roster, self.as_of)?, None)
+        }
+    }
+
+    fn display(
+        &self,
+        ui: &mut Terminal<'_>,
+        result: &apps::ConnectorComparison,
+        replay: Option<&apps::ConnectorReplay>,
+    ) -> Result<ExitCode> {
+        use apps::ConnectorComparison;
+        if self.json {
+            writeln!(
+                ui.out,
+                "{}",
+                replay.map_or_else(|| result.json(), apps::ConnectorReplay::json)
+            )?;
+        } else {
+            match *result {
                 ConnectorComparison::Report {
                     format,
                     assignments,
@@ -801,6 +782,15 @@ impl CompareConnector {
                         self.format
                     )?;
                 }
+            }
+            if let Some(replay) = replay {
+                let status = if replay.reference_checked {
+                    "matched"
+                } else {
+                    "captured, verify separately"
+                };
+                writeln!(ui.out, "Reference pin ({status}): {}", replay.reference_pin)?;
+                writeln!(ui.out, "Candidate SHA-256: {}", replay.candidate_sha256)?;
             }
             writeln!(
                 ui.out,
@@ -1700,13 +1690,7 @@ fn warn_event_limit(ui: &mut Terminal<'_>, period: u32, window: u32) -> Result<(
 }
 
 fn roster_key(kind: SourceKind) -> &'static str {
-    match kind {
-        SourceKind::Mapped => "mapped",
-        SourceKind::Collector => apps::collector::FORMAT,
-        SourceKind::BoundCollector => apps::collector::BOUND_FORMAT,
-        SourceKind::Native(format) => format.key(),
-        SourceKind::Api => "api",
-    }
+    kind.key()
 }
 
 fn can_export_roster(source: &apps::Source<'_>) -> bool {

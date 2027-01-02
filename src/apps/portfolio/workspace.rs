@@ -18,7 +18,8 @@ use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
 use crate::apps::verification::{Snapshot, snapshot::DirectoryMode};
 use crate::apps::{
-    ConnectorComparison, ConnectorInput, Profile, Source, SourceKind,
+    ConnectorComparison, ConnectorExports, ConnectorInput, ConnectorReplay, Profile, Source,
+    SourceKind,
     evidence::Policy,
     grants::{
         Authorities, DirectComparison, EntraGroupComparison, EntraRoles, Grants, GroupComparison,
@@ -573,6 +574,22 @@ impl<'a> Workspace<'a> {
     ) -> Result<ConnectorComparison, &'static str> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
         profile.compare_connector(input, roster, reference, candidate, date)
+    }
+
+    /// Capture or require a frozen reference when repeating a connector comparison.
+    /// Supply `None` to capture, or a separately reviewed SHA-256 to fail closed on
+    /// changes to the roster, reference, common evidence, scope or mapped policy.
+    /// Only the candidate may change. Neither export is authenticated.
+    pub fn replay_connector(
+        &self,
+        key: &str,
+        roster: &[u8],
+        exports: ConnectorExports<'_>,
+        date: Date,
+        expected_reference: Option<&str>,
+    ) -> Result<ConnectorReplay, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        exports.replay(profile, roster, date, expected_reference)
     }
 
     /// Compare two saved `app fetch` CSVs from the same snapshot and original

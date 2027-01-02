@@ -30,6 +30,19 @@ pub enum SourceKind {
     Api,
 }
 
+impl SourceKind {
+    /// Format key used by the CLI for this roster source.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Mapped => "mapped",
+            Self::Collector => collector::FORMAT,
+            Self::BoundCollector => collector::BOUND_FORMAT,
+            Self::Native(format) => format.key(),
+            Self::Api => "api",
+        }
+    }
+}
+
 /// Which UTC date must match the trusted inventory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

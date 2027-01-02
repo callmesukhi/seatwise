@@ -292,7 +292,24 @@ fn comparison(
     for (index, (_, label)) in options.iter().enumerate() {
         writeln!(ui.out, "{}  {label}", index + 1)?;
     }
-    let choice = ui.prompt("Source number (Enter to cancel):")?;
+    let choice = ui.prompt(
+        "Source number, :pin to capture a reference pin, :check to require one (Enter to cancel):",
+    )?;
+    let show_reference_pin = choice == ":pin";
+    let expect_reference_pin = if choice == ":check" {
+        let pin = ui.prompt("Previously reviewed reference SHA-256 (Enter to cancel):")?;
+        if pin.is_empty() {
+            return Ok(None);
+        }
+        Some(pin)
+    } else {
+        None
+    };
+    let choice = if show_reference_pin || expect_reference_pin.is_some() {
+        ui.prompt("Source number (Enter to cancel):")?
+    } else {
+        choice
+    };
     if choice.is_empty() {
         return Ok(None);
     }
@@ -410,6 +427,8 @@ fn comparison(
         licenses,
         reference: reference.into(),
         candidate: candidate.into(),
+        show_reference_pin,
+        expect_reference_pin,
         json: false,
     }))
 }
@@ -586,6 +605,15 @@ mod tests {
             (report.format.as_str(), report.period),
             ("signals-v1", Some(120))
         );
+        assert!(!report.show_reference_pin && report.expect_reference_pin.is_none());
+        let files = "2\n2026-01-31\nroster.csv\nref.csv\nnew.csv\n";
+        let (capture, _) = choose(workshop, &format!(":pin\n{files}"));
+        assert!(capture.unwrap().show_reference_pin);
+        let pin = "a".repeat(64);
+        let (check, _) = choose(workshop, &format!(":check\n{pin}\n{files}"));
+        assert_eq!(check.unwrap().expect_reference_pin, Some(pin));
+        assert!(choose(workshop, ":check\n\n").0.is_none());
+        assert!(choose(workshop, ":pin\n\n").0.is_none());
         assert!(screen.contains("last_export") && !screen.contains("demo-team"));
         let (upgrade, screen) = choose(
             workshop,

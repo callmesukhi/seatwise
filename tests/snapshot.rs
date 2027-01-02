@@ -885,6 +885,46 @@ fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
         jo@example.com,subject-3,leaf,west,2026-01-31,false\n";
     candidate.insert("memberships", reordered);
     assert!(compare(&candidate).unwrap().matches());
+    fn bytes<'a>(files: &BTreeMap<&'a str, &str>) -> BTreeMap<&'a str, Vec<u8>> {
+        files
+            .iter()
+            .map(|(&key, data)| (key, data.as_bytes().to_vec()))
+            .collect()
+    }
+    let replay =
+        |before: &BTreeMap<&str, &str>, after: &BTreeMap<&str, &str>, pin: Option<&str>| {
+            host.replay_connector(
+                "team",
+                people.as_bytes(),
+                seatwise::apps::ConnectorExports::Directory {
+                    reference: &bytes(before),
+                    candidate: &bytes(after),
+                },
+                day,
+                pin,
+            )
+        };
+    let baseline = replay(&reference, &reference, None).unwrap();
+    let frozen = Some(baseline.reference_pin.as_str());
+    let checked = replay(&reference, &candidate, frozen).unwrap();
+    assert!(checked.reference_checked && checked.comparison.matches());
+    assert_ne!(baseline.candidate_sha256, checked.candidate_sha256);
+    for key in reference.keys() {
+        let mut replacement = reference.clone();
+        let changed = format!("{}\n", reference[key]);
+        replacement.insert(key, &changed);
+        assert!(
+            replay(&replacement, &replacement, None)
+                .unwrap()
+                .comparison
+                .matches()
+        );
+        assert!(
+            replay(&replacement, &replacement, frozen)
+                .unwrap_err()
+                .contains("reference changed")
+        );
+    }
     let other = roles.replace("gong,sales", "gong,support");
     let check_export = |assignments: &str, memberships: &str| {
         let fresh = Grants::from_directory_with_links(
@@ -1692,6 +1732,68 @@ fn reader_activity_is_shared_across_tiers_but_local_protections_are_not() {
         compare(&local, &one_protected, &protected).unwrap().json()["changed_assignments"],
         1
     );
+}
+
+#[test]
+fn connector_replay_binds_frozen_evidence_and_policy_not_the_candidate_or_paths() {
+    use seatwise::apps::{ConnectorExports, portfolio::Workspace};
+
+    let settings = include_str!("../examples/connector.toml");
+    let roster = include_str!("../examples/connector.roster.csv");
+    let original = include_str!("../examples/connector.signals.csv");
+    let changed = original.replace("2025-10-09", "2025-10-08");
+    let replay =
+        |profile: &str, people: &str, reference: &str, candidate: &str, pin: Option<&str>| {
+            Workspace::from_files([("seatwise.d/workshop.toml", profile.as_bytes())])
+                .unwrap()
+                .replay_connector(
+                    "workshop",
+                    people.as_bytes(),
+                    ConnectorExports::Files {
+                        format: "signals-v1",
+                        period: Some(120),
+                        licenses: None,
+                        reference: reference.as_bytes(),
+                        candidate: candidate.as_bytes(),
+                    },
+                    "2026-01-31".parse().unwrap(),
+                    pin,
+                )
+        };
+    let baseline = replay(settings, roster, original, original, None).unwrap();
+    assert!(baseline.comparison.matches() && !baseline.reference_checked);
+    let pin = Some(baseline.reference_pin.as_str());
+    let relocated = settings
+        .replace("joined.csv", "review.csv")
+        .replace("examples/connector.grants.csv", "roles.csv");
+    let drift = replay(&relocated, roster, original, &changed, pin).unwrap();
+    assert!(drift.reference_checked && !drift.comparison.matches());
+    assert_ne!(baseline.candidate_sha256, drift.candidate_sha256);
+    assert_eq!(drift.json()["changed_assignments"], 1);
+    let relaxed = settings.replace("days = 90", "days = 100");
+    let unprotected = roster.replace(",true,", ",false,");
+    let other_layout = settings.replace(
+        "{ bound = \"examples/connector.grants.csv\" }",
+        "\"grants.csv\"",
+    );
+    for (profile, people, data) in [
+        (settings, roster, changed.as_str()),
+        (&relaxed, roster, original),
+        (&other_layout, roster, original),
+        (settings, &unprotected, original),
+    ] {
+        assert!(
+            replay(profile, people, data, data, None)
+                .unwrap()
+                .comparison
+                .matches()
+        );
+        assert!(
+            replay(profile, people, data, data, pin)
+                .unwrap_err()
+                .contains("reference changed")
+        );
+    }
 }
 
 #[test]

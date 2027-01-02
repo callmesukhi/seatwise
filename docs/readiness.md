@@ -18,6 +18,8 @@ For [reader delivery](applications.md#deliver-an-inventory), check cancellation 
 
 Before replacing a collector or assignment connector, [replay a frozen snapshot](applications.md#compare-connector-outputs). Check reordered rows, a changed date on a protected assignment and a changed grant on an unrelated subscription. Review differences privately; equal totals alone are insufficient.
 
+Keep the [reference pin](applications.md#pin-a-connector-reference) outside the candidate's workspace. Replacing both exports or relaxing the common protection policy must fail a pinned replay. Retain the candidate digest, exact build revision and scope of the exercise. Synthetic matches do not certify tenant access, coverage or permissions.
+
 For [saved reader comparisons](applications.md#compare-saved-reader-output), use the same original roster and two independent `app fetch` CSVs from one frozen source. Change only a protected user's date and expect exit 3 with one difference. Change an original roster field in **both** outputs and expect exit 1 without a result. Neither operation should prompt for credentials. Confirm vendor coverage separately.
 
 For [native report comparisons](applications.md#compare-a-vendor-report-with-a-saved-reader), start with the native roster. Check a changed protected Slack owner date and an Outreach UTC date that crosses midnight. Reject incomplete pages, unknown Copilot cancellation status and supplemental Workspace events instead of silently ignoring them. Two blank observations are still insufficient evidence.

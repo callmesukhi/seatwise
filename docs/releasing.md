@@ -86,6 +86,8 @@ Pin the assignment and its bound Okta group together. Changing only the group ID
 `app ownership --all` must flag profiles without independent grants and report the same nested group discrepancy as the single-profile comparison, without CSV locations by default.
 The [connector example](applications.md#check-a-custom-connector) must reject a swapped protected identity, reconcile four assignments, propose only record 2 and withdraw that proposal when the group also serves another workspace. `app compare-connector` must accept reordered outputs and detect a changed protected activity date and a replacement grant ID without disclosing them.
 
+For both comparisons, [pin the reference](applications.md#pin-a-connector-reference), independently check the candidate file digest and replace both exports with the same changed data. The pinned check must refuse the substitution without printing a result.
+
 Adding the [Workspace service events](applications.md#add-google-workspace-service-events) must retain all four assignments without disclosing their activity. Substituting incoming mail for the reply must fail. Combining the original Business Standard example with Enterprise Plus for the same Google customer must yield five assignments, two reviews, three keeps, no proposals and USD 70 in synthetic monthly costs.
 The Freshdesk example must retain four full-time assignments and attribute renewal opportunity only to the unused fifth seat.
 Linear must bill all three users, including the guest. Calendly must retain three assignments, flag the booking-only case for review and withhold estimates when invitations are pending.

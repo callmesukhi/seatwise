@@ -1,0 +1,239 @@
+//! Bind the checked reference independently of a replacement connector's output.
+
+use std::collections::BTreeMap;
+
+use jiff::civil::Date;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::{
+    CATALOG_VERSION, ConnectorComparison, ConnectorInput, Profile, SourceKind, collector, graph,
+    schema,
+};
+
+/// Two offline exports from one frozen source. Keep the trusted side independent.
+pub enum ConnectorExports<'a> {
+    /// A file-based `app compare-connector` comparison.
+    Files {
+        /// Import key, `api`, `native-to-api`, `signals-v1-to-v2`, `microsoft-usage` or `bound-flat`.
+        format: &'a str,
+        /// Continuous report coverage in days. Omit for `api` and `bound-flat`.
+        period: Option<u32>,
+        /// Common licensing JSON, only for `microsoft-usage`.
+        licenses: Option<&'a [u8]>,
+        /// Exact bytes of the independently checked export.
+        reference: &'a [u8],
+        /// Exact bytes produced by the connector under evaluation.
+        candidate: &'a [u8],
+    },
+    /// Complete grant folders keyed by layout name without the `.csv` suffix.
+    Directory {
+        /// All configured reference layouts, including supplements.
+        reference: &'a BTreeMap<&'a str, Vec<u8>>,
+        /// Independently produced candidate layouts.
+        candidate: &'a BTreeMap<&'a str, Vec<u8>>,
+    },
+}
+
+/// Aggregate evidence for a repeatable comparison, not vendor certification.
+#[derive(Debug)]
+pub struct ConnectorReplay {
+    /// Result of comparing the two normalized exports, including protected assignments.
+    pub comparison: ConnectorComparison,
+    /// SHA-256 binding the frozen inputs and interpretation, excluding the candidate.
+    pub reference_pin: String,
+    /// Whether the caller required a previously reviewed reference pin.
+    pub reference_checked: bool,
+    /// SHA-256 of the candidate file or the named directory set.
+    pub candidate_sha256: String,
+    /// UTC snapshot date, not an individual activity date.
+    pub as_of: Date,
+    /// Report coverage, absent for grants and saved-reader pairs.
+    pub period: Option<u32>,
+}
+
+impl ConnectorReplay {
+    /// The opt-in `connector_comparison` v2 JSON, without paths or subscription identifiers.
+    pub fn json(&self) -> Value {
+        let mut result = self.comparison.json();
+        result["version"] = json!(2);
+        result["seatwise_version"] = json!(env!("CARGO_PKG_VERSION"));
+        result["as_of"] = json!(self.as_of.to_string());
+        result["period"] = json!(self.period);
+        result["reference_pin"] = json!(self.reference_pin);
+        result["reference_checked"] = json!(self.reference_checked);
+        result["candidate_sha256"] = json!(self.candidate_sha256);
+        result
+    }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    crate::hex_digest(Sha256::digest(bytes))
+}
+
+fn directory_digest(files: &BTreeMap<&str, Vec<u8>>) -> Result<String, &'static str> {
+    let hashes: BTreeMap<_, _> = files
+        .iter()
+        .map(|(&key, bytes)| (key, digest(bytes)))
+        .collect();
+    let encoded = serde_json::to_vec(&("seatwise-connector-directory-v1", hashes))
+        .map_err(|_| "cannot encode directory comparison inputs")?;
+    Ok(digest(&encoded))
+}
+
+impl ConnectorExports<'_> {
+    pub(crate) fn compare(
+        &self,
+        profile: &Profile,
+        roster: &[u8],
+        date: Date,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let (format, period, licenses, reference, candidate) = match *self {
+            Self::Directory {
+                reference,
+                candidate,
+            } => return profile.compare_directory(roster, reference, candidate, date),
+            Self::Files {
+                format,
+                period,
+                licenses,
+                reference,
+                candidate,
+            } => (format, period, licenses, reference, candidate),
+        };
+        if licenses.is_some() != (format == graph::SUITE_USAGE) {
+            return Err("use --licenses only with --format microsoft-usage");
+        }
+        if format == schema::BOUND_FLAT.key || format == SourceKind::Api.key() {
+            if period.is_some() {
+                return Err("omit --period for grants and saved reader comparisons");
+            }
+            return if format == schema::BOUND_FLAT.key {
+                profile.compare_connector(
+                    ConnectorInput::BoundFlat,
+                    roster,
+                    reference,
+                    candidate,
+                    date,
+                )
+            } else {
+                profile.compare_reader(roster, reference, candidate, date, None)
+            };
+        }
+        let period = period.ok_or("provide --period for report comparisons")?;
+        if let Some(licenses) = licenses {
+            return profile.compare_microsoft_usage(
+                roster,
+                licenses,
+                [reference, candidate],
+                date,
+                period,
+            );
+        }
+        match format {
+            ConnectorComparison::NATIVE_TO_API => {
+                profile.compare_reader(roster, reference, candidate, date, Some(period))
+            }
+            collector::UPGRADE => {
+                profile.compare_collector_upgrade(roster, reference, candidate, date, period)
+            }
+            _ => {
+                let kind = profile
+                    .sources()?
+                    .into_iter()
+                    .map(|s| s.kind)
+                    .find(|kind| kind.key() == format)
+                    .ok_or("choose a compatible connector format for this profile")?;
+                profile.compare_connector(
+                    ConnectorInput::Report { kind, period },
+                    roster,
+                    reference,
+                    candidate,
+                    date,
+                )
+            }
+        }
+    }
+
+    pub(crate) fn replay(
+        &self,
+        profile: &Profile,
+        roster: &[u8],
+        date: Date,
+        expected: Option<&str>,
+    ) -> Result<ConnectorReplay, &'static str> {
+        if date > crate::people::today() {
+            return Err("use a non-future export date");
+        }
+        if expected
+            .is_some_and(|pin| pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("provide the full reviewed reference SHA-256");
+        }
+        let (format, period, licenses, reference_sha256, candidate_sha256) = match *self {
+            Self::Files {
+                format,
+                period,
+                licenses,
+                reference,
+                candidate,
+            } => (
+                format,
+                period,
+                licenses.map(digest),
+                digest(reference),
+                digest(candidate),
+            ),
+            Self::Directory {
+                reference,
+                candidate,
+            } => (
+                schema::DIRECTORY,
+                None,
+                None,
+                directory_digest(reference)?,
+                directory_digest(candidate)?,
+            ),
+        };
+        // Bind comparison settings, not paths, prices or the profile's usual delivery date.
+        let context = serde_json::to_vec(&(
+            "seatwise-connector-reference-v1",
+            env!("CARGO_PKG_VERSION"),
+            CATALOG_VERSION,
+            (
+                profile.version,
+                &profile.application,
+                &profile.workspace,
+                &profile.account,
+            ),
+            &profile.policy,
+            profile
+                .grant_inputs()
+                .iter()
+                .map(|i| i.key)
+                .collect::<Vec<_>>(),
+            &profile.required_by,
+            profile.direct_check.as_ref().map(|check| &check.map_sha256),
+            profile.group_check.as_ref().map(|check| &check.map_sha256),
+            format,
+            date.to_string(),
+            period,
+            digest(roster),
+            licenses,
+            reference_sha256,
+        ))
+        .map_err(|_| "cannot encode connector comparison settings")?;
+        let reference_pin = digest(&context);
+        if expected.is_some_and(|pin| !reference_pin.eq_ignore_ascii_case(pin)) {
+            return Err("connector reference changed; recheck the frozen inputs and policy");
+        }
+        Ok(ConnectorReplay {
+            comparison: self.compare(profile, roster, date)?,
+            reference_pin,
+            reference_checked: expected.is_some(),
+            candidate_sha256,
+            as_of: date,
+            period,
+        })
+    }
+}

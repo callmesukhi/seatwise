@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Pin a connector reference](docs/applications.md#pin-a-connector-reference) with `app compare-connector`, guided task **31** or `Workspace::replay_connector`. Recheck the same roster, policy and reference against a new candidate. Unpinned comparisons retain JSON v1.
 - [Compare subscriptions on one invoice](docs/applications.md#compare-subscriptions-on-one-invoice) by repeating `--quantities` in a decision preview, entering space-separated selectors in **24**, or calling `Workspace::compare_invoice_mix`. Shared caps apply once, but prepaid seats stay with their subscription.
 - [Compare competing tiers](docs/applications.md#compare-competing-tiers) with `--preview --quantities desk:pro,plus`, guided **24** or `Workspace::compare_quantity_mix`. Price up to 4,096 combinations of accepted counts together against shared stock, commitments and caps. Single-tier JSON stays unchanged.
 - [Compare assignment exports without a roster](docs/applications.md#compare-assignment-exports-without-a-roster) using `app check-grants --reference`, **21** then `:compare`, or `Grants::compare_export`. Catch substitutions and changes in other subscriptions even when totals agree.

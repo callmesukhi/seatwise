@@ -120,6 +120,8 @@ The collector can [check your request](docs/applications.md#check-a-collector-re
 
 Before switching readers, [compare two saved `app fetch` outputs](docs/applications.md#compare-saved-reader-output) offline with **31** or `app compare-connector PROFILE --format api`. A changed activity date or protection flag can leave audit totals unchanged. For ClickUp Enterprise, Outreach, Slack Enterprise+, GitHub Copilot and Google Workspace, you can also [check one saved read against a vendor report](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) with `--format native-to-api`.
 
+For repeat comparisons, [pin the reviewed reference](docs/applications.md#pin-a-connector-reference) with `--show-reference-pin`, then require it with `--expect-reference-pin SHA256`. This catches changes to the common roster or policy even when both outputs still match.
+
 To [stop conflicting data before use](docs/applications.md#require-a-report-during-collection), add `--require-report FILE --period DAYS` to `app fetch` for those sources. Start with `--check-only` to validate both files offline.
 
 For recurring audits, type `:inbox` at the inventory prompt. [Deliver a completed CSV](docs/applications.md#deliver-an-inventory) with **29** or `seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD`. An authorized reader can use `app fetch --deliver` to put the result directly in the inbox. Each profile needs its own private folder. Stop on delivery failure, then check all inputs with **28** before scheduling. For stable rosters, [compare subscription counts](docs/applications.md#check-all-scheduled-audit-inputs) with a trusted summary before saving a forecast.

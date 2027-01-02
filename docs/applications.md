@@ -2191,6 +2191,25 @@ For both grant comparisons, the reference must reconcile to the roster first. Re
 
 Exit **0** means the normalized evidence matches. Exit **3** means a difference or unresolved candidate grants. An invalid input stops the comparison without a result (exit **1**; syntax errors **2**). `connector_comparison` JSON v1 includes `matches`, catalog version, format and aggregate counts only. Each input must be a regular file of at most 64 MiB. No joined file is written. The command only reads the named profile and supplied files, not saved inventories or other authorities. It doesn't certify the connector, authenticate either source or establish that the original roster was complete.
 
+### Pin a connector reference
+
+Two outputs can match even if someone replaced both files or changed who was protected in the common roster. When testing a new connector against a reviewed snapshot, keep the original evidence and its pin separately from the candidate.
+
+```sh
+seatwise app compare-connector workshop --format signals-v1 --period 120 \
+  --as-of 2026-01-31 --roster examples/connector.roster.csv \
+  --reference examples/connector.signals.csv --candidate candidate.signals.csv \
+  --show-reference-pin --json
+```
+
+Review the inputs and `matches` before retaining `reference_pin`. Run the same command for each new candidate, **replacing** `--show-reference-pin` with `--expect-reference-pin REVIEWED_SHA256`. In task **31**, enter `:pin` or `:check` at the source prompt, then choose the source number. Never recapture a pin automatically after a mismatch.
+
+The pin binds the exact roster and reference bytes, any common Microsoft licensing JSON, export day, coverage, comparison format, subscription scope, parsed policy, grant layouts, linked add-on settings, configured provider map digests, and Seatwise package and catalog versions. It does not read saved provider evidence or bind local paths, prices or the candidate. Even newline changes to a reference file require review. Record the tested build and connector revision separately: different builds can share a version.
+
+Both flags request `connector_comparison` JSON v2 with `--json`. It adds `seatwise_version`, `as_of`, `period` (null if omitted), `reference_pin`, `reference_checked` (false on capture) and `candidate_sha256`. A changed candidate digest can still mean a normalized match, for example after reordering rows. For a directory, hash each file and then the compact JSON `["seatwise-connector-directory-v1",{...}]` with layout keys sorted by name, without `.csv`, and lowercase SHA-256 hex values. Keep digests private: they can link repeated exports.
+
+A malformed or mismatched pin stops with exit **1** and no comparison or replacement pin. Candidate differences still return **3**. A matching pin proves neither source authenticity nor vendor certification.
+
 ### Compare saved reader output
 
 Use **31 > Saved app fetch CSVs** when `app check PROFILE` offers an optional API reader. This compares two saved inventories offline. It doesn't read credentials, contact the vendor or require a fresh delivery. Use the **original roster before enrichment** and the actual UTC snapshot date, not the date you're running the comparison.

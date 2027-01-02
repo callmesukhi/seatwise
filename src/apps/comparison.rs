@@ -11,6 +11,9 @@ use super::{
 };
 use grants::{Grants, schema};
 
+mod replay;
+pub use replay::{ConnectorExports, ConnectorReplay};
+
 /// File format and coverage shared by both connector outputs.
 #[derive(Clone, Copy, Debug)]
 pub enum ConnectorInput {
@@ -273,7 +276,7 @@ impl Profile {
                     .collect(),
             )
         } else {
-            ("api", read(reference)?)
+            (SourceKind::Api.key(), read(reference)?)
         };
         if before.len() != rows.len() {
             return Err(invalid);
@@ -431,14 +434,14 @@ impl Profile {
     ) -> Result<ConnectorComparison, &'static str> {
         match input {
             ConnectorInput::Report { kind, period } => {
-                let format = match kind {
-                    SourceKind::Collector => collector::FORMAT,
-                    SourceKind::BoundCollector => collector::BOUND_FORMAT,
-                    SourceKind::Native(format) => format.key(),
-                    _ => return Err("choose a native file import or external collector"),
-                };
+                if !matches!(
+                    kind,
+                    SourceKind::Collector | SourceKind::BoundCollector | SourceKind::Native(_)
+                ) {
+                    return Err("choose a native file import or external collector");
+                }
                 let join = |report| self.import_report(kind, roster, report, date, period);
-                self.compare_joined(format, [&join(reference)?, &join(candidate)?], date)
+                self.compare_joined(kind.key(), [&join(reference)?, &join(candidate)?], date)
             }
             ConnectorInput::BoundFlat => {
                 let scope = self.scope();

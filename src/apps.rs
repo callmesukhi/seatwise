@@ -14,7 +14,7 @@ pub use capabilities::{
 pub mod capacity;
 pub mod collector;
 mod comparison;
-pub use comparison::{ConnectorComparison, ConnectorInput};
+pub use comparison::{ConnectorComparison, ConnectorExports, ConnectorInput, ConnectorReplay};
 pub mod contracts;
 pub mod evidence;
 pub mod grants;
