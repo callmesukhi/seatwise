@@ -135,10 +135,28 @@ impl<'a> Reader<'a> {
         if let Some(Report::Require(path, _) | Report::GoogleLicenses { path, .. }) = reference {
             sources.push(path);
         }
+        let check_source = |coverage: &super::portfolio::Coverage| -> Result<()> {
+            if let Some(required) = coverage
+                .subscriptions
+                .required_import(self.profile.scope())?
+            {
+                if kind != SourceKind::Native(required) {
+                    return Err(format!(
+                        "multiple editions require a {} inventory; see `seatwise app list --setup`",
+                        required.key()
+                    )
+                    .into());
+                }
+            }
+            Ok(())
+        };
         let inbox = match destination {
             Destination::Inbox => {
-                let (current, inbox) = delivery::destination(self.key, as_of, &sources)?;
+                let (current, inbox, mut coverage) =
+                    delivery::destination(self.key, as_of, &sources)?;
                 check_collection_profile(Some(self.profile), &current)?;
+                coverage.check_subscription(&current, current.account.as_deref())?;
+                check_source(&coverage)?;
                 Some(inbox)
             }
             Destination::File(out) => {
@@ -150,18 +168,7 @@ impl<'a> Reader<'a> {
             Destination::FirstInventory => {
                 let (_, coverage) =
                     super::wizard::first_inventory_target(self.key, self.profile, as_of)?;
-                if let Some(required) = coverage
-                    .subscriptions
-                    .required_import(self.profile.scope())?
-                {
-                    if kind != SourceKind::Native(required) {
-                        return Err(format!(
-                            "multiple editions require a {} inventory; see :setup",
-                            required.key()
-                        )
-                        .into());
-                    }
-                }
+                check_source(&coverage)?;
                 None
             }
             Destination::Check | Destination::Audit => None,
@@ -1057,11 +1064,11 @@ pub(super) mod tests {
             );
             assert!(terminal.contains("Cancelled. No credential read or vendor contacted."));
             let requests = Requests::default();
+            let user = |id, name| {
+                json!({"id":id, "customerId":"C123","primaryEmail":format!("{name}@example.com"),
+                "isAdmin":id=="71","isDelegatedAdmin":false,"archived":false,"suspended":false})
+            };
             let connect = |status| {
-                let user = |id, name| {
-                    json!({"id":id, "customerId":"C123","primaryEmail":format!("{name}@example.com"),
-                    "isAdmin":id=="71","isDelegatedAdmin":false,"archived":false,"suspended":false})
-                };
                 let replies = [
                     response(200, user("42", "lee")),
                     response(status, user("71", "jo")),
@@ -1094,21 +1101,50 @@ pub(super) mod tests {
             }
             assert!(!out.exists() && fs::read_dir("incoming").unwrap().next().is_none());
             assert!(screen.is_empty());
+            let second = settings
+                .replace("office", "field")
+                .replace("incoming", "other")
+                .replace("business-standard", "enterprise-plus");
+            fs::create_dir("other").unwrap();
             let mut ui = Terminal {
                 input: None,
                 out: &mut screen,
                 color: false,
             };
+            let drift = reader
+                .fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
+                    fs::write("seatwise.d/field.toml", &second)?;
+                    let page = json!({"users":[user("42", "lee"), user("71", "jo")]});
+                    Ok((
+                        agent(
+                            "admin.googleapis.com",
+                            "Bearer sample",
+                            [response(200, page)],
+                            &requests,
+                        ),
+                        zeroize::Zeroizing::new("sample".into()),
+                    ))
+                })
+                .unwrap_err();
+            assert!(drift.to_string().contains("native format"), "{drift}");
+            assert!(fs::read_dir("incoming").unwrap().next().is_none());
+            let blocked = reader
+                .fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
+                    panic!("login-only delivery opened credentials for a shared customer")
+                })
+                .unwrap_err();
+            assert!(
+                blocked
+                    .to_string()
+                    .contains("multiple editions require a google-workspace")
+            );
+            assert!(!Path::new(&file).exists());
             reader
                 .fetch_with(&mut ui, roster, day, Destination::Inbox, reference, || {
                     connect(200)
                 })
                 .unwrap();
             let csv = fs::read(&file).unwrap();
-            let second = settings
-                .replace("office", "field")
-                .replace("incoming", "other")
-                .replace("business-standard", "enterprise-plus");
             let other = format!("other/people-{day}.csv");
             let field = format!(
                 "account,user_id,email,license,protected,assigned_on,licenses_assigned,last_active,seatwise_app,seatwise_workspace,seatwise_as_of,seatwise_period,last_login\n\
@@ -1131,12 +1167,12 @@ pub(super) mod tests {
             );
             assert!(audit(&field.replace(",99,", ",42,")).is_err());
             assert!(audit(&field.replace("pat@", "LEE@")).is_err());
+            fs::write(&other, field.replace("pat@", "LEE@")).unwrap();
             let screen = String::from_utf8(screen).unwrap();
             assert!(
                 screen.contains("2 audited") && !screen.contains('@') && !screen.contains("C123")
             );
 
-            fs::write("seatwise.d/field.toml", second).unwrap();
             fs::write(
                 "seatwise.d/office.toml",
                 settings.replace("inbox='incoming'\n", ""),
@@ -1162,6 +1198,13 @@ pub(super) mod tests {
                 .replace("last_active\n", "last_active,last_login\n")
                 .replace("2,\n", "2,,\n");
             fs::write("plain.csv", plain).unwrap();
+            assert!(
+                preview(&file)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("overlapping Workspace")
+            );
+            fs::write(&other, &field).unwrap();
             assert!(
                 preview("plain.csv")
                     .unwrap_err()

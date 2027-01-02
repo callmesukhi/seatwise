@@ -71,7 +71,7 @@ pub(in crate::cli::apps) fn destination(
     key: &str,
     as_of: Date,
     sources: &[&Path],
-) -> Result<(Profile, PathBuf)> {
+) -> Result<(Profile, PathBuf, Coverage)> {
     let date = today();
     if !fresh_export(as_of, date) {
         return Err("deliver only an actual export from today or yesterday UTC".into());
@@ -111,6 +111,10 @@ pub(in crate::cli::apps) fn destination(
         }
     }
     let filename = format!("people-{as_of}.csv");
+    let mut coverage = Coverage {
+        grants: super::super::grants::Exports::for_delivery(),
+        ..Coverage::default()
+    };
     for (_, p) in &entries {
         if let Some(dir) = &p.inbox {
             if dir.canonicalize()? == inbox {
@@ -119,6 +123,9 @@ pub(in crate::cli::apps) fn destination(
         }
         if reserves_csv(p, &inbox, &filename)? {
             return Err("delivery would supply another profile's saved CSV".into());
+        }
+        if profile.scope().shares_edition_account(p.scope()) {
+            coverage.check_sibling_edition(p, as_of)?;
         }
     }
     match inbox.join(STAGE).symlink_metadata() {
@@ -131,7 +138,7 @@ pub(in crate::cli::apps) fn destination(
         Err(e) => return Err(e.into()),
     }
     check_latest(&inbox, as_of, date)?;
-    Ok((profile, inbox))
+    Ok((profile, inbox, coverage))
 }
 
 pub(in crate::cli::apps) fn reserves_csv(
@@ -166,7 +173,7 @@ pub(in crate::cli::apps) fn publish(
     sources: &[&Path],
     prepare: impl FnOnce(&Profile, &Path) -> Result<Vec<u8>>,
 ) -> Result<String> {
-    let (profile, inbox) = destination(key, as_of, sources)?;
+    let (profile, inbox, mut coverage) = destination(key, as_of, sources)?;
     let filename = format!("people-{as_of}.csv");
     let inventory = Inventory {
         path: inbox.join(&filename),
@@ -178,10 +185,7 @@ pub(in crate::cli::apps) fn publish(
     }
     let entry = collect(
         (key, &profile),
-        &mut Coverage {
-            grants: super::super::grants::Exports::for_delivery(),
-            ..Coverage::default()
-        },
+        &mut coverage,
         &inventory,
         None,
         ReportDetails::Summary,
@@ -191,6 +195,8 @@ pub(in crate::cli::apps) fn publish(
             "inventory check failed; check the completed CSV with `seatwise app ownership PROFILE --saved-direct --csv INVENTORY --as-of YYYY-MM-DD` and audit it privately"
         } else if profile.group_check.is_some() {
             "inventory check failed; check the completed CSV with `seatwise app ownership PROFILE --saved-groups --csv INVENTORY --as-of YYYY-MM-DD` and audit it privately"
+        } else if matches!(coverage.subscriptions.required_import(profile.scope()), Ok(Some(_))) {
+            "inventory check failed; check the required native format with `seatwise app list --setup` and reconcile same-day users across editions"
         } else {
             "inventory check failed; audit the CSV privately with this profile and date"
         }

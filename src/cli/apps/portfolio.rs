@@ -498,6 +498,29 @@ impl Coverage {
         Ok(())
     }
 
+    // Inboxes roll over independently. Compare identities only when a sibling
+    // already has a snapshot for the proposed day, never against yesterday's users.
+    pub(super) fn check_sibling_edition(&mut self, other: &Profile, day: Date) -> Result<()> {
+        self.check_subscription(other, other.account.as_deref())?;
+        let path = match source(Some(other), None, None, None)? {
+            (Some(path), Some(date), None) if date == day => path.to_owned(),
+            (None, None, Some(dir)) => match crate::cli::activity::latest_delivery(dir, today())? {
+                Some((path, date)) if date == day => path,
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        let policy = other.policy.as_ref().ok_or("missing edition policy")?;
+        if !path.is_file() {
+            return Err("expected a regular same-day edition inventory".into());
+        }
+        let file = fs::File::open(path).map_err(|_| "cannot open same-day edition inventory")?;
+        self.subscriptions
+            .evaluate(other.scope(), file, policy, day, None)
+            .map_err(|_| "check the other edition's same-day inventory before saving")?;
+        Ok(())
+    }
+
     // A linked add-on can be read several times, but is only counted as a
     // subscription when selected in its own right.
     pub(super) fn snapshot(

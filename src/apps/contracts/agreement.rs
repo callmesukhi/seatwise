@@ -108,6 +108,18 @@ pub(crate) struct SubscriptionIndex {
     editions: BTreeMap<(String, String), Editions>,
 }
 
+#[cfg(feature = "cli")]
+impl Scope<'_> {
+    pub(crate) fn shares_edition_account(self, other: Scope<'_>) -> bool {
+        self.application == other.application
+            && Editions::format(self.application).is_ok()
+            && self
+                .account
+                .zip(other.account)
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+}
+
 impl SubscriptionIndex {
     pub(crate) fn required_import(
         &self,
@@ -196,7 +208,7 @@ impl SubscriptionIndex {
     pub(crate) fn evaluate(
         &mut self,
         scope: Scope<'_>,
-        inventory: &[u8],
+        inventory: impl std::io::Read,
         policy: &Policy,
         date: Date,
         grants: Option<&Grants>,

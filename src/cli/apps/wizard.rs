@@ -1492,7 +1492,9 @@ pub(super) fn first_inventory_target(
         if super::portfolio::delivery::reserves_csv(&other, &directory, &name)? {
             return Err("first inventory path is already configured on another profile".into());
         }
-        if other.application == profile.application {
+        if profile.scope().shares_edition_account(other.scope()) {
+            coverage.check_sibling_edition(&other, date)?;
+        } else if other.application == profile.application {
             let account = other.account.as_deref();
             if let Some(file) = &other.config {
                 coverage.check_subscription(

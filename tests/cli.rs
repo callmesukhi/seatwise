@@ -4759,6 +4759,92 @@ fn microsoft_license_reader_checks_dated_independent_evidence_without_login() {
 }
 
 #[test]
+fn microsoft_edition_inboxes_compare_today_without_blocking_rollover() {
+    let dir = &Workspace::new("suite-inboxes").0;
+    let run = |args: &[&str]| run_in(dir, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let tenant = "10000000-0000-0000-0000-000000000001";
+    for plan in ["spe-e3", "spe-e5"] {
+        fs::create_dir(dir.join(plan)).unwrap();
+        let added = run(&[
+            "app",
+            "add",
+            "microsoft-365",
+            "--name",
+            plan,
+            "--plan",
+            plan,
+            "--account",
+            tenant,
+            "--recommended",
+            "--coverage-days",
+            "120",
+            "--inbox",
+            plan,
+        ]);
+        assert!(added.status.success(), "{}", text(&added.stderr));
+    }
+    let deliver = |plan: &str, day: jiff::civil::Date, transfer: bool| {
+        let day = day.to_string();
+        let dated = |input: &str| {
+            let mut data = input.replace("2026-12-20", &day);
+            if plan == "spe-e5" {
+                data = data.replace("SPE_E3", "SPE_E5").replace(
+                    "05e9a617-0261-4cee-bb44-138d3ef5d965",
+                    "06ebc4ee-1bb5-47dd-8120-11324bc54e06",
+                );
+            }
+            if transfer {
+                data = data
+                    .replace("20000000-", "21000000-")
+                    .replace("@example.com", "@example.org");
+            }
+            data
+        };
+        fs::write(
+            dir.join("paid.csv"),
+            dated(include_str!("../examples/microsoft-365.roster.csv")),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("sku.json"),
+            dated(include_str!("../examples/microsoft-365.licenses.json")),
+        )
+        .unwrap();
+        run(&[
+            "app",
+            "import",
+            plan,
+            "--format",
+            "microsoft-licenses",
+            "--roster",
+            "paid.csv",
+            "--report",
+            "sku.json",
+            "--as-of",
+            &day,
+            "--period",
+            "120",
+            "--deliver",
+        ])
+    };
+    let yesterday = today.yesterday().unwrap();
+    assert!(deliver("spe-e5", yesterday, false).status.success());
+    assert!(deliver("spe-e3", today, false).status.success());
+    let blocked = deliver("spe-e5", today, false);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(blocked.stdout.is_empty() && !text(&blocked.stderr).contains(tenant));
+    assert_eq!(fs::read_dir(dir.join("spe-e5")).unwrap().count(), 1);
+    assert!(deliver("spe-e5", today, true).status.success());
+    assert!(dir.join(format!("spe-e5/people-{yesterday}.csv")).is_file());
+    let all = run(&["audit", "--all"]);
+    assert!(all.status.success(), "{}", text(&all.stderr));
+    assert!(text(&all.stdout).contains("audited assignments: 10"));
+}
+
+#[test]
 fn microsoft_suite_import_validates_every_assignment_before_writing() {
     let dir = &Workspace::new("microsoft-suite").0;
     let run = |args: &[&str]| run_in(dir, args);
@@ -6684,6 +6770,52 @@ fn workspace_portfolios_recheck_both_editions_before_reporting_or_reviewing() {
         assert!(!blocked.status.success() && blocked.stdout.is_empty());
     }
     assert!(run(&["audit", "--all", "--only", "field"]).status.success());
+
+    let settings = file("seatwise.d/field.toml");
+    let inbox = file("incoming");
+    fs::create_dir(&inbox).unwrap();
+    fs::write(
+        &settings,
+        fs::read_to_string(&settings).unwrap().replace(
+            &format!("csv='field.csv'\nas_of='{day}'"),
+            "inbox='incoming'",
+        ),
+    )
+    .unwrap();
+    let deliver = || {
+        run(&[
+            "app",
+            "deliver",
+            "field",
+            "--csv",
+            "field.csv",
+            "--as-of",
+            &day.to_string(),
+        ])
+    };
+    for invalid in [
+        fs::read_to_string(file("field.csv")).unwrap(),
+        field.replace(",102,", ",101,"),
+        field.replace("field@", "OFFICE@"),
+    ] {
+        fs::write(file("field.csv"), invalid).unwrap();
+        let blocked = deliver();
+        assert_eq!(blocked.status.code(), Some(1));
+        let error = text(&blocked.stderr);
+        assert!(
+            error.contains("native format") && !error.contains('@') && !error.contains("C123"),
+            "{error}"
+        );
+        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+    }
+    fs::write(file("field.csv"), &field).unwrap();
+    let accepted = deliver();
+    assert!(accepted.status.success(), "{}", text(&accepted.stderr));
+    assert_eq!(
+        fs::read_to_string(inbox.join(format!("people-{day}.csv"))).unwrap(),
+        field
+    );
+    assert!(run(&["audit", "--all"]).status.success());
 }
 
 #[test]

@@ -2208,7 +2208,7 @@ Seatwise shows the single-profile audit totals, the date and the proposed locati
 
 On confirmation Seatwise rebuilds file imports from the original inputs (each at most 64 MiB) or rechecks local reader inputs without fetching again. It rechecks audit evidence, creates the private CSV, backs up the original profile (including comments) and saves the path and UTC date. If a file already exists, verify it separately. To switch an existing source use **10**, setting **1**.
 
-For multiple Google Workspace or Microsoft 365 editions on one account, use **13** with the native format listed by `:setup`, or copy the intact output of such an import in **2**. The individual Google Directory lookup with local Licensing pages also produces a native inventory. A regular login fetch or plain mapped CSV is not enough. Check for overlapping users and matching dates in the portfolio audit.
+For multiple Google Workspace or Microsoft 365 editions on one account, use **13** with the native format listed by `:setup`, or copy the intact output of such an import in **2**. The individual Google Directory lookup with local Licensing pages also produces a native inventory. A regular login fetch or plain mapped CSV is not enough. Seatwise checks for overlapping users against other editions already saved for the same day. Check the full set and matching dates in the portfolio audit.
 
 Choose **3** to audit all configured subscriptions. The saved CSV is a fixed snapshot, not a recurring delivery. Check the new settings and dates before scheduling. A historical export can be audited but cannot satisfy a fresh-delivery requirement.
 
@@ -5093,6 +5093,10 @@ seatwise audit --all --scheduled --export reports/new.json
 ```
 
 Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. Prepare [independent grant files for that day](#keep-assignments-by-inventory-date) and deliver linked add-ons before their bases.
+
+If several editions share a [Google Workspace customer](#combine-editions-for-one-google-customer) or [Microsoft 365 tenant](#combine-e3-and-e5-in-one-tenant), deliver the native `google-workspace` or `microsoft-licenses` inventory for each edition. Check `seatwise app list --setup` first. A plain CSV or login-only reader cannot fill the day's slot. For Google, [individual Directory lookups with local Licensing pages](#complete-a-workspace-edition-with-directory-lookups) also qualify.
+
+Deliver those editions **one at a time**. Seatwise compares IDs and normalized email addresses against other editions whose saved CSV or latest inbox delivery is for that day. A conflict leaves the slot open for a corrected file. An empty inbox or a different date doesn't establish overlap or block rollover. Run `seatwise app check --all` after the final delivery to check the combined dates and identities.
 
 For an [authorized API reader](#explicit-read-only-activity-enrichment-experimental), you can deliver the saved enriched CSV or skip the extra copy. With a saved inbox and credential, choose **13**, the profile, **4**, then **2**. Enter `:deliver` instead of a filename and confirm both the read and publication (default **no**). The scripted equivalent is:
 
