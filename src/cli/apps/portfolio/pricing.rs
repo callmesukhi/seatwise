@@ -1,6 +1,7 @@
 //! Compare an edited contract with the saved one, keeping assignments fixed.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -9,30 +10,254 @@ use super::{
     Coverage, Inventory, InventoryWindow, Profile, Result, Summary, Terminal, consolidate, decimal,
     decision_counts, display_costs, evaluate_bytes, profiles, summarize, today,
 };
-use crate::apps::portfolio::{Mapped, document::ReviewId, pricing::Offer};
+use crate::apps::portfolio::{ContractComparison, Mapped, document::ReviewId, pricing::Offer};
 use crate::cli::apps::{
-    Agreement, Agreements, display_selection_estimate, display_top_up, display_usage,
-    evaluate_assignments, parse_profile, read_usage,
+    Agreement, Agreements, Bindings, ROOT, billing_profiles, check_collection_profile, discovery,
+    display_selection_estimate, display_top_up, display_usage, evaluate_assignments, parse_profile,
+    prompt_file, read_usage, saved_policy,
 };
+use crate::cli::write_private_file;
+
+fn check_template_path(path: &Path) -> Result<()> {
+    if !path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| {
+            name.strip_suffix(".offer.toml")
+                .is_some_and(|stem| !stem.is_empty() && !stem.contains(':'))
+        })
+    {
+        return Err("choose a new file ending in .offer.toml".into());
+    }
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    let root = Path::new(ROOT);
+    for folder in [root.to_owned(), root.join("agreements")] {
+        if folder.try_exists()? && dir.starts_with(folder.canonicalize()?) {
+            return Err("save offer templates outside seatwise.d".into());
+        }
+    }
+    if path.try_exists()? {
+        return Err("file already exists; choose a new offer path".into());
+    }
+    Ok(())
+}
+
+pub(in crate::cli) fn pricing_template(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    agreement: bool,
+    path: &Path,
+) -> Result<()> {
+    save_template(ui, key, agreement, path, None)
+}
+
+fn save_template(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    agreement: bool,
+    path: &Path,
+    expected: Option<(&Profile, &str)>,
+) -> Result<()> {
+    let settings = billing_profiles()?;
+    let text = Offer::template(&settings, key, agreement, saved_policy)?;
+    if let Some((profile, reviewed)) = expected {
+        check_collection_profile(Some(profile), &settings[key].0)?;
+        if text != reviewed {
+            return Err("saved pricing changed; prepare the offer again".into());
+        }
+    }
+    check_template_path(path)?;
+    // A missing policy must not silently become a billing-only Figma configuration.
+    for policy in settings.values().filter_map(|(p, _)| p.config.as_deref()) {
+        if !policy.try_exists()? {
+            return Err("resolve missing Figma policy paths before writing a template".into());
+        }
+    }
+    write_private_file(path, "offer template", |mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })?;
+    writeln!(
+        ui.out,
+        "Private pricing template saved. Edit the copy, then compare it with task 37 or `seatwise contracts compare {key} --terms FILE`."
+    )?;
+    Ok(())
+}
+
+pub(in crate::cli::apps) fn guided_offer(
+    ui: &mut Terminal<'_>,
+    entries: &[(String, Profile)],
+) -> Result<()> {
+    let Some(key) = discovery::eligible_profile(
+        ui,
+        entries,
+        &[],
+        |p| {
+            p.policy.as_ref().is_none_or(|policy| {
+                crate::apps::find(&p.application).is_some_and(|app| app.can_price(&policy.plan))
+            })
+        },
+        "No saved profiles with supported seat pricing. Choose 1 to connect an application.",
+    )?
+    else {
+        return Ok(());
+    };
+    let profile = &entries
+        .iter()
+        .find(|(k, _)| *k == key)
+        .ok_or("unknown pricing profile")?
+        .1;
+    let (table, priced) = if let Some(path) = &profile.config {
+        ("billing", saved_policy(path)?.billing().is_some())
+    } else {
+        ("contract", profile.contract.is_some())
+    };
+    writeln!(
+        ui.out,
+        "Compare a [{table}] offer for {key} without changing saved terms or access."
+    )?;
+    if let Some(id) = &profile.agreement {
+        writeln!(
+            ui.out,
+            "Both forecasts include the entire {id} invoice. Use [agreement] to compare shared terms instead."
+        )?;
+    }
+    let sourced = profile.inventory_source().is_some();
+    if sourced {
+        writeln!(
+            ui.out,
+            "  1  Compare with current assignments\n  2  Compare with all proposed changes"
+        )?;
+    } else {
+        writeln!(
+            ui.out,
+            "Save a dated inventory or inbox before comparing offers."
+        )?;
+    }
+    if priced {
+        writeln!(
+            ui.out,
+            "  3  Copy saved [{table}] pricing to a private template"
+        )?;
+    } else {
+        writeln!(
+            ui.out,
+            "No saved prices to copy. Use task 10, setting 4 to add prices."
+        )?;
+        if !sourced {
+            return Ok(());
+        }
+    }
+    if profile.agreement.is_some() {
+        writeln!(
+            ui.out,
+            "  4  Copy shared [agreement] pricing to a private template"
+        )?;
+    }
+    let choice = loop {
+        let answer = ui.prompt("Choose a listed option (Enter to cancel):")?;
+        match answer.as_str() {
+            "" => return Ok(()),
+            "1" | "2" if sourced => break answer,
+            "3" if priced => break answer,
+            "4" if profile.agreement.is_some() => break answer,
+            _ => writeln!(ui.out, "Choose a displayed number.")?,
+        }
+    };
+    if matches!(choice.as_str(), "3" | "4") {
+        let agreement = choice == "4";
+        let settings = billing_profiles()?;
+        let draft = Offer::template(&settings, &key, agreement, saved_policy)?;
+        check_collection_profile(Some(profile), &settings[&key].0)?;
+        if !agreement {
+            let gaps = profile.unpriced_policy_tiers();
+            if !gaps.is_empty() {
+                writeln!(ui.out, "Missing rates not filled in: {}.", gaps.join(", "))?;
+            }
+        }
+        let path = loop {
+            let name =
+                ui.prompt("New private .offer.toml path outside seatwise.d (Enter to cancel):")?;
+            if name.is_empty() {
+                return Ok(());
+            }
+            match check_template_path(Path::new(&name)) {
+                Ok(()) => break name,
+                Err(error) => writeln!(ui.out, "{error}")?,
+            }
+        };
+        if ui.confirm("Save a private copy of the negotiated terms?", false)? {
+            save_template(
+                ui,
+                &key,
+                agreement,
+                Path::new(&path),
+                Some((profile, &draft)),
+            )?;
+        }
+        return Ok(());
+    }
+    let report = loop {
+        let Some(path) = prompt_file(ui, "Proposed pricing TOML (Enter to cancel):", None)? else {
+            return Ok(());
+        };
+        let settings = billing_profiles()?;
+        let (current, _) = settings.get(&key).ok_or("missing pricing profile")?;
+        check_collection_profile(Some(profile), current)?;
+        match read_offer(&settings, &key, &path, choice == "1") {
+            Ok(offer) => break forecast(&settings, offer)?,
+            Err(error) => writeln!(ui.out, "{error}. Check the offer and try again.")?,
+        }
+    };
+    display_comparison(ui, &report)?;
+    let path = ui.prompt("New private comparison .json file (Enter for screen only):")?;
+    if !path.is_empty() {
+        super::export_json(Path::new(&path), &report)?;
+        writeln!(ui.out, "Private cost comparison saved.")?;
+    }
+    Ok(())
+}
 
 pub(in crate::cli) fn compare_terms(
     ui: &mut Terminal<'_>,
     key: &str,
     path: &Path,
+    unchanged: bool,
     json: bool,
     export: Option<&Path>,
 ) -> Result<()> {
+    let settings = billing_profiles()?;
+    let offer = read_offer(&settings, key, path, unchanged)?;
+    let report = forecast(&settings, offer)?;
+    if let Some(path) = export {
+        super::export_json(path, &report)?;
+    }
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
+    }
+    display_comparison(ui, &report)
+}
+
+fn read_offer(settings: &Bindings, key: &str, path: &Path, unchanged: bool) -> Result<Offer> {
     let bytes = super::read_artifact(path, "proposed terms", 1)?;
     let terms = std::str::from_utf8(&bytes).map_err(|_| "expected UTF-8 pricing TOML")?;
-    let settings = crate::cli::apps::billing_profiles()?;
-    let mut offer = Offer::parse(&settings, key, terms)?;
+    Ok(Offer::parse(settings, key, terms, unchanged)?)
+}
+
+fn forecast(settings: &Bindings, mut offer: Offer) -> Result<ContractComparison> {
     let mut coverage = Coverage {
         check_dependencies: true,
         ..Coverage::default()
     };
     let mut members = Vec::new();
     let day = today();
-    for (name, (profile, agreement)) in &settings {
+    for (name, (profile, agreement)) in settings {
         if !offer.includes(name) {
             continue;
         }
@@ -44,7 +269,7 @@ pub(in crate::cli) fn compare_terms(
         if let Some(policy) = &profile.policy {
             coverage.check(name, profile, profile.account.as_deref(), date, bytes)?;
             let mut digest = ReviewId::new(profile, date, agreement.as_ref())?;
-            let (evaluated, grants) =
+            let (mut evaluated, grants) =
                 evaluate_assignments(profile, bytes, date, &mut coverage, &mut digest)?;
             coverage.checks.observe(
                 profile.scope(),
@@ -53,6 +278,13 @@ pub(in crate::cli) fn compare_terms(
                 grants.as_ref(),
             );
             if offer.bills(name) {
+                if offer.unchanged {
+                    crate::apps::evidence::retain_proposals(
+                        &mut evaluated.rows,
+                        &[],
+                        policy.max_changes,
+                    )?;
+                }
                 let usage = read_usage(profile)?;
                 let member = Mapped {
                     contract: profile.contract.as_ref(),
@@ -72,19 +304,21 @@ pub(in crate::cli) fn compare_terms(
                 bytes,
                 &mut coverage,
             )?;
-            members.push(super::figma(&profile.workspace, &audit.report.summary)?);
-            offer.people(&profile.workspace, audit.report.summary)?;
+            let summary = if offer.unchanged {
+                crate::report::Summary::for_selection(&audit.people, &audit.config, date, &[])?
+            } else {
+                audit.report.summary
+            };
+            members.push(super::figma(&profile.workspace, &summary)?);
+            offer.people(&profile.workspace, summary)?;
         }
     }
     coverage.checks.validate().map_err(|(_, message)| message)?;
-    let report = offer.finish(&members)?;
-    if let Some(path) = export {
-        super::export_json(path, &report)?;
-    }
-    if json {
-        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
-        return Ok(());
-    }
+    Ok(offer.finish(&members)?)
+}
+
+fn display_comparison(ui: &mut Terminal<'_>, report: &ContractComparison) -> Result<()> {
+    let key = &report.profile;
     let counts = &report.current.totals;
     writeln!(
         ui.out,
@@ -106,10 +340,17 @@ pub(in crate::cli) fn compare_terms(
             "Peak charges excluded. `seatwise contracts true-up` uses saved terms only."
         )?;
     }
-    writeln!(
-        ui.out,
-        "All proposals, not approved changes. Savings are relative to each scenario's own bill."
-    )?;
+    let scenario = if report.unchanged {
+        writeln!(
+            ui.out,
+            "All assignments retained. Unused capacity may still be resized at renewal."
+        )?;
+        "With current assignments"
+    } else {
+        writeln!(ui.out, "All proposals, not approved changes.")?;
+        "After proposals"
+    };
+    writeln!(ui.out, "Savings are relative to each scenario's own bill.")?;
     for (label, forecast) in [("Current", &report.current), ("Proposed", &report.proposed)] {
         writeln!(ui.out, "{label} pricing:")?;
         if let Some(reason) = &forecast.limitation {
@@ -117,7 +358,7 @@ pub(in crate::cli) fn compare_terms(
         } else if let Some(cost) = &forecast.cost {
             writeln!(
                 ui.out,
-                "  After proposals: {} {} next month | {} {} per year at renewal",
+                "  {scenario}: {} {} next month | {} {} per year at renewal",
                 cost.currency,
                 decimal(cost.next_month_cents),
                 cost.currency,
@@ -128,10 +369,10 @@ pub(in crate::cli) fn compare_terms(
             display_top_up(ui, &cost.currency, forecast.prorated_top_up_cents)?;
         }
     }
-    if let Some(diff) = report.difference {
+    if let Some(diff) = &report.difference {
         writeln!(
             ui.out,
-            "Proposed terms ({}): {} per month before seat changes | {} next month and {} per year at renewal after proposals.",
+            "Proposed terms ({}): {} per month before seat changes | {scenario}: {} next month and {} per year at renewal.",
             diff.currency,
             super::bill_change(-diff.monthly_cents),
             super::bill_change(-diff.next_month_cents),

@@ -3607,6 +3607,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "5" => contracts(ui, false, None)?,
             "36" => capacity::guided_overview(ui)?,
+            "37" => portfolio::guided_offer(ui, &entries)?,
             "6" => {
                 let path = ui.prompt("New private .ics or .json path (Enter for screen only, :pin or :check for renewal settings, :outlook for a saved audit):")?;
                 if matches!(path.as_str(), ":pin" | ":check") {

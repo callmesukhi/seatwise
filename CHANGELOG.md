@@ -4,7 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
-- [Compare contract offers](docs/applications.md#compare-contract-offers) without editing local settings using `contracts compare PROFILE --terms offer.toml` or `Workspace::compare_pricing`. Compare full monthly and annual costs for mapped rates, Figma billing or shared invoice terms using the same proposals.
+- [Compare contract offers](docs/applications.md#compare-contract-offers) in guided task **37**, `contracts compare` or the offline Rust engine. Copy saved rates, Figma billing or shared charges with `contracts template`. Compare the full invoice with all proposals or keep current assignments with `--unchanged`. Neither scenario changes settings or access.
 - Guided setup and editing [check shared Google Workspace and Microsoft 365 accounts](docs/applications.md#update-a-subscription) before saving. Incompatible prices, duplicate editions and conflicting collector requirements no longer break a working combined setup.
 - [Compare invoices](docs/applications.md#shared-commercial-agreements) before grouping subscriptions, changing shared terms, moving members or splitting an agreement. Include the same subscriptions on both sides, even when one is billed separately.
 - Compare mapped pricing, tier and commitment edits against the same inventory before saving. [Cost previews](docs/applications.md#update-a-subscription) include the complete shared invoice and distinguish monthly cost changes from potential renewal savings. Changed evidence stops the save.

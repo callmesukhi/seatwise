@@ -322,7 +322,7 @@ pub enum BillingModel {
 }
 
 /// All three paid tiers must be explicit: an omitted price or quantity isn't zero.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct PaidTiers {
     full: u32,
@@ -342,7 +342,7 @@ impl PaidTiers {
 }
 
 /// Optional organization-wide contract inputs. Never inferred from a Figma plan.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Billing {
     model: BillingModel,

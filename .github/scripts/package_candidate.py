@@ -243,7 +243,25 @@ def check_mapped_pricing(directory, binary):
             b"examples/licenses.sample.csv", b"team.csv")
         settings = profiles / "training.toml"
         settings.write_bytes(original)
+        command = [directory / binary, "app"]
+        template = workspace / "training.offer.toml"
+        status, output = terminal_confirmation(
+            workspace, command, b"?contract offers\n37\ntraining\n3\ntraining.offer.toml\n",
+            b"Save a private copy", lambda _: b"y\n\n")
+        if (status != 0 or b"Private pricing template saved" not in output
+                or template.stat().st_mode & 0o077 or b"team.csv" in template.read_bytes()
+                or b"[policy]" in template.read_bytes() or settings.read_bytes() != original):
+            raise SystemExit("Copy only pricing before the first inventory arrives")
         shutil.copyfile(directory / "examples/licenses.sample.csv", workspace / "team.csv")
+        offer = template.read_bytes().replace(b"monthly_cents = 2000", b"monthly_cents = 2500")
+        template.write_bytes(offer.replace(b"purchased = 5", b"purchased = 6"))
+        status, output = terminal_confirmation(
+            workspace, command, b"37\ntraining\n1\ntraining.offer.toml\n",
+            b"New private comparison", lambda _: b"\n37\ntraining\n2\ntraining.offer.toml\n\n\n")
+        if (status != 0 or b"216.00 more per year at renewal" not in output
+                or b"162.00 more per year at renewal" not in output or b"@" in output
+                or settings.read_bytes() != original):
+            raise SystemExit("Distinguish a new price from a change in assignments")
         usage = workspace / "usage.csv"
         statement = (b"application,workspace,month,meter,basis,units\n"
                      b"custom,sample,2026-11,credits,consumption,111\n")
@@ -2949,6 +2967,13 @@ def check_agreement(directory, run):
         raise SystemExit("Contract register must keep shared terms separate from subscription stock")
     east = profiles / "east.toml"
     original = east.read_bytes()
+    run("contracts", "template", "east", "--agreement", "--out", "suite.offer.toml")
+    draft = (directory / "suite.offer.toml").read_bytes()
+    baseline = json.loads(run("contracts", "compare", "west", "--terms", "suite.offer.toml", "--json"))
+    if (b"members" in draft or b"renewal" in draft or baseline["table"] != "agreement"
+            or baseline["current"] != baseline["proposed"] or baseline["version"] != 1
+            or "unchanged" in baseline):
+        raise SystemExit("Shared price template must reproduce the original bill without other terms")
     alternative = guide.split("### Compare contract offers\n", 1)[1].split("```toml\n", 2)[2].split("```", 1)[0]
     (directory / "offer.toml").write_text(alternative, encoding="ascii")
     compare = ("contracts", "compare", "east", "--terms", "offer.toml", "--json")
@@ -2964,6 +2989,12 @@ def check_agreement(directory, run):
             or "@" in json.dumps(quote) or east.read_bytes() != original):
         raise SystemExit("Compare the documented offer against the complete saved invoice without saving")
     east.write_bytes(original.replace(b"tiers.basic =", b"tiers.spare ="))
+    retained = json.loads(run(*compare, "--unchanged"))
+    if (retained["version"] != 2 or retained["unchanged"] is not True
+            or retained["current"]["changes"] or retained["proposed"]["changes"]
+            or retained["difference"] != {"currency": "USD", "monthly_cents": 4500,
+                                          "next_month_cents": 4500, "renewal_annual_cents": 78000}):
+        raise SystemExit("Holding assignments must not require rates for unused downgrade destinations")
     unavailable = json.loads(run(*compare))
     if (unavailable["difference"] is not None
             or any(unavailable[side]["currencies"] or unavailable[side]["cost"] is not None

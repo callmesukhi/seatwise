@@ -13,7 +13,7 @@ use super::{
 use crate::apps::contracts::{Basis, Commitment, UsageCosts};
 use crate::config::Billing;
 
-/// Two forecasts for the same invoice, assignments and unapproved proposals.
+/// Two forecasts for the same invoice and assignment scenario.
 #[derive(Debug, Serialize)]
 pub struct ContractComparison {
     kind: &'static str,
@@ -26,6 +26,9 @@ pub struct ContractComparison {
     pub invoice_profiles: Vec<String>,
     /// UTC inventory date shared by all invoice members.
     pub as_of: String,
+    /// Hold every current assignment instead of modeling all proposals.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
     /// Whether any member has incomplete activity coverage.
     pub activity_gaps: bool,
     /// True when either set of terms calls for a separate peak settlement.
@@ -62,9 +65,9 @@ pub struct InvoiceAmounts {
     pub currency: String,
     /// Monthly amount before any assignments change.
     pub monthly_cents: i128,
-    /// Next full month's amount after all proposals.
+    /// Next full month's amount for the modeled assignments.
     pub next_month_cents: i128,
-    /// Annualized amount at renewal after all proposals.
+    /// Annualized amount at renewal for the modeled assignments.
     pub renewal_annual_cents: i128,
 }
 
@@ -117,7 +120,7 @@ enum Terms {
     Shared(Box<Agreement>),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SharedPrice {
     id: String,
@@ -155,6 +158,7 @@ impl SharedPrice {
 }
 
 pub(crate) struct Offer {
+    pub(crate) unchanged: bool,
     key: String,
     application: String,
     workspace: String,
@@ -167,7 +171,57 @@ pub(crate) struct Offer {
 }
 
 impl Offer {
-    pub(crate) fn parse(settings: &Bindings, key: &str, text: &str) -> Result<Self, &'static str> {
+    pub(crate) fn template(
+        settings: &Bindings,
+        key: &str,
+        agreement: bool,
+        config: impl FnOnce(&std::path::Path) -> Result<crate::Config, &'static str>,
+    ) -> Result<String, &'static str> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Template<'a> {
+            Agreement(SharedPrice),
+            Contract(&'a Contract),
+            Billing(&'a Billing),
+        }
+
+        let (profile, shared) = settings.get(key).ok_or("unknown pricing profile")?;
+        let policy;
+        let table = if agreement {
+            let terms = shared
+                .as_ref()
+                .ok_or("this profile has no shared agreement")?;
+            Template::Agreement(SharedPrice {
+                id: terms.id.clone(),
+                currency: terms.currency.clone(),
+                minimum_monthly_cents: terms.minimum_monthly_cents,
+                fixed_monthly_cents: terms.fixed_monthly_cents,
+                commitment: terms.commitment.clone(),
+            })
+        } else if let Some(path) = &profile.config {
+            policy = config(path)?;
+            super::figma_tenant(&policy, profile.account.as_deref())?;
+            profile.check_figma_activity(&policy)?;
+            Template::Billing(policy.billing().ok_or("no saved Figma billing to copy")?)
+        } else {
+            Template::Contract(
+                profile
+                    .contract
+                    .as_ref()
+                    .ok_or("no saved contract to copy")?,
+            )
+        };
+        let text = toml::to_string_pretty(&table).map_err(|_| "cannot encode saved pricing")?;
+        Self::parse(settings, key, &text, false)?;
+        Ok(text)
+    }
+
+    pub(crate) fn parse(
+        settings: &Bindings,
+        key: &str,
+        text: &str,
+        unchanged: bool,
+    ) -> Result<Self, &'static str> {
         let (p, shared) = settings.get(key).ok_or("unknown pricing profile")?;
         if text.len() > 1024 * 1024 {
             return Err("proposed terms exceed 1 MiB");
@@ -249,6 +303,7 @@ impl Offer {
             return Err("missing linked add-on profile");
         }
         Ok(Self {
+            unchanged,
             key: key.into(),
             application: p.application.clone(),
             workspace: p.workspace.clone(),
@@ -359,7 +414,8 @@ impl Offer {
         };
         Ok(ContractComparison {
             kind: "contract_comparison",
-            version: 1,
+            version: if self.unchanged { 2 } else { 1 },
+            unchanged: self.unchanged,
             profile: self.key,
             table,
             invoice_profiles: self.invoice.into_iter().collect(),

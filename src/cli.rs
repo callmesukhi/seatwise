@@ -705,9 +705,23 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         } => apps::invoices::true_up(ui, app, peaks, export.as_deref()),
         Command::Contracts {
             command:
+                Some(ContractCommand::Template {
+                    profile,
+                    agreement,
+                    out,
+                }),
+        } => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("contracts template uses the saved profile, not --config".into());
+            }
+            apps::portfolio::pricing_template(ui, profile, *agreement, out)
+        }
+        Command::Contracts {
+            command:
                 Some(ContractCommand::Compare {
                     profile,
                     terms,
+                    unchanged,
                     json,
                     export,
                 }),
@@ -715,7 +729,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {
                 return Err("contracts compare uses the saved profile, not --config".into());
             }
-            apps::portfolio::compare_terms(ui, profile, terms, *json, export.as_deref())
+            apps::portfolio::compare_terms(ui, profile, terms, *unchanged, *json, export.as_deref())
         }
         Command::Contracts {
             command: Some(ContractCommand::List { json, export }),

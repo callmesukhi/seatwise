@@ -5583,14 +5583,18 @@ Include all other tiers, even free ones. The first three pro seats cost 20.00 ea
 
 ### Compare contract offers
 
-Use a saved profile and an offer file **outside `seatwise.d/`**. Seatwise audits the same inventory once and prices all proposals under both sets of terms. It never saves the offer, approves recommendations or changes access.
+Choose **37** (or search `?contract offers`) and select a profile. Choose **3** to copy its saved prices, or **4** for the shared invoice's charges and quantity pool. Edit the copy, then return to **37**. Choose **1** to keep every assignment or **2** to model all proposals. Both forecasts use the same evidence. Neither option updates settings, approves recommendations or changes access.
 
 ```sh
-seatwise contracts compare training --terms offer.toml
-seatwise contracts compare training --terms offer.toml --json --export comparison.json
+seatwise contracts template training --out new.offer.toml
+# Edit the copy before comparing.
+seatwise contracts compare training --terms new.offer.toml --unchanged
+seatwise contracts compare training --terms new.offer.toml --json --export comparison.json
 ```
 
-For the [example profile](../examples/custom.toml) saved as `seatwise.d/training.toml`, put this complete replacement in `offer.toml`:
+Save templates to a **new private `*.offer.toml` file outside `seatwise.d/`**. No inventory or usage statement is needed to prepare one. The CLI checks that all referenced Figma policy files exist so a template cannot fill a missing policy path. A template contains pricing only, not account settings, people, file paths, renewal dates or a member list. Protect negotiated prices and any agreement ID and pooled tier names. The copy preserves explicit zero prices and does not fill missing rates. With no saved prices, provide your own offer or add pricing in **10**, setting **4**.
+
+For the [example profile](../examples/custom.toml) saved as `seatwise.d/training.toml`, try this complete replacement in `new.offer.toml`:
 
 ```toml
 [contract]
@@ -5604,9 +5608,11 @@ tiers.basic = { monthly_cents = 500, purchased = 2, maximum = 5 }
 
 The new offer raises monthly spend from USD 109 to USD 154 before any changes. It shows a larger annual renewal opportunity (USD 756 instead of USD 378) because it starts from a higher bill. After both proposals, the annual bill at renewal would be USD 1,092 instead of USD 930. **The offer costs USD 162 more per year.**
 
+With `--unchanged`, the same offer costs **USD 216 more per year** at renewal (USD 1,254 instead of USD 1,038). Seatwise retains all assignments, including those needing review. It can still model reducing unused prepaid stock at renewal. A missing rate for a destination that nobody would occupy does not block this scenario. Missing rates for assigned seats still do.
+
 Supply exactly one pricing table, including its subtables, in a regular UTF-8 TOML file up to 1 MiB. This is a replacement, not a patch. Include every negotiated discount, stock quantity and other applicable term. For Figma, use just the [native `[billing]` table](reports.md#estimate-billing-impact), not the whole policy. For metered contracts, keep the same meter names and bases. Seatwise prices the saved readings at each rate. Current-cycle prorated top-ups are shown separately. Peak charges are excluded; `contracts true-up` uses **saved** terms only.
 
-For a member of a [shared agreement](#shared-commercial-agreements), `[contract]` replaces only that member's rates and quantities. To compare the shared charges instead, select any member and supply an `[agreement]` table like this for `suite`:
+For a member of a [shared agreement](#shared-commercial-agreements), `[contract]` replaces only that member's rates and quantities. To compare shared charges instead, copy them from any member with `seatwise contracts template east --agreement --out suite.offer.toml`. Supply an `[agreement]` table like this for `suite`:
 
 ```toml
 [agreement]
@@ -5620,7 +5626,7 @@ Supply the saved agreement ID and currency and both monthly amounts, even if zer
 
 Use one UTC inventory date across invoice members. Saved roster checks, linked add-ons and same-account editions still apply. Supply all configured grant exports: another subscription's export can also claim this one. Related inventories outside the invoice protect assignments without adding costs or requiring their meter statements. Dated CSVs may be historical; inboxes require fresh deliveries. Missing required files, conflicting evidence or invalid settings stop the comparison before output.
 
-`--json` prints `contract_comparison` v1. `--export` creates a new private `.json` file without overwriting. Protect profile keys and financial details. The report lists `invoice_profiles` and two forecasts, `current` and `proposed`. Each forecast's `cost` gives full amounts in currency hundredths: `monthly_cents` before changes, `next_month_cents` after all proposals and `renewal_annual_cents` after all proposals at renewal. Savings are relative to each forecast's own bill.
+`--json` prints `contract_comparison` v1 for all proposals or v2 with `unchanged: true` for retained assignments. `--export` creates a new private `.json` file without overwriting. Protect profile keys and financial details. The report lists `invoice_profiles` and two forecasts, `current` and `proposed`. Each forecast's `cost` gives full amounts in currency hundredths: `monthly_cents` before changes, `next_month_cents` for the modeled assignments and `renewal_annual_cents` for those assignments at renewal. Savings are relative to each forecast's own bill.
 
 `difference` uses the same fields for **proposed cost minus saved cost**. Positive means the offer costs more. No currency conversion is performed.
 

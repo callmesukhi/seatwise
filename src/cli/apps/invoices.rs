@@ -26,6 +26,17 @@ pub enum ContractCommand {
         #[arg(long)]
         export: Option<PathBuf>,
     },
+    /// Copy saved pricing only to a new private offer file, without reading inventories.
+    Template {
+        /// Saved subscription key.
+        profile: String,
+        /// Copy shared invoice charges and any quantity pool, not component rates.
+        #[arg(long)]
+        agreement: bool,
+        /// New .offer.toml file outside seatwise.d.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
     /// Compare proposed pricing on the same assignments and full invoice without saving terms.
     Compare {
         /// Saved subscription key.
@@ -33,6 +44,9 @@ pub enum ContractCommand {
         /// Replacement pricing only: `[contract]`, shared `[agreement]` or Figma `[billing]`.
         #[arg(long, value_name = "TOML")]
         terms: PathBuf,
+        /// Retain every assignment instead of modeling all proposals.
+        #[arg(long)]
+        unchanged: bool,
         /// Print the aggregate cost comparison as JSON.
         #[arg(long)]
         json: bool,

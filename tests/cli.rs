@@ -15522,6 +15522,7 @@ fn contract_comparison_prices_the_whole_invoice_and_preserves_private_inputs() {
     assert_eq!(report, serde_json::from_slice::<Value>(&exported).unwrap());
     assert_eq!(report["kind"], "contract_comparison");
     assert_eq!(report["version"], 1);
+    assert!(report.get("unchanged").is_none());
     assert_eq!(report["invoice_profiles"], json!(["east", "west"]));
     assert_eq!(
         report["current"]["currencies"]["USD"]["current_monthly_cents"],
@@ -15539,6 +15540,26 @@ fn contract_comparison_prices_the_whole_invoice_and_preserves_private_inputs() {
     );
     let screen = text(&run(&[]).stdout);
     assert!(screen.contains("15.00 more per month") && screen.contains("12.00 more next month"));
+    let held: Value = serde_json::from_slice(&run(&["--unchanged", "--json"]).stdout).unwrap();
+    assert_eq!(held["version"], 2);
+    assert_eq!(held["unchanged"], true);
+    assert_eq!(
+        held,
+        serde_json::to_value(
+            workspace
+                .compare_pricing_unchanged(today, "east", offer)
+                .unwrap()
+        )
+        .unwrap()
+    );
+    assert_eq!(held["current"]["changes"], 0);
+    assert_eq!(held["proposed"]["changes"], 0);
+    assert_eq!(
+        held["difference"],
+        json!({
+            "currency":"USD","monthly_cents":1500,"next_month_cents":1500,"renewal_annual_cents":12000
+        })
+    );
     for private in ["@", ".csv", "offer.toml", "review_id", "records"] {
         assert!(!screen.contains(private) && !report.to_string().contains(private));
     }
@@ -15585,7 +15606,17 @@ fn contract_comparison_prices_the_whole_invoice_and_preserves_private_inputs() {
         assert_eq!(report["proposed"]["currencies"], json!({}));
         assert_eq!(report["proposed"]["without_estimate"], 2);
         assert!(report["proposed"]["limitation"].is_string() && report["difference"].is_null());
+        let retained: Value =
+            serde_json::from_slice(&run(&["--json", "--unchanged"]).stdout).unwrap();
+        assert_eq!(retained, held);
     }
+    fs::write(
+        path("offer.toml"),
+        offer.replace("tiers.pro", "tiers.spare"),
+    )
+    .unwrap();
+    let missing: Value = serde_json::from_slice(&run(&["--json", "--unchanged"]).stdout).unwrap();
+    assert!(missing["difference"].is_null() && missing["proposed"]["cost"].is_null());
     fs::write(
         path("offer.toml"),
         offer.replace("purchased=3", "purchased=4"),
@@ -15602,6 +15633,9 @@ fn contract_comparison_prices_the_whole_invoice_and_preserves_private_inputs() {
         true
     );
     assert!(blocked["difference"].is_null());
+    let held: Value = serde_json::from_slice(&run(&["--unchanged", "--json"]).stdout).unwrap();
+    assert_eq!(held["proposed"]["agreements"]["suite"]["above_cap"], true);
+    assert!(held["difference"].is_null());
     fs::write(
         path(files[1]),
         text(&saved[1]).replace(&today.to_string(), &today.yesterday().unwrap().to_string()),
@@ -15657,6 +15691,23 @@ fn contract_comparison_keeps_figma_policy_and_distinguishes_missing_from_free() 
     assert_eq!(quote["difference"]["monthly_cents"], -22600);
     assert_eq!(quote["difference"]["next_month_cents"], -23600);
     assert_eq!(quote["proposed"]["changes"], quote["current"]["changes"]);
+    let held = run_in(
+        &dir.0,
+        &[
+            "contracts",
+            "compare",
+            "design",
+            "--terms",
+            "offer.toml",
+            "--unchanged",
+            "--json",
+        ],
+    );
+    let held: Value = serde_json::from_slice(&held.stdout).unwrap();
+    assert_eq!(held["current"]["changes"], 0);
+    assert_eq!(held["current"]["reviews"], quote["current"]["reviews"]);
+    assert_eq!(held["difference"]["next_month_cents"], -22600);
+    assert_eq!(held["difference"]["renewal_annual_cents"], -241800);
     let insufficient: Value =
         serde_json::from_slice(&run(&PREPAID.replace("full = 8", "full = 1")).stdout).unwrap();
     assert!(insufficient["proposed"]["limitation"].is_string());
@@ -15671,6 +15722,95 @@ fn contract_comparison_keeps_figma_policy_and_distinguishes_missing_from_free() 
         assert!(failed.stdout.is_empty());
     }
     assert_eq!(fs::read_to_string(policy).unwrap(), PREPAID);
+}
+
+#[test]
+fn pricing_templates_copy_only_negotiated_terms_and_never_become_settings() {
+    let dir = shared_agreement("offer-templates");
+    let path = |name: &str| dir.0.join(name);
+    let template = |profile: &str, to: &str, extra: &[&str]| {
+        run_in(
+            &dir.0,
+            &[&["contracts", "template", profile, "--out", to][..], extra].concat(),
+        )
+    };
+    let design = "version=1\napplication='figma'\nworkspace='studio'\nconfig='private.toml'";
+    fs::write(path("seatwise.d/design.toml"), design).unwrap();
+    fs::write(path("private.toml"), format!("{DIRECT}\n{PREPAID}")).unwrap();
+    fs::remove_file(path("east.csv")).unwrap();
+    for (key, name, table, flags) in [
+        ("design", "design.offer.toml", "billing", &[][..]),
+        ("east", "rates.offer.toml", "contract", &[]),
+        ("west", "suite.offer.toml", "agreement", &["--agreement"]),
+    ] {
+        let made = template(key, name, flags);
+        assert!(made.status.success(), "{}", text(&made.stderr));
+        let data = fs::read_to_string(path(name)).unwrap();
+        let parsed: toml::Table = toml::from_str(&data).unwrap();
+        assert_eq!(parsed.len(), 1);
+        let terms = &parsed[table];
+        match table {
+            "billing" => assert_eq!(terms["purchased"]["full"].as_integer(), Some(8)),
+            "contract" => assert_eq!(terms["tiers"]["basic"]["purchased"].as_integer(), Some(0)),
+            _ => assert_eq!(terms["minimum_monthly_cents"].as_integer(), Some(6800)),
+        }
+        for private in [
+            "tenant_id",
+            "allowed_user_ids",
+            ".csv",
+            "policy",
+            "members",
+            "renewal",
+            "@",
+        ] {
+            assert!(!data.contains(private) && !text(&made.stdout).contains(private));
+        }
+        assert!(!template("west", name, &[]).status.success());
+        assert_eq!(fs::read_to_string(path(name)).unwrap(), data);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(path(name)).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+    }
+    for name in [
+        "seatwise.toml",
+        "seatwise.d/bad.offer.toml",
+        "seatwise.d/agreements/bad.offer.toml",
+    ] {
+        let refused = template("east", name, &[]);
+        assert!(!refused.status.success() && !path(name).exists());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("seatwise.d", path("alias")).unwrap();
+        assert!(
+            !template("east", "alias/new.offer.toml", &[])
+                .status
+                .success()
+        );
+        assert!(!path("seatwise.d/new.offer.toml").exists());
+    }
+    let out = "new.offer.toml";
+    for flags in [
+        &["--agreement"][..],
+        &["--directory", "unused.csv"],
+        &["--config", "unused.toml"],
+    ] {
+        assert!(!template("design", out, flags).status.success());
+    }
+    fs::write(path("private.toml"), DIRECT).unwrap();
+    assert!(!template("design", out, &[]).status.success());
+    fs::write(
+        path("seatwise.d/design.toml"),
+        design.replace("private.toml", out),
+    )
+    .unwrap();
+    assert!(!template("east", out, &[]).status.success());
+    assert!(!path(out).exists());
 }
 
 #[test]

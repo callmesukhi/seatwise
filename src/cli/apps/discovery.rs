@@ -169,6 +169,11 @@ const REVIEW: &[Task] = &[
 ];
 const FINANCE: &[Task] = &[
     (
+        "37",
+        "Compare contract offers",
+        "Copy saved pricing to a template or compare costs with unchanged assignments or all proposals",
+    ),
+    (
         "36",
         "Compare device, workforce and credit contracts",
         "Capacity statements or :history across dates",
@@ -1173,6 +1178,51 @@ mod tests {
         )?;
         assert!(input.is_empty());
         Ok(String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn guided_offers_recover_bad_paths_and_cancel_without_writing() {
+        use std::{fs, path::Path};
+
+        super::super::reader::tests::reader_workspace("guided-offers", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let sample = include_str!("../../../examples/custom.toml")
+                .replace("examples/licenses.sample.csv", "incoming/input.csv");
+            let file = "seatwise.d/training.toml";
+            fs::write(file, &sample).unwrap();
+            fs::write(
+                "incoming/input.csv",
+                include_bytes!("../../../examples/licenses.sample.csv"),
+            )
+            .unwrap();
+            let output =
+                run_home("?contract offers\n37\ntraining\n3\ncancel.offer.toml\n\n\n").unwrap();
+            assert!(output.contains("37  Compare contract offers"));
+            assert!(!Path::new("cancel.offer.toml").exists());
+            fs::write("bad.toml", "secret='never show me'").unwrap();
+            let screen = run_home(
+                "37\ntraining\n3\nseatwise.d/bad.offer.toml\ncopy.offer.toml\ny\n\
+                 37\ntraining\n1\nmissing.toml\nbad.toml\ncopy.offer.toml\nheld.json\n\
+                 37\ntraining\n2\ncopy.offer.toml\n\n\n",
+            )
+            .unwrap();
+            assert!(screen.contains("outside seatwise.d") && screen.contains("File not found"));
+            assert!(screen.contains("Check the offer") && !screen.contains("never show me"));
+            assert!(screen.contains("With current assignments: USD 109.00 next month"));
+            assert!(screen.contains("After proposals: USD 113.50 next month"));
+            assert!(!screen.contains('@') && !Path::new("seatwise.d/bad.offer.toml").exists());
+            let held: serde_json::Value =
+                serde_json::from_slice(&fs::read("held.json").unwrap()).unwrap();
+            assert_eq!(held["current"]["cost"]["renewal_annual_cents"], 103800);
+            assert_eq!(held["difference"]["monthly_cents"], 0);
+            assert_eq!(fs::read_to_string(file).unwrap(), sample);
+            fs::write(file, sample.split_once("[contract]").unwrap().0).unwrap();
+            let screen = run_home("37\ntraining\n3\n\n\n").unwrap();
+            assert!(
+                screen.contains("No saved prices to copy") && !screen.contains("3  Copy saved")
+            );
+        });
     }
 
     #[test]

@@ -71,6 +71,10 @@ fn contract_register_needs_native_settings_but_not_usage_or_assignments() {
     );
     let policy = b"figma_plan='organization'\n[billing]\ncurrency='CAD'\nmodel='per_assignment'\nmonthly_price_cents={full=700,dev=500,collab=100}";
     let workspace = Workspace::from_files([training, design, ("policy.toml", policy)]).unwrap();
+    let native = workspace.pricing_template("design", false).unwrap();
+    assert!(native.contains("[billing]") && native.contains("full = 700"));
+    assert!(!native.contains("figma_plan") && !native.contains("purchased"));
+    assert!(workspace.pricing_template("training", true).is_err());
     let register = workspace.contract_register().unwrap();
     let Some(Pricing::Figma {
         currency, tiers, ..
@@ -224,6 +228,35 @@ fn compare_pricing_rebuilds_pool_minimums_from_every_saved_component() {
     let offer = "[agreement]\nid='suite'\ncurrency='USD'\nminimum_monthly_cents=15000\nfixed_monthly_cents=1000\n\
         [agreement.commitment]\ntiers=['custom/east/pro','custom/west/pro']\nminimum=10\nshortfall_monthly_cents=1000";
     let compare = |terms: &str| workspace.compare_pricing(day, "second", terms);
+    let held = workspace
+        .compare_pricing_unchanged(day, "second", offer)
+        .unwrap();
+    assert!(held.unchanged);
+    assert_eq!(
+        held.current.totals,
+        workspace.preview(day, &[]).unwrap().totals
+    );
+    assert_eq!(held.proposed.totals.changes, 0);
+    assert_eq!(held.proposed.totals.reviews, 2);
+    assert_eq!(held.proposed.cost.unwrap().next_month_cents, 20800);
+    assert_eq!(held.difference.unwrap().renewal_annual_cents, 24000);
+    let pooled = format!(
+        "{saved}\n{}",
+        offer[offer.find("[agreement.commitment]").unwrap()..]
+            .replace("agreement.commitment", "commitment")
+    );
+    let pooled = Workspace::from_files([
+        ("seatwise.d/agreements/suite.toml", pooled.as_bytes()),
+        ("seatwise.d/first.toml", east.as_bytes()),
+        ("seatwise.d/second.toml", west.as_bytes()),
+    ])
+    .unwrap();
+    let copy = pooled.pricing_template("first", true).unwrap();
+    assert!(!copy.contains("members"));
+    assert_eq!(
+        compare(&copy).unwrap().proposed.totals,
+        compare(offer).unwrap().proposed.totals
+    );
     let report = compare(offer).unwrap();
     assert_eq!(report.invoice_profiles, ["first", "second"]);
     assert_eq!(report.current.totals, workspace.audit(day).unwrap().totals);
@@ -279,6 +312,14 @@ fn compare_pricing_reuses_verified_meter_units_but_not_the_original_block_rate()
         .unwrap()
         .compare_pricing(day, "training", offer)
     };
+    let copy = Workspace::from_files([("seatwise.d/training.toml", saved.as_bytes())])
+        .unwrap()
+        .pricing_template("training", false)
+        .unwrap();
+    assert!(!copy.contains("usage.csv") && !copy.contains("policy"));
+    let baseline = compare(&copy, usage).unwrap();
+    assert_eq!(baseline.current.totals, baseline.proposed.totals);
+    assert_eq!(baseline.difference.unwrap().renewal_annual_cents, 0);
     let terms = saved[saved.find("[contract]").unwrap()..]
         .replace("block_cents=55", "block_cents=35")
         .replace(
@@ -289,6 +330,21 @@ fn compare_pricing_reuses_verified_meter_units_but_not_the_original_block_rate()
     assert_eq!(report.current.usage.unwrap().consumption_cents, 110);
     assert_eq!(report.proposed.usage.unwrap().consumption_cents, 70);
     assert_eq!(report.proposed.prorated_top_up_cents, Some(75));
+    let held = Workspace::from_files([
+        ("seatwise.d/training.toml", saved.as_bytes()),
+        (
+            "examples/licenses.sample.csv",
+            include_bytes!("../examples/licenses.sample.csv").as_slice(),
+        ),
+        ("usage.csv", usage.as_bytes()),
+    ])
+    .unwrap()
+    .compare_pricing_unchanged("2027-01-10".parse().unwrap(), "training", &terms)
+    .unwrap();
+    assert_eq!(held.as_of, "2026-12-20");
+    assert_eq!(held.proposed.usage.unwrap().consumption_cents, 70);
+    assert_eq!(held.proposed.prorated_top_up_cents, Some(0));
+    assert_eq!(held.proposed.cost.unwrap().next_month_cents, 10970);
     let delta = report.difference.unwrap();
     assert_eq!(
         (
@@ -1549,6 +1605,11 @@ fn independent_figma_pin_covers_protected_and_excluded_people_across_deliveries(
     let drift = load(&guarded);
     assert!(drift.audit(day).is_ok());
     assert!(drift.compare_pricing(day, "first", offer).is_err());
+    assert!(
+        drift
+            .compare_pricing_unchanged(day, "first", offer)
+            .is_err()
+    );
     let check = drift.check_schedule(day, schedule).unwrap();
     assert_eq!(check.profiles["first"], InputStatus::RosterMismatch);
     assert_eq!(

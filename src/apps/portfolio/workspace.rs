@@ -803,6 +803,15 @@ impl<'a> Workspace<'a> {
         super::ContractRegister::from_profiles(&self.profiles, |path| self.figma_config(path))
     }
 
+    /// Prepare private TOML for [`Self::compare_pricing`] from saved rates
+    /// without inventories. Set `agreement` to copy shared charges and any
+    /// quantity pool instead of one member's rates. Never includes the policy.
+    pub fn pricing_template(&self, key: &str, agreement: bool) -> Result<String, &'static str> {
+        super::pricing::Offer::template(&self.profiles, key, agreement, |path| {
+            self.figma_config(path)
+        })
+    }
+
     /// Compare replacement `[contract]`, Figma `[billing]` or shared `[agreement]`
     /// pricing TOML for one profile. Shared offers require the existing ID and
     /// currency, both monthly amounts and any proposed quantity commitment.
@@ -817,7 +826,28 @@ impl<'a> Workspace<'a> {
         key: &str,
         terms: &str,
     ) -> Result<super::ContractComparison, String> {
-        let mut offer = super::pricing::Offer::parse(&self.profiles, key, terms)?;
+        self.price_offer(today, key, terms, false)
+    }
+
+    /// Compare the same offers as [`Self::compare_pricing`] but retain every
+    /// assignment. Unused prepaid stock can still be resized at renewal.
+    pub fn compare_pricing_unchanged(
+        &self,
+        today: Date,
+        key: &str,
+        terms: &str,
+    ) -> Result<super::ContractComparison, String> {
+        self.price_offer(today, key, terms, true)
+    }
+
+    fn price_offer(
+        &self,
+        today: Date,
+        key: &str,
+        terms: &str,
+        unchanged: bool,
+    ) -> Result<super::ContractComparison, String> {
+        let mut offer = super::pricing::Offer::parse(&self.profiles, key, terms, unchanged)?;
         let mut checks = ScheduleChecks::default();
         let portfolio = self.evaluate(today, Run::Pricing(&mut offer, &mut checks))?;
         checks.validate().map_err(|(_, message)| message)?;
@@ -1575,9 +1605,12 @@ impl<'a> Workspace<'a> {
     ) -> Result<Portfolio, EvaluationError> {
         let (selected, details, mut ids, mut checks) = match run {
             Run::Audit => (None, None, None, None),
-            Run::Pricing(offer, checks) => {
-                (None, Some(Details::Pricing(offer)), None, Some(checks))
-            }
+            Run::Pricing(offer, checks) => (
+                offer.unchanged.then(BTreeMap::new),
+                Some(Details::Pricing(offer)),
+                None,
+                Some(checks),
+            ),
             Run::Scheduled(_, checks) => (None, None, None, Some(checks)),
             Run::Preview(records, details) => (Some(records), details, None, None),
             Run::Review(rows, ids) => (None, Some(rows), ids, None),
