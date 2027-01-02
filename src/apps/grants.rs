@@ -1041,6 +1041,49 @@ impl Grants {
         .then_some(subject)
     }
 
+    pub(super) fn matches_workflow(
+        &self,
+        account: &str,
+        user_id: &str,
+        authority_id: &str,
+        (license, grant_id): (&str, &str),
+        target: Option<(&str, &str)>,
+    ) -> Result<bool, &'static str> {
+        if self.bound_account.as_deref() != Some(account)
+            || !super::collector::index_identities(&[], self.subjects())?
+                .unresolved
+                .is_empty()
+        {
+            return Ok(false);
+        }
+        let mut source_found = false;
+        let mut destination_found = target.is_none();
+        for (key, subject) in &self.subjects {
+            let Some(route) = self
+                .assignments
+                .get(key)
+                .and_then(|binding| binding.route.ok())
+            else {
+                return Ok(false);
+            };
+            let tier = key.1.as_str();
+            let same_user = subject.user_id == user_id;
+            let workflow = route == (Owner::Middleware, GrantKind::Middleware)
+                && subject.authority_id == authority_id;
+            if same_user && tier == license {
+                source_found = workflow && subject.grant_id == grant_id;
+            }
+            if let Some((destination, rule)) = target {
+                // Require an independent holder, not a duplicate or a partial move.
+                if tier == destination && same_user {
+                    return Ok(false);
+                }
+                destination_found |= workflow && tier == destination && subject.grant_id == rule;
+            }
+        }
+        Ok(source_found && destination_found)
+    }
+
     pub(super) fn route(
         &self,
         email: &UserEmail,

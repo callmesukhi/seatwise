@@ -4,7 +4,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Review, Simulation, hex_digest, valid_user_id};
+use super::{Action, Grants, Item, Review, Scope, Simulation, hex_digest, valid_user_id};
 use crate::apps::{
     portfolio::decisions::{DecisionSheet, MAX_SIZE},
     verification::{Snapshot, snapshot::DecisionBinding},
@@ -124,6 +124,17 @@ impl SubmissionEvidence<'_> {
         submission: &[u8],
         submission_sha256: &str,
     ) -> Result<String, &'static str> {
+        Ok(self.inspect(today, submission, submission_sha256)?.id)
+    }
+
+    /// Reproduce the same envelope as [`Self::check`] and retain the private
+    /// assignment for independent receiver-side checks. Not authorization.
+    pub fn inspect(
+        &self,
+        today: Date,
+        submission: &[u8],
+        submission_sha256: &str,
+    ) -> Result<ReceivedSubmission, &'static str> {
         if submission.len() > 1024 * 1024
             || !hex_digest(Sha256::digest(submission)).eq_ignore_ascii_case(submission_sha256)
         {
@@ -150,7 +161,87 @@ impl SubmissionEvidence<'_> {
         if submission != expected {
             return Err("submission does not reproduce the reviewed request and receiver route");
         }
-        Ok(id)
+        let [item] = review
+            .items
+            .try_into()
+            .map_err(|_| "expected one assignment")?;
+        Ok(ReceivedSubmission {
+            id,
+            day: today,
+            route,
+            item,
+        })
+    }
+}
+
+/// A reproduced, same-day workflow request for private review. The receiver
+/// still authenticates the sender, deduplicates and approves independently.
+pub struct ReceivedSubmission {
+    id: String,
+    day: Date,
+    route: Route,
+    item: Item,
+}
+
+impl ReceivedSubmission {
+    /// Private deduplication key, without the filename prefix or extension.
+    pub fn request_id(&self) -> &str {
+        &self.id
+    }
+
+    /// Reviewed application, workspace and vendor account.
+    pub fn scope(&self) -> Scope<'_> {
+        Scope {
+            application: &self.route.application,
+            workspace: &self.route.workspace,
+            account: Some(&self.route.account),
+        }
+    }
+
+    /// Immutable application user ID, not a directory ID or email.
+    pub fn user_id(&self) -> &str {
+        &self.item.user_id
+    }
+
+    /// Workflow responsible for both rules.
+    pub fn authority_id(&self) -> &str {
+        &self.route.authority_id
+    }
+
+    /// Proposed action, never an access-loss action.
+    pub fn action(&self) -> Action {
+        self.item.action
+    }
+
+    /// Original (license, grant ID).
+    pub fn source(&self) -> (&str, &str) {
+        (&self.item.license, &self.item.grant_id)
+    }
+
+    /// Destination (license, grant ID) for a downgrade only.
+    pub fn destination(&self) -> Option<(&str, &str)> {
+        self.item
+            .target
+            .as_deref()
+            .zip(self.route.target_grant_id.as_deref())
+    }
+
+    /// Compare a separately pinned, complete `bound-flat` export from the same
+    /// UTC day. False means stop: the original assignment or dedicated routing
+    /// is not corroborated. This cannot prove completeness or effective access.
+    pub fn matches_grants(&self, bytes: &[u8], sha256: &str) -> Result<bool, &'static str> {
+        if bytes.len() > MAX_SIZE || !hex_digest(Sha256::digest(bytes)).eq_ignore_ascii_case(sha256)
+        {
+            return Err("current grants exceed 64 MiB or differ from the expected SHA-256");
+        }
+        let scope = self.scope();
+        Grants::read_bound(bytes, scope.application, scope.workspace, self.day)?.matches_workflow(
+            &self.route.account,
+            self.user_id(),
+            self.authority_id(),
+            self.source(),
+            self.destination(),
+        )
     }
 }
 

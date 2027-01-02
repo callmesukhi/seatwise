@@ -192,13 +192,23 @@ def check_submission(directory, binary, run, guide, today, snapshot_pin, worklis
             check_terminal_submission(directory, binary, submit, outbox, received, identity)
             if run(*submit, expected=1):
                 raise SystemExit("A consumed workflow request must remain reserved")
-        output = run("app", "check-submission", "--submission", received.name,
-                     "--submission-sha256", hashlib.sha256(received.read_bytes()).hexdigest(),
-                     "--worklist", worklist.name, "--worklist-sha256", work_pin,
-                     "--route", path, "--route-sha256", route_pin, "--snapshot-sha256", snapshot_pin,
-                     expected=0 if approval else 1)
+        check = ("app", "check-submission", "--submission", received.name,
+                 "--submission-sha256", hashlib.sha256(received.read_bytes()).hexdigest(),
+                 "--worklist", worklist.name, "--worklist-sha256", work_pin,
+                 "--route", path, "--route-sha256", route_pin, "--snapshot-sha256", snapshot_pin)
+        output = run(*check, expected=0 if approval else 1)
         if (approval and "obtain separate approval" not in output) or (not approval and output):
             raise SystemExit("Unexpected receiver comparison or approval requirement")
+        if approval:
+            current = directory / "receiver-grants.csv"
+            grants = (directory / "workflow.csv").read_bytes()
+            for rule, code in ((b"rule-pro", 0), (b"replacement", 3)):
+                current.write_bytes(grants.replace(b"rule-pro", rule))
+                output = run(*check, "--current-grants", current.name, "--current-grants-sha256",
+                             hashlib.sha256(current.read_bytes()).hexdigest(), expected=code)
+                if (("Stop and reconcile" if code else "obtain separate approval") not in output
+                        or any(s in output for s in ("@", "app-1", "workflow-A", "rule-pro", "orgA", identity))):
+                    raise SystemExit("Incorrect or identifying receiver grant comparison")
     return ("--route", path, "--route-sha256", route_pin)
 
 

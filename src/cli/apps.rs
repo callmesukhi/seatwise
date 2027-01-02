@@ -2382,7 +2382,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         Some(AppCommand::DirectReview(options)) => options.run(ui),
         Some(AppCommand::CheckGroupOverlap(options)) => options.run(ui),
         Some(AppCommand::Submit(options)) => options.run(ui),
-        Some(AppCommand::CheckSubmission(options)) => options.run(ui),
+        Some(AppCommand::CheckSubmission(options)) => return options.run(ui),
         Some(AppCommand::History {
             files,
             dashboard,

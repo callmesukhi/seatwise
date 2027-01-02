@@ -6,7 +6,7 @@ mod route;
 
 pub use observations::GrantSummary;
 pub(crate) use route::Route;
-pub use route::{SubmissionEvidence, SubmissionInputs};
+pub use route::{ReceivedSubmission, SubmissionEvidence, SubmissionInputs};
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::Args;
 use jiff::civil::Date;
@@ -103,10 +104,16 @@ pub struct Check {
     /// Independently retained decision-bound snapshot digest.
     #[arg(long, value_name = "SHA256")]
     snapshot_sha256: String,
+    /// Also check today's complete, independent bound-flat grant export.
+    #[arg(long, value_name = "CSV", requires = "current_grants_sha256")]
+    current_grants: Option<PathBuf>,
+    /// Independently retained digest of the exact current grant export.
+    #[arg(long, value_name = "SHA256", requires = "current_grants")]
+    current_grants_sha256: Option<String>,
 }
 
 impl Check {
-    pub(in crate::cli::apps) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
+    pub(in crate::cli::apps) fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         if !self.submission.symlink_metadata()?.is_file() {
             return Err("expected a regular queued file, not a link".into());
         }
@@ -118,16 +125,33 @@ impl Check {
             snapshot_sha256: &self.snapshot_sha256,
         };
         let bytes = read_artifact(&self.submission, "workflow submission", 1)?;
-        let id = evidence.check(today(), &bytes, &self.submission_sha256)?;
-        let name = format!("request-{id}.json");
+        let request = evidence.inspect(today(), &bytes, &self.submission_sha256)?;
+        let name = format!("request-{}.json", request.request_id());
         if self.submission.file_name() != Some(name.as_ref()) {
             return Err("expected the exact request filename for this assignment".into());
+        }
+        if let Some(path) = &self.current_grants {
+            let pin = self
+                .current_grants_sha256
+                .as_deref()
+                .ok_or("provide --current-grants-sha256")?;
+            if !request.matches_grants(&read_artifact(path, "current grants", 64)?, pin)? {
+                writeln!(
+                    ui.out,
+                    "Current grants do not confirm the reviewed assignment and route. Stop and reconcile with the workflow owner. No changes made."
+                )?;
+                return Ok(ExitCode::from(3));
+            }
+            writeln!(
+                ui.out,
+                "Current grants confirm the reviewed assignment and route."
+            )?;
         }
         writeln!(
             ui.out,
             "Submission matches today's reviewed request and receiver route. Check for duplicates, recheck current access and obtain separate approval. No changes made."
         )?;
-        Ok(())
+        Ok(ExitCode::SUCCESS)
     }
 }
 

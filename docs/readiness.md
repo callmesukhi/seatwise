@@ -88,6 +88,8 @@ Check [actual workflow grants](applications.md#check-independent-middleware-gran
 
 Rehearse [local submission](applications.md#submit-a-request-to-local-middleware) only in an isolated unwatched outbox. Check that preview, cancellation, redirected `--send`, a pending decision and changing a protected grant during confirmation leave no request. Confirm one synthetic request, check its digest and permissions, and run `app check-submission` in a separate directory. Alter the approval requirement and expect rejection even with a new submission hash. Move the request away and ensure the reservation still blocks another submission. In replay, substitute a different rule for the same tier: the pinned route must detect it.
 
+At the [receiver](applications.md#check-a-received-request), keep the submission unchanged but replace its rule in a fresh `bound-flat` export. Check with `--current-grants` and the new `--current-grants-sha256`. Expect exit 3. Repeat with a shared rule and a partially completed downgrade. Reusing the old digest should fail before comparison.
+
 For [nested groups](applications.md#nested-directory-groups), follow one user through an intermediate group into a different application. Audit only the child application. The child grant must stay in review. Omit the parent membership, introduce a cycle and change the links after selection; none should produce a new worklist.
 
 Split one shared group between two configured exports of the same directory. Even `app ownership` and a single-profile audit must reject the disagreement without exposing identities. Restore the complete snapshot in both profiles: both assignments should require review, not show projected savings.

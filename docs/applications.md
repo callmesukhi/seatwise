@@ -618,6 +618,19 @@ seatwise app check-submission --submission request-ID.json --submission-sha256 S
 
 The check reconstructs the exact `middleware_submission` v1 bytes and filename. The private file includes the application user ID, request ID, date, worklist and route digests, route and `requires_receiver_approval: true`. It omits emails, activity, financial data and reviewer references. Hash the original route file, not the reformatted object inside the submission.
 
+The queued file can still match after a rule changes. To check the **current assignment**, have the receiver independently export today's complete [bound-flat grants](#middleware-reviews-with-stable-identities), including dependencies outside the application. Keep the CSV private at the receiver. Confirm its digest separately and add both flags:
+
+```sh
+seatwise app check-submission --submission request-ID.json --submission-sha256 SUBMISSION_PIN \
+  --worklist dry-run.json --worklist-sha256 REQUEST_PIN \
+  --route seatwise-route.json --route-sha256 ROUTE_PIN --snapshot-sha256 SNAPSHOT_PIN \
+  --current-grants current.csv --current-grants-sha256 CURRENT_PIN
+```
+
+The original application user must still hold the source tier through that exact workflow and rule. For a downgrade, another person must hold the destination tier through the reviewed destination rule, and the selected person must not already hold it. Shared rules, competing assignments or ambiguous ID/email links in the subscription stop the check. A disagreement returns exit 3 without identifying people. A wrong digest, malformed CSV, wrong day or file over 64 MiB returns exit 1. Without both flags, the original command checks only the submission and its bindings.
+
+The export cannot establish coverage by itself. The request has no email or administrator status. Independently confirm the person's identity, protections and effective application access; do not infer these from a matching rule.
+
 Exit 0 means the file matches, **not permission to apply it**. The receiver must authenticate the sender, deduplicate the ID across all queues, check prior outcomes and current assignments, confirm dedicated rules and continued access, and obtain separate approval. After any change, [verify the entire inventory](#preserve-a-middleware-review) using `ops-reviewed.json` and [compare the actual rules](#check-independent-middleware-grants).
 
 ### Compare assignment owners

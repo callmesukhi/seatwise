@@ -10887,6 +10887,140 @@ fn exact_middleware_effects_must_also_match_every_accepted_decision() {
 }
 
 #[test]
+fn receiver_rechecks_dedicated_middleware_rules_without_the_sender_workspace() {
+    use serde_json::json;
+    let (dir, today, _) = middleware_simulation("receiver-grants");
+    fs::rename(dir.0.join("seatwise.d"), dir.0.join("retired")).unwrap();
+    let day = today.to_string();
+    let request_pin = sha256(&fs::read(dir.0.join("review.json")).unwrap());
+    let snapshot_pin = "a".repeat(64);
+    let route = json!({
+        "kind":"middleware_route","version":1,"snapshot_sha256":snapshot_pin,
+        "application":"custom","workspace":"ops","account":"orgA","authority_id":"flowA",
+        "grant_id":"rule1","license":"pro","action":"downgrade","target":"basic",
+        "target_grant_id":"rule-basic","dedicated":true,"preserves_access":true
+    });
+    let route_bytes = serde_json::to_vec(&route).unwrap();
+    let route_pin = sha256(&route_bytes);
+    fs::write(dir.0.join("route.json"), route_bytes).unwrap();
+    let id = sha256(
+        json!([
+            "seatwise-middleware-v1",
+            day,
+            "custom",
+            "orgA",
+            "app-1",
+            "pro"
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    let submission = serde_json::to_vec_pretty(&json!({
+        "kind":"middleware_submission","version":1,"request_id":id,"as_of":day,
+        "user_id":"app-1","worklist_sha256":request_pin,"route_sha256":route_pin,
+        "route":route,"requires_receiver_approval":true
+    }))
+    .unwrap();
+    let name = format!("request-{id}.json");
+    let pin = sha256(&submission);
+    fs::write(dir.0.join(&name), submission).unwrap();
+    let check = |extra: &[&str]| {
+        let mut args = vec![
+            "app",
+            "check-submission",
+            "--submission",
+            &name,
+            "--submission-sha256",
+            &pin,
+            "--worklist",
+            "review.json",
+            "--worklist-sha256",
+            &request_pin,
+            "--route",
+            "route.json",
+            "--route-sha256",
+            &route_pin,
+            "--snapshot-sha256",
+            &snapshot_pin,
+        ];
+        args.extend_from_slice(extra);
+        run_in(&dir.0, &args)
+    };
+    assert!(check(&[]).status.success());
+    for incomplete in [
+        ["--current-grants", "current.csv"],
+        ["--current-grants-sha256", &pin],
+    ] {
+        assert_eq!(check(&incomplete).status.code(), Some(2));
+    }
+    let compare = |csv: &str, expected: i32| {
+        fs::write(dir.0.join("current.csv"), csv).unwrap();
+        let result = check(&[
+            "--current-grants",
+            "current.csv",
+            "--current-grants-sha256",
+            &sha256(csv.as_bytes()),
+        ]);
+        assert_eq!(
+            result.status.code(),
+            Some(expected),
+            "{csv}\n{}",
+            text(&result.stderr)
+        );
+        let summary = text(&result.stdout);
+        match expected {
+            0 => assert!(
+                summary.contains("Current grants confirm")
+                    && summary.contains("obtain separate approval")
+            ),
+            3 => assert!(
+                summary.contains("Stop and reconcile") && !summary.contains("Submission matches")
+            ),
+            _ => assert!(summary.is_empty()),
+        }
+        for private in ["@", "app-1", "rule1", "rule-basic", "orgA", "flowA", &id] {
+            assert!(!summary.contains(private) && !text(&result.stderr).contains(private));
+        }
+    };
+    let base = fs::read_to_string(dir.0.join("rules.csv")).unwrap();
+    let grants = format!(
+        "{base}{day},custom,ops,orgA,app-3,ren@example.com,basic,middleware,middleware,flowA,rule-basic\n"
+    );
+    compare(&grants, 0);
+    let bad_pin = check(&[
+        "--current-grants",
+        "current.csv",
+        "--current-grants-sha256",
+        &pin,
+    ]);
+    assert_eq!(bad_pin.status.code(), Some(1));
+    assert!(bad_pin.stdout.is_empty());
+    compare(&grants.replace(&day, "2001-01-01"), 1);
+    compare(&base, 3);
+    for changed in [
+        grants.replace("orgA", "orgB"),
+        grants.replace("flowA", "flowB"),
+        grants.replace("rule1", "other"),
+        grants.replace("rule-basic", "other"),
+        grants.replace("app-1", "app-9"),
+        grants.replace("app-2", "app-1"),
+        grants.replace("app-3,ren", "app-1,lee"),
+        grants.replace("flowA,rule-basic", "flowB,rule-basic"),
+        format!(
+            "{grants}{day},custom,ops,orgA,app-1,lee@example.com,pro,middleware,middleware,flowA,other\n"
+        ),
+        format!(
+            "{grants}{day},custom,other,orgB,app-7,kit@example.com,extra,middleware,middleware,flowA,rule1\n"
+        ),
+        format!(
+            "{grants}{day},custom,other,orgB,app-7,kit@example.com,extra,middleware,middleware,flowA,rule-basic\n"
+        ),
+    ] {
+        compare(&changed, 3);
+    }
+}
+
+#[test]
 fn middleware_submission_needs_closed_decisions_and_the_exact_dedicated_rule() {
     use seatwise::apps::{
         middleware::Simulation,

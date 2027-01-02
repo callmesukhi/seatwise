@@ -1605,6 +1605,38 @@ fn prior_cli_middleware_simulation_and_bound_receipt_replay_without_current_sett
         evidence.check(day, submitted.as_bytes(), digest).unwrap(),
         "dd375f00277b22ed9db67163d60166147ce43bc365437e750423e58b77377c69"
     );
+    let received = evidence.inspect(day, submitted.as_bytes(), digest).unwrap();
+    assert_eq!(received.scope().account, Some("orgA"));
+    assert_eq!(received.authority_id(), "flowA");
+    assert_eq!(received.user_id(), "app-1");
+    assert_eq!(
+        received.action(),
+        seatwise::apps::evidence::Action::Unassign
+    );
+    assert_eq!(received.source(), ("pro", "rule1"));
+    assert_eq!(received.destination(), None);
+    let current = "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        2027-01-01,custom,ops,orgA,app-1,lee@example.com,pro,middleware,middleware,flowA,rule1\n";
+    let current_pin = "37a7e7dfbed0cb70de9a5574afb70cf2e6348a034b4ed0ad07797a8575386133";
+    assert!(
+        received
+            .matches_grants(current.as_bytes(), current_pin)
+            .unwrap()
+    );
+    let replaced = current.replace("rule1", "other-rule");
+    assert!(
+        received
+            .matches_grants(replaced.as_bytes(), current_pin)
+            .is_err()
+    );
+    assert!(
+        !received
+            .matches_grants(
+                replaced.as_bytes(),
+                "1445090611eec8400377b2abc44735e717ba15475f92b8b6841a750791b43e68",
+            )
+            .unwrap()
+    );
     assert!(
         evidence
             .check("2027-01-02".parse().unwrap(), submitted.as_bytes(), digest)
