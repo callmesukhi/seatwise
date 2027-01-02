@@ -26,17 +26,19 @@ fn digest(path: &Path) -> Result<String> {
     Ok(hex_digest(hash.finalize()))
 }
 
-fn destination() -> Result<PathBuf> {
-    let (variable, relative) = if cfg!(windows) {
-        ("LOCALAPPDATA", "Seatwise/bin")
-    } else {
-        ("HOME", ".local/bin")
-    };
-    let root = env::var_os(variable)
+fn user_directory(variable: &str) -> Result<PathBuf> {
+    env::var_os(variable)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .ok_or_else(|| format!("expected an absolute {variable} directory"))?;
-    Ok(root.join(relative))
+        .ok_or_else(|| format!("expected an absolute {variable} directory").into())
+}
+
+fn destination() -> Result<PathBuf> {
+    if cfg!(windows) {
+        Ok(user_directory("LOCALAPPDATA")?.join("Seatwise/bin"))
+    } else {
+        Ok(user_directory("HOME")?.join(".local/bin"))
+    }
 }
 
 pub(super) fn run(
@@ -198,16 +200,20 @@ pub(super) fn run(
     finish(ui, &source, &bin, revision, &hash, welcome)
 }
 
-fn remove_checked(bin: &Path, target: &Path, hash: &str) -> Result<()> {
-    // Recheck the actual file moved out of PATH, not a replacement at the original name.
-    let stage = bin.join(".seatwise-remove");
+fn create_private_directory(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(&stage).map_err(|e| {
+    builder.create(path)
+}
+
+fn remove_checked(bin: &Path, target: &Path, hash: &str) -> Result<()> {
+    // Recheck the actual file moved out of PATH, not a replacement at the original name.
+    let stage = bin.join(".seatwise-remove");
+    create_private_directory(&stage).map_err(|e| {
         format!(
             "cannot reserve removal directory {}; inspect before retrying: {e}",
             stage.display()
@@ -257,12 +263,16 @@ fn finish(
     }
     ui.step("Reopen this launcher while the installed copy matches. No PATH changes needed.")?;
     loop {
-        match ui
-            .prompt("1 Try the offline demo, 2 Open a private workspace (Enter to finish):")?
-            .as_str()
-        {
+        writeln!(
+            ui.out,
+            "  1  Try the offline demo\n  2  Open a private workspace by path\n  3  Create or reopen Seatwise Workspace in my home folder"
+        )?;
+        let path = match ui.prompt("Choose 1, 2 or 3 (Enter to finish):")?.as_str() {
             "" => return Ok(()),
-            "1" => super::demo::run(ui, false)?,
+            "1" => {
+                super::demo::run(ui, false)?;
+                continue;
+            }
             "2" => {
                 let folder = ui.prompt("Full path to an existing, trusted private folder outside this archive (Enter to go back):")?;
                 if folder.is_empty() {
@@ -275,27 +285,114 @@ fn finish(
                     )?;
                     continue;
                 };
-                // Use this verified archive, never a PATH lookup or an existing
-                // installation. Keep the workspace local to the child process.
-                if digest(source)? != hash {
-                    return Err("archive executable changed; verify the archive again".into());
-                }
-                let status = std::process::Command::new(source)
-                    .arg("app")
-                    .current_dir(path)
-                    .status()?;
-                if !status.success() {
-                    return Err("Seatwise is installed, but the workspace session failed".into());
-                }
+                path
             }
-            _ => writeln!(ui.out, "Choose 1, 2 or Enter.")?,
+            "3" => {
+                let home = user_directory(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+                let Some(path) = home_workspace(ui, &home, source, bin)? else {
+                    continue;
+                };
+                path
+            }
+            _ => {
+                writeln!(ui.out, "Choose 1, 2, 3 or Enter.")?;
+                continue;
+            }
+        };
+        // Launch the verified archive, not a PATH lookup or the installed copy.
+        if digest(source)? != hash {
+            return Err("archive executable changed; verify the archive again".into());
+        }
+        let status = std::process::Command::new(source)
+            .arg("app")
+            .current_dir(path)
+            .status()?;
+        if !status.success() {
+            return Err("Seatwise is installed, but the workspace session failed".into());
         }
     }
 }
 
-fn workspace(folder: &Path, source: &Path, bin: &Path) -> Result<Option<PathBuf>> {
-    if !folder.is_absolute() || !folder.try_exists()? || !folder.symlink_metadata()?.is_dir() {
+fn home_workspace(
+    ui: &mut Terminal<'_>,
+    home: &Path,
+    source: &Path,
+    bin: &Path,
+) -> Result<Option<PathBuf>> {
+    const NAME: &str = "Seatwise Workspace";
+    let Some(parent) = workspace(home, source, bin)? else {
+        writeln!(
+            ui.out,
+            "Cannot use this home folder. Choose 2 for a trusted private path."
+        )?;
         return Ok(None);
+    };
+    let folder = parent.join(NAME);
+    let existing = match folder.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(_) => {
+            writeln!(
+                ui.out,
+                "Seatwise Workspace is not a regular folder. Choose 2 for another path."
+            )?;
+            return Ok(None);
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    writeln!(ui.out, "Workspace: {}", home.join(NAME).display())?;
+    let question = if existing {
+        "Open this existing folder? Only continue if it is private and you trust its contents."
+    } else {
+        "Create and open this empty folder? Only continue if the location is private."
+    };
+    if !ui.confirm(question, false)? {
+        return Ok(None);
+    }
+    if workspace(home, source, bin)?.as_ref() != Some(&parent) {
+        return Err("home folder changed; check the location before retrying".into());
+    }
+    if !existing {
+        create_private_directory(&folder)
+            .map_err(|e| format!("cannot create a new Seatwise workspace: {e}"))?;
+    }
+    let Some(path) = workspace(&folder, source, bin)? else {
+        writeln!(
+            ui.out,
+            "Expected a regular folder outside the archive and installation bin. Choose 2 for another path."
+        )?;
+        return Ok(None);
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.metadata()?.permissions().mode() & 0o077 != 0 {
+            writeln!(
+                ui.out,
+                "This folder allows group or other access. Choose 2 for a private path."
+            )?;
+            return Ok(None);
+        }
+    }
+    Ok(Some(path))
+}
+
+fn workspace(folder: &Path, source: &Path, bin: &Path) -> Result<Option<PathBuf>> {
+    if !folder.is_absolute() || !folder.try_exists()? {
+        return Ok(None);
+    }
+    let metadata = folder.symlink_metadata()?;
+    if !metadata.is_dir() {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Directory junctions can redirect a workspace even when not symlinks.
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(None);
+        }
     }
     let folder = folder.canonicalize()?;
     let archive = source
@@ -311,6 +408,63 @@ fn workspace(folder: &Path, source: &Path, bin: &Path) -> Result<Option<PathBuf>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_workspace_requires_consent_for_both_creation_and_reopening() {
+        let home = env::temp_dir().join(format!("seatwise-home-{}", std::process::id()));
+        let archive = home.join("archive");
+        let bin = home.join("bin");
+        let folder = home.join("Seatwise Workspace");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&archive).unwrap();
+        fs::create_dir(&bin).unwrap();
+        let choose = |root: &Path, response: &str| {
+            let mut input = response.as_bytes();
+            let mut output = Vec::new();
+            let mut ui = Terminal {
+                input: Some(&mut input),
+                out: &mut output,
+                color: false,
+            };
+            home_workspace(&mut ui, root, &archive.join("seatwise"), &bin).unwrap()
+        };
+        for root in [&archive, &bin, Path::new(".")] {
+            assert!(choose(root, "").is_none());
+        }
+        assert!(choose(&home, "\n").is_none() && !folder.exists());
+        let path = choose(&home, "y\n").unwrap();
+        assert_eq!(path, folder.canonicalize().unwrap());
+        assert_eq!(folder.read_dir().unwrap().count(), 0);
+        let saved = folder.join("existing.toml");
+        fs::write(&saved, "original").unwrap();
+        assert!(choose(&home, "\n").is_none());
+        assert_eq!(choose(&home, "yes\n"), Some(path));
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "original");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                folder.metadata().unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o750)).unwrap();
+            assert!(choose(&home, "y\n").is_none());
+        }
+        fs::remove_file(saved).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&archive, &folder).unwrap();
+            assert!(choose(&home, "").is_none());
+            fs::remove_file(&folder).unwrap();
+        }
+        fs::write(&folder, "not a directory").unwrap();
+        assert!(choose(&home, "").is_none());
+        fs::remove_file(folder).unwrap();
+        fs::remove_dir(bin).unwrap();
+        fs::remove_dir(archive).unwrap();
+        fs::remove_dir(home).unwrap();
+    }
 
     #[test]
     fn welcome_can_try_the_demo_and_decline_a_workspace_without_opening_profiles() {

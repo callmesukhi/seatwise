@@ -202,7 +202,7 @@ If the original audit required Okta or Entra evidence, [check a fresh provider r
 
 Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for prerelease downloads. To try one without Rust, [verify and extract the archive](docs/install.md#verify-a-prerelease-archive), then run the [sample audit](docs/first-audit.md#try-the-sample). Binaries are unsigned and not notarized.
 
-From a [verified development archive](docs/install.md#install-the-verified-cli-for-your-user), double-click `install.command` on macOS or `install.cmd` on Windows, or run `./seatwise install --welcome` on Linux. Try the demo or open a private workspace without changing `PATH`. You can reopen the launcher while the installed copy matches. These installers are not in v0.2.0.
+From a [verified development archive](docs/install.md#install-the-verified-cli-for-your-user), double-click `install.command` on macOS or `install.cmd` on Windows, or run `./seatwise install --welcome` on Linux. Choose **1** for the demo, **2** for an existing folder or **3** to create or reopen `Seatwise Workspace` in your home folder. No `PATH` changes are needed. You can reopen the launcher while the installed copy matches. These installers are not in v0.2.0.
 
 Keep the verified archive and its executable SHA-256 for [upgrades, rollback](docs/install.md#upgrade-or-roll-back-an-archive-installation) and [removal](docs/install.md#update-or-remove). Removing the CLI does not revoke credentials or erase audit history.
 

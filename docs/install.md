@@ -60,10 +60,13 @@ Run `./seatwise --version` on Linux or macOS, or `.\seatwise.exe --version` in P
 
 From a **verified** development archive, double-click `install.command` on macOS or `install.cmd` on Windows. On Linux run `./seatwise install --welcome` in a terminal. Older archives, including v0.2.0, don't include installers.
 
-The launcher installs the CLI and offers two choices without requiring `PATH` setup:
+The launcher installs the CLI and offers three choices without requiring `PATH` setup:
 
 1. **Try the offline demo.** Explore the built-in example without reading profiles or saving files.
-2. **Open a private workspace.** Create a private folder first or choose one you trust. Enter its full path without quotes. Use a directory outside the extracted archive and the installation `bin`, not a symbolic link. Seatwise opens the application menu there. It doesn't remember the path.
+2. **Open a private workspace by path.** Enter the full path of an existing folder you trust, without quotes. Seatwise opens the application menu there. It doesn't remember the path.
+3. **Create or reopen Seatwise Workspace.** No path to type. Check the proposed location (`~/Seatwise Workspace` or `%USERPROFILE%\Seatwise Workspace` on Windows). Confirm to create an empty folder and open the application menu. If the folder already exists, Seatwise asks before opening it. Press Enter to decline either action. Choose **1** in the application menu to connect your first application.
+
+Use a private location outside the archive and installation `bin`, not a link or shared folder. On macOS and Linux, option **3** requests owner-only permissions and refuses group or other access. Windows inherits permissions from the profile folder. Check access and any automatic folder syncing before saving data. Removing the CLI leaves the workspace intact.
 
 Press Enter to finish. Reopening the launcher checks the installed executable against the archive. If the bytes match, it offers the same menu without reinstalling. If they differ, it stops. Use the [upgrade procedure](#upgrade-or-roll-back-an-archive-installation) instead. Keep the verified archive if you plan to reopen it this way.
 

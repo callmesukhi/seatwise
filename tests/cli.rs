@@ -1586,6 +1586,7 @@ fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
             Command::new(dir.0.join(script))
         };
         cmd.env("HOME", &dir.0)
+            .env("USERPROFILE", &dir.0)
             .env("LOCALAPPDATA", &dir.0)
             .current_dir(&dir.0)
             .output()
@@ -1610,6 +1611,7 @@ fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
     assert!(repeated.status.success(), "{}", text(&repeated.stderr));
     assert!(text(&repeated.stdout).contains("Already installed"));
     assert!(!text(&repeated.stdout).contains("Try the offline demo"));
+    assert!(!dir.0.join("Seatwise Workspace").exists());
     assert_eq!(dest.metadata().unwrap().modified().unwrap(), modified);
     let plain = |args: &[&str]| {
         Command::new(dir.0.join(binary))

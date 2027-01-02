@@ -138,6 +138,21 @@ def terminal_confirmation(directory, command, initial, prompt, reply):
         os.close(slave)
 
 
+def check_first_workspace(directory, binary):
+    with TemporaryDirectory(prefix="seatwise home ") as temp:
+        home = Path(temp)
+        folder = home / "Seatwise Workspace"
+        command = [directory / binary, "install", "--welcome"]
+        status, output = terminal_confirmation(
+            home, command, b"3\n\n3\ny\n", b"Enter to quit:", lambda _: b"\n3\n\n\n")
+        if (status != 0 or output.count(b"Create and open this empty folder?") != 2
+                or output.count(b"Open this existing folder?") != 1
+                or output.count(b"Seatwise / Applications") != 1 or b"No profiles yet" not in output
+                or folder.is_symlink() or folder.stat().st_mode & 0o777 != 0o700
+                or list(folder.iterdir())):
+            raise SystemExit("Expected one confirmed private workspace and no automatic reopening")
+
+
 def check_first_inventory(directory, binary):
     with TemporaryDirectory(prefix="seatwise inventory ") as temp:
         workspace = Path(temp)
@@ -3485,6 +3500,7 @@ def smoke_test(directory, binary, version):
     if run("--version").strip() != f"seatwise {version}":
         raise SystemExit("Unexpected version in candidate archive")
     if os.name == "posix":
+        check_first_workspace(directory, binary)
         check_first_inventory(directory, binary)
     check_native_receipt(directory, run)
     pool = json.loads(run("app", "jetbrains-usage", "examples/jetbrains.sample.csv",
@@ -3891,7 +3907,7 @@ def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_on
             check_homebrew(directory, archive, target, version, digest, binary_digest)
         smoke_test(directory, binary, version)
         with TemporaryDirectory(prefix="seatwise test ") as home:
-            env = dict(os.environ, HOME=home, LOCALAPPDATA=home)
+            env = dict(os.environ, HOME=home, USERPROFILE=home, LOCALAPPDATA=home)
             command = ["cmd.exe", "/d", "/c", installer] if windows else [str(directory / installer)]
             subprocess.run(command, cwd=directory, env=env, stdin=subprocess.DEVNULL, check=True)
             installed = Path(home) / ("Seatwise" if windows else ".local") / "bin" / binary
@@ -3900,6 +3916,7 @@ def package(target, metadata, bin_dir, output, previous_source=None, *, smoke_on
             reopened = subprocess.check_output(command, cwd=directory, env=env,
                                                stdin=subprocess.DEVNULL, encoding="utf-8")
             if ("Already installed" not in reopened or "Try the offline demo" in reopened
+                    or (Path(home) / "Seatwise Workspace").exists()
                     or installed.read_bytes() != (directory / binary).read_bytes()):
                 raise SystemExit("The launcher must recognize the same installation without prompting in CI")
             previous = installed.with_suffix(".previous")

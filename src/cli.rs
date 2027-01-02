@@ -123,7 +123,7 @@ pub enum Command {
     },
     /// Install or remove the CLI for this user from a verified, extracted release archive.
     Install {
-        /// Reuse an identical installation and offer the demo or a private workspace in a terminal.
+        /// Reuse an identical install, try the demo, or create or open a workspace in a terminal.
         #[arg(long, conflicts_with_all = ["upgrade_from", "rollback_to"])]
         welcome: bool,
         /// Replace only an existing executable with this SHA-256, keeping a rollback copy.
