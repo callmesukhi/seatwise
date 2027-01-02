@@ -696,16 +696,25 @@ impl FigmaAudit {
         self.config.safety().max_changes_per_run() as usize
     }
 
-    pub(super) fn scenario(&self, workspace: &str, records: &[usize]) -> Result<Scenario> {
-        let summary =
+    pub(super) fn scenario(
+        &self,
+        workspace: &str,
+        records: &[usize],
+        offer: Option<&mut crate::apps::portfolio::pricing::Offer>,
+    ) -> Result<Scenario> {
+        let mut summary =
             crate::report::Summary::for_selection(&self.people, &self.config, self.date, records)?;
-        Ok(Scenario {
+        let scenario = Scenario {
             summary: figma(workspace, &summary)?,
             movements: Movements::Figma {
-                seat_transitions: summary.transitions,
+                seat_transitions: std::mem::take(&mut summary.transitions),
                 non_scim_changes: summary.non_scim_changes,
             },
-        })
+        };
+        if let Some(offer) = offer {
+            offer.people(workspace, summary)?;
+        }
+        Ok(scenario)
     }
 }
 

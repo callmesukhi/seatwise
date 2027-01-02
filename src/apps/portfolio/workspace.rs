@@ -209,7 +209,11 @@ enum Run<'a> {
     Audit,
     Pricing(&'a mut super::pricing::Offer, &'a mut ScheduleChecks),
     Scheduled(Option<Date>, &'a mut ScheduleChecks),
-    Preview(BTreeMap<&'a str, &'a [usize]>, Option<Details<'a>>),
+    Preview(
+        BTreeMap<&'a str, &'a [usize]>,
+        Option<Details<'a>>,
+        Option<&'a mut ScheduleChecks>,
+    ),
     Review(Details<'a>, Option<&'a mut BTreeMap<String, String>>),
 }
 
@@ -840,6 +844,35 @@ impl<'a> Workspace<'a> {
         self.price_offer(today, key, terms, true)
     }
 
+    /// Rebuild a complete fresh proposal audit and compare invoice prices for
+    /// accepted decisions only. Pending, declined and Figma assignments stay
+    /// unchanged. Recheck all evidence, including subscriptions on other bills.
+    /// This returns a forecast, not an approval or a worklist.
+    pub fn compare_decision_pricing(
+        &self,
+        today: Date,
+        key: &str,
+        terms: &str,
+        review: super::PricingReview<'_>,
+    ) -> Result<super::ContractComparison, String> {
+        let sheet =
+            super::decisions::DecisionSheet::parse_pinned(review.response, review.sheet_sha256)?;
+        if self.profiles().any(|(_, s)| s.application == "figma") != review.hold_figma {
+            return Err("hold Figma unchanged exactly when the workspace includes Figma".into());
+        }
+        let mut offer = super::pricing::Offer::parse(&self.profiles, key, terms, false)?;
+        let portfolio = self.decision_scenario(
+            today,
+            review.audit_json,
+            &sheet,
+            review.include_access_loss,
+            Some(Details::Pricing(&mut offer)),
+        )?;
+        Ok(offer
+            .reviewed(&sheet, review.sheet_sha256, review.hold_figma)
+            .finish(&portfolio.subscriptions)?)
+    }
+
     fn price_offer(
         &self,
         today: Date,
@@ -1456,7 +1489,12 @@ impl<'a> Workspace<'a> {
                 return Err("select each known profile at most once".into());
             }
         }
-        self.evaluate(today, Run::Preview(selected, details))
+        let mut checks = matches!(details, Some(Details::Pricing(_))).then(ScheduleChecks::default);
+        let portfolio = self.evaluate(today, Run::Preview(selected, details, checks.as_mut()))?;
+        if let Some(checks) = checks {
+            checks.validate().map_err(|(_, message)| message)?;
+        }
+        Ok(portfolio)
     }
 
     fn file(&self, path: &Path) -> Result<&'a [u8], &'static str> {
@@ -1603,6 +1641,7 @@ impl<'a> Workspace<'a> {
         inventories: &Inventories<'_>,
         run: Run<'_>,
     ) -> Result<Portfolio, EvaluationError> {
+        let scoped = matches!(run, Run::Pricing(..));
         let (selected, details, mut ids, mut checks) = match run {
             Run::Audit => (None, None, None, None),
             Run::Pricing(offer, checks) => (
@@ -1612,18 +1651,20 @@ impl<'a> Workspace<'a> {
                 Some(checks),
             ),
             Run::Scheduled(_, checks) => (None, None, None, Some(checks)),
-            Run::Preview(records, details) => (Some(records), details, None, None),
+            Run::Preview(records, details, checks) => (Some(records), details, None, checks),
             Run::Review(rows, ids) => (None, Some(rows), ids, None),
         };
         let mut mapped = Vec::new();
         let mut people = Vec::new();
         let mut external = None;
+        // A reviewed preview already includes every subscription and authority.
+        let scoped_offer = match &details {
+            Some(Details::Pricing(offer)) if scoped => Some(&**offer),
+            _ => None,
+        };
         for (&key, &(as_of, inventory)) in inventories {
             let (p, terms) = self.profiles.get(key).ok_or("unknown inventory profile")?;
-            let price = match &details {
-                Some(Details::Pricing(offer)) => offer.bills(key),
-                _ => true,
-            };
+            let price = scoped_offer.is_none_or(|offer| offer.bills(key));
             let at = |message| EvaluationError::at(p.scope(), message);
             if let Some(check) = &mut checks {
                 check.track_roster(p, false);
@@ -1669,7 +1710,7 @@ impl<'a> Workspace<'a> {
             let grants = self
                 .grants(p, as_of, inventory, binding.as_mut(), checks.as_deref_mut())
                 .map_err(at)?;
-            if let Some(Details::Pricing(offer)) = &details {
+            if let Some(offer) = scoped_offer {
                 let index = match &external {
                     Some(index) => index,
                     None => external.insert(

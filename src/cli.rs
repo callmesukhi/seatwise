@@ -722,6 +722,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                     profile,
                     terms,
                     unchanged,
+                    review,
                     json,
                     export,
                 }),
@@ -729,7 +730,15 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {
                 return Err("contracts compare uses the saved profile, not --config".into());
             }
-            apps::portfolio::compare_terms(ui, profile, terms, *unchanged, *json, export.as_deref())
+            apps::portfolio::compare_terms(
+                ui,
+                profile,
+                terms,
+                *unchanged,
+                review,
+                *json,
+                export.as_deref(),
+            )
         }
         Command::Contracts {
             command: Some(ContractCommand::List { json, export }),

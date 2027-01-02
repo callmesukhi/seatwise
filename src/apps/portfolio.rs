@@ -33,7 +33,9 @@ pub use history::{
 };
 pub use notices::{DecisionForecast, Notice, NoticeBand, Notices, RenewalOutlook};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
-pub use pricing::{ContractComparison, InvoiceAmounts, InvoiceForecast};
+pub use pricing::{
+    ContractComparison, InvoiceAmounts, InvoiceForecast, PricingDecisions, PricingReview,
+};
 pub use proposals::{Proposal, Review};
 pub(crate) use quantities::QuantityMember;
 pub use quantities::{

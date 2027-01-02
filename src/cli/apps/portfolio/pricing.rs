@@ -13,8 +13,8 @@ use super::{
 use crate::apps::portfolio::{ContractComparison, Mapped, document::ReviewId, pricing::Offer};
 use crate::cli::apps::{
     Agreement, Agreements, Bindings, ROOT, billing_profiles, check_collection_profile, discovery,
-    display_selection_estimate, display_top_up, display_usage, evaluate_assignments, parse_profile,
-    prompt_file, read_usage, saved_policy,
+    display_selection_estimate, display_top_up, display_usage, evaluate_assignments, handoff,
+    invoices::OfferDecisions, parse_profile, prompt_file, read_usage, saved_policy,
 };
 use crate::cli::write_private_file;
 
@@ -159,11 +159,20 @@ pub(in crate::cli::apps) fn guided_offer(
             "  4  Copy shared [agreement] pricing to a private template"
         )?;
     }
+    let reviewable = entries.iter().any(|(_, p)| p.policy.is_some())
+        && entries.iter().all(|(_, p)| p.inventory_source().is_some());
+    if reviewable {
+        writeln!(
+            ui.out,
+            "  5  Compare with accepted decisions from a full workspace review"
+        )?;
+    }
     let choice = loop {
         let answer = ui.prompt("Choose a listed option (Enter to cancel):")?;
         match answer.as_str() {
             "" => return Ok(()),
             "1" | "2" if sourced => break answer,
+            "5" if reviewable => break answer,
             "3" if priced => break answer,
             "4" if profile.agreement.is_some() => break answer,
             _ => writeln!(ui.out, "Choose a displayed number.")?,
@@ -202,6 +211,39 @@ pub(in crate::cli::apps) fn guided_offer(
         }
         return Ok(());
     }
+    let review = if choice == "5" {
+        let Some(from) = prompt_file(ui, "Full proposal audit JSON (Enter to cancel):", None)?
+        else {
+            return Ok(());
+        };
+        let Some(decisions) =
+            prompt_file(ui, "Complete decision sheet JSON (Enter to cancel):", None)?
+        else {
+            return Ok(());
+        };
+        let pin = ui.prompt("Independently confirmed response SHA-256 (Enter to cancel):")?;
+        if pin.is_empty() {
+            return Ok(());
+        }
+        let hold_figma = entries.iter().any(|(_, p)| p.config.is_some());
+        if hold_figma
+            && !ui.confirm(
+                "Recheck Figma but hold all Figma assignments unchanged?",
+                false,
+            )?
+        {
+            return Ok(());
+        }
+        Some(OfferDecisions {
+            from: Some(from),
+            decisions: Some(decisions),
+            sheet_sha256: Some(pin),
+            hold_figma,
+            include_access_loss: false,
+        })
+    } else {
+        None
+    };
     let report = loop {
         let Some(path) = prompt_file(ui, "Proposed pricing TOML (Enter to cancel):", None)? else {
             return Ok(());
@@ -210,7 +252,17 @@ pub(in crate::cli::apps) fn guided_offer(
         let (current, _) = settings.get(&key).ok_or("missing pricing profile")?;
         check_collection_profile(Some(profile), current)?;
         match read_offer(&settings, &key, &path, choice == "1") {
-            Ok(offer) => break forecast(&settings, offer)?,
+            Ok(offer) => {
+                if let Some(review) = &review {
+                    let Some(report) =
+                        handoff::decisions::compare_offer(ui, &settings, offer, review, true)?
+                    else {
+                        return Ok(());
+                    };
+                    break report;
+                }
+                break forecast(&settings, offer)?;
+            }
             Err(error) => writeln!(ui.out, "{error}. Check the offer and try again.")?,
         }
     };
@@ -228,12 +280,21 @@ pub(in crate::cli) fn compare_terms(
     key: &str,
     path: &Path,
     unchanged: bool,
+    review: &OfferDecisions,
     json: bool,
     export: Option<&Path>,
 ) -> Result<()> {
     let settings = billing_profiles()?;
     let offer = read_offer(&settings, key, path, unchanged)?;
-    let report = forecast(&settings, offer)?;
+    let report = if review == &OfferDecisions::default() {
+        forecast(&settings, offer)?
+    } else {
+        if unchanged {
+            return Err("choose either --unchanged or reviewed decisions".into());
+        }
+        handoff::decisions::compare_offer(ui, &settings, offer, review, false)?
+            .ok_or("decision comparison cancelled")?
+    };
     if let Some(path) = export {
         super::export_json(path, &report)?;
     }
@@ -340,7 +401,19 @@ fn display_comparison(ui: &mut Terminal<'_>, report: &ContractComparison) -> Res
             "Peak charges excluded. `seatwise contracts true-up` uses saved terms only."
         )?;
     }
-    let scenario = if report.unchanged {
+    let scenario = if let Some(review) = &report.decisions {
+        let c = &review.counts;
+        writeln!(
+            ui.out,
+            "Workspace decisions: {} accepted | {} accepted with access loss | {} declined | {} pending. Not proof of approval.",
+            c.accepted, c.accepted_access_loss, c.declined, c.pending
+        )?;
+        if review.figma_held {
+            writeln!(ui.out, "Figma assignments held unchanged.")?;
+        }
+        writeln!(ui.out, "Decision sheet SHA-256: {}", review.sheet_sha256)?;
+        "After accepted decisions only"
+    } else if report.unchanged {
         writeln!(
             ui.out,
             "All assignments retained. Unused capacity may still be resized at renewal."

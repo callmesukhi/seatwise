@@ -411,7 +411,10 @@ fn prepare(
 ) -> Result<(Option<Value>, portfolio::Scenario)> {
     let (profile, date, current) = current_entry(ui, options, key, previous, coverage)?;
     match current {
-        Current::Figma(audit) => Ok((None, audit.scenario(&profile.workspace, selection.records)?)),
+        Current::Figma(audit) => Ok((
+            None,
+            audit.scenario(&profile.workspace, selection.records, None)?,
+        )),
         Current::Mapped(mut evaluation) => {
             let (work, summary) = worklist(key, &profile, date, &mut evaluation, selection)?;
             Ok((

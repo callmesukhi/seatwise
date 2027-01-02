@@ -25,7 +25,7 @@ For scripts, `seatwise app add figma --name design --config seatwise.toml` regis
 
 Use `seatwise app edit design` setting **3** to [require a verified Figma directory and optional file activity](docs/applications.md#save-figma-evidence). Single and portfolio audits then use the same evidence, including scheduled runs. Choose **4** to [add or replace Figma pricing](docs/applications.md#update-a-subscription) in a dedicated local policy.
 
-**Comparing contract offers?** Choose **37** to copy saved prices into a private template and [compare the full invoice](docs/applications.md#compare-contract-offers) without changing settings. Run `seatwise contracts compare PROFILE --terms new.offer.toml --unchanged` to keep every assignment, or omit `--unchanged` to model all proposals. Use **17** to edit [shared terms](docs/applications.md#shared-commercial-agreements) or **18** to see what moving subscriptions or splitting an invoice would cost.
+**Comparing contract offers?** Choose **37** to copy saved prices into a private template and [compare the full invoice](docs/applications.md#compare-contract-offers) without changing settings. `seatwise contracts compare PROFILE --terms new.offer.toml` models all proposals. Add `--unchanged` to keep every assignment, or use **37**, option **5** to model only accepted decisions from a fresh workspace review. Use **17** to edit [shared terms](docs/applications.md#shared-commercial-agreements) or **18** to see what moving subscriptions or splitting an invoice would cost.
 
 ## Choose an application
 

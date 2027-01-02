@@ -171,7 +171,7 @@ const FINANCE: &[Task] = &[
     (
         "37",
         "Compare contract offers",
-        "Copy saved pricing to a template or compare costs with unchanged assignments or all proposals",
+        "Copy saved pricing or compare costs with unchanged assignments, all proposals or accepted decisions",
     ),
     (
         "36",

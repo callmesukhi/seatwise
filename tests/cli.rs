@@ -13509,6 +13509,38 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
     assert!(text(&acknowledged.stdout).contains("access loss: separate review required"));
     let pin = sha256(&fs::read(dir.0.join("external.json")).unwrap());
     let reviewed = ["--decisions", "external.json", "--sheet-sha256", &pin];
+    fs::write(
+        dir.0.join("offer.toml"),
+        &original[original.find("[contract]").unwrap()..],
+    )
+    .unwrap();
+    let comparison = [
+        &[
+            "contracts",
+            "compare",
+            "training",
+            "--terms",
+            "offer.toml",
+            "--from",
+            "full.json",
+            "--json",
+        ][..],
+        &reviewed,
+    ]
+    .concat();
+    let blocked = run(&comparison);
+    assert!(!blocked.status.success() && blocked.stdout.is_empty());
+    assert!(text(&blocked.stderr).contains("--include-access-loss"));
+    let acknowledged = run(&[&comparison[..], &["--include-access-loss"]].concat());
+    assert!(
+        acknowledged.status.success(),
+        "{}",
+        text(&acknowledged.stderr)
+    );
+    let quote: serde_json::Value = serde_json::from_slice(&acknowledged.stdout).unwrap();
+    assert_eq!(quote["decisions"]["counts"]["accepted_access_loss"], 1);
+    assert_eq!(quote["current"]["changes"], 1);
+    assert_eq!(quote["current"], quote["proposed"]);
     let quantities = [
         &reviewed[..],
         &["--preview", "--quantities", "training:pro"],
@@ -17113,6 +17145,215 @@ fn quantity_preview_reprices_the_whole_invoice_and_never_exports_a_worklist() {
 }
 
 #[test]
+fn reviewed_offer_requires_the_complete_pinned_sheet_and_rechecks_declined_members() {
+    use seatwise::apps::portfolio::{PricingReview, decisions::Decision};
+    use serde_json::{Value, json};
+
+    let dir = shared_agreement("reviewed-offer");
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/east.toml",
+            "seatwise.d/west.toml",
+            "seatwise.d/agreements/suite.toml",
+            "east.csv",
+            "west.csv",
+        ],
+    );
+    let saved = seatwise::apps::portfolio::Workspace::from_files(
+        files.iter().map(|(name, bytes)| (*name, bytes.as_slice())),
+    )
+    .unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let mut request = saved.decision_template(day).unwrap();
+    let (pending, pending_pin) = request.sheet.export().unwrap();
+    request
+        .sheet
+        .record("east", 2, Decision::Accepted, Some("case-42"))
+        .unwrap();
+    request
+        .sheet
+        .record("west", 2, Decision::Declined, Some("case-43"))
+        .unwrap();
+    let (reply, pin) = request.sheet.export().unwrap();
+    let terms = "[agreement]\nid='suite'\ncurrency='USD'\nminimum_monthly_cents=10000\nfixed_monthly_cents=500";
+    let expected = saved
+        .compare_decision_pricing(
+            day,
+            "west",
+            terms,
+            PricingReview {
+                audit_json: &request.audit_json,
+                response: &reply,
+                sheet_sha256: &pin,
+                hold_figma: false,
+                include_access_loss: false,
+            },
+        )
+        .unwrap();
+    let path = |name: &str| dir.0.join(name);
+    fs::write(path("audit.json"), &request.audit_json).unwrap();
+    fs::write(path("reply.json"), &reply).unwrap();
+    fs::write(path("offer.toml"), terms).unwrap();
+    let run = |extra: &[&str]| {
+        run_in(
+            &dir.0,
+            &[
+                &["contracts", "compare", "west", "--terms", "offer.toml"][..],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+    let flags = [
+        "--from",
+        "audit.json",
+        "--decisions",
+        "reply.json",
+        "--sheet-sha256",
+        &pin,
+    ];
+    let result = run(&[&flags[..], &["--json", "--export", "accepted.json"]].concat());
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report, serde_json::to_value(expected).unwrap());
+    assert_eq!(
+        report,
+        serde_json::from_slice::<Value>(&fs::read(path("accepted.json")).unwrap()).unwrap()
+    );
+    assert_eq!(report["version"], 3);
+    assert!(report.get("unchanged").is_none());
+    assert_eq!(report["current"]["changes"], 1);
+    assert_eq!(report["current"]["cost"]["next_month_cents"], 10000);
+    assert_eq!(
+        report["difference"],
+        json!({"currency":"USD","monthly_cents":1000,"next_month_cents":500,"renewal_annual_cents":38400})
+    );
+    for private in ["case-42", "case-43", "@", "record", "review_id"] {
+        assert!(!text(&result.stdout).contains(private));
+    }
+    let screen = run(&flags);
+    assert!(text(&screen.stdout).contains("After accepted decisions only"));
+    fs::write(path("reply.json"), &pending).unwrap();
+    let held = run(&[&flags[..5], &[pending_pin.as_str(), "--json"]].concat());
+    assert!(held.status.success(), "{}", text(&held.stderr));
+    let held: Value = serde_json::from_slice(&held.stdout).unwrap();
+    assert_eq!(held["decisions"]["counts"]["pending"], 2);
+    assert_eq!(held["current"]["changes"], 0);
+    assert_eq!(held["current"]["cost"]["next_month_cents"], 9500);
+    let blocked = |args: &[&str]| {
+        let output = run(&[args, &["--export", "blocked.json"]].concat());
+        assert!(
+            !output.status.success() && output.stdout.is_empty() && !path("blocked.json").exists()
+        );
+    };
+    blocked(&flags[..4]);
+    blocked(&flags[2..]);
+    blocked(&[&flags[..], &["--unchanged"]].concat());
+    blocked(&[&flags[..], &["--hold-figma"]].concat());
+    fs::write(path("reply.json"), [&reply[..], b"\n"].concat()).unwrap();
+    blocked(&flags);
+    let (partial, partial_pin) =
+        seatwise::apps::portfolio::decisions::DecisionSheet::parse(&pending)
+            .unwrap()
+            .into_profile("east")
+            .unwrap()
+            .export()
+            .unwrap();
+    fs::write(path("reply.json"), partial).unwrap();
+    blocked(&[&flags[..5], &[partial_pin.as_str()]].concat());
+    fs::write(path("reply.json"), reply).unwrap();
+    let extra = path("seatwise.d/extra.toml");
+    fs::write(&extra, include_bytes!("../examples/custom.toml")).unwrap();
+    blocked(&flags);
+    fs::remove_file(extra).unwrap();
+    for (name, original) in &files {
+        assert_eq!(&fs::read(path(name)).unwrap(), original);
+    }
+    fs::write(
+        path("west.csv"),
+        fs::read_to_string(path("west.csv"))
+            .unwrap()
+            .replace("kim@", "lee@"),
+    )
+    .unwrap();
+    blocked(&flags);
+}
+
+#[test]
+fn reviewed_offer_cannot_replace_an_enrolled_roster_even_with_a_fresh_audit() {
+    use seatwise::apps::portfolio::PricingReview;
+
+    let dir = Workspace::new("reviewed-roster");
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let terms = "[contract]\ncurrency='USD'\nmodel='per_assignment'\ntiers.pro.monthly_cents=1000";
+    let profile = format!(
+        "version=1\napplication='custom'\nworkspace='west'\naccount='sample'\n\
+         csv='west.csv'\nas_of='{day}'\nscheduled_roster_sha256='{}'\n\
+         policy.licenses.pro.inactive='unassign'\n{terms}",
+        "0".repeat(64)
+    );
+    let rows = "account,user_id,email,license,protected,assigned_on,last_active\n\
+        sample,u1,lee@example.com,pro,false,2020-01-01,2020-02-02\n";
+    let files = [
+        ("seatwise.d/west.toml", profile.as_bytes()),
+        ("west.csv", rows.as_bytes()),
+    ];
+    let workspace = seatwise::apps::portfolio::Workspace::from_files(files).unwrap();
+    let request = workspace.decision_template(day).unwrap();
+    let (reply, pin) = request.sheet.export().unwrap();
+    let error = workspace
+        .compare_decision_pricing(
+            day,
+            "west",
+            terms,
+            PricingReview {
+                audit_json: &request.audit_json,
+                response: &reply,
+                sheet_sha256: &pin,
+                hold_figma: false,
+                include_access_loss: false,
+            },
+        )
+        .unwrap_err();
+    assert!(error.contains("saved roster pin mismatch"), "{error}");
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    for (name, bytes) in files {
+        fs::write(dir.0.join(name), bytes).unwrap();
+    }
+    fs::write(dir.0.join("offer.toml"), terms).unwrap();
+    fs::write(dir.0.join("audit.json"), request.audit_json).unwrap();
+    fs::write(dir.0.join("reply.json"), reply).unwrap();
+    let refused = run_in(
+        &dir.0,
+        &[
+            "contracts",
+            "compare",
+            "west",
+            "--terms",
+            "offer.toml",
+            "--from",
+            "audit.json",
+            "--decisions",
+            "reply.json",
+            "--sheet-sha256",
+            &pin,
+            "--json",
+        ],
+    );
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert!(
+        text(&refused.stderr).contains("saved roster pin mismatch"),
+        "{}",
+        text(&refused.stderr)
+    );
+}
+
+#[test]
 fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoice() {
     use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
     use serde_json::{Value, json};
@@ -20437,6 +20678,64 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
         .unwrap();
     let response = reply.to_json().unwrap();
     fs::write(dir.0.join("reply.json"), &response).unwrap();
+    let pin = sha256(&response);
+    let compare = |extra: &[&str]| {
+        run_in(
+            &dir.0,
+            &[
+                &[
+                    "contracts",
+                    "compare",
+                    "figma",
+                    "--terms",
+                    "offer.toml",
+                    "--from",
+                    "audit.json",
+                    "--decisions",
+                    "reply.json",
+                    "--sheet-sha256",
+                    &pin,
+                    "--json",
+                ][..],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+    let terms = saved
+        .pricing_template("figma", false)
+        .unwrap()
+        .replace("2450", "2550");
+    fs::write(dir.0.join("offer.toml"), &terms).unwrap();
+    assert!(!compare(&[]).status.success());
+    let offer = compare(&["--hold-figma"]);
+    assert!(offer.status.success(), "{}", text(&offer.stderr));
+    let priced: Value = serde_json::from_slice(&offer.stdout).unwrap();
+    assert_eq!(priced["decisions"]["figma_held"], true);
+    assert_eq!(priced["decisions"]["counts"]["accepted"], 1);
+    assert_eq!(priced["current"]["changes"], 0);
+    assert_eq!(priced["invoice_profiles"], json!(["figma"]));
+    assert_eq!(priced["difference"]["next_month_cents"], 800);
+    assert_eq!(
+        priced,
+        serde_json::to_value(
+            saved
+                .compare_decision_pricing(
+                    day,
+                    "figma",
+                    &terms,
+                    seatwise::apps::portfolio::PricingReview {
+                        audit_json: &request.audit_json,
+                        response: &response,
+                        sheet_sha256: &pin,
+                        hold_figma: true,
+                        include_access_loss: false,
+                    }
+                )
+                .unwrap()
+        )
+        .unwrap()
+    );
     let combined = review(&[
         "--collect-decisions",
         "training",
@@ -20563,6 +20862,9 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
         let original = read(file);
         fs::write(dir.0.join(file), &replacement).unwrap();
         denied(&["--decisions", "combined.json"]);
+        let changed = compare(&["--hold-figma", "--export", "refused.json"]);
+        assert!(!changed.status.success() && changed.stdout.is_empty());
+        assert!(!dir.0.join("refused.json").exists());
         let changed = review(&[
             "--decisions",
             "combined.json",

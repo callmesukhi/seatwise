@@ -5,13 +5,41 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Agreement, Contract, Finding, Mapped, SubscriptionIndex, Summary, Totals,
+    Agreement, Contract, Finding, Mapped, Scope, SubscriptionIndex, Summary, Totals,
     collection::{connected, same_day_links},
+    decisions::{DecisionCounts, DecisionSheet},
     figma, report_versions, totals,
     workspace::Bindings,
 };
 use crate::apps::contracts::{Basis, Commitment, UsageCosts};
 use crate::config::Billing;
+
+/// Fresh evidence for a reviewed offer comparison, never permission to act.
+pub struct PricingReview<'a> {
+    /// Original proposal-only audit of the entire workspace.
+    pub audit_json: &'a [u8],
+    /// Complete response, including pending and declined items.
+    pub response: &'a [u8],
+    /// Independently verified SHA-256 of the exact response bytes.
+    pub sheet_sha256: &'a str,
+    /// Required exactly when the audit includes Figma, which stays unchanged.
+    pub hold_figma: bool,
+    /// Acknowledge separately reviewed application access loss for modeling only.
+    pub include_access_loss: bool,
+}
+
+/// Evidence and counts for the complete review, not just the selected invoice.
+#[derive(Debug, Serialize)]
+pub struct PricingDecisions {
+    /// SHA-256 of the rechecked proposal audit.
+    pub audit_sha256: String,
+    /// SHA-256 of the independently pinned response.
+    pub sheet_sha256: String,
+    /// Disjoint counts for all mapped proposals across the workspace.
+    pub counts: DecisionCounts,
+    /// Whether the workspace includes Figma assignments held unchanged.
+    pub figma_held: bool,
+}
 
 /// Two forecasts for the same invoice and assignment scenario.
 #[derive(Debug, Serialize)]
@@ -29,6 +57,9 @@ pub struct ContractComparison {
     /// Hold every current assignment instead of modeling all proposals.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unchanged: bool,
+    /// Present only when both forecasts model accepted decisions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decisions: Option<PricingDecisions>,
     /// Whether any member has incomplete activity coverage.
     pub activity_gaps: bool,
     /// True when either set of terms calls for a separate peak settlement.
@@ -159,6 +190,7 @@ impl SharedPrice {
 
 pub(crate) struct Offer {
     pub(crate) unchanged: bool,
+    decisions: Option<PricingDecisions>,
     key: String,
     application: String,
     workspace: String,
@@ -304,6 +336,7 @@ impl Offer {
         }
         Ok(Self {
             unchanged,
+            decisions: None,
             key: key.into(),
             application: p.application.clone(),
             workspace: p.workspace.clone(),
@@ -329,21 +362,43 @@ impl Offer {
     }
 
     pub(crate) fn mapped(&mut self, m: &Mapped<'_>, rows: &[Finding]) {
-        let (contract, agreement) = match &self.terms {
-            Terms::Mapped(c) if self.target(m.scope.application, m.scope.workspace) => {
-                (Some(c.as_ref()), m.agreement)
+        self.reprice(m.scope, m.contract, m.agreement, |contract, agreement| {
+            Mapped {
+                contract,
+                agreement,
+                ..*m
             }
-            Terms::Shared(a) if m.agreement.is_some_and(|saved| saved.id == a.id) => {
-                (m.contract, Some(a.as_ref()))
+            .summary(rows)
+        });
+    }
+
+    pub(crate) fn reprice(
+        &mut self,
+        scope: Scope<'_>,
+        contract: Option<&Contract>,
+        agreement: Option<&Agreement>,
+        summarize: impl FnOnce(Option<&Contract>, Option<&Agreement>) -> Summary,
+    ) {
+        let (contract, agreement) = match &self.terms {
+            Terms::Mapped(c) if self.target(scope.application, scope.workspace) => {
+                (Some(c.as_ref()), agreement)
+            }
+            Terms::Shared(a) if agreement.is_some_and(|saved| saved.id == a.id) => {
+                (contract, Some(a.as_ref()))
             }
             _ => return,
         };
-        let proposed = Mapped {
-            contract,
-            agreement,
-            ..*m
-        };
-        self.replacements.push(proposed.summary(rows));
+        self.replacements.push(summarize(contract, agreement));
+    }
+
+    pub(crate) fn reviewed(mut self, sheet: &DecisionSheet, pin: &str, figma_held: bool) -> Self {
+        self.decisions = Some(PricingDecisions {
+            audit_sha256: sheet.audit_sha256().into(),
+            sheet_sha256: pin.to_ascii_lowercase(),
+            counts: sheet.counts(),
+            figma_held,
+        });
+        self
     }
 
     pub(crate) fn people(
@@ -414,8 +469,15 @@ impl Offer {
         };
         Ok(ContractComparison {
             kind: "contract_comparison",
-            version: if self.unchanged { 2 } else { 1 },
+            version: if self.decisions.is_some() {
+                3
+            } else if self.unchanged {
+                2
+            } else {
+                1
+            },
             unchanged: self.unchanged,
+            decisions: self.decisions,
             profile: self.key,
             table,
             invoice_profiles: self.invoice.into_iter().collect(),

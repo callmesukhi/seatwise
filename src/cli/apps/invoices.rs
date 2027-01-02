@@ -14,6 +14,31 @@ use crate::people::today;
 
 const MAX_SCOPE_MIB: u64 = 16;
 
+/// Inputs for comparing prices against independently reviewed decisions.
+#[derive(Debug, Default, Clone, PartialEq, Eq, clap::Args)]
+pub struct OfferDecisions {
+    /// Original, complete audit --all --report-details proposals JSON.
+    #[arg(long, requires_all = ["decisions", "sheet_sha256"], conflicts_with = "unchanged")]
+    pub(super) from: Option<PathBuf>,
+    /// Model accepted changes only, rechecking the full returned sheet.
+    #[arg(long, requires_all = ["from", "sheet_sha256"], conflicts_with = "unchanged")]
+    pub(super) decisions: Option<PathBuf>,
+    /// Independently confirmed SHA-256 of the exact decision sheet.
+    #[arg(
+        long,
+        requires = "decisions",
+        conflicts_with = "unchanged",
+        value_name = "SHA256"
+    )]
+    pub(super) sheet_sha256: Option<String>,
+    /// Hold Figma unchanged when rechecking a mixed workspace.
+    #[arg(long, requires = "decisions", conflicts_with = "unchanged")]
+    pub(super) hold_figma: bool,
+    /// Model separately accepted application access loss. Never authorizes a change.
+    #[arg(long, requires = "decisions", conflicts_with = "unchanged")]
+    pub(super) include_access_loss: bool,
+}
+
 /// Local contract operations.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum ContractCommand {
@@ -47,6 +72,9 @@ pub enum ContractCommand {
         /// Retain every assignment instead of modeling all proposals.
         #[arg(long)]
         unchanged: bool,
+        /// Recheck a complete response instead of projecting all proposals.
+        #[command(flatten)]
+        review: OfferDecisions,
         /// Print the aggregate cost comparison as JSON.
         #[arg(long)]
         json: bool,

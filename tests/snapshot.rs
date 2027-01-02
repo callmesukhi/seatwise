@@ -193,6 +193,78 @@ fn compare_pricing_uses_the_same_assignments_and_distinguishes_cost_from_opportu
 }
 
 #[test]
+fn reviewed_offer_rechecks_fresh_evidence_and_bills_only_accepted_changes() {
+    use seatwise::apps::portfolio::{PricingReview, Workspace};
+
+    let day = "2026-12-20".parse().unwrap();
+    let workspace = Workspace::from_files([
+        (
+            "seatwise.d/training.toml",
+            include_bytes!("../examples/custom.toml").as_slice(),
+        ),
+        (
+            "examples/licenses.sample.csv",
+            include_bytes!("../examples/licenses.sample.csv").as_slice(),
+        ),
+    ])
+    .unwrap();
+    let offer = workspace
+        .pricing_template("training", false)
+        .unwrap()
+        .replace("monthly_cents = 2000", "monthly_cents = 2500")
+        .replace("purchased = 5", "purchased = 6");
+    let mut review = workspace.decision_template(day).unwrap();
+    let (_, pending_pin) = review.sheet.export().unwrap();
+    review
+        .sheet
+        .record("training", 3, Decision::Accepted, Some("case-3"))
+        .unwrap();
+    let (response, pin) = review.sheet.export().unwrap();
+    let compare = |today, sheet_sha256: &str| {
+        workspace.compare_decision_pricing(
+            today,
+            "training",
+            &offer,
+            PricingReview {
+                audit_json: &review.audit_json,
+                response: &response,
+                sheet_sha256,
+                hold_figma: false,
+                include_access_loss: false,
+            },
+        )
+    };
+    assert!(compare(day, &pending_pin).is_err());
+    assert!(compare("2026-12-22".parse().unwrap(), &pin).is_err());
+    let result = compare("2026-12-21".parse().unwrap(), &pin).unwrap();
+    let checked = result.decisions.unwrap();
+    assert_eq!(checked.counts, review.sheet.counts());
+    assert_eq!(checked.audit_sha256, review.sheet.audit_sha256());
+    assert_eq!(checked.sheet_sha256, pin);
+    assert_eq!(
+        result.current.totals,
+        workspace
+            .preview_decisions(day, &review.audit_json, &review.sheet, false)
+            .unwrap()
+            .totals
+    );
+    assert_eq!(
+        (result.proposed.totals.changes, result.proposed.totals.keeps),
+        (1, 3)
+    );
+    let old = result.current.cost.unwrap();
+    let new = result.proposed.cost.unwrap();
+    assert_eq!(
+        (old.next_month_cents, old.renewal_annual_cents),
+        (10900, 87600)
+    );
+    assert_eq!(
+        (new.next_month_cents, new.renewal_annual_cents),
+        (15400, 103800)
+    );
+}
+
+#[test]
 fn compare_pricing_rebuilds_pool_minimums_from_every_saved_component() {
     use seatwise::apps::portfolio::Workspace;
 

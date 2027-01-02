@@ -2938,7 +2938,47 @@ def check_invoice_window(directory, run, name, scopes, confirmed, baseline, paid
         raise SystemExit(f"Incorrect {name} invoice coverage or confirmed amounts")
 
 
-def check_agreement(directory, run):
+def check_reviewed_offer(directory, binary, pin):
+    # Only the two fresh, jointly reviewed subscriptions belong in this workspace.
+    with TemporaryDirectory(prefix="seatwise reviewed ") as temp:
+        workspace = Path(temp)
+        env, _ = environment(workspace)
+        for name in ("seatwise.d/agreements/suite.toml", "seatwise.d/east.toml", "seatwise.d/west.toml",
+                     "original rosters/east.csv", "original rosters/west.csv",
+                     "joint-proposals.json", "joint-reply.json", "offer.toml"):
+            path = workspace / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(directory / name, path)
+        cli = directory / binary
+        args = ("contracts", "compare", "east", "--terms", "offer.toml", "--from", "joint-proposals.json",
+                "--decisions", "joint-reply.json", "--sheet-sha256", pin, "--json")
+        output = run_isolated(cli, workspace, env, *args)
+        report = json.loads(output)
+        if (report["version"] != 3 or report["decisions"]["sheet_sha256"] != pin
+                or report["decisions"]["counts"] != {"accepted": 1, "declined": 0, "pending": 1,
+                                                     "accepted_access_loss": 0}
+                or report["current"]["cost"]["next_month_cents"] != 19500
+                or report["proposed"]["cost"]["next_month_cents"] != 23500
+                or report["difference"]["renewal_annual_cents"] != 90000
+                or any(s in output for s in ("ticket-1", "user-east", "record", "worklist"))):
+            raise SystemExit("Reviewed offer must include both members but only the accepted downgrade")
+        if os.name == "posix":
+            answers = f"37\neast\n5\nmissing.json\njoint-proposals.json\njoint-reply.json\n{pin}\noffer.toml\n"
+            status, screen = terminal_confirmation(
+                workspace, [cli, "app"], answers.encode("ascii"), b"New private comparison",
+                lambda _: b"accepted.json\n\n")
+            if (status or b"File not found" not in screen or b"After accepted decisions only" not in screen
+                    or b"ticket-1" in screen or b"@" in screen
+                    or json.loads((workspace / "accepted.json").read_bytes()) != report):
+                raise SystemExit("Guided offer must reproduce the pinned comparison privately")
+        with (workspace / "joint-reply.json").open("ab") as reply:
+            reply.write(b"\n")
+        if (run_isolated(cli, workspace, env, *args, "--export", "invalid.json", refusal="expected SHA-256")
+                or (workspace / "invalid.json").exists()):
+            raise SystemExit("Response drift must stop the comparison before output")
+
+
+def check_agreement(directory, binary, run):
     """Reprice the documented joint invoice without allocating it to either workspace."""
     profiles = directory / "seatwise.d"
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
@@ -3064,6 +3104,7 @@ def check_agreement(directory, run):
     if (reviewed["decisions"]["pending"] != 1 or accepted["contracts"] != 1 or accepted["subscriptions"] != 2
             or accepted["currencies"] != held["currencies"] or "suite" in json.dumps(reviewed)):
         raise SystemExit("Reviewed outlook must reprice only East but keep both members on one invoice")
+    check_reviewed_offer(directory, binary, reviewed["decisions"]["sheet_sha256"])
     forecast = json.loads(run(*decisions, "--decisions", reply.name, "--preview", "--by-application",
                               "--sheet-sha256", reviewed["decisions"]["sheet_sha256"], "--json",
                               "--dashboard", "joint-selection.html"))
@@ -4030,7 +4071,7 @@ def smoke_test(directory, binary, version):
         raise SystemExit("Dashboard and portfolio summary disagree")
     check_manual_bundle(directory, run)
     check_invoices(directory, run)
-    check_agreement(directory, run)
+    check_agreement(directory, binary, run)
     check_evidence(directory, binary, run)
     check_peaks(directory, run)
     check_quantity_mix(directory, run, stamp)

@@ -19,8 +19,9 @@ use super::{
 use crate::apps::contracts::{Contract, PricingInputs};
 use crate::apps::evidence::retain_proposals;
 use crate::apps::portfolio::{
-    InvoiceMix, PORTFOLIO_LIMIT, Proposal, QuantityMember,
+    Bindings, ContractComparison, InvoiceMix, PORTFOLIO_LIMIT, Proposal, QuantityMember,
     decisions::{Decision, DecisionSheet, Item, Movement},
+    pricing::Offer,
 };
 use crate::cli::managed::{hex_digest, read_artifact};
 
@@ -114,6 +115,10 @@ enum Mode<'a> {
     Review {
         quantities: &'a [(String, String)],
     },
+    Pricing {
+        settings: &'a Bindings,
+        offer: &'a mut Offer,
+    },
     Snapshot {
         middleware: bool,
         capture: Capture<'a>,
@@ -121,6 +126,58 @@ enum Mode<'a> {
     Request {
         records: &'a [u8],
     },
+}
+
+pub(in crate::cli::apps) fn compare_offer(
+    ui: &mut Terminal<'_>,
+    settings: &Bindings,
+    mut offer: Offer,
+    files: &super::super::invoices::OfferDecisions,
+    guided: bool,
+) -> Result<Option<ContractComparison>> {
+    let (Some(from), Some(response), Some(pin)) =
+        (&files.from, &files.decisions, &files.sheet_sha256)
+    else {
+        return Err("supply --from, --decisions and --sheet-sha256 together".into());
+    };
+    let (audit, sheet) = pinned_review(from, response, pin)?;
+    if !audit.reports.keys().eq(settings.keys()) {
+        return Err(
+            "compare reviewed offers with a proposal audit of the entire current workspace".into(),
+        );
+    }
+    if audit.has_figma() != files.hold_figma {
+        return Err("use --hold-figma exactly when the proposal audit includes Figma".into());
+    }
+    let mut include_access_loss = files.include_access_loss;
+    if !include_access_loss && sheet.counts().accepted_access_loss != 0 {
+        if !guided {
+            return Err(
+                "application access loss requires --include-access-loss for separate review".into(),
+            );
+        }
+        if !ui.confirm("Model separately reviewed application access loss?", false)? {
+            return Ok(None);
+        }
+        include_access_loss = true;
+    }
+    let checked = recheck(
+        ui,
+        &audit,
+        Some(&sheet),
+        include_access_loss,
+        &mut ReviewCounts::default(),
+        Mode::Pricing {
+            settings,
+            offer: &mut offer,
+        },
+    )?;
+    let summaries: Vec<_> = checked.scenarios.into_values().map(|s| s.summary).collect();
+    Ok(Some(
+        offer
+            .reviewed(&sheet, pin, files.hold_figma)
+            .finish(&summaries)?,
+    ))
 }
 
 pub(super) fn capture_worklist(
@@ -615,15 +672,23 @@ fn recheck<'a>(
     sheet: Option<&DecisionSheet>,
     include_access_loss: bool,
     counts: &mut ReviewCounts,
-    mode: Mode<'_>,
+    mut mode: Mode<'_>,
 ) -> Result<Checked<'a>> {
     let mut coverage = Coverage::default();
+    if let Mode::Pricing { settings, .. } = &mode {
+        coverage.check_dependencies = true;
+        for (profile, _) in settings.values() {
+            coverage.checks.track_roster(profile, false);
+        }
+    }
     let mut checked = Checked::default();
     let mut index = 0;
     for (key, entry) in &audit.reports {
         let previous = serde_json::to_value(entry)?;
         let (profile, date, current) =
-            if !matches!(mode, Mode::Review { .. }) && entry.summary.application != "figma" {
+            if matches!(mode, Mode::Snapshot { .. } | Mode::Request { .. })
+                && entry.summary.application != "figma"
+            {
                 let profile = super::load(key)?;
                 let date = super::parse_date(&entry.summary.as_of)?;
                 let bytes = snapshot::current_roster(&profile, date, super::today())?;
@@ -633,6 +698,9 @@ fn recheck<'a>(
             } else {
                 current_entry(ui, None, key, &previous, &mut coverage)?
             };
+        if let Mode::Pricing { settings, .. } = &mode {
+            super::super::check_collection_profile(Some(&settings[key].0), &profile)?;
+        }
         if entry.notice_deadline != portfolio::notice_deadline(&profile, &entry.summary)? {
             return Err("renewal deadline does not match the proposal audit".into());
         }
@@ -643,9 +711,14 @@ fn recheck<'a>(
                 held.subscriptions += 1;
                 held.proposals += native.report.summary.changes;
                 if sheet.is_some() {
-                    checked
-                        .scenarios
-                        .insert(key.as_str(), native.scenario(&profile.workspace, &[])?);
+                    let offer = match &mut mode {
+                        Mode::Pricing { offer, .. } => Some(&mut **offer),
+                        _ => None,
+                    };
+                    checked.scenarios.insert(
+                        key.as_str(),
+                        native.scenario(&profile.workspace, &[], offer)?,
+                    );
                 }
                 continue;
             }
@@ -682,7 +755,36 @@ fn recheck<'a>(
         if sheet.is_none() {
             continue;
         }
-        let projection = if selected.is_empty() {
+        let projection = if let Mode::Pricing { settings, offer } = &mut mode {
+            if evaluation.agreement != settings[key].1 {
+                return Err("agreement changed during comparison; recheck the offer".into());
+            }
+            let policy = profile.policy.as_ref().ok_or("expected a mapped policy")?;
+            coverage.checks.observe(
+                profile.scope(),
+                &policy.plan,
+                &evaluation.rows,
+                evaluation.grants.as_ref(),
+            );
+            retain_proposals(&mut evaluation.rows, &selected, policy.max_changes)?;
+            offer.reprice(
+                profile.scope(),
+                profile.contract.as_ref(),
+                evaluation.agreement.as_ref(),
+                |rates, terms| {
+                    crate::apps::portfolio::summarize(
+                        profile.scope(),
+                        date,
+                        policy,
+                        &evaluation.rows,
+                        rates,
+                        evaluation.usage.as_deref(),
+                        terms,
+                    )
+                },
+            );
+            summarize(&profile, date, &evaluation)?
+        } else if selected.is_empty() {
             retain_proposals(&mut evaluation.rows, &[], 0)?;
             summarize(&profile, date, &evaluation)?
         } else {
@@ -762,6 +864,9 @@ fn recheck<'a>(
             key.as_str(),
             portfolio::Scenario::new(projection, &evaluation.rows),
         );
+    }
+    if matches!(mode, Mode::Pricing { .. }) {
+        coverage.checks.validate().map_err(|(_, message)| message)?;
     }
     audit.check_totals(index + counts.figma_held.as_ref().map_or(0, |h| h.proposals))?;
     if sheet.is_some_and(|sheet| sheet.items().len() != index) {

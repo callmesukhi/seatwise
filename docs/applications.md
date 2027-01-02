@@ -5583,7 +5583,7 @@ Include all other tiers, even free ones. The first three pro seats cost 20.00 ea
 
 ### Compare contract offers
 
-Choose **37** (or search `?contract offers`) and select a profile. Choose **3** to copy its saved prices, or **4** for the shared invoice's charges and quantity pool. Edit the copy, then return to **37**. Choose **1** to keep every assignment or **2** to model all proposals. Both forecasts use the same evidence. Neither option updates settings, approves recommendations or changes access.
+Choose **37** (or search `?contract offers`) and select a profile. Choose **3** to copy its saved prices, or **4** for the shared invoice's charges and quantity pool. Edit the copy, then return to **37**. Choose **1** to keep every assignment, **2** to model all proposals or **5** to model only accepted decisions. Each comparison uses the same assignments under both sets of terms. It never updates settings, approves recommendations or changes access.
 
 ```sh
 seatwise contracts template training --out new.offer.toml
@@ -5624,9 +5624,23 @@ fixed_monthly_cents = 1500
 
 Supply the saved agreement ID and currency and both monthly amounts, even if zero. Include `[agreement.commitment]` for a proposed [quantity pool](#quantity-commitments-across-subscriptions); omitting it models **no pool**. Membership and renewals stay fixed. Both forecasts include the full invoice once.
 
-Use one UTC inventory date across invoice members. Saved roster checks, linked add-ons and same-account editions still apply. Supply all configured grant exports: another subscription's export can also claim this one. Related inventories outside the invoice protect assignments without adding costs or requiring their meter statements. Dated CSVs may be historical; inboxes require fresh deliveries. Missing required files, conflicting evidence or invalid settings stop the comparison before output.
+Use one UTC inventory date across invoice members. Saved roster checks, linked add-ons and same-account editions still apply. Supply all configured grant exports: another subscription's export can also claim this one. For all proposals or `--unchanged`, related inventories outside the invoice protect assignments without adding costs or requiring their meter statements. Dated CSVs may be historical; inboxes require fresh deliveries. Missing required files, conflicting evidence or invalid settings stop the comparison before output.
 
-`--json` prints `contract_comparison` v1 for all proposals or v2 with `unchanged: true` for retained assignments. `--export` creates a new private `.json` file without overwriting. Protect profile keys and financial details. The report lists `invoice_profiles` and two forecasts, `current` and `proposed`. Each forecast's `cost` gives full amounts in currency hundredths: `monthly_cents` before changes, `next_month_cents` for the modeled assignments and `renewal_annual_cents` for those assignments at renewal. Savings are relative to each forecast's own bill.
+**Accepted decisions only.** Start with a fresh `audit --all --report-details proposals` covering every saved profile, [collect the decisions](#record-external-review-decisions) and independently confirm the SHA-256 of the complete response. Choose **37**, then **5**, or run:
+
+```sh
+seatwise contracts compare training --terms new.offer.toml \
+  --from proposals.json --decisions reviewed.decisions.json \
+  --sheet-sha256 RESPONSE_SHA256 --json
+```
+
+Supply all three review arguments together, without `--unchanged`. Seatwise rechecks the original audit, inventories (today or yesterday UTC), settings and evidence across the **whole workspace**, including usage statements and subscriptions on other invoices. A partial sheet or changed response bytes stop the comparison. Pending and declined assignments stay billed. Add `--hold-figma` exactly when Figma is present: all its assignments stay unchanged, even when comparing a Figma offer. Separately accepted application access loss requires `--include-access-loss` for modeling. The comparison creates no worklist.
+
+The sample illustrates why the selection matters. With only the downgrade on record 3 accepted and record 2 pending, the existing Basic spare covers the move. The saved annual cost at renewal is USD 876 and the offer costs USD 1,038. Both are lower than with two downgrades, which require one additional Basic seat without reducing Pro below its minimum.
+
+`--json` prints `contract_comparison` v1 for all proposals, v2 with `unchanged: true` for retained assignments or v3 with `decisions` for a reviewed comparison. In v3, `decisions` contains the audit and sheet hashes, `figma_held` and workspace-wide `counts` (pending, declined, accepted and accepted with access loss, counted separately). These identify the inputs, not proof of approval. Only `invoice_profiles` contribute to the costs and change counts in `current` and `proposed`.
+
+`--export` creates a new private `.json` file without overwriting. Protect profile keys and financial details. Each forecast's `cost` gives full amounts in currency hundredths: `monthly_cents` before changes, `next_month_cents` for the modeled assignments and `renewal_annual_cents` for those assignments at renewal. Savings are relative to each forecast's own bill.
 
 `difference` uses the same fields for **proposed cost minus saved cost**. Positive means the offer costs more. No currency conversion is performed.
 

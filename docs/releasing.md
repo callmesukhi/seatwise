@@ -176,6 +176,8 @@ On macOS and Linux, use task **37** to prepare a private price template before s
 
 On every target, check that an unedited shared template reproduces the original bill. [Compare the documented shared offer](applications.md#compare-contract-offers) with the two-member sample invoice. Expect USD 45 more per month before changes, USD 35 more next month and USD 900 more annually at renewal after proposals. Removing a destination-only rate must withhold both estimates with proposals, but still allow the unchanged scenario (USD 45 more next month and USD 780 more annually).
 
+With only East accepted and West pending, require the full reviewed invoice to cost USD 195 next month under saved terms and USD 235 under the offer. A newline added to the response must block both output and export. On Unix, task **37**, option **5** must recover from a missing audit path and save the same aggregate comparison without exposing review references.
+
 For a stable release, replace the development suffix only after compatibility review. Validate the published 0.2 Figma workflows, each [application reader](readiness.md#mapped-applications), plan documentation and supported operating systems. Require an approved publisher identity and verify the final platform signatures, macOS notarization and release digests. An unsigned development archive or a synthetic API test is not certification.
 
 ## Verify each download
