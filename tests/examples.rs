@@ -2581,6 +2581,38 @@ fn plan_dates_match_eligible_readers_and_native_rosters_before_setup() {
 }
 
 #[test]
+fn exact_plan_discovery_distinguishes_export_limits_from_reader_permissions() {
+    use seatwise::apps::{Support, find};
+
+    let figma = find("figma").unwrap();
+    assert!(figma.plan("enterprize").is_none());
+    let pro = figma.plan("professional").unwrap().capabilities;
+    assert_eq!(pro.inventory, Support::Unsupported);
+    assert_eq!(pro.audit, Support::Unsupported);
+    assert_eq!(pro.changes, Support::Unsupported);
+    assert!(pro.pricing_models.is_empty() && pro.read_access.is_none());
+    let org = figma.plan("organization").unwrap().capabilities;
+    assert_eq!(org.audit, Support::Supported);
+    assert_eq!(org.changes, Support::Manual);
+    assert!(org.read_access.is_none());
+    let enterprise = figma.plan("enterprise").unwrap().capabilities;
+    assert_eq!(enterprise.changes, Support::Conditional);
+    assert!(enterprise.read_access.unwrap().contains("Activity Logs"));
+
+    for (app, plan) in [("miro", "free"), ("zoom", "basic"), ("gitlab", "free")] {
+        let c = find(app).unwrap().plan(plan).unwrap().capabilities;
+        assert!(c.read_access.is_none() && c.api_signal.is_none());
+    }
+    let info = find("zoominfo")
+        .unwrap()
+        .plan("unknown")
+        .unwrap()
+        .capabilities;
+    assert_eq!(info.activity_api, Support::Unsupported);
+    assert!(info.read_access.unwrap().contains("Usage Data CSV"));
+}
+
+#[test]
 fn plan_comparison_distinguishes_provisioning_from_local_evidence_and_proposals() {
     use seatwise::apps::{Availability, CATALOG, Collection, Support, evidence::Action, find};
     use seatwise::config::BillingModel;

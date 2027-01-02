@@ -84,7 +84,14 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 70;
+pub const CATALOG_VERSION: u32 = 71;
+
+pub(crate) fn people_plan(key: &str) -> Option<crate::FigmaPlan> {
+    use crate::FigmaPlan::{Enterprise, Organization, Professional};
+    [Professional, Organization, Enterprise]
+        .into_iter()
+        .find(|p| p.as_str() == key)
+}
 
 pub(crate) fn zoom_workplace(application: &str, plan: &str) -> bool {
     application == "zoom"
@@ -220,7 +227,7 @@ impl Application {
     pub(crate) fn pricing_models(&self, plan: &str) -> &'static [crate::config::BillingModel] {
         use crate::config::BillingModel::{PerAssignment, Prepaid};
         match self.id {
-            _ if self.collection == Collection::Capacity => &[],
+            _ if !self.supports_seat_audit(plan) => &[],
             "microsoft-365" if self.plan_keys().contains(&plan) => &[],
             "slack" if membership::Membership::for_plan(self.id, plan).is_some() => &[],
             "gong" if plan == "foundation" => &[],
@@ -398,7 +405,7 @@ impl Application {
                     _ => Unknown,
                 },
                 "SCIM seat management, not just user provisioning. Seatwise live commands require commercial Enterprise.",
-                self.source,
+                "https://developers.figma.com/docs/rest-api/scim-endpoints/",
             ),
             "slack" => (
                 match plan {
@@ -757,7 +764,7 @@ pub const CATALOG: &[Application] = &[
         collection: Collection::People,
         activity: "People CSV (Organization/Enterprise); product edits and Dev Mode. Enterprise Activity Logs supplement, never replace, the CSV.",
         actions: "Seat changes only. Commercial Enterprise: experimental Figma Direct, Okta or Entra, with approval. Never deactivate.",
-        source: "https://developers.figma.com/docs/rest-api/scim-endpoints/",
+        source: "https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests",
         signals: &[],
     },
     Application {

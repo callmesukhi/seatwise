@@ -2664,6 +2664,77 @@ fn miro_only_offers_restricted_downgrades_with_confirmed_flexible_licensing() {
 }
 
 #[test]
+fn inspect_one_plan_uses_exact_keys_and_plan_specific_sources_before_setup() {
+    let dir = Workspace::new("inspect-plan");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let zoom = run(&["app", "plans", "zoom", "--plan", "pro-workplace"]);
+    assert!(zoom.status.success(), "{}", text(&zoom.stderr));
+    let details = text(&zoom.stdout);
+    assert!(details.contains("downgrade licensed -> basic") && !details.contains("ZoomInfo"));
+    let pro = run(&["app", "plans", "figma", "--plan", "professional"]);
+    let details = text(&pro.stdout);
+    assert!(pro.status.success() && details.contains("lacks the People CSV"));
+    assert!(!details.contains("Reader prerequisites") && !details.contains("Seat review"));
+    let credits = run(&["app", "plans", "workday", "--plan", "flex-credits"]);
+    let details = text(&credits.stdout);
+    assert!(
+        credits.status.success() && details.contains("flex_credit (term to date, annual term)")
+    );
+    assert!(!details.contains("Manual rules") && !details.contains("Vendor provisioning"));
+    let inspect = |args: &[&str]| -> serde_json::Value {
+        let output = run(args);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let selected = inspect(&[
+        "app",
+        "plans",
+        "slack",
+        "--plan",
+        "enterprise-plus",
+        "--json",
+    ]);
+    let all = inspect(&["app", "plans", "slack", "--json"]);
+    let catalog = inspect(&[
+        "app",
+        "catalog",
+        "slack",
+        "--plan",
+        "enterprise-plus",
+        "--json",
+    ]);
+    let row = all["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["plan"] == "enterprise-plus")
+        .unwrap();
+    assert_eq!(selected["plans"], serde_json::json!([row]));
+    assert_eq!(
+        selected["application"]["source"],
+        catalog["applications"][0]["source"]
+    );
+    assert!(
+        selected["application"]["source"]
+            .as_str()
+            .unwrap()
+            .contains("admin.analytics.members.activity")
+    );
+    assert_eq!(
+        selected["application"]["signals"],
+        row["capabilities"]["fixed_signals"]
+    );
+    let fallback = inspect(&["app", "plans", "custom", "--plan", "unknown", "--json"]);
+    assert_eq!(fallback["plans"][0]["plan"], "unknown");
+    for (app, plan) in [("zoom", "pro-workplac"), ("zoo", "pro"), ("custom", "team")] {
+        let refused = run(&["app", "plans", app, "--plan", plan, "--json"]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty());
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
 fn compare_editions_offline_without_profiles_or_implied_vendor_support() {
     let dir = Workspace::new("plan-comparison");
     let plans = |key: &str| -> serde_json::Value {

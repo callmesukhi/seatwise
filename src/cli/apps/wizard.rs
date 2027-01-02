@@ -11,7 +11,7 @@ use crate::apps::contracts::{
 };
 use crate::apps::evidence::{Action, Owner, Rule};
 use crate::apps::grants::DirectCheck;
-use crate::apps::{Application, Support, usage::Adapter, valid_key};
+use crate::apps::{Application, Collection, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
 mod mapping;
@@ -20,16 +20,67 @@ pub(super) fn choose_plan(
     ui: &mut Terminal<'_>,
     app: &Application,
     current: &str,
-) -> Result<String> {
+) -> Result<Option<String>> {
     let keys = app.plan_keys();
+    let listed = |value: &str| {
+        if value == "0" || value == "unknown" {
+            return Some("unknown");
+        }
+        value
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| keys.get(n.checked_sub(1)?))
+            .or_else(|| keys.iter().find(|key| **key == value))
+            .copied()
+    };
     if !keys.is_empty() {
-        ui.step("Which subscription do you have?")?;
+        ui.step(match app.collection {
+            Collection::Capacity => "Which unit does your contract count?",
+            Collection::People => {
+                "Which Figma plan do you have? Only commercial Enterprise supports live setup."
+            }
+            _ => "Which subscription do you have?",
+        })?;
         for (i, key) in keys.iter().enumerate() {
-            writeln!(ui.out, " {:>2}  {key}", i + 1)?;
+            let c = app.capabilities(key);
+            write!(
+                ui.out,
+                " {:>2}  {key} | {}",
+                i + 1,
+                super::rule_label(app, &c)
+            )?;
+            if let Some(meter) = c.capacity {
+                write!(ui.out, " | {}", super::capacity::requirements(meter))?;
+            } else if app.collection == Collection::People {
+                if c.inventory == Support::Supported {
+                    write!(ui.out, " | People CSV")?;
+                }
+                if c.activity_api == Support::Conditional {
+                    write!(ui.out, " | optional Activity Logs")?;
+                }
+            } else {
+                if let Some(format) = c.native_format {
+                    write!(ui.out, " | import {}", format.key())?;
+                } else {
+                    write!(ui.out, " | mapped CSV")?;
+                }
+                if let Some(signal) = c.api_signal {
+                    write!(ui.out, " | optional API: {signal}")?;
+                }
+            }
+            writeln!(ui.out)?;
         }
         writeln!(ui.out, "  0  Not sure (unknown)")?;
+        writeln!(
+            ui.out,
+            "? compares all plans. ?NUMBER or ?KEY shows details without selecting. - cancels."
+        )?;
+    } else {
+        writeln!(
+            ui.out,
+            "No listed editions. Enter ? for details, 0 if unsure or - to cancel."
+        )?;
     }
-    writeln!(ui.out, "Enter ? to compare plans without selecting one.")?;
     let plan = loop {
         let label = if keys.is_empty() {
             "Subscription key"
@@ -39,18 +90,24 @@ pub(super) fn choose_plan(
         let plan = ui
             .prompt(&format!("{label} [{current}]:"))?
             .to_ascii_lowercase();
-        if plan == "?" {
-            super::compare_plans(ui, app, false)?;
+        if plan == "-" {
+            return Ok(None);
+        } else if plan == "?" && !keys.is_empty() {
+            super::compare_plans(ui, app)?;
+        } else if let Some(query) = plan.strip_prefix('?') {
+            if let Some(row) = listed(if query.is_empty() { "0" } else { query.trim() })
+                .and_then(|key| app.plan(key))
+            {
+                super::inspect_plan(ui, app, row)?;
+            } else {
+                writeln!(ui.out, "Inspect a listed number or key, or ?0 for unknown.")?;
+            }
         } else if plan.is_empty() {
             break current.to_owned();
-        } else if !keys.is_empty() && plan == "0" {
-            break "unknown".to_owned();
-        } else if let Some(key) = plan
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| keys.get(n.checked_sub(1)?))
-        {
-            break (*key).to_owned();
+        } else if let Some(key) = listed(&plan) {
+            break key.to_owned();
+        } else if matches!(app.collection, Collection::People | Collection::Capacity) {
+            writeln!(ui.out, "Choose a listed number or key, or 0 if unsure.")?;
         } else if valid_key(&plan) {
             break plan;
         } else {
@@ -60,7 +117,7 @@ pub(super) fn choose_plan(
             )?;
         }
     };
-    if plan == "unknown" || (!keys.is_empty() && !keys.contains(&plan.as_str())) {
+    if !keys.contains(&plan.as_str()) && app.collection != Collection::Capacity {
         writeln!(
             ui.out,
             "Plan: {plan}. No matching edition; verify plan-specific capabilities independently."
@@ -68,10 +125,16 @@ pub(super) fn choose_plan(
     } else {
         writeln!(ui.out, "Plan: {plan}")?;
     }
-    let provisioning = app.provisioning(&plan);
-    writeln!(ui.out, "{:?}: {}", provisioning.status, provisioning.note)?;
-    super::describe(ui, app, &plan)?;
-    Ok(plan)
+    if app.collection != Collection::Capacity {
+        let provisioning = app.provisioning(&plan);
+        writeln!(
+            ui.out,
+            "Vendor provisioning ({:?}): {}",
+            provisioning.status, provisioning.note
+        )?;
+    }
+    super::describe(ui, app, &app.capabilities(&plan))?;
+    Ok(Some(plan))
 }
 
 pub(super) fn configure(
@@ -80,7 +143,9 @@ pub(super) fn configure(
     profile: &mut Profile,
 ) -> Result<bool> {
     ui.step(&format!("{}\n{}\n{}", app.name, app.activity, app.actions))?;
-    let plan = choose_plan(ui, app, "unknown")?;
+    let Some(plan) = choose_plan(ui, app, "unknown")? else {
+        return Ok(false);
+    };
     let capabilities = app.capabilities(&plan);
     let recommended = capabilities.preset.is_some()
         && ui.confirm(
@@ -399,17 +464,40 @@ pub(super) fn configure(
 }
 
 fn choose_owner(ui: &mut Terminal<'_>, current: Owner) -> Result<Owner> {
+    const OPTIONS: &[(Owner, &str)] = &[
+        (Owner::Manual, "Not sure or manual review only"),
+        (Owner::Direct, "Application administrator"),
+        (Owner::DirectScim, "Independent SCIM client"),
+        (Owner::Okta, "Okta"),
+        (Owner::Entra, "Microsoft Entra ID"),
+        (Owner::PingOne, "PingOne"),
+        (Owner::Google, "Google Workspace"),
+        (Owner::OneLogin, "OneLogin"),
+        (Owner::JumpCloud, "JumpCloud"),
+        (Owner::Keycloak, "Keycloak"),
+        (Owner::Idp, "Other identity provider"),
+        (Owner::Middleware, "Custom script or workflow"),
+        (Owner::Hybrid, "Different owners per assignment"),
+    ];
     ui.step("Who controls each license? This routes review, not permission to make changes.")?;
-    writeln!(
-        ui.out,
-        "  manual       Not sure or manual review only\n  direct       Application administrator\n  direct_scim  Independent SCIM client\n  middleware   Custom script or workflow\n  hybrid       Different owners per assignment\n  Identity provider: okta, entra, pingone, google, onelogin,\n                     jumpcloud, keycloak, idp (other)"
-    )?;
+    for (i, (owner, description)) in OPTIONS.iter().enumerate() {
+        let key = serde_json::to_value(owner)?;
+        let key = key.as_str().ok_or("expected an owner key")?;
+        writeln!(ui.out, " {:>2}  {key:12} {description}", i + 1)?;
+    }
     let current_key = serde_json::to_value(current)?;
     let current_key = current_key.as_str().ok_or("expected an owner key")?;
     loop {
-        let owner = ui.prompt(&format!("Owner key [{current_key}]:"))?;
+        let owner = ui.prompt(&format!("Number or owner key [{current_key}]:"))?;
         if owner.is_empty() {
             return Ok(current);
+        }
+        if let Some((owner, _)) = owner
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| OPTIONS.get(n.checked_sub(1)?))
+        {
+            return Ok(*owner);
         }
         match owner.to_ascii_lowercase().parse() {
             Ok(owner) => return Ok(owner),
@@ -547,7 +635,9 @@ fn edit_link(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
 fn edit_plan(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     let app = profile.validate()?;
     let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
-    let plan = choose_plan(ui, app, &p.plan)?;
+    let Some(plan) = choose_plan(ui, app, &p.plan)? else {
+        return Ok(());
+    };
     if plan == p.plan {
         return Ok(());
     }
@@ -1824,29 +1914,83 @@ mod tests {
     #[test]
     fn guided_plan_comparison_does_not_overwrite_the_selection_or_guess_an_owner() {
         let mut screen = Vec::new();
-        let mut input = &b"?\n\n999\n3\n0\ninvalid\n\nEntra\n"[..];
+        let mut input = &b"?\n?3\n?999\n\n999\n3\n0\ninvalid\n\nEntra\n0\n5\n"[..];
         let mut ui = Terminal {
             input: Some(&mut input),
             out: &mut screen,
             color: false,
         };
         let app = crate::apps::find("cursor").unwrap();
-        assert_eq!(choose_plan(&mut ui, app, "teams-x").unwrap(), "teams-x");
-        assert_eq!(choose_plan(&mut ui, app, "unknown").unwrap(), "enterprise");
-        assert_eq!(choose_plan(&mut ui, app, "enterprise").unwrap(), "unknown");
+        assert_eq!(
+            choose_plan(&mut ui, app, "teams-x").unwrap().as_deref(),
+            Some("teams-x")
+        );
+        assert_eq!(
+            choose_plan(&mut ui, app, "unknown").unwrap().as_deref(),
+            Some("enterprise")
+        );
+        assert_eq!(
+            choose_plan(&mut ui, app, "enterprise").unwrap().as_deref(),
+            Some("unknown")
+        );
         assert_eq!(
             choose_owner(&mut ui, Owner::DirectScim).unwrap(),
             Owner::DirectScim
         );
         assert_eq!(choose_owner(&mut ui, Owner::Manual).unwrap(), Owner::Entra);
+        assert_eq!(choose_owner(&mut ui, Owner::Manual).unwrap(), Owner::Entra);
         let text = String::from_utf8(screen).unwrap();
         assert!(
-            text.contains("Choose a listed number") && text.contains("Owner key [direct_scim]")
+            text.contains("Choose a listed number") && text.contains("owner key [direct_scim]")
         );
+        assert!(text.contains("Inspect a listed number") && text.contains("Cursor / enterprise"));
         assert!(text.contains("Native report: `app import --format cursor`"));
         assert!(
             text.contains("Dates: cursor supplies last_daily_activity; roster: last_paid_work")
         );
+    }
+
+    #[test]
+    fn unlisted_editions_can_inspect_the_fallback_without_selecting_it() {
+        let app = crate::apps::find("zoominfo").unwrap();
+        let mut screen = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut &b"?\n?0\n\n0\n"[..]),
+            out: &mut screen,
+            color: false,
+        };
+        assert_eq!(
+            choose_plan(&mut ui, app, "team").unwrap().as_deref(),
+            Some("team")
+        );
+        assert_eq!(
+            choose_plan(&mut ui, app, "team").unwrap().as_deref(),
+            Some("unknown")
+        );
+        let text = String::from_utf8(screen).unwrap();
+        assert_eq!(text.matches("ZoomInfo / unknown").count(), 2);
+        assert!(text.contains("Usage Data CSV") && !text.contains("Reader prerequisites"));
+    }
+
+    #[test]
+    fn subscription_previews_leave_no_policy_and_distinguish_reader_from_proposals() {
+        let app = crate::apps::find("miro").unwrap();
+        let mut profile = super::super::new_profile(app, "boards".into(), None);
+        let mut screen = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut &b"?enterprise\n?Enterprise-FLP\n-\n"[..]),
+            out: &mut screen,
+            color: false,
+        };
+        assert!(!configure(&mut ui, app, &mut profile).unwrap());
+        assert!(profile.policy.is_none() && profile.account.is_none());
+        let text = String::from_utf8(screen).unwrap();
+        let (regular, flexible) = text.split_once("Miro / enterprise-flp | Manual").unwrap();
+        assert!(regular.contains("Miro / enterprise | Keep only"));
+        assert!(regular.contains("app fetch supplies last_miro_activity"));
+        assert!(!regular.contains("downgrade full -> free-restricted"));
+        assert!(flexible.contains("downgrade full -> free-restricted"));
+        assert!(!text.contains("Who controls each license?"));
     }
 
     #[test]
@@ -2107,6 +2251,14 @@ mod tests {
         assert!(edit(slack, "free\n").is_err());
         assert!(edit(slack, "?\nbusiness-plus\n").is_ok());
         assert_eq!(edit(slack, "?\n\n").unwrap().policy.unwrap().plan, "pro");
+        assert_eq!(
+            edit(slack, "?enterprise-plus\n-\n")
+                .unwrap()
+                .policy
+                .unwrap()
+                .plan,
+            "pro"
+        );
         let priced = include_str!("../../../examples/custom.toml");
         let updated = edit(priced, "enterprise\n\n").unwrap();
         assert!(updated.contract.is_none() && updated.renewal.is_none());

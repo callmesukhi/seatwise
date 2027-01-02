@@ -69,6 +69,8 @@ seatwise audit
 
 ### Guided setup
 
+When you **connect Figma from the application menu** without a policy, choose your plan first. Professional lacks the [required People export](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests), so setup stops without writing files. Organization and `unknown` go straight to offline audit settings. Only commercial Enterprise offers live setup, still off by default. A known edition is saved as `figma_plan` even for an offline audit. Existing policies are reused. Standalone `seatwise init` starts at step 1.
+
 1. Press Enter for **audit only**, or choose Figma Direct, an identity provider or [hybrid ownership](approvals.md#hybrid-ownership). Live setup requires commercial Enterprise and the Figma SAML tenant ID. For hybrid, enter distinct owner keys, for example `figma,okta`.
 2. Map existing assignments by ID. Enter the four group IDs for Okta or Entra, or leave them for discovery. [Comparison-only directories](providers.md) need four group or role IDs up front. List direct owners and each hybrid population by **native Figma user ID**. Empty lists allow no changes; don't rename groups or guess who owns an assignment.
 3. Choose common or per-product activity windows, grace periods, guest handling, the change limit and optional [organizational protections](#trusted-directory-evidence).

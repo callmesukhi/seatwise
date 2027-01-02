@@ -16,9 +16,25 @@ use crate::config::{
     DEFAULT_MAX_CHANGES_PER_RUN, GRACE_DAYS_MAX, INACTIVITY_DAYS_MAX, INACTIVITY_DAYS_MIN,
     MAX_CHANGES_PER_RUN_LIMIT,
 };
-use crate::{Config, Product, Seat};
+use crate::{Config, FigmaPlan, Product, Seat};
+
+pub(super) enum Start {
+    Defaults,
+    Guided,
+    Subscription(Option<FigmaPlan>),
+}
 
 pub(super) fn init(ui: &mut Terminal<'_>, path: &Path, defaults: bool) -> Result<()> {
+    let start = if defaults {
+        Start::Defaults
+    } else {
+        Start::Guided
+    };
+    create(ui, path, start)?;
+    Ok(())
+}
+
+pub(super) fn create(ui: &mut Terminal<'_>, path: &Path, start: Start) -> Result<bool> {
     let name = path.to_string_lossy().escape_debug().to_string();
     if path.try_exists()? {
         return Err(
@@ -26,6 +42,17 @@ pub(super) fn init(ui: &mut Terminal<'_>, path: &Path, defaults: bool) -> Result
         );
     }
     let mut policy = defaults_policy();
+    if let Start::Subscription(Some(plan)) = start {
+        if !plan.has_people_csv_export() {
+            writeln!(
+                ui.out,
+                "Cannot connect without a People export. No files written."
+            )?;
+            return Ok(false);
+        }
+        policy["figma_plan"] = plan.as_str().into();
+    }
+    let defaults = matches!(start, Start::Defaults);
     if !defaults {
         if ui.input.is_none() {
             return Err(
@@ -37,7 +64,14 @@ pub(super) fn init(ui: &mut Terminal<'_>, path: &Path, defaults: bool) -> Result
             ui.out,
             "  Press Enter for defaults. Never paste tokens into configuration prompts."
         )?;
-        let owners = connections::configure(ui, &mut policy)?;
+        let owners = match start {
+            Start::Subscription(plan) if plan != Some(FigmaPlan::Enterprise) => {
+                ui.step("\n[1/5] Audit only (offline). Confirm you have the required People CSV.")?;
+                ui.step("\n[2/5] No seat groups needed for an offline audit")?;
+                Vec::new()
+            }
+            _ => connections::configure(ui, &mut policy)?,
+        };
         rules(ui, &mut policy)?;
         billing(ui, &mut policy)?;
         ui.step("\n[5/5] Validate configuration")?;
@@ -54,7 +88,7 @@ pub(super) fn init(ui: &mut Terminal<'_>, path: &Path, defaults: bool) -> Result
     let (text, config) = encode(&policy)?;
     if !defaults && !ui.confirm(&format!("Create {name}?"), true)? {
         writeln!(ui.out, "Cancelled. No file written.")?;
-        return Ok(());
+        return Ok(false);
     }
     write_private_file(path, "policy", |mut file| {
         file.write_all(text.as_bytes())?;
@@ -76,7 +110,7 @@ pub(super) fn init(ui: &mut Terminal<'_>, path: &Path, defaults: bool) -> Result
         ui.out,
         "Next: run `seatwise audit{flag}` with your Figma People CSV."
     )?;
-    Ok(())
+    Ok(true)
 }
 
 fn defaults_policy() -> Value {

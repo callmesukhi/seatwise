@@ -495,6 +495,11 @@ def check_evidence(directory, binary, run):
             csv.DictWriter(f, fieldnames=headers).writerows(rows)
 
     plans = json.loads(run("app", "plans", "miro", "--json"))
+    selected = json.loads(run("app", "plans", "miro", "--plan", "enterprise-flp", "--json"))
+    if selected["plans"] != [row for row in plans["plans"] if row["plan"] == "enterprise-flp"]:
+        raise SystemExit("Selected Miro edition differs from the full offline comparison")
+    if "downgrade full -> free-restricted" not in run("app", "plans", "miro", "--plan", "enterprise-flp"):
+        raise SystemExit("Miro Flexible Licensing preview is missing the allowed destination")
     editions = {row["plan"]: row["capabilities"] for row in plans["plans"]}
     if (editions["enterprise"]["changes"] != "unsupported"
             or editions["enterprise-flp"]["changes"] != "manual"):

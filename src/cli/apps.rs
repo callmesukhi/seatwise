@@ -92,6 +92,9 @@ pub enum AppCommand {
     Plans {
         /// Exact application key from `app catalog`.
         application: String,
+        /// Inspect one listed edition or meter, or `unknown` for the fallback.
+        #[arg(long)]
+        plan: Option<String>,
         /// Include the complete catalog assessment and sources for each plan.
         #[arg(long)]
         json: bool,
@@ -1136,9 +1139,7 @@ fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result
         let applications: Vec<_> = matches
             .iter()
             .map(|app| {
-                let mut data = json!(app);
-                data["source"] = json!(app.evidence_source(plan));
-                data["signals"] = json!(app.fixed_signals(plan).unwrap_or(app.signals));
+                let mut data = plan_metadata(app, plan);
                 data["provisioning"] = json!(app.provisioning(plan));
                 data["capabilities"] = json!(app.capabilities(plan));
                 data
@@ -1162,7 +1163,7 @@ fn catalog(ui: &mut Terminal<'_>, query: &str, plan: &str, json: bool) -> Result
             app.actions,
             app.evidence_source(plan)
         )?;
-        describe(ui, app, plan)?;
+        describe(ui, app, &app.capabilities(plan))?;
         let access = app.provisioning(plan);
         writeln!(ui.out, "  {:?}: {}", access.status, access.note)?;
         if let Some(url) = access
@@ -1233,17 +1234,96 @@ fn activity_notes(c: &apps::Capabilities) -> Vec<String> {
     notes
 }
 
-fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> Result<()> {
-    if json {
-        let plans = app.plans().collect::<Vec<_>>();
+fn plan_metadata(app: &apps::Application, plan: &str) -> serde_json::Value {
+    let mut data = json!(app);
+    data["source"] = json!(app.evidence_source(plan));
+    data["signals"] = json!(app.fixed_signals(plan).unwrap_or(app.signals));
+    data
+}
+
+fn rule_label(app: &apps::Application, c: &apps::Capabilities) -> &'static str {
+    match &c.manual_policy {
+        None if c.capacity.is_some() => "Quantities",
+        None if app.collection == apps::Collection::Capacity => "No meter",
+        None if c.audit == apps::Support::Unsupported => "No export",
+        None if c.changes == apps::Support::Conditional => "Seat pilot",
+        None => "Seat review",
+        Some(policy) if policy.operator_defined => "Custom",
+        Some(_) if c.changes == apps::Support::Manual => "Manual",
+        Some(policy)
+            if policy
+                .options
+                .iter()
+                .any(|o| o.action == evidence::Action::Review) =>
+        {
+            "Review only"
+        }
+        Some(_) => "Keep only",
+    }
+}
+
+fn inspect_plan(
+    ui: &mut Terminal<'_>,
+    app: &apps::Application,
+    row: apps::PlanAssessment,
+) -> Result<()> {
+    let plan = row.plan;
+    let c = row.capabilities;
+    writeln!(ui.out, "{} / {plan} | {}", app.name, rule_label(app, &c))?;
+    if plan == "unknown" {
         writeln!(
             ui.out,
-            "{}",
-            json!({"kind":"application_plans", "version":1, "catalog_version":apps::CATALOG_VERSION,
-                   "application":app, "plans":plans})
+            "No edition declared. Verify coverage and permissions independently."
         )?;
-        return Ok(());
     }
+    describe(ui, app, &c)?;
+    if c.fixed_signals.is_none() && !app.signals.is_empty() {
+        writeln!(
+            ui.out,
+            "  Suggested date columns: {}",
+            app.signals.join(", ")
+        )?;
+    }
+    writeln!(ui.out, "Product notes: {}\n{}", app.activity, app.actions)?;
+    let source = app.evidence_source(plan);
+    writeln!(ui.out, "  Evidence source: {source}")?;
+    if app.collection != apps::Collection::Capacity {
+        let vendor = row.provisioning;
+        writeln!(
+            ui.out,
+            "  Vendor provisioning ({:?}): {}",
+            vendor.status, vendor.note
+        )?;
+        if let Some(url) = vendor.source.filter(|url| *url != source) {
+            writeln!(ui.out, "  Provisioning source: {url}")?;
+        }
+        writeln!(
+            ui.out,
+            "  Confirm the plan and assignment owner separately. No changes authorized."
+        )?;
+    }
+    Ok(())
+}
+
+fn browse_plans(ui: &mut Terminal<'_>, app: &apps::Application) -> Result<()> {
+    compare_plans(ui, app)?;
+    writeln!(ui.out, "Source: {}", app.source)?;
+    loop {
+        let key = ui
+            .prompt("Plan key to inspect, or unknown (Enter to return):")?
+            .to_ascii_lowercase();
+        if key.is_empty() {
+            return Ok(());
+        }
+        if let Some(row) = app.plan(&key) {
+            inspect_plan(ui, app, row)?;
+        } else {
+            writeln!(ui.out, "Choose a listed key or unknown.")?;
+        }
+    }
+}
+
+fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application) -> Result<()> {
     writeln!(ui.out, "{} / {}\n{}", app.name, app.id, app.activity)?;
     if app.collection == apps::Collection::Capacity {
         for row in app.plans() {
@@ -1292,24 +1372,7 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
         for note in activity_notes(&c) {
             notes.entry(("Dates", note)).or_default().push(row.plan);
         }
-        let rules = match c.manual_policy {
-            None if c.changes == apps::Support::Conditional => "Seat pilot",
-            None => "Seat review",
-            Some(policy) if policy.operator_defined => {
-                custom = true;
-                "Custom"
-            }
-            Some(_) if c.changes == apps::Support::Manual => "Manual",
-            Some(policy)
-                if policy
-                    .options
-                    .iter()
-                    .any(|o| o.action == evidence::Action::Review) =>
-            {
-                "Review only"
-            }
-            Some(_) => "Keep only",
-        };
+        custom |= c.manual_policy.as_ref().is_some_and(|p| p.operator_defined);
         writeln!(
             ui.out,
             "{:width$}  {:import_width$} {:11} {:11} {:11} {}",
@@ -1317,7 +1380,7 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
             import,
             format!("{:?}", c.activity_api),
             format!("{:?}", row.provisioning.status),
-            rules,
+            rule_label(app, &c),
             pricing_label(c.pricing_models, "both")
         )?;
         notes
@@ -1434,14 +1497,13 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application, json: bool) -> 
     writeln!(ui.out, "{}", app.actions)?;
     writeln!(
         ui.out,
-        "For prerequisites and rules: seatwise app catalog {} --plan PLAN",
+        "For prerequisites and rules: seatwise app plans {} --plan PLAN",
         app.id
     )?;
     Ok(())
 }
 
-fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Result<()> {
-    let c = app.capabilities(plan);
+fn describe(ui: &mut Terminal<'_>, app: &apps::Application, c: &apps::Capabilities) -> Result<()> {
     if app.collection == apps::Collection::Capacity {
         writeln!(ui.out, "  Known meters: {}", c.plan_keys.join(", "))?;
         if let Some(meter) = c.capacity {
@@ -1455,6 +1517,13 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
         return capacity::hint(ui, app);
     }
     if app.collection == apps::Collection::People {
+        if c.audit == apps::Support::Unsupported {
+            writeln!(
+                ui.out,
+                "  This plan lacks the People CSV required for a Figma audit."
+            )?;
+            return Ok(());
+        }
         writeln!(
             ui.out,
             "  Seatwise: People CSV required | supplemental Activity Logs API {:?} | changes {:?}",
@@ -1492,19 +1561,24 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, plan: &str) -> Resul
             format.key()
         )?;
     }
-    for note in activity_notes(&c) {
+    for note in activity_notes(c) {
         writeln!(ui.out, "  Dates: {note}")?;
     }
     if let Some(sku) = c.native_sku {
         writeln!(ui.out, "  Required license SKU: {sku}")?;
     }
     if let Some(access) = c.read_access {
-        writeln!(ui.out, "  Reader prerequisites: {access}")?;
+        let label = if c.activity_api == apps::Support::Conditional {
+            "Reader prerequisites"
+        } else {
+            "Evidence notes (no live reader for this selection)"
+        };
+        writeln!(ui.out, "  {label}: {access}")?;
     }
     if let Some(preset) = c.preset {
         writeln!(ui.out, "  Optional policy: {preset}")?;
     }
-    if let Some(policy) = c.manual_policy {
+    if let Some(policy) = &c.manual_policy {
         if policy.operator_defined {
             writeln!(
                 ui.out,
@@ -1901,7 +1975,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     let vendor = app.provisioning(plan);
     if !json {
         writeln!(ui.out, "Catalog capabilities for this plan:")?;
-        describe(ui, app, plan)?;
+        describe(ui, app, &app.capabilities(plan))?;
         writeln!(
             ui.out,
             "{} | plan {plan} (declared)\n{}\n{:?}: {}\n{}",
@@ -2483,10 +2557,30 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             plan.as_deref().unwrap_or("unknown"),
             *json,
         ),
-        Some(AppCommand::Plans { application, json }) => {
+        Some(AppCommand::Plans {
+            application,
+            plan,
+            json,
+        }) => {
             let app = apps::find(application)
                 .ok_or("unknown application; use a key from `seatwise app catalog`")?;
-            compare_plans(ui, app, *json)
+            let selected = plan.as_deref().map(|key| app.plan(key)
+                .ok_or("unlisted plan; use a key from `seatwise app plans APPLICATION` or `unknown`"))
+                .transpose()?;
+            if *json {
+                let (metadata, plans) = match selected {
+                    Some(row) => (plan_metadata(app, row.plan), vec![row]),
+                    None => (json!(app), app.plans().collect()),
+                };
+                let report = json!({"kind":"application_plans", "version":1, "catalog_version":apps::CATALOG_VERSION,
+                                    "application":metadata, "plans":plans});
+                writeln!(ui.out, "{report}")?;
+                Ok(())
+            } else if let Some(row) = selected {
+                inspect_plan(ui, app, row)
+            } else {
+                compare_plans(ui, app)
+            }
         }
         Some(AppCommand::List) => list(ui, &profiles()?),
         Some(AppCommand::Add(options)) => {
@@ -2925,8 +3019,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "0" => {
                 if let Some(app) = discovery::application(ui)? {
-                    compare_plans(ui, app, false)?;
-                    writeln!(ui.out, "Source: {}", app.source)?;
+                    browse_plans(ui, app)?;
                 }
             }
             "3" | "7" => {
@@ -3527,9 +3620,14 @@ fn connect(ui: &mut Terminal<'_>, config: &Path, app: &apps::Application) -> Res
     };
     let figma = app.collection == apps::Collection::People;
     if figma && !config.try_exists()? {
-        compare_plans(ui, app, false)?;
-        setup::init(ui, config, false)?;
-        if !config.try_exists()? {
+        let Some(edition) = wizard::choose_plan(ui, app, "unknown")? else {
+            return Ok(false);
+        };
+        let plan = match edition.as_str() {
+            "unknown" => None,
+            key => Some(apps::people_plan(key).ok_or("unsupported Figma plan")?),
+        };
+        if !setup::create(ui, config, setup::Start::Subscription(plan))? {
             return Ok(false);
         }
     }

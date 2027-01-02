@@ -154,7 +154,9 @@ impl Options {
 }
 
 fn new_contract(ui: &mut Terminal<'_>, app: &Application) -> Result<Option<PathBuf>> {
-    let plan = wizard::choose_plan(ui, app, "unknown")?;
+    let Some(plan) = wizard::choose_plan(ui, app, "unknown")? else {
+        return Ok(None);
+    };
     let Some(meter) = app.capabilities(&plan).capacity else {
         writeln!(
             ui.out,
@@ -221,7 +223,7 @@ fn new_contract(ui: &mut Terminal<'_>, app: &Application) -> Result<Option<PathB
 }
 
 pub(super) fn guided(ui: &mut Terminal<'_>, app: &Application) -> Result<()> {
-    compare_plans(ui, app, false)?;
+    compare_plans(ui, app)?;
     let contract = match ui
         .prompt("Capacity contract TOML or :new (Enter to cancel):")?
         .as_str()

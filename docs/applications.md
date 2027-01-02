@@ -6,7 +6,9 @@ Run `seatwise` in a terminal, or search `seatwise app catalog [text]`. Work in a
 
 Choose **0** to compare plans without creating a profile or **1** to connect. Search by name, key or category, or press Enter to browse eight results at a time. Use `n` and `p` to page, `/` to search again, or Enter at the selection prompt to cancel. Choose a displayed number or type a matching key. If nothing matches, `custom` starts with your own CSV and rules. For CrowdStrike, Jamf and Workday, **1** opens a [quantity comparison](#compare-contract-quantities) instead of creating a profile.
 
-When connecting, accept the suggested profile key, enter a new one for a separate subscription or type `-` to cancel. For mapped apps, choose a listed plan number, type an edition key, or choose `0` when unsure. `?` compares editions without changing the selection. Enter keeps the current plan (`unknown` on a new profile). Choose the actual authority for the license; leave `manual` if unsure. Figma uses its own setup.
+When connecting, accept the suggested profile key or enter a new one for a separate subscription. Choose a plan by number or key, or `0` when unsure. Enter keeps the current plan (`unknown` on a new profile). Type `-` at either prompt to cancel. At the plan prompt, `?` compares editions, `?NUMBER` or `?KEY` previews one and `?0` shows the fallback. If no editions are listed, `?` also shows the fallback. A preview never selects a plan or saves a file.
+
+For mapped apps you can type an unlisted edition key. Verify its capabilities independently. Choose the system that controls the license by number or owner key, or leave `manual` if unsure. This routes review, not permission to change access. When connecting Figma without an existing policy, [the plan determines which setup options appear](first-audit.md#guided-setup).
 
 After setup the home screen shows common audit and reporting tasks. Type `?` for the full menu, including verification and shared agreements. Existing task numbers and saved profile keys work without expanding it.
 
@@ -1344,13 +1346,21 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v70 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v71 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
 ### Compare plans before setup
 
-Run `seatwise app plans slack` with an exact catalog key, or enter `?` at the subscription prompt when connecting or editing a mapped profile. Comparing plans does not select an edition, read accounts or create a profile. Press Enter afterward to keep the existing selection. `unknown` shows what is available without a declared edition. It's the only row if no plan keys are listed.
+Choose **0** at home, select an application and enter a plan key to inspect it. Press Enter to return. Alternatively, run `seatwise app plans slack` with an exact catalog key. Unlike `app catalog` search, `app plans zoom` never includes ZoomInfo. Comparing plans does not select an edition, read accounts or create a profile.
+
+```sh
+seatwise app plans zoom --plan pro-workplace
+seatwise app plans slack --plan enterprise-plus --json
+seatwise app plans workday --plan flex-credits
+```
+
+`--plan` accepts only an exact listed edition or meter key, or `unknown` to inspect the fallback. Unlisted keys fail rather than returning fallback results. `unknown` is the only row if no editions are listed. Selected `application_plans` v1 JSON contains exactly one row in `plans`, with the edition's evidence link in `application.source` and date columns in `application.signals`. Product notes can cover other editions; use the selected row for eligibility.
 
 Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Report** names a local report and **Live API** describes optional activity collection. Figma uses the People CSV directly, not `app import`. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
 
@@ -1360,7 +1370,7 @@ In catalog and plan JSON, `capabilities.native_activity` accompanies `native_for
 
 `seatwise app plans freshdesk --json` returns `application_plans` v1 with the catalog revision, application metadata and one `capabilities` and `provisioning` assessment per plan. `pricing_models` lists allowed billing bases (empty when disabled). A non-null `fixed_signals` lists mandatory date columns in order; other plans can still have source- or rule-specific restrictions. Use `app check PROFILE` for the eligible sources after setup.
 
-Run `seatwise app catalog claude --plan team --json` to inspect `capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
+Run `seatwise app plans claude --plan team --json` to inspect `plans[0].capabilities.manual_policy.options`. These are local rule choices, not executable actions. A non-null `license` or `target` fixes that exact normalized key. For example, Team permits `downgrade` only from `premium` to `standard`. Even an unrestricted downgrade needs a separate destination with a `keep` rule. `access_loss` marks options requiring additional evidence and acknowledgement. `operator_defined: true` means the generic vocabulary applies, not that the vendor offers those operations. Figma returns `manual_policy: null` and uses its own seat-only policy.
 
 For explicit, suggested Seatwise policies use `seatwise app add zoom --recommended --coverage-days 120` or the guided menu. These are not vendor inactivity definitions. Enter the actual continuous coverage of **all** signals. Short coverage blocks proposals. The Zoom policy expects `licensed` and `basic`, with `last_active`, `last_hosted` and a separately validated `last_paid_feature` date. Recent hosting alone does not establish paid feature use. Check recordings, scheduled meetings and the destination's limits before any downgrade. `github-copilot` and `microsoft-365-copilot` offer `copilot` add-on removal only, with the catalog signals; never remove membership or the base suite. Without opt-in, no license rules are inferred. Unknown tiers need review.
 

@@ -465,11 +465,26 @@ impl Application {
             .iter()
             .copied()
             .chain(["unknown"])
-            .map(|plan| PlanAssessment {
-                plan,
-                capabilities: self.capabilities(plan),
-                provisioning: self.provisioning(plan),
-            })
+            .map(|plan| self.assess(plan))
+    }
+
+    /// Inspect one exact listed edition or the explicit `unknown` fallback.
+    /// Unlike [`Self::capabilities`], this rejects unlisted keys.
+    pub fn plan(&self, key: &str) -> Option<PlanAssessment> {
+        let plan = if key == "unknown" {
+            "unknown"
+        } else {
+            *self.plan_keys().iter().find(|&&plan| plan == key)?
+        };
+        Some(self.assess(plan))
+    }
+
+    fn assess(&self, plan: &'static str) -> PlanAssessment {
+        PlanAssessment {
+            plan,
+            capabilities: self.capabilities(plan),
+            provisioning: self.provisioning(plan),
+        }
     }
 
     pub(crate) fn plan_keys(&self) -> &'static [&'static str] {
@@ -1005,6 +1020,12 @@ impl Application {
             ),
             Collection::Mapped | Collection::Capacity => (Unsupported, None),
         };
+        // Mapped exports have their own read requirements, even without an API.
+        let read_access = match self.collection {
+            Collection::Mapped | Collection::CopilotSeats => read_access,
+            _ if activity_api == Conditional => read_access,
+            _ => None,
+        };
         let native_format = match self.id {
             "slack" if plan == "enterprise-plus" => Some(NativeReport::SlackActivity),
             "slack" if membership.is_some() => Some(NativeReport::SlackBilling),
@@ -1063,9 +1084,10 @@ impl Application {
                 },
             })
         });
+        let seat_audit = self.supports_seat_audit(plan);
         let manual_policy = self.manual_policy(plan);
         let changes = match &manual_policy {
-            None if self.collection == Collection::Capacity => Unsupported,
+            None if !seat_audit => Unsupported,
             None if plan == "enterprise" => Conditional,
             Some(policy)
                 if policy
@@ -1098,7 +1120,7 @@ impl Application {
                 Collection::People | Collection::Capacity
             ))
             .then_some(super::collector::FORMAT),
-            inventory: if self.collection == Collection::Capacity {
+            inventory: if !seat_audit {
                 Unsupported
             } else if self.collection == Collection::People
                 || matches!(
@@ -1177,11 +1199,7 @@ impl Application {
             plan_keys,
             pricing_models: self.pricing_models(plan),
             fixed_signals,
-            audit: if self.collection == Collection::Capacity {
-                Unsupported
-            } else {
-                Supported
-            },
+            audit: if seat_audit { Supported } else { Unsupported },
             preset: match self.id {
                 "microsoft-365" if membership.is_some() => Some(
                     "seat: one assigned member per SKU, including disabled accounts. Protect admins, services and integration owners. Review only; no pricing or changes.",
@@ -1354,6 +1372,16 @@ impl Application {
                 _ => None,
             },
             changes,
+        }
+    }
+
+    pub(super) fn supports_seat_audit(&self, plan: &str) -> bool {
+        match self.collection {
+            Collection::Capacity => false,
+            Collection::People => {
+                super::people_plan(plan).is_none_or(crate::FigmaPlan::has_people_csv_export)
+            }
+            _ => true,
         }
     }
 
