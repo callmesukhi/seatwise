@@ -675,7 +675,7 @@ impl Workspace<'_> {
         )?)
     }
 
-    fn decision_scenario(
+    pub(super) fn decision_scenario(
         &self,
         today: Date,
         audit_json: &[u8],

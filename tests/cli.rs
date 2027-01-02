@@ -11951,9 +11951,11 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
         &["--preview", "--quantities", "training:pro"],
     ]
     .concat();
-    let refused = review_all(&quantities);
-    assert!(!refused.status.success() && refused.stdout.is_empty());
-    assert!(text(&refused.stderr).contains("accepted access loss"));
+    for extra in [&[][..], &["--feasible"]] {
+        let refused = review_all(&[&quantities[..], extra].concat());
+        assert!(!refused.status.success() && refused.stdout.is_empty());
+        assert!(text(&refused.stderr).contains("accepted access loss"));
+    }
     assert_eq!(
         review_all(&[&quantities[..], &["--include-access-loss"]].concat())
             .status
@@ -14324,6 +14326,116 @@ fn offline_reply_checks_pin_both_files_and_disclose_only_counts() {
 }
 
 #[test]
+fn feasible_quantities_exclude_only_blocked_counts_on_the_full_shared_invoice() {
+    use seatwise::apps::portfolio::{Workspace, decisions::Decision};
+    use serde_json::{Value, json};
+    let dir = shared_agreement("feasible-quantities");
+    let terms = dir.0.join("seatwise.d/agreements/suite.toml");
+    let original = fs::read_to_string(&terms).unwrap();
+    fs::write(&terms, format!(
+        "{original}\n[commitment]\ntiers=['custom/east/pro','custom/east/basic','gong/west/standard']\nmaximum=4\n"
+    )).unwrap();
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/west.toml",
+            "seatwise.d/east.toml",
+            "seatwise.d/agreements/suite.toml",
+            "west.csv",
+            "east.csv",
+        ],
+    );
+    let saved =
+        Workspace::from_files(files.iter().map(|(name, bytes)| (*name, bytes.as_slice()))).unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let mut request = saved.decision_template(day).unwrap();
+    fs::write(dir.0.join("audit.json"), &request.audit_json).unwrap();
+    request
+        .sheet
+        .record("east", 2, Decision::Accepted, Some("case-7"))
+        .unwrap();
+    let (bytes, pin) = request.sheet.export().unwrap();
+    fs::write(dir.0.join("reply.json"), &bytes).unwrap();
+    let run = |flags: &[&str]| {
+        run_in(
+            &dir.0,
+            &[
+                &[
+                    "review",
+                    "--all",
+                    "--from",
+                    "audit.json",
+                    "--decisions",
+                    "reply.json",
+                    "--sheet-sha256",
+                    &pin,
+                    "--preview",
+                ][..],
+                flags,
+            ]
+            .concat(),
+        )
+    };
+    let strict = run(&["--quantities", "east:pro", "--json"]);
+    assert!(!strict.status.success() && strict.stdout.is_empty());
+    assert_eq!(run(&["--feasible"]).status.code(), Some(2));
+    let flags = ["--quantities", "east:pro", "--feasible", "--json"];
+    for extra in [
+        &["--export", "not-saved.json"][..],
+        &["--notice-within", "30"],
+        &["--include-access-loss"],
+        &["--by-application"],
+    ] {
+        assert_eq!(run(&[&flags[..3], extra].concat()).status.code(), Some(2));
+    }
+    assert!(!dir.0.join("not-saved.json").exists());
+    let out = run(&flags);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let offline = saved
+        .compare_feasible_quantities(day, &request.audit_json, &request.sheet, "east", "pro")
+        .unwrap();
+    assert_eq!(result["version"], 2);
+    assert_eq!(result["decisions"]["sheet_sha256"], pin);
+    assert_eq!(result["comparison"], json!(offline.comparison));
+    assert_eq!(
+        result["above_cap"],
+        json!([{"quantity":1,"limit":"agreement"}])
+    );
+    assert_eq!(offline.comparison.estimates.len(), 1);
+    assert_eq!(offline.comparison.best_renewal_quantity, 0);
+    assert_eq!(offline.comparison.current_monthly_cents, 9500);
+    let screen = run(&flags[..3]);
+    assert!(text(&screen.stdout).contains("Above agreement cap (not priced): 1"));
+    for private in ["case-7", "east", "west", "suite", "@"] {
+        assert!(!text(&out.stdout).contains(private));
+        assert!(!text(&screen.stdout).contains(private));
+    }
+    assert_eq!(fs::read(dir.0.join("reply.json")).unwrap(), bytes);
+    // Holding West at zero leaves East's accepted top-up above the pool cap.
+    request
+        .sheet
+        .record("west", 2, Decision::Accepted, Some("case-8"))
+        .unwrap();
+    assert!(
+        saved
+            .compare_feasible_quantities(
+                day,
+                &request.audit_json,
+                &request.sheet,
+                "west",
+                "standard"
+            )
+            .is_err()
+    );
+    fs::write(dir.0.join("west.csv"), b"").unwrap();
+    let stale = run(&flags);
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+}
+
+#[test]
 fn quantity_preview_reprices_the_whole_invoice_and_never_exports_a_worklist() {
     use seatwise::apps::portfolio::decisions::Decision;
     use serde_json::Value;
@@ -14387,6 +14499,12 @@ fn quantity_preview_reprices_the_whole_invoice_and_never_exports_a_worklist() {
     let result = run(&[&flags[..], &["--json"]].concat());
     let preview: Value = serde_json::from_slice(&result.stdout).unwrap();
     let report = &preview["comparison"];
+    assert_eq!(preview["version"], 1);
+    assert!(preview.get("above_cap").is_none());
+    let feasible = run(&[&flags[..], &["--feasible", "--json"]].concat());
+    let within: Value = serde_json::from_slice(&feasible.stdout).unwrap();
+    assert_eq!(within["comparison"], *report);
+    assert_eq!(within["above_cap"], serde_json::json!([]));
     assert_eq!(preview["decisions"]["sheet_sha256"], pin);
     assert_eq!(preview["decisions"]["pending"], 1);
     let offline = saved

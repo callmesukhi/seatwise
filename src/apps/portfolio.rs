@@ -28,7 +28,7 @@ pub use history::{
 pub use notices::{DecisionForecast, Notice, NoticeBand, Notices, RenewalOutlook};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
-pub use quantities::{QuantityComparison, QuantityEstimate};
+pub use quantities::{BlockedQuantity, FeasibleQuantities, QuantityComparison, QuantityEstimate};
 use readiness::EvaluationError;
 pub(crate) use readiness::ScheduleChecks;
 pub use readiness::{CheckBlocker, InputStatus, MappedPin, Schedule, SchedulePins, ScheduledCheck};
@@ -47,7 +47,7 @@ use super::{
     Dependent,
     collector::Scope,
     contracts::{
-        Agreement, AgreementMember, Contract, Projection, RenewalSplit, Stock,
+        Agreement, AgreementMember, Contract, PricingInputs, Projection, RenewalSplit, Stock,
         agreement::SubscriptionIndex,
     },
     evidence::{self, Finding, Outcome, Policy},
@@ -172,6 +172,7 @@ enum Details<'a> {
     Proposals(&'a mut BySubscription<Proposal>),
     FollowUps(&'a mut BySubscription<FollowUp>),
     Records(Scope<'a>, &'a mut Vec<serde_json::Value>),
+    Quantities(Scope<'a>, &'a mut Option<PricingInputs>),
     Baselines(&'a mut Baselines),
     Archive(&'a mut decisions::ArchiveBuilder),
 }
@@ -222,6 +223,21 @@ fn evaluate(
                         && target.workspace == m.scope.workspace
                     {
                         records.extend(rows.iter().map(|row| handoff::audit_record(row, false)));
+                    }
+                }
+                Details::Quantities(target, inputs) => {
+                    if target.application == m.scope.application
+                        && target.workspace == m.scope.workspace
+                    {
+                        **inputs = Some(
+                            summary.quantity_inputs(
+                                m.contract
+                                    .ok_or("expected a mapped profile with a contract")?,
+                                rows,
+                                m.as_of,
+                                m.usage,
+                            )?,
+                        );
                     }
                 }
                 Details::Baselines(book) => {
@@ -283,7 +299,7 @@ fn evaluate(
                                 rows.filter_map(|(n, r)| FollowUp::figma(*n, r)).collect(),
                             );
                         }
-                        Details::Records(..) => {}
+                        Details::Records(..) | Details::Quantities(..) => {}
                         Details::Baselines(_) | Details::Archive(_) => {
                             return Err(at("Figma requires separate approvals"));
                         }

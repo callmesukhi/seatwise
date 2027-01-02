@@ -154,14 +154,14 @@ impl SeatCost {
         }
     }
 
-    fn subtotal(self, commitment: Option<&Commitment>) -> Result<i128, &'static str> {
+    fn subtotal(self, commitment: Option<&Commitment>) -> Result<i128, PricingError> {
         let Some(terms) = commitment else {
             return Ok(self.cents);
         };
         terms
             .shortfall(self.qualifying)
             .map(|fee| self.cents + fee)
-            .ok_or("billing quantity, top-ups or forecast exceed the shared allocation cap")
+            .ok_or(PricingError::AboveCap(AllocationLimit::Subscription))
     }
 }
 
@@ -338,6 +338,61 @@ pub struct Projection {
     pub inventory: BTreeMap<String, Stock>,
 }
 
+/// The first allocation limit that prevents pricing a proposed quantity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllocationLimit {
+    /// A single license tier, including planned demand.
+    Tier,
+    /// A commitment across tiers in one subscription.
+    Subscription,
+    /// A pooled commitment across subscriptions on one invoice.
+    Agreement,
+}
+
+pub(crate) enum PricingError {
+    AboveCap(AllocationLimit),
+    Invalid(&'static str),
+}
+
+impl From<&'static str> for PricingError {
+    fn from(message: &'static str) -> Self {
+        Self::Invalid(message)
+    }
+}
+
+impl PricingError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::AboveCap(AllocationLimit::Tier) => {
+                "assignment, projection or forecast exceeds allocation cap"
+            }
+            Self::AboveCap(AllocationLimit::Subscription) => {
+                "billing quantity, top-ups or forecast exceed the shared allocation cap"
+            }
+            Self::AboveCap(AllocationLimit::Agreement) => {
+                "billable quantities exceed the agreement allocation cap"
+            }
+            Self::Invalid(message) => message,
+        }
+    }
+}
+
+// Retain the validated movements, not an estimate for an over-limit selection.
+pub(crate) struct PricingInputs {
+    inventory: BTreeMap<String, Stock>,
+    usage: Option<UsageCosts>,
+}
+
+impl From<&Projection> for PricingInputs {
+    fn from(bill: &Projection) -> Self {
+        Self {
+            inventory: bill.inventory.clone(),
+            usage: bill.usage.clone(),
+        }
+    }
+}
+
 impl Contract {
     /// Validate pricing and quantity bounds independently of an audit.
     pub fn validate(&self) -> Result<(), &'static str> {
@@ -422,11 +477,9 @@ impl Contract {
 
     /// Project all proposals against a complete, nonempty inventory from the evaluator.
     pub fn project(&self, rows: &[Finding]) -> Result<Projection, &'static str> {
-        self.validate()?;
-        if !self.meters.is_empty() {
-            return Err("metered contracts require a complete usage statement");
-        }
-        self.project_costs(rows, None)
+        let inputs = self.pricing_inputs::<&[u8]>(rows, None)?;
+        self.price_inventory(inputs.inventory, inputs.usage)
+            .map_err(PricingError::message)
     }
 
     /// Price the preceding complete month's measured units alongside the seat projection.
@@ -439,7 +492,18 @@ impl Contract {
         as_of: Date,
         readings: impl Read,
     ) -> Result<Projection, &'static str> {
-        self.validate()?;
+        let inputs = self.pricing_inputs(rows, Some((application, workspace, as_of, readings)))?;
+        self.price_inventory(inputs.inventory, inputs.usage)
+            .map_err(PricingError::message)
+    }
+
+    fn usage_costs(
+        &self,
+        application: &str,
+        workspace: &str,
+        as_of: Date,
+        readings: impl Read,
+    ) -> Result<UsageCosts, &'static str> {
         let month = usage_month(as_of)?;
         let mut costs = UsageCosts {
             month,
@@ -478,14 +542,22 @@ impl Contract {
         if self.meters.is_empty() || !remaining.is_empty() {
             return Err("expected one usage reading per configured meter");
         }
-        self.project_costs(rows, Some(costs))
+        Ok(costs)
     }
 
-    fn project_costs(
+    pub(crate) fn pricing_inputs<R: Read>(
         &self,
         rows: &[Finding],
-        usage: Option<UsageCosts>,
-    ) -> Result<Projection, &'static str> {
+        statement: Option<(&str, &str, Date, R)>,
+    ) -> Result<PricingInputs, &'static str> {
+        self.validate()?;
+        let usage = match statement {
+            Some((application, workspace, date, readings)) => {
+                Some(self.usage_costs(application, workspace, date, readings)?)
+            }
+            None if self.meters.is_empty() => None,
+            None => return Err("metered contracts require a complete usage statement"),
+        };
         if rows.is_empty() {
             return Err("cannot estimate from an empty inventory");
         }
@@ -524,18 +596,18 @@ impl Contract {
                 _ => stock.projected += 1,
             }
         }
-        self.price_inventory(inventory, usage)
+        Ok(PricingInputs { inventory, usage })
     }
 
     // Vary one reviewed movement without re-reading a roster for every quantity.
-    // Assigned stock and metered charges always come from the same priced audit.
+    // Assigned stock and metered charges always come from the same checked audit.
     pub(super) fn with_held_changes(
         &self,
-        accepted: &Projection,
+        accepted: &PricingInputs,
         source: &str,
         target: Option<&str>,
         held: usize,
-    ) -> Result<Projection, &'static str> {
+    ) -> Result<Projection, PricingError> {
         let mut inventory = accepted.inventory.clone();
         let stock = inventory.get_mut(source).ok_or("unknown source license")?;
         stock.projected = stock
@@ -556,7 +628,7 @@ impl Contract {
         &self,
         mut inventory: BTreeMap<String, Stock>,
         usage: Option<UsageCosts>,
-    ) -> Result<Projection, &'static str> {
+    ) -> Result<Projection, PricingError> {
         let mut current = SeatCost::default();
         let mut next = SeatCost::default();
         let mut unchanged = SeatCost::default();
@@ -572,7 +644,7 @@ impl Contract {
                 .checked_add(growth)
                 .ok_or("forecast exceeds supported quantity")?;
             if t.maximum.is_some_and(|m| max_demand > m as usize) {
-                return Err("assignment, projection or forecast exceeds allocation cap");
+                return Err(PricingError::AboveCap(AllocationLimit::Tier));
             }
             let floor = t.purchased.unwrap_or(t.minimum) as usize;
             let after = stock.projected.max(t.minimum as usize);
@@ -600,13 +672,14 @@ impl Contract {
         let metered = usage.as_ref().map_or(0, |u| {
             i128::from(u.active_user_cents) + i128::from(u.consumption_cents)
         });
-        let charge = |cost: SeatCost| {
+        let charge = |cost: SeatCost| -> Result<i64, PricingError> {
             let subtotal = cost.subtotal(self.commitment.as_ref())?;
             let seats = (subtotal * i128::from(10_000 - self.discount_bps) + 5_000) / 10_000;
             let cents = seats.max(i128::from(self.minimum_monthly_cents))
                 + i128::from(self.fixed_monthly_cents)
                 + metered;
-            i64::try_from(cents).map_err(|_| "contract exceeds supported amount")
+            i64::try_from(cents)
+                .map_err(|_| PricingError::Invalid("contract exceeds supported amount"))
         };
         let current = charge(current)?;
         let next = charge(next)?;

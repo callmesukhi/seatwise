@@ -337,7 +337,7 @@ seatwise review --all --from proposals.json --decisions reviewed.decisions.json 
   --sheet-sha256 RESPONSE_SHA256 --preview --quantities sample:pro
 ```
 
-Seatwise rechecks the full audit and prices **one invoice** for every count from zero to the number of accepted changes on that tier. Other accepted changes stay fixed, including those on the same invoice. Pending and declined assignments stay put. A shared invoice needs all members on the same inventory date. If any quantity cannot be priced, including an allocation cap violation, the comparison stops rather than ranking partial results.
+Seatwise rechecks the full audit and prices **one invoice** for every count from zero to the number of accepted changes on that tier. Other accepted changes stay fixed, including those on the same invoice. Pending and declined assignments stay put. A shared invoice needs all members on the same inventory date. By default, the comparison stops if any quantity cannot be priced, including when it exceeds an allocation cap.
 
 For the [sample contract](#contracts-and-deadlines) with both Pro downgrades accepted, the current bill is USD 109 per month:
 
@@ -350,6 +350,10 @@ For the [sample contract](#contracts-and-deadlines) with both Pro downgrades acc
 One downgrade uses the spare Basic seat. The second requires a new Basic seat without lowering the Pro minimum. **Added vs zero** isolates this tier's effect from unused capacity and other selections. **Prepaid top-ups** counts additional destination seats needed after all modeled changes, not a currency amount.
 
 The screen shows zero, the accepted count and the best options. `--json` returns `decision_quantity_preview` v1 with decision counts and digests, plus every `comparison.estimates` row in currency hundredths. `best_renewal_quantity` maximizes annual renewal savings, breaking ties by higher next-month savings, then fewer changes. `best_without_increase` uses the same ranking but excludes bills above today's monthly cost. It is `null` if no quantity qualifies. These are estimates, not confirmed savings. Don't add results across tiers: they may draw on the same stock or commitment.
+
+**When a cap prevents the full move**, add `--feasible` to the command above, or use **24** then `:feasible`. For example, if Basic has a maximum of two seats, one is already assigned and one is spare. One downgrade fits and adds USD 162 to the annual renewal opportunity. Two would require a third Basic seat, so Seatwise lists that count as over the tier cap, without estimating savings for it.
+
+With `--feasible --json`, `decision_quantity_preview` v2 puts each count in either `comparison.estimates` or the top-level `above_cap` list, for example `[{"quantity":2,"limit":"tier"}]`. The first limit encountered is `tier` (including planned demand), `subscription` (a shared commitment within the subscription), or `agreement` (a pooled invoice). The screen shows the largest feasible count alongside zero and the best options. Zero changes on this tier must still fit with all other accepted changes. Missing pricing, incomplete evidence and review limits still stop the comparison.
 
 At least one accepted movement on the requested mapped tier is required. Sheets with any accepted access loss are ineligible. For mixed reviews, add `--hold-figma`; Figma remains unchanged and its separate bill is outside this comparison. This preview never chooses people, edits the sheet or exports a worklist. If you want a different selection, review the specific cases separately and obtain a new response and digest before export.
 

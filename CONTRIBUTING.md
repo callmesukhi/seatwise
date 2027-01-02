@@ -96,6 +96,8 @@ For [notice planning after review](docs/applications.md#plan-renewals-after-revi
 
 For [quantity comparisons](docs/applications.md#compare-accepted-quantities), `workspace.compare_quantities(today, &request.audit_json, &reply, "sample", "pro")?` returns the CLI's nested `comparison`. Verify the reply first with `DecisionSheet::parse_pinned`. The engine varies counts on the rechecked invoice, not individual assignments. Never turn an estimated best count into a selection.
 
+`workspace.compare_feasible_quantities` takes the same arguments. Its `comparison.estimates` and `above_cap` must cover each count exactly once. Only typed allocation limits can exclude a quantity from ranking. Zero must be priced with all other accepted movements held fixed. Never infer a cap from an error string or turn missing pricing into a zero-cost option.
+
 For [per-team review](docs/applications.md#review-separate-subscriptions-privately), call `into_profile("east")` on a fresh pending template. On the operator side, start from the full template and call `merge_profile("east", response)` once per independently verified team. A mismatch leaves that profile untouched. Discard the batch on any error; never infer a team's authority from its reply.
 
 For a [private comparison baseline](docs/applications.md#save-original-assignments), call `seatwise::apps::verification::Baseline::capture(&rows, scope)` after marking unselected proposals as kept. Include every original assignment. `template` and `compare` use the same identity, scope and coverage checks as the original-roster workflow. The host must independently bind the worklist, protect the exact serialized bytes and check dates and provenance before use. The baseline alone isn't a CLI snapshot or authorization.

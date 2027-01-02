@@ -685,14 +685,38 @@ impl<'a> Workspace<'a> {
         key: &str,
         license: &str,
     ) -> Result<super::QuantityComparison, String> {
-        let portfolio = self.preview_decisions(today, audit_json, sheet, false)?;
+        Ok(self
+            .compare_feasible_quantities(today, audit_json, sheet, key, license)?
+            .strict()?)
+    }
+
+    /// Recheck the same inputs as [`Self::compare_quantities`], but report
+    /// quantities above allocation limits separately. Holding this tier at
+    /// zero must be feasible. Any other pricing failure stops the comparison.
+    /// This never selects people, edits decisions or approves changes.
+    pub fn compare_feasible_quantities(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        sheet: &super::decisions::DecisionSheet,
+        key: &str,
+        license: &str,
+    ) -> Result<super::FeasibleQuantities, String> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        let mut inputs = None;
+        let portfolio = self.decision_scenario(
+            today,
+            audit_json,
+            sheet,
+            false,
+            Some(Details::Quantities(profile.scope(), &mut inputs)),
+        )?;
         let selected = portfolio
             .subscriptions
             .iter()
             .find(|s| s.application == profile.application && s.workspace == profile.workspace)
             .ok_or("missing subscription")?;
-        Ok(super::QuantityComparison::checked(
+        Ok(super::FeasibleQuantities::checked(
             key,
             license,
             sheet,
@@ -700,6 +724,7 @@ impl<'a> Workspace<'a> {
                 .contract
                 .as_ref()
                 .ok_or("expected a mapped profile with a contract")?,
+            &inputs.ok_or("expected a mapped subscription")?,
             selected,
             portfolio.subscriptions.iter(),
         )?)

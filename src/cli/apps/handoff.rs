@@ -112,6 +112,9 @@ pub struct Handoff {
     #[arg(long, value_name = "PROFILE:LICENSE", requires_all = ["all", "decisions", "preview"],
           conflicts_with_all = ["app", "select", "export", "by_application", "notice_within", "decision_template", "collect_decisions", "middleware_records", "include_access_loss"])]
     quantities: Option<String>,
+    /// Rank quantities within contract caps and list excluded counts. Zero must fit.
+    #[arg(long, requires = "quantities", conflicts_with_all = ["app", "select", "export", "by_application", "notice_within", "decision_template", "collect_decisions", "middleware_records", "include_access_loss"])]
+    feasible: bool,
     /// Include emails in the new handoff. Requires a records or emails audit.
     #[arg(long, requires = "export", conflicts_with = "preview")]
     emails: bool,
@@ -1508,8 +1511,13 @@ mod tests {
 
     #[test]
     fn guided_quantities_cancel_before_opening_the_audit_or_saving_a_bundle() {
-        for end in ["\n", "reply.json\n\n"] {
-            let prompts = format!("audit.json\n:quantities\n{end}");
+        for end in [
+            ":quantities\n\n",
+            ":quantities\nreply.json\n\n",
+            ":feasible\n\n",
+            ":feasible\nreply.json\n\n",
+        ] {
+            let prompts = format!("audit.json\n{end}");
             let mut input = prompts.as_bytes();
             let mut out = Vec::new();
             let mut ui = Terminal {

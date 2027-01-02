@@ -65,6 +65,7 @@ The Sales Navigator Advanced Plus example must reject a revoked license, reconci
 `contracts outlook` on the shared invoice summary must place both subscriptions and one invoice in the same notice window, preserving the entire USD forecast without the local agreement ID.
 `review --preview --notice-within 90` must match the East-only change with West held unchanged on that invoice. In the mixed example, Figma stays undated and unpriced, not a zero-cost subscription.
 `--preview --quantities east:pro` on the same reply must show one downgrade for the best renewal result but zero to avoid an additional USD 5 next month. Check that the shared floor limits the incremental annual benefit to USD 120.
+With a new nine-seat pooled cap including East Basic and both Pro tiers, rebuild the audit and reply. The strict comparison should stop. Adding `--feasible` should price zero alone and list one downgrade as exceeding the agreement cap.
 The Docusign eSignature example must retain the Admin and Viewer, distinguish one inactive Sender from two other reviews and omit send counts from the joined roster.
 The GitHub Enterprise Cloud example must reconcile four assignments across two organizations, including a protected owner and a paid collaborator, without copying logins or repository names. Only one of the two reviews should count as inactive.
 The standalone JetBrains usage sample must count four All Products Pack sessions across three distinct allocations with a peak of two for 1,800 seconds and 16,200 allocation-seconds of use.

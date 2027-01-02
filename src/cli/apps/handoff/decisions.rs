@@ -16,10 +16,10 @@ use super::{
     Coverage, Current, Disclosure, Handoff, Result, Selection, Terminal, bundle, current_entry,
     export_json, portfolio, snapshot, summarize, worklist,
 };
-use crate::apps::contracts::Contract;
+use crate::apps::contracts::{Contract, PricingInputs};
 use crate::apps::evidence::retain_proposals;
 use crate::apps::portfolio::{
-    PORTFOLIO_LIMIT, Proposal, QuantityComparison,
+    FeasibleQuantities, PORTFOLIO_LIMIT, Proposal,
     decisions::{Decision, DecisionSheet, Item, Movement},
 };
 use crate::cli::managed::{hex_digest, read_artifact};
@@ -237,6 +237,7 @@ enum Output<'a> {
     },
     Quantities {
         json: bool,
+        feasible: bool,
         profile: String,
         license: String,
     },
@@ -244,13 +245,14 @@ enum Output<'a> {
     Guided,
 }
 
-fn quantities(value: &str, json: bool) -> Result<Output<'static>> {
+fn quantities(value: &str, json: bool, feasible: bool) -> Result<Output<'static>> {
     let (profile, license) = value
         .split_once(':')
         .filter(|(key, tier)| crate::apps::valid_key(key) && crate::apps::valid_key(tier))
         .ok_or("expected profile:license for a mapped source tier")?;
     Ok(Output::Quantities {
         json,
+        feasible,
         profile: profile.into(),
         license: license.into(),
     })
@@ -284,7 +286,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Resu
         },
         (false, Some(path)) => Output::Export(path),
         (false, None) if options.preview => match (options.notice_within, &options.quantities) {
-            (_, Some(tier)) => quantities(tier, options.json)?,
+            (_, Some(tier)) => quantities(tier, options.json, options.feasible)?,
             (Some(within), None) => Output::Outlook {
                 json: options.json,
                 within,
@@ -377,7 +379,7 @@ fn process(
         pending,
         scenarios,
         worklists,
-        quantity_contract,
+        quantity_inputs,
         ..
     } = recheck(
         ui,
@@ -433,17 +435,21 @@ fn process(
         }
         Output::Quantities {
             json,
+            feasible,
             profile,
             license,
         } => {
             let selected = scenarios
                 .get(profile.as_str())
                 .ok_or("profile not in this audit")?;
-            let report = QuantityComparison::checked(
+            let (contract, inputs) =
+                quantity_inputs.ok_or("expected a mapped profile with a contract")?;
+            let report = FeasibleQuantities::checked(
                 &profile,
                 &license,
                 sheet.as_ref().ok_or(MISMATCH)?,
-                &quantity_contract.ok_or("expected a mapped profile with a contract")?,
+                &contract,
+                &inputs,
                 &selected.summary,
                 scenarios.values().map(|s| &s.summary),
             )?;
@@ -452,7 +458,17 @@ fn process(
                     "UTC day changed during review; recheck the audit and inventories".into(),
                 );
             }
-            return portfolio::display_quantities(ui, &summary, &report, json);
+            return if feasible {
+                portfolio::display_quantities(
+                    ui,
+                    &summary,
+                    &report.comparison,
+                    Some(&report.above_cap),
+                    json,
+                )
+            } else {
+                portfolio::display_quantities(ui, &summary, &report.strict()?, None, json)
+            };
         }
         Output::Outlook { json, within } => {
             if super::today() != review_day {
@@ -567,7 +583,7 @@ struct Checked<'a> {
     scenarios: BTreeMap<&'a str, portfolio::Scenario>,
     worklists: BTreeMap<&'a str, Value>,
     profiles: BTreeMap<String, snapshot::Entry>,
-    quantity_contract: Option<Contract>,
+    quantity_inputs: Option<(Contract, PricingInputs)>,
 }
 
 fn recheck<'a>(
@@ -706,13 +722,23 @@ fn recheck<'a>(
             checked.worklists.insert(key.as_str(), work);
             projection
         };
+        if matches!(mode, Mode::Review { quantity_profile: Some(target) } if target == key) {
+            let contract = profile
+                .contract
+                .as_ref()
+                .ok_or("expected a mapped profile with a contract")?;
+            let inputs = projection.quantity_inputs(
+                contract,
+                &evaluation.rows,
+                date,
+                evaluation.usage.as_deref(),
+            )?;
+            checked.quantity_inputs = profile.contract.map(|contract| (contract, inputs));
+        }
         checked.scenarios.insert(
             key.as_str(),
             portfolio::Scenario::new(projection, &evaluation.rows),
         );
-        if matches!(mode, Mode::Review { quantity_profile: Some(target) } if target == key) {
-            checked.quantity_contract = profile.contract;
-        }
     }
     audit.check_totals(index + summary.figma_held.as_ref().map_or(0, |h| h.proposals))?;
     if sheet.is_some_and(|sheet| sheet.items().len() != index) {
@@ -765,36 +791,38 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
         }
     } else {
         let response = ui.prompt(
-            "External decision sheet JSON, :apps by application, :outlook by notice deadline, :quantities by tier, or Enter for a pending sheet:",
+            "External decision sheet JSON, :apps by application, :outlook by notice deadline, :quantities by tier, :feasible within caps, or Enter for a pending sheet:",
         )?;
-        let (response, output) =
-            if matches!(response.as_str(), ":apps" | ":outlook" | ":quantities") {
-                let path = ui.prompt("Complete returned decision sheet JSON (Enter to cancel):")?;
-                if path.is_empty() {
+        let (response, output) = if matches!(
+            response.as_str(),
+            ":apps" | ":outlook" | ":quantities" | ":feasible"
+        ) {
+            let path = ui.prompt("Complete returned decision sheet JSON (Enter to cancel):")?;
+            if path.is_empty() {
+                return Ok(());
+            }
+            let output = if matches!(response.as_str(), ":quantities" | ":feasible") {
+                let tier =
+                    ui.prompt("Profile and source license (profile:license, Enter to cancel):")?;
+                if tier.is_empty() {
                     return Ok(());
                 }
-                let output = if response == ":quantities" {
-                    let tier = ui
-                        .prompt("Profile and source license (profile:license, Enter to cancel):")?;
-                    if tier.is_empty() {
-                        return Ok(());
-                    }
-                    quantities(&tier, false)?
-                } else if response == ":outlook" {
-                    Output::Outlook {
-                        json: false,
-                        within: portfolio::notice_window(ui, "today UTC")?,
-                    }
-                } else {
-                    Output::Preview {
-                        json: false,
-                        by_application: true,
-                    }
-                };
-                (path, output)
+                quantities(&tier, false, response == ":feasible")?
+            } else if response == ":outlook" {
+                Output::Outlook {
+                    json: false,
+                    within: portfolio::notice_window(ui, "today UTC")?,
+                }
             } else {
-                (response, Output::Guided)
+                Output::Preview {
+                    json: false,
+                    by_application: true,
+                }
             };
+            (path, output)
+        } else {
+            (response, Output::Guided)
+        };
         if !response.is_empty() {
             return process(
                 ui,

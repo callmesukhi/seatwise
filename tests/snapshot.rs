@@ -55,6 +55,78 @@ fn reviewed_quantities_find_the_spare_seat_without_choosing_a_person() {
 }
 
 #[test]
+fn feasible_quantities_require_a_priced_baseline_and_distinguish_contract_limits() {
+    use seatwise::apps::{contracts::AllocationLimit, portfolio::Workspace};
+
+    let day = "2026-12-20".parse().unwrap();
+    let sample = include_str!("../examples/custom.toml");
+    let check = |profile: &str, usage: &[u8]| {
+        let workspace = Workspace::from_files([
+            ("seatwise.d/training.toml", profile.as_bytes()),
+            ("usage.csv", usage),
+            (
+                "examples/licenses.sample.csv",
+                include_bytes!("../examples/licenses.sample.csv").as_slice(),
+            ),
+        ])
+        .unwrap();
+        let mut request = workspace.decision_template(day).unwrap();
+        for record in [2, 3] {
+            request
+                .sheet
+                .record("training", record, Decision::Accepted, Some("case-5"))
+                .unwrap();
+        }
+        let audit = &request.audit_json;
+        let sheet = &request.sheet;
+        assert!(
+            workspace
+                .compare_quantities(day, audit, sheet, "training", "pro")
+                .is_err()
+        );
+        let original = sheet.to_json().unwrap();
+        let result = workspace.compare_feasible_quantities(day, audit, sheet, "training", "pro");
+        assert_eq!(original, sheet.to_json().unwrap());
+        result
+    };
+    let compare = |profile: &str| check(profile, b"");
+    let capped = sample.replace("maximum = 5", "maximum = 2");
+    let pooled = format!("{sample}\n[contract.commitment]\ntiers=['pro','basic']\nmaximum=7\n");
+    for (profile, limit) in [
+        (&capped, AllocationLimit::Tier),
+        (&pooled, AllocationLimit::Subscription),
+    ] {
+        let report = compare(profile).unwrap();
+        assert_eq!(report.above_cap.len(), 1);
+        assert_eq!(report.above_cap[0].quantity, 2);
+        assert_eq!(report.above_cap[0].limit, limit);
+        let priced = report.comparison;
+        assert_eq!(priced.estimates.len(), 2);
+        assert_eq!(priced.best_renewal_quantity, 1);
+        assert_eq!(priced.best_without_increase, Some(1));
+        assert_eq!(priced.estimates[1].incremental_annual_savings_cents, 16200);
+    }
+    let growth = capped.replace("maximum = 2", "maximum = 2, planned_additions = 1");
+    let held = compare(&growth).unwrap();
+    assert_eq!(held.comparison.best_renewal_quantity, 0);
+    assert_eq!(held.above_cap.len(), 2);
+    assert!(compare(&growth.replace("additions = 1", "additions = 2")).is_err());
+    assert!(compare(&capped.replace("purchased = 5", "purchased = 3")).is_err());
+    assert!(compare(&capped.replace("monthly_cents = 500", "monthly_cents = 2000")).is_err());
+    let metered = format!(
+        "usage='usage.csv'\n{capped}\n[contract.meters]\n\
+         credits={{basis='consumption', included=100, block_size=10, block_cents=55}}\n"
+    );
+    let usage = b"application,workspace,month,meter,basis,units\ncustom,sample,2026-11,credits,consumption,111\n";
+    let priced = check(&metered, usage).unwrap().comparison;
+    assert_eq!(priced.current_monthly_cents, 11010);
+    assert_eq!(priced.estimates[0].renewal_annual_savings_cents, 27000);
+    assert_eq!(priced.estimates[1].renewal_annual_savings_cents, 43200);
+    assert!(check(&metered, b"application,workspace,month,meter,basis,units\n").is_err());
+    assert!(check(&metered, &usage.repeat(2)).is_err());
+}
+
+#[test]
 fn okta_group_checks_one_tier_across_independently_paged_members_and_accounts() {
     use seatwise::apps::portfolio::Workspace;
 

@@ -24,9 +24,9 @@ use crate::apps::{
     contracts::agreement,
     evidence::{Action, Finding, Outcome},
     portfolio::{
-        ApplicationHistory, ApplicationOverview, CostChange, Costs, History, InputStatus,
-        PortfolioOwnership, Prepaid, Proposal, QuantityComparison, RenewalOutlook, ScheduleChecks,
-        ScheduleGuard, Totals, Trend,
+        ApplicationHistory, ApplicationOverview, BlockedQuantity, CostChange, Costs, History,
+        InputStatus, PortfolioOwnership, Prepaid, Proposal, QuantityComparison, RenewalOutlook,
+        ScheduleChecks, ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -1070,6 +1070,7 @@ pub(super) fn display_quantities(
     ui: &mut Terminal<'_>,
     decisions: &super::handoff::decisions::Summary,
     report: &QuantityComparison,
+    above_cap: Option<&[BlockedQuantity]>,
     json: bool,
 ) -> Result<()> {
     if json {
@@ -1079,12 +1080,15 @@ pub(super) fn display_quantities(
             version: u8,
             decisions: &'a super::handoff::decisions::Summary,
             comparison: &'a QuantityComparison,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            above_cap: Option<&'a [BlockedQuantity]>,
         }
         let preview = Preview {
             kind: "decision_quantity_preview",
-            version: 1,
+            version: if above_cap.is_some() { 2 } else { 1 },
             decisions,
             comparison: report,
+            above_cap,
         };
         writeln!(ui.out, "{}", serde_json::to_string(&preview)?)?;
         return Ok(());
@@ -1105,6 +1109,32 @@ pub(super) fn display_quantities(
         report.currency,
         decimal(report.current_monthly_cents)
     )?;
+    if let Some(blocked) = above_cap {
+        use crate::apps::contracts::AllocationLimit;
+        writeln!(
+            ui.out,
+            "Accepted on this tier: {}. Ranking only quantities within allocation caps.",
+            report.estimates.len() + blocked.len() - 1
+        )?;
+        for (limit, label) in [
+            (AllocationLimit::Tier, "tier"),
+            (AllocationLimit::Subscription, "subscription"),
+            (AllocationLimit::Agreement, "agreement"),
+        ] {
+            let counts: Vec<_> = blocked
+                .iter()
+                .filter(|b| b.limit == limit)
+                .map(|b| b.quantity.to_string())
+                .collect();
+            if !counts.is_empty() {
+                writeln!(
+                    ui.out,
+                    "Above {label} cap (not priced): {}",
+                    counts.join(", ")
+                )?;
+            }
+        }
+    }
     writeln!(
         ui.out,
         "Estimated reductions ({}), negative amounts are costs:\nChanges   Next month   Annual renewal   Added vs zero   Prepaid top-ups",
@@ -1112,7 +1142,10 @@ pub(super) fn display_quantities(
     )?;
     for option in &report.estimates {
         if option.quantity == 0
-            || option.quantity + 1 == report.estimates.len()
+            || report
+                .estimates
+                .last()
+                .is_some_and(|last| last.quantity == option.quantity)
             || option.quantity == report.best_renewal_quantity
             || Some(option.quantity) == report.best_without_increase
         {

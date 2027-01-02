@@ -5,10 +5,13 @@ use std::cmp::Reverse;
 use serde::Serialize;
 
 use super::{
-    Contract, Summary,
+    Contract, Finding, Summary,
     decisions::{Decision, DecisionSheet},
 };
-use crate::apps::{contracts::agreement::Forecast, evidence::Action};
+use crate::apps::{
+    contracts::{AllocationLimit, PricingError, PricingInputs, agreement::Forecast},
+    evidence::Action,
+};
 
 /// One complete invoice forecast in hundredths of its currency. Negative savings are costs.
 #[derive(Debug, Serialize)]
@@ -60,17 +63,75 @@ pub struct QuantityComparison {
     /// Same ranking without increasing next month's bill over current spend.
     /// Absent if even the other accepted changes preclude this.
     pub best_without_increase: Option<usize>,
-    /// Every quantity from zero through the accepted count, in order.
+    /// Priced quantities in ascending order, starting at zero. Strict comparisons
+    /// include every count through the accepted quantity.
     pub estimates: Vec<QuantityEstimate>,
 }
 
-impl QuantityComparison {
+/// One quantity excluded from ranking, with no inferred cost or savings.
+#[derive(Debug, Serialize)]
+pub struct BlockedQuantity {
+    /// Number of changes modeled on the source tier.
+    pub quantity: usize,
+    /// First allocation limit exceeded.
+    pub limit: AllocationLimit,
+}
+
+/// A complete partition of zero through the accepted count on one tier.
+#[derive(Debug, Serialize)]
+pub struct FeasibleQuantities {
+    /// Only priced quantities participate in the ranking.
+    pub comparison: QuantityComparison,
+    /// Counts that exceed a contract cap, in ascending order.
+    pub above_cap: Vec<BlockedQuantity>,
+}
+
+impl Summary {
+    pub(crate) fn quantity_inputs(
+        &self,
+        contract: &Contract,
+        rows: &[Finding],
+        date: jiff::civil::Date,
+        usage: Option<&[u8]>,
+    ) -> Result<PricingInputs, &'static str> {
+        if let Some(bill) = self
+            .billing
+            .as_ref()
+            .or_else(|| self.agreement.as_ref()?.before_agreement.as_ref())
+        {
+            return Ok(PricingInputs::from(bill));
+        }
+        // A cap may have withheld the entire accepted projection. Recover only
+        // checked quantities and metered charges, never a price beyond the cap.
+        contract.pricing_inputs(
+            rows,
+            usage.map(|bytes| {
+                (
+                    self.application.as_str(),
+                    self.workspace.as_str(),
+                    date,
+                    bytes,
+                )
+            }),
+        )
+    }
+}
+
+impl FeasibleQuantities {
+    pub(crate) fn strict(self) -> Result<QuantityComparison, &'static str> {
+        if let Some(blocked) = self.above_cap.first() {
+            return Err(PricingError::AboveCap(blocked.limit).message());
+        }
+        Ok(self.comparison)
+    }
+
     // Only call with freshly checked decisions and the resulting accepted-only summaries.
     pub(crate) fn checked<'a>(
         key: &str,
         license: &str,
         sheet: &DecisionSheet,
         contract: &Contract,
+        accepted: &PricingInputs,
         selected: &Summary,
         subscriptions: impl Iterator<Item = &'a Summary>,
     ) -> Result<Self, &'static str> {
@@ -92,11 +153,6 @@ impl QuantityComparison {
             count += 1;
         }
         let share = selected.agreement.as_ref();
-        let accepted = selected
-            .billing
-            .as_ref()
-            .or_else(|| share?.before_agreement.as_ref())
-            .ok_or("quantity comparison requires a priced selection")?;
         let mut members = Vec::new();
         if let Some(share) = share {
             for other in subscriptions {
@@ -118,18 +174,22 @@ impl QuantityComparison {
                 }
             }
         }
-        let quote = |quantity| {
+        let quote = |quantity| -> Result<_, PricingError> {
             let target = movement.target.as_deref();
             let bill = contract.with_held_changes(accepted, license, target, count - quantity)?;
             let (monthly, next, annual) = if let Some(share) = share {
                 let component = (selected.as_of.as_str(), Some(&bill), &share.minimums);
-                let Forecast::Priced(invoice) = share
+                let invoice = match share
                     .terms
                     .project(members.iter().copied().chain([component]))?
-                else {
-                    return Err(
-                        "every quantity requires a complete, priced shared invoice within its limits",
-                    );
+                {
+                    Forecast::Priced(invoice) => invoice,
+                    Forecast::AboveCap => {
+                        return Err(PricingError::AboveCap(AllocationLimit::Agreement));
+                    }
+                    Forecast::Incomplete => {
+                        return Err("a complete, priced shared invoice is required".into());
+                    }
                 };
                 (
                     invoice.current_monthly_cents,
@@ -153,12 +213,20 @@ impl QuantityComparison {
             };
             Ok((monthly, estimate))
         };
-        let (current_monthly_cents, held) = quote(0)?;
+        let (current_monthly_cents, held) = quote(0).map_err(PricingError::message)?;
         let held_annual = held.renewal_annual_savings_cents;
+        let mut above_cap = Vec::new();
         let mut estimates = Vec::with_capacity(count + 1);
         estimates.push(held);
         for quantity in 1..=count {
-            let (_, mut estimate) = quote(quantity)?;
+            let (_, mut estimate) = match quote(quantity) {
+                Ok(priced) => priced,
+                Err(PricingError::AboveCap(limit)) => {
+                    above_cap.push(BlockedQuantity { quantity, limit });
+                    continue;
+                }
+                Err(PricingError::Invalid(message)) => return Err(message),
+            };
             estimate.incremental_annual_savings_cents =
                 estimate.renewal_annual_savings_cents - held_annual;
             estimates.push(estimate);
@@ -172,17 +240,20 @@ impl QuantityComparison {
             .filter(|e| e.next_month_savings_cents >= 0)
             .max_by_key(|e| e.rank());
         Ok(Self {
-            application: selected.application.clone(),
-            as_of: selected.as_of.clone(),
-            license: license.into(),
-            action: movement.action,
-            target: movement.target.clone(),
-            subscriptions: members.len() + 1,
-            currency: contract.currency.clone(),
-            current_monthly_cents,
-            best_renewal_quantity: best.quantity,
-            best_without_increase: within.map(|e| e.quantity),
-            estimates,
+            above_cap,
+            comparison: QuantityComparison {
+                application: selected.application.clone(),
+                as_of: selected.as_of.clone(),
+                license: license.into(),
+                action: movement.action,
+                target: movement.target.clone(),
+                subscriptions: members.len() + 1,
+                currency: contract.currency.clone(),
+                current_monthly_cents,
+                best_renewal_quantity: best.quantity,
+                best_without_increase: within.map(|e| e.quantity),
+                estimates,
+            },
         })
     }
 }

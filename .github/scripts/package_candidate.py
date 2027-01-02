@@ -2630,6 +2630,27 @@ def check_agreement(directory, run):
             or interval["applications"]["custom"]["currencies"] != trends["trends"][0]["currencies"]):
         raise SystemExit("Application comparison lost the effect of the pooled commitment")
 
+    # The nine prepaid Pro seats already fill the pool. A Basic top-up cannot fit.
+    terms = profiles / "agreements/suite.toml"
+    original = terms.read_bytes()
+    terms.write_text(example.split("```", 1)[0] + '\n[commitment]\nmaximum = 9\n'
+                     'tiers = ["custom/east/pro", "custom/west/pro", "custom/east/basic"]\n', encoding="ascii")
+    run("audit", "--all", "--only", "east,west", "--report-details", "proposals", "--export", "capped.json")
+    decisions = ("review", "--all", "--from", "capped.json")
+    run(*decisions, "--decision-template", "--export", "capped-sheet.json")
+    response = json.loads((directory / "capped-sheet.json").read_bytes())
+    response["items"][0].update(decision="accepted", reference="ticket-1")
+    reply = directory / "capped-reply.json"
+    reply.write_text(json.dumps(response), encoding="ascii")
+    flags = (*decisions, "--decisions", reply.name, "--preview", "--quantities", "east:pro", "--json")
+    run(*flags, expected=1)
+    feasible = json.loads(run(*flags, "--feasible"))
+    if (feasible["version"] != 2 or feasible["above_cap"] != [{"quantity": 1, "limit": "agreement"}]
+            or feasible["comparison"]["estimates"] != [held_tier]
+            or feasible["comparison"]["best_renewal_quantity"] != 0):
+        raise SystemExit("Over-cap quantities must not enter the shared invoice ranking")
+    terms.write_bytes(original)
+
 
 def check_peaks(directory, run):
     with (directory / "seatwise.d/demo.toml").open("a", encoding="utf-8") as profile:
