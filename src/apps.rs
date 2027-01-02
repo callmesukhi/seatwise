@@ -89,7 +89,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 77;
+pub const CATALOG_VERSION: u32 = 78;
 
 pub(crate) fn people_plan(key: &str) -> Option<crate::FigmaPlan> {
     use crate::FigmaPlan::{Enterprise, Organization, Professional};
@@ -219,6 +219,9 @@ impl Application {
     pub fn evidence_source(&self, plan: &str) -> &'static str {
         match (self.id, plan) {
             ("clickup", "enterprise") => "https://developer.clickup.com/reference/getuser",
+            ("claude", "enterprise-usage") => {
+                "https://platform.claude.com/docs/en/api/organization/analytics/users/list"
+            }
             ("slack", "enterprise-plus") => {
                 "https://docs.slack.dev/reference/methods/admin.analytics.members.activity/"
             }
@@ -235,6 +238,7 @@ impl Application {
         match self.id {
             _ if !self.supports_seat_audit(plan) => &[],
             "microsoft-365" if self.plan_keys().contains(&plan) => &[],
+            "claude" if plan == "enterprise-usage" => &[],
             "slack" if membership::Membership::for_plan(self.id, plan).is_some() => &[],
             "gong" if plan == "foundation" => &[],
             "zoom" if zoom_workplace(self.id, plan) => &[Prepaid],
@@ -287,6 +291,9 @@ impl Application {
     ) -> Result<(), &'static str> {
         contract.validate()?;
         match self.id {
+            "claude" if plan == "enterprise-usage" => {
+                Err("Claude seat activity does not establish annual commitments or usage charges")
+            }
             "microsoft-365" if !self.can_price(plan) => Err(
                 "Microsoft 365 enabled units do not establish subscription prices or renewal terms",
             ),
@@ -738,7 +745,7 @@ impl Application {
             ),
             "claude" => (
                 match plan {
-                    "enterprise" => Documented,
+                    "enterprise" | "enterprise-usage" => Documented,
                     "team" => Unsupported,
                     _ => Unknown,
                 },
@@ -1178,7 +1185,7 @@ pub const CATALOG: &[Application] = &[
         id: "claude",
         name: "Claude",
         collection: Collection::Mapped,
-        activity: "Team or Enterprise: map dated use across Chat, Claude Code, Design and Cowork. Spend or weekly totals are not last-use dates.",
+        activity: "Map dated use across Claude products. For single-tier Enterprise, compare per-user Analytics dates with independently verified use. Spend or weekly totals are not last-use dates.",
         actions: "Check the agreement. On Team, confirm spare Standard capacity before reviewing a Premium downgrade. Current single-tier Enterprise seats have no such downgrade.",
         source: "https://support.claude.com/en/articles/12883420-view-usage-analytics-for-team-and-enterprise-plans",
         signals: &["last_active"],

@@ -455,6 +455,8 @@ pub enum ImportFormat {
     Asana,
     /// Postman Enterprise team-scoped Active users Analytics JSON pages.
     Postman,
+    /// Minimized Claude Enterprise Analytics JSON for a single-tier organization.
+    Claude,
     /// Zendesk Show Many Users JSON for paid agent seat review.
     Zendesk,
     /// Docker Business Desktop Insights CSV for assigned product licenses.
@@ -515,6 +517,7 @@ impl ImportFormat {
             Self::Airtable => NativeReport::Airtable,
             Self::Asana => NativeReport::Asana,
             Self::Postman => NativeReport::Postman,
+            Self::Claude => NativeReport::Claude,
             Self::Zendesk => NativeReport::Zendesk,
             Self::Docker => NativeReport::Docker,
             Self::Gemini => NativeReport::Gemini,
@@ -1471,6 +1474,11 @@ fn compare_plans(ui: &mut Terminal<'_>, app: &apps::Application) -> Result<()> {
             ui.out,
             "Import checks inventory only. Supply independent paid work dates for both Lucidchart and Lucidspark."
         )?;
+    } else if app.id == "claude" {
+        writeln!(
+            ui.out,
+            "Choose enterprise-usage only for single-tier Enterprise seats. Supply dated use, not spend. Legacy or mixed tiers use mapped evidence."
+        )?;
     } else if app.id == "datadog" {
         writeln!(
             ui.out,
@@ -1696,6 +1704,7 @@ fn native_import(format: NativeReport) -> ImportFormat {
         NativeReport::Airtable => ImportFormat::Airtable,
         NativeReport::Asana => ImportFormat::Asana,
         NativeReport::Postman => ImportFormat::Postman,
+        NativeReport::Claude => ImportFormat::Claude,
         NativeReport::Zendesk => ImportFormat::Zendesk,
         NativeReport::Docker => ImportFormat::Docker,
         NativeReport::Gemini => ImportFormat::Gemini,
@@ -1796,6 +1805,9 @@ fn source_label(kind: SourceKind) -> &'static str {
         }
         SourceKind::Native(NativeReport::Postman) => {
             "Postman Enterprise Active users JSON (--format postman, one team, independent work required)"
+        }
+        SourceKind::Native(NativeReport::Claude) => {
+            "Claude Enterprise Analytics JSON (--format claude, per-user range, independent other use)"
         }
         SourceKind::Native(NativeReport::Airtable) => {
             "Airtable Enterprise Scale JSON (--format airtable, redacted non-Hub snapshot and separate paid work)"
@@ -2308,6 +2320,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 }
                 "gemini" => {
                     "Gemini imports require an eligible Workspace plan, a Google customer ID, catalog signals and at most 180 days of Workspace activity."
+                }
+                "claude" => {
+                    "Claude imports require enterprise-usage, an organization UUID and a last_claude_activity window of at most 366 days. Otherwise use mapped evidence."
                 }
                 "google-workspace" => {
                     "Workspace JSON needs a listed edition, Google customer ID, last_login and last_active, and one keep or review rule named after the edition."
@@ -3819,6 +3834,7 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
                     | NativeReport::Asana
                     | NativeReport::Intercom
                     | NativeReport::Canva
+                    | NativeReport::Claude
                     | NativeReport::Postman
                     | NativeReport::Outreach
                     | NativeReport::Zendesk
@@ -3909,6 +3925,8 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
     };
     let roster = ui.prompt(if format == Some(ImportFormat::SlackBilling) {
             "Trusted paid-role roster CSV with billing flags, access dates and independent human activity:"
+        } else if format == Some(ImportFormat::Claude) {
+            "Trusted Claude Enterprise seat roster with invitation counts and independent last_other_use:"
         } else if format == Some(ImportFormat::SlackActivity) {
             "Trusted full-member roster with Slack organization roles and independent last_other_use:"
         } else if graph_usage.is_some() {
@@ -3993,6 +4011,9 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
             }
             ImportFormat::Postman => {
                 "Postman Active users JSON with team query and complete pages:"
+            }
+            ImportFormat::Claude => {
+                "Minimized Claude Enterprise Analytics JSON with unfiltered per-user range pages:"
             }
             ImportFormat::Airtable => {
                 "Redacted Airtable enterprise and user batches JSON with as_of:"
@@ -4416,6 +4437,7 @@ pub(super) fn renewals(
 
 struct Evaluation {
     rows: Vec<Finding>,
+    claude_enterprise: Option<evidence::ClaudeEnterprise>,
     creative_cloud: Option<evidence::CreativeCloud>,
     incident_response: Option<evidence::IncidentResponse>,
     itsm: Option<evidence::Itsm>,
@@ -4672,6 +4694,7 @@ fn evaluate_bytes(
     )?;
     let evidence::Evaluated {
         mut rows,
+        claude_enterprise,
         creative_cloud,
         incident_response,
         itsm,
@@ -4719,6 +4742,7 @@ fn evaluate_bytes(
         .map_err(|_| "cannot read metered usage statement")?;
     Ok(Evaluation {
         rows,
+        claude_enterprise,
         creative_cloud,
         incident_response,
         itsm,
@@ -4793,6 +4817,7 @@ fn display_mapped_summary(
 ) -> Result<()> {
     let Evaluation {
         rows,
+        claude_enterprise,
         creative_cloud,
         incident_response,
         itsm,
@@ -4810,6 +4835,13 @@ fn display_mapped_summary(
         summary.audited,
         decision_counts(summary.changes, summary.reviews, summary.keeps)
     )?;
+    if let Some(counts) = claude_enterprise {
+        writeln!(
+            ui.out,
+            "Claude Enterprise: {} assigned | {} pending invitations | {} purchased | {} available | not invoice savings",
+            counts.assigned, counts.pending_invites, counts.purchased, counts.available
+        )?;
+    }
     if let Some(counts) = creative_cloud {
         writeln!(
             ui.out,

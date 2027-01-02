@@ -536,6 +536,7 @@ impl Scope<'_> {
             let date = match format {
                 NativeReport::Graph | NativeReport::Docker => EvidenceDate::Refresh,
                 NativeReport::Notion
+                | NativeReport::Claude
                 | NativeReport::SlackActivity
                 | NativeReport::Docusign
                 | NativeReport::LeverActivity

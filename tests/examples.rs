@@ -5263,6 +5263,245 @@ fn documented_evidence(heading: &str) -> (&'static str, &'static str) {
 }
 
 #[test]
+fn claude_enterprise_reconciles_capacity_but_only_reviews_dated_inactivity() {
+    use seatwise::apps::{
+        NativeReport, SourceKind, Support,
+        collector::Scope,
+        evidence::{Action, Classification, Outcome},
+        find, portfolio,
+    };
+    let app = find("claude").unwrap();
+    let scope = Scope {
+        application: app.id,
+        workspace: "work",
+        account: Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+    };
+    let (roster, report) = documented_evidence("### Claude Enterprise activity");
+    let day = jiff::civil::date(2026, 12, 20);
+    let mut policy = app.recommended_policy_for("enterprise-usage").unwrap();
+    policy.coverage_days = Some(180);
+    let caps = app.capabilities(&policy.plan);
+    assert_eq!(caps.activity_import, Support::Conditional);
+    assert_eq!(caps.changes, Support::Unsupported);
+    assert!(caps.pricing_models.is_empty());
+    for account in [
+        None,
+        Some("team"),
+        Some("00000000-0000-0000-0000-000000000000"),
+    ] {
+        assert!(Scope { account, ..scope }.validate_policy(&policy).is_err());
+    }
+    let import = |csv: &str| {
+        NativeReport::Claude.import(scope, &policy, csv.as_bytes(), report.as_bytes(), day, 180)
+    };
+    let joined = import(roster).unwrap();
+    let evaluate = |data: &[u8]| scope.evaluate_inventory(data, &policy, day, None).unwrap();
+    let result = evaluate(&joined);
+    let seats = result.claude_enterprise.unwrap();
+    assert_eq!(
+        (
+            seats.assigned,
+            seats.pending_invites,
+            seats.purchased,
+            seats.available
+        ),
+        (5, 2, 20, 13)
+    );
+    let rows = result.rows;
+    assert!(rows[..3].iter().all(|r| r.outcome == Outcome::Keep));
+    assert_eq!(rows[1].last_active, Some(day));
+    assert_eq!(rows[2].last_active, Some(jiff::civil::date(2026, 12, 17)));
+    assert!(rows[3..].iter().all(|r| r.outcome == Outcome::Review));
+    assert_eq!(rows[3].classification, Classification::Inactive);
+    assert_eq!(rows[4].classification, Classification::InsufficientEvidence);
+    assert_eq!(rows[4].last_active, None);
+    let positive = import(&roster.replace("2026-09-01", "2026-12-01")).unwrap();
+    assert_eq!(evaluate(&positive).rows[4].outcome, Outcome::Keep);
+    for other in ["2026-01-01", "2026-12-21", "unknown"] {
+        let input =
+            import(&roster.replacen(",20,2026-12-20,", &format!(",20,2026-12-20,{other}"), 2))
+                .unwrap();
+        assert_eq!(
+            evaluate(&input).rows[1].classification,
+            Classification::InsufficientEvidence
+        );
+    }
+    let lag = import(&roster.replace(",20,2026-12-20,", ",20,2026-12-19,")).unwrap();
+    assert_eq!(
+        evaluate(&lag).rows[3].classification,
+        Classification::InsufficientEvidence
+    );
+    for malformed in [
+        roster.replace("enterprise-usage", "enterprise"),
+        roster.replace("2026-12-20,enterprise", "2026-12-19,enterprise"),
+        roster.replace("2026-01-10", ""),
+        roster.replace(",active,user,", ",invited,user,"),
+        roster.replace(",user,false,", ",admin,false,"),
+        roster.replace(",user,false,", ",custom,false,"),
+        roster.replace(",user,false,", ",user,true,"),
+        roster.replace(",user,false,", ",guest,false,"),
+        roster.replace("user_ExampleA", "user_ExampleB"),
+        roster.replace("user_ExampleA", "user_"),
+        roster.replace(",5,2,20,", ",4,2,20,"),
+        roster.replace(",5,2,20,", ",5,16,20,"),
+        roster.replace(",5,2,20,", ",5,2,19,"),
+        roster.replacen(",5,2,20,", ",5,3,20,", 1),
+        roster.replacen(",5,2,20,", ",5,2,21,", 1),
+    ] {
+        assert!(
+            scope
+                .evaluate(malformed.as_bytes(), &policy, day, None)
+                .is_err(),
+            "{malformed}"
+        );
+    }
+    let contract = toml::from_str(
+        "currency='USD'\nmodel='prepaid'\ntiers.seat={monthly_cents=500,purchased=20}",
+    )
+    .unwrap();
+    let priced = portfolio::Mapped {
+        contract: Some(&contract),
+        ..portfolio::Mapped::new(scope, day, &joined, &policy)
+    };
+    assert!(
+        portfolio::audit(&[priced], &[])
+            .unwrap_err()
+            .contains("usage charges")
+    );
+    policy.coverage_days = None;
+    assert_eq!(
+        scope.evaluate(&joined[..], &policy, day, None).unwrap()[3].classification,
+        Classification::InsufficientEvidence
+    );
+    policy.days = 367;
+    let sources = scope.sources(&policy).unwrap();
+    assert!(sources.iter().any(|s| s.kind == SourceKind::Mapped));
+    assert!(
+        !sources
+            .iter()
+            .any(|s| matches!(s.kind, SourceKind::Native(_) | SourceKind::Api))
+    );
+    policy.licenses.get_mut("seat").unwrap().inactive = Action::Unassign;
+    assert!(scope.validate_policy(&policy).is_err());
+    policy.licenses.get_mut("seat").unwrap().inactive = Action::Review;
+    policy.signals.pop();
+    assert!(scope.validate_policy(&policy).is_err());
+}
+
+#[test]
+fn claude_analytics_requires_exact_members_individual_dates_and_complete_range_pages() {
+    use seatwise::apps::{NativeReport, collector::Scope, find};
+    use serde_json::{Value, json};
+    let scope = Scope {
+        application: "claude",
+        workspace: "work",
+        account: Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+    };
+    let (roster, body) = documented_evidence("### Claude Enterprise activity");
+    let report: Value = serde_json::from_str(body).unwrap();
+    let day = jiff::civil::date(2026, 12, 20);
+    let policy = find("claude")
+        .unwrap()
+        .recommended_policy_for("enterprise-usage")
+        .unwrap();
+    let import = |pages: &Value, period| {
+        NativeReport::Claude.import(
+            scope,
+            &policy,
+            roster.as_bytes(),
+            pages.to_string().as_bytes(),
+            day,
+            period,
+        )
+    };
+    let joined = String::from_utf8(import(&report, 180).unwrap()).unwrap();
+    assert!(!joined.contains("example-next"));
+    let invalid = joined.replace("2026-06-24", "2026-06-23");
+    assert!(
+        scope
+            .evaluate(invalid.as_bytes(), &policy, day, None)
+            .is_err()
+    );
+    let mut early = report.clone();
+    early["starting_date"] = json!("2025-12-31");
+    assert!(import(&early, 355).is_err());
+    for (path, bad) in [
+        (
+            "/organization_id",
+            json!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+        ),
+        ("/starting_date", json!("2026-06-25")),
+        ("/ending_date", json!("2026-12-20")),
+        ("/pages/0/page", json!("unexpected")),
+        ("/pages/0/next_page", Value::Null),
+        ("/pages/1/page", json!("skipped")),
+        ("/pages/1/next_page", json!("example-next")),
+        ("/pages/1/next_page", json!("more")),
+        ("/pages/0/data/0/user", Value::Null),
+        (
+            "/pages/0/data/0/user",
+            json!(["user", "user_ExampleA", "jo@example.com"]),
+        ),
+        ("/pages/0/data/0/user/type", json!("group")),
+        ("/pages/0/data/0/user/id", json!("user_Examplea")),
+        ("/pages/0/data/0/user/id", json!("user_ExampleB")),
+        (
+            "/pages/1/data/0/user/email_address",
+            json!("JO@example.com"),
+        ),
+        ("/pages/1/data/0/distinct_user_count", json!(1)),
+        ("/pages/1/data/0/last_activity_date", json!("2026-06-23")),
+        ("/pages/1/data/0/last_activity_date", json!("2026-12-21")),
+        (
+            "/pages/1/data/0/last_activity_date",
+            json!("2026-12-01T00:00:00Z"),
+        ),
+    ] {
+        let mut changed = report.clone();
+        *changed.pointer_mut(path).unwrap() = bad;
+        assert!(import(&changed, 180).is_err(), "{path}");
+    }
+    for (path, field) in [
+        ("/pages/0", "page"),
+        ("/pages/1", "next_page"),
+        ("/pages/0/data/0", "last_activity_date"),
+        ("/pages/0/data/0", "distinct_user_count"),
+    ] {
+        let mut changed = report.clone();
+        changed
+            .pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(field)
+            .unwrap();
+        assert!(import(&changed, 180).is_err(), "{field}");
+    }
+    let mut filtered = report.clone();
+    filtered["filter[]"] = json!(["user_id:user_ExampleA"]);
+    assert!(import(&filtered, 180).is_err());
+    let mut extra = report.clone();
+    extra["pages"][0]["data"][0]["chat_metrics"] = json!({});
+    assert!(import(&extra, 180).is_err());
+    let duplicate = body.replacen("\"page\": null", "\"page\": null, \"page\": null", 1);
+    assert!(
+        NativeReport::Claude
+            .import(
+                scope,
+                &policy,
+                roster.as_bytes(),
+                duplicate.as_bytes(),
+                day,
+                180
+            )
+            .is_err()
+    );
+    let mut missing = report;
+    missing["pages"][1]["data"].as_array_mut().unwrap().pop();
+    assert!(import(&missing, 180).is_err());
+}
+
+#[test]
 fn lucid_suite_counts_protected_users_and_requires_work_evidence_in_both_products() {
     use seatwise::apps::{
         NativeReport, SourceKind, Support,

@@ -1358,6 +1358,31 @@ def check_evidence(directory, binary, run):
             or summary["opportunities"]["inactive"] != 1 or summary.get("billing") is not None):
         raise SystemExit("Unexpected Airtable Editor reconciliation")
 
+    example = guide.split("### Claude Enterprise activity\n", 1)[1].split("\n### ", 1)[0]
+    organization = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    run("app", "add", "claude", "--plan", "enterprise-usage", "--account", organization,
+        "--recommended", "--coverage-days", "180")
+    complete_roster("claude", "claude", "claude-seats.csv", example.split("```csv\n")[1].split("```")[0])
+    pages = json.loads(example.split("```json\n")[1].split("```")[0])
+    report = directory / "claude-activity.json"
+    report.write_text(json.dumps(pages), encoding="ascii")
+    command = ("app", "import", "claude", "--format", "claude", "--roster", "claude-seats.csv",
+               "--report", report.name, "--as-of", "2026-12-20", "--period", "180")
+    run(*command, "--out", "claude.csv")
+    verified = run(*command, "--verify", "claude.csv")
+    audit = run("audit", "--app", "claude", "claude.csv", "--as-of", "2026-12-20", "--export", "claude.json")
+    summary = json.loads((directory / "claude.json").read_bytes())["summary"]
+    if ("5 assigned | 2 pending invitations | 20 purchased | 13 available" not in audit
+            or any(key in audit + verified for key in ("@", organization, "user_Example", "2026-07-03"))
+            or summary["changes"] or summary["reviews"] != 2 or summary["keeps"] != 3
+            or summary["opportunities"]["inactive"] != 1 or summary["billing"] is not None):
+        raise SystemExit("Unexpected Claude Enterprise capacity, activity, charges or disclosure")
+    pages["pages"].pop()
+    report.write_text(json.dumps(pages), encoding="ascii")
+    run(*command, "--out", "partial-claude.csv", expected=1)
+    if (directory / "partial-claude.csv").exists():
+        raise SystemExit("Incomplete Claude Analytics produced an inventory")
+
     example = guide.split("### Postman team seats\n", 1)[1].split("\n### ", 1)[0]
     run("app", "add", "postman", "--plan", "enterprise", "--account", "7009",
         "--recommended", "--coverage-days", "180")

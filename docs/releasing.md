@@ -42,6 +42,7 @@ Before delivery, the [collection calendar](applications.md#plan-scheduled-collec
 
 Compare `app collector-formats --json` with both workshop CSV headers and the private specification version. The workshop collector must request eight ordinary and four premium dates. Its completed response contains eleven dates and one unknown. Neither check should identify users or the account.
 The LastPass example must separate seven enrolled users and two reservations from three available licenses. Reject an inconsistent reservation count and never suggest access changes or invoice savings.
+The [Claude Enterprise example](applications.md#claude-enterprise-activity) must match the saved inventory, show 13 available seats after invitations, distinguish one inactive user from one missing observation, and reject a truncated report without writing a file.
 The LinkedIn Recruiter example must reject a Hiring Collaborator and distinguish one inactive Searcher from three other reviews without exposing activity dates, estimating savings or proposing changes.
 The ServiceNow ITSM example must report two excess allocations, four reviews and one inactive user. Reject an unrefreshed allocation and never suggest removing a role or group.
 The standalone Jamf example must reject a blank statement, compare 43 macOS devices with 40 purchased, omit the account label from the comparison and refuse a mismatched platform. Reject named-seat setup for aggregate subscriptions.

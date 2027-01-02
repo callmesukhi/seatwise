@@ -567,7 +567,7 @@ impl Application {
             "zendesk" => super::ZENDESK_PLANS,
             "docker" => super::DOCKER_PLANS,
             "jira" | "confluence" => &["free", "standard", "premium", "enterprise"],
-            "claude" => &["team", "enterprise"],
+            "claude" => &["team", "enterprise", "enterprise-usage"],
             "zoom" => &[
                 "basic",
                 "pro",
@@ -590,6 +590,9 @@ impl Application {
     }
 
     pub(crate) fn fixed_signals(&self, plan: &str) -> Option<&'static [&'static str]> {
+        if self.id == "claude" && plan == "enterprise-usage" {
+            return Some(&["last_claude_activity", "last_other_use"]);
+        }
         if self.id == "slack" && plan == "enterprise-plus" {
             return Some(&["last_read_or_post", "last_other_use"]);
         }
@@ -919,6 +922,12 @@ impl Application {
                     }
                 }),
             ),
+            Collection::Mapped if membership == Some(Membership::Claude) => (
+                Unsupported,
+                Some(
+                    "Offline Enterprise Analytics range pages require read:analytics and last_activity_date. Verify unfiltered individual results and delayed or excluded use. Never give Seatwise an API key.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Postman) => (
                 Unsupported,
                 Some(if plan == "enterprise" {
@@ -1052,6 +1061,7 @@ impl Application {
             "salesforce" if plan_keys.contains(&plan) => Some(NativeReport::Salesforce),
             "outreach" => Some(NativeReport::Outreach),
             "asana" if asana_logs => Some(NativeReport::Asana),
+            "claude" if membership.is_some() => Some(NativeReport::Claude),
             "postman" if plan == "enterprise" => Some(NativeReport::Postman),
             "cursor" if plan == "enterprise" => Some(NativeReport::Cursor),
             "airtable" if plan == "enterprise-scale" => Some(NativeReport::Airtable),
@@ -1159,7 +1169,11 @@ impl Application {
             },
             activity_import: if matches!(
                 native_format,
-                Some(NativeReport::MicrosoftLicenses | NativeReport::LeverActivity)
+                Some(
+                    NativeReport::MicrosoftLicenses
+                        | NativeReport::LeverActivity
+                        | NativeReport::Claude
+                )
             ) {
                 Conditional
             } else if let Some(dates) = &native_activity {
@@ -1171,6 +1185,7 @@ impl Application {
             } else if matches!(
                 self.id,
                 "chatgpt-enterprise"
+                    | "claude"
                     | "notion"
                     | "jira"
                     | "confluence"
@@ -1213,6 +1228,9 @@ impl Application {
             fixed_signals,
             audit: if seat_audit { Supported } else { Unsupported },
             preset: match self.id {
+                "claude" if membership.is_some() => Some(
+                    "seat: review only. Confirm single-tier usage-based Enterprise, all assigned members, pending invitations and purchased seats. Verify other use independently. No pricing or changes.",
+                ),
                 "microsoft-365" if membership.is_some() => Some(
                     "seat: one assigned member per SKU, including disabled accounts. Protect admins, services and integration owners. Review only; no pricing or changes.",
                 ),

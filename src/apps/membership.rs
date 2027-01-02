@@ -8,7 +8,8 @@ use super::{
     Application,
     contracts::Contract,
     evidence::{
-        CreativeCloud, IncidentResponse, Itsm, LastPass, Marketo, Microsoft365, Observation,
+        ClaudeEnterprise, CreativeCloud, IncidentResponse, Itsm, LastPass, Marketo, Microsoft365,
+        Observation,
     },
     reports::microsoft_licenses,
 };
@@ -61,6 +62,7 @@ pub(super) enum Membership {
     Linear,
     Calendly,
     Canva,
+    Claude,
     Clickup,
     Cursor,
     Datadog,
@@ -115,6 +117,7 @@ impl Membership {
             ("adobe-creative-cloud", _) if ADOBE.contains(&plan) => Some(Self::Adobe),
             ("apollo", "organization") => Some(Self::Apollo),
             ("canva", "enterprise") => Some(Self::Canva),
+            ("claude", "enterprise-usage") => Some(Self::Claude),
             ("lucidchart", "enterprise-suite") => Some(Self::Lucid),
             ("slack", _) if SLACK_FAIR.contains(&plan) => Some(Self::Slack),
             ("slack", "enterprise-plus") => Some(Self::SlackEnterprise),
@@ -178,6 +181,17 @@ impl Membership {
                 "product_profiles",
                 "api_allocations",
                 "used_licenses",
+                "purchased_seats",
+                "activity_through",
+            ],
+            Self::Claude => &[
+                "snapshot_date",
+                "product_scope",
+                "member_status",
+                "member_role",
+                "integration_owner",
+                "active_seats",
+                "pending_invites",
                 "purchased_seats",
                 "activity_through",
             ],
@@ -633,6 +647,7 @@ impl Membership {
                 "a recent invitee booking alone does not confirm host activity",
             ),
             Self::Adobe
+            | Self::Claude
             | Self::Datadog
             | Self::Lucid
             | Self::Linear
@@ -714,6 +729,7 @@ fn postman_privileged(roles: &str, plan: &str) -> Result<bool, &'static str> {
 pub(super) struct Population {
     expected: Option<(usize, usize)>,
     apollo_profiles: BTreeMap<String, String>,
+    pub(super) claude_enterprise: Option<ClaudeEnterprise>,
     pub(super) creative_cloud: Option<CreativeCloud>,
     pub(super) incident_response: Option<IncidentResponse>,
     pub(super) itsm: Option<Itsm>,
@@ -876,6 +892,7 @@ impl Population {
             product,
             Membership::Adobe
                 | Membership::Apollo
+                | Membership::Claude
                 | Membership::Microsoft365
                 | Membership::Mailchimp
                 | Membership::Greenhouse
@@ -1081,6 +1098,45 @@ impl Population {
                 let (api_only, reason) = self.marketo(plan, total, as_of, &get)?;
                 review = reason;
                 api_only
+            }
+            Membership::Claude => {
+                if get("product_scope") != plan
+                    || super::evidence::date(get("snapshot_date"), as_of) != Some(as_of)
+                    || !get("user_id").strip_prefix("user_").is_some_and(|id| {
+                        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                    })
+                {
+                    return Err(
+                        "confirm single-tier Claude Enterprise, snapshot date and tagged user IDs",
+                    );
+                }
+                let pending: usize = get("pending_invites")
+                    .parse()
+                    .map_err(|_| "confirm pending Claude invitations separately")?;
+                let purchased: usize = get("purchased_seats")
+                    .parse()
+                    .map_err(|_| "confirm purchased Claude Enterprise seats")?;
+                let available = purchased
+                    .checked_sub(total)
+                    .and_then(|n| n.checked_sub(pending))
+                    .ok_or("Claude assignments and pending invitations exceed purchased seats")?;
+                if purchased < 20
+                    || self
+                        .claude_enterprise
+                        .is_some_and(|c| c.purchased != purchased)
+                {
+                    return Err("confirm one Claude Enterprise allocation of at least 20 seats");
+                }
+                self.claude_enterprise = Some(ClaudeEnterprise {
+                    assigned: total,
+                    pending_invites: pending,
+                    purchased,
+                    available,
+                });
+                if super::evidence::date(get("activity_through"), as_of) != Some(as_of) {
+                    review = Some("verify Claude activity coverage through the inventory date");
+                }
+                pending
             }
             Membership::Slack | Membership::SlackEnterprise => {
                 if get("product_scope") != plan
@@ -1663,6 +1719,9 @@ impl Population {
             return Err("inconsistent workspace population counts");
         }
         let privileged = match (product, get("member_role")) {
+            (Membership::Claude, "user") => false,
+            (Membership::Claude, "admin" | "owner" | "primary-owner" | "custom") => true,
+            (Membership::Claude, _) => return Err("confirm the Claude organization role"),
             (Membership::Slack | Membership::SlackEnterprise, "primary-owner") => {
                 self.owners += 1;
                 true
@@ -1953,6 +2012,7 @@ impl Population {
             Membership::AirtableWorkspace
             | Membership::AirtableOrganization
             | Membership::Apollo
+            | Membership::Claude
             | Membership::Datadog
             | Membership::Gong
             | Membership::Microsoft365

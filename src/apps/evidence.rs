@@ -534,6 +534,19 @@ pub fn evaluate_with_grants(
     grants.scope().evaluate(reader, policy, as_of, Some(grants))
 }
 
+/// Single-tier Claude Enterprise seat capacity, separate from usage charges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaudeEnterprise {
+    /// Active named assignments, including protected members.
+    pub assigned: usize,
+    /// Pending invitations that reserve seats but have no activity to review.
+    pub pending_invites: usize,
+    /// Current purchased allocation.
+    pub purchased: usize,
+    /// Seats remaining after assignments and invitations, not invoice savings.
+    pub available: usize,
+}
+
 /// Reconciled Creative Cloud license consumption for one named-user product.
 /// The number of people reviewed can be smaller than `named_allocations`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,6 +629,8 @@ pub struct Microsoft365 {
 pub struct Evaluated {
     /// Private assignment findings in original CSV order.
     pub rows: Vec<Finding>,
+    /// Present only for reconciled single-tier Claude Enterprise seats.
+    pub claude_enterprise: Option<ClaudeEnterprise>,
     /// Present only for a reconciled Creative Cloud named-user bundle.
     pub creative_cloud: Option<CreativeCloud>,
     /// Present only for a reconciled Datadog Incident Response bundle.
@@ -816,6 +831,7 @@ fn inspect_csv(
     let membership =
         profile.and_then(|p| super::membership::Membership::for_plan(p.application, &policy.plan));
     let datadog = membership == Some(super::membership::Membership::Datadog);
+    let claude = membership == Some(super::membership::Membership::Claude);
     let lever_inventory = membership == Some(super::membership::Membership::Lever)
         && imported
         && !collector
@@ -885,6 +901,8 @@ fn inspect_csv(
                     "unexpected Zoom column; use only roster and activity fields, never meeting or recording details"
                 } else if mural.is_some() {
                     "unexpected Mural column; map only the required roster and activity evidence"
+                } else if claude {
+                    "unexpected Claude column; use only the starter roster, never conversations or prompts"
                 } else if membership == Some(super::membership::Membership::LastPass) {
                     "unexpected LastPass column; use only the starter roster, never vault contents or raw events"
                 } else if membership == Some(super::membership::Membership::Recruiter) {
@@ -1170,6 +1188,9 @@ fn inspect_csv(
         if datadog && assigned.is_none() {
             return Err("confirm every Datadog bundle seat assignment date");
         }
+        if claude && assigned.is_none() {
+            return Err("confirm every current Claude Enterprise seat assignment date");
+        }
         if membership == Some(super::membership::Membership::Recruiter) && assigned.is_none() {
             return Err("confirm every current Recruiter Searcher permission assignment date");
         }
@@ -1310,14 +1331,16 @@ fn inspect_csv(
                 (Outcome::Keep, "recent Google Workspace service event")
             }
             ("false", Some(_), Some(_), ..)
-                if (slack_enterprise || datadog)
+                if (slack_enterprise || datadog || claude)
                     && observations
                         .iter()
                         .all(|s| s.last.is_some() || get(&s.column).is_empty())
                     && observations.iter().any(|s| s.recent == Some(true)) =>
             {
                 last_active = observations.iter().filter_map(|s| s.last).max();
-                let reason = if datadog {
+                let reason = if claude {
+                    "recent Claude Enterprise use"
+                } else if datadog {
                     "recent Datadog on-call duty or qualifying incident action"
                 } else if observations
                     .iter()
@@ -1631,6 +1654,8 @@ fn inspect_csv(
                     item.reason = "inactive by policy; verify LastPass recovery, shared access and SSO needs without disabling access";
                 } else if datadog {
                     item.reason = "inactive by policy; verify Datadog response coverage, automatic seat claims and peak billing";
+                } else if claude {
+                    item.reason = "inactive by policy; check Claude coverage, provisioning and renewal terms before reviewing access";
                 } else if membership == Some(super::membership::Membership::SlackEnterprise) {
                     item.reason =
                         "inactive by policy; verify other Slack use and Enterprise+ contract terms";
@@ -1697,6 +1722,7 @@ fn inspect_csv(
     Ok((
         Evaluated {
             rows: result,
+            claude_enterprise: population.claude_enterprise,
             creative_cloud: population.creative_cloud,
             incident_response: population.incident_response,
             itsm: population.itsm,

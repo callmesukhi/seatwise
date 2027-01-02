@@ -370,6 +370,8 @@ pub(super) fn configure(
             } else {
                 "Airtable root enterprise account ID beginning with ent (required, not an org unit):"
             }
+        } else if app.id == "claude" && capabilities.preset.is_some() {
+            "Lowercase Claude organization UUID (required for single-tier Enterprise):"
         } else if app.id == "postman" && capabilities.preset.is_some() {
             "Numeric Postman team ID (required, not an organization or workspace ID):"
         } else if app.id == "cursor" && capabilities.preset.is_some() {

@@ -18,6 +18,7 @@ mod atlassian;
 mod box_users;
 mod canva;
 mod chatgpt;
+mod claude;
 pub(super) mod clickup;
 mod cursor;
 mod datadog_seats;
@@ -66,6 +67,8 @@ pub enum NativeReport {
     Graph,
     /// ChatGPT Enterprise or Edu workspace analytics user report.
     Chatgpt,
+    /// Minimized Claude Enterprise Analytics per-user range pages.
+    Claude,
     /// Notion Enterprise Admin API user activity CSV.
     Notion,
     /// Atlassian Cloud directory export for a specific Jira or Confluence site.
@@ -310,6 +313,15 @@ pub(super) fn requirements(
             .ok_or("missing report signals")?
     };
     let periods = match format {
+        NativeReport::Claude => {
+            if minimum > claude::MAX_DAYS {
+                return Err("use mapped dates for Claude activity windows over 366 days");
+            }
+            Periods::Range {
+                minimum,
+                maximum: Some(claude::MAX_DAYS),
+            }
+        }
         NativeReport::SlackActivity => {
             if minimum > slack_activity::DAYS {
                 return Err("Slack Last active covers at most 90 days; use mapped evidence");
@@ -515,6 +527,9 @@ pub(super) fn check_join(
     if format == NativeReport::Gemini {
         gemini::check_period(date, period)?;
     }
+    if format == NativeReport::Claude {
+        claude::check_period(date, period)?;
+    }
     if format == NativeReport::Asana {
         asana::check_period(date, period)?;
     }
@@ -577,6 +592,7 @@ impl NativeReport {
             Self::Notion
                 | Self::SlackActivity
                 | Self::Chatgpt
+                | Self::Claude
                 | Self::Docusign
                 | Self::LeverActivity
                 | Self::GithubCopilot
@@ -593,6 +609,7 @@ impl NativeReport {
         match self {
             Self::Graph => "graph",
             Self::Chatgpt => "chatgpt",
+            Self::Claude => "claude",
             Self::Notion => "notion",
             Self::Atlassian => "atlassian",
             Self::Box => "box",
@@ -674,6 +691,7 @@ impl NativeReport {
             Self::Docker => 2,
             Self::Graph | Self::Canva | Self::Smartsheet => count,
             Self::Chatgpt
+            | Self::Claude
             | Self::SlackActivity
             | Self::Docusign
             | Self::LeverActivity
@@ -720,6 +738,7 @@ impl NativeReport {
             Self::Box => Some("managed"),
             Self::GithubCopilot => Some("copilot"),
             Self::Outreach
+            | Self::Claude
             | Self::Docusign
             | Self::LeverActivity
             | Self::LeverUsers
@@ -779,6 +798,7 @@ impl NativeReport {
                 if matches!(
                     self,
                     Self::Outreach
+                        | Self::Claude
                         | Self::Docusign
                         | Self::LeverActivity
                         | Self::LeverUsers
@@ -874,6 +894,12 @@ impl NativeReport {
             .collect();
         let users = match self {
             Self::Graph => graph::parse(scope.application, report, date, period)?,
+            Self::Claude => claude::parse(
+                report,
+                scope.account.ok_or("missing Claude organization UUID")?,
+                date,
+                period,
+            )?,
             Self::Box => box_users::parse(report, date)?,
             Self::GithubCopilot => github_copilot::parse(report, roster, &people, policy, date)?,
             Self::GithubLicenses => github_licenses::parse(report, roster, &people, &policy.plan)?,
@@ -1057,6 +1083,7 @@ impl NativeReport {
         if matches!(
             self,
             Self::Chatgpt
+                | Self::Claude
                 | Self::Notion
                 | Self::Box
                 | Self::GithubCopilot
@@ -1118,6 +1145,7 @@ impl NativeReport {
                 let matches = person.user_id.as_ref().is_some_and(|stable| match self {
                     Self::Graph => id.eq_ignore_ascii_case(stable),
                     Self::Chatgpt
+                    | Self::Claude
                     | Self::Notion
                     | Self::Atlassian
                     | Self::Box

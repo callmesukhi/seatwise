@@ -1903,7 +1903,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v77 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v78 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2118,9 +2118,9 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `chatgpt-enterprise` | [Workspace user reports](#chatgpt-workspace-analytics) measure messages, not every use of a seat. Check the actual workspace and plan. |
 | `notion` | [Enterprise user activity](#notion-member-activity) measures page views and edits. Other plans use mapped evidence. |
 | `dropbox` | [Team roster and mapped activity](#dropbox-team-licenses). Invitations and suspended members still use licenses. |
-| `claude` | [Usage analytics](https://support.claude.com/en/articles/12883420-view-usage-analytics-for-team-and-enterprise-plans) are available to Team and Enterprise owners and to Enterprise admins (except Spend). Map the latest dated use across relevant products to `last_active`. Neither zero spend nor a weekly total establishes a last-use date. |
+| `claude` | For [single-tier Enterprise](#claude-enterprise-activity), use `enterprise-usage` and review only. For `team` and `enterprise`, map the latest dated use across relevant products to `last_active`. Neither zero spend nor a weekly total in [usage analytics](https://support.claude.com/en/articles/12883420-view-usage-analytics-for-team-and-enterprise-plans) establishes a last-use date. |
 
-For [Claude Team](https://support.claude.com/en/articles/12004354-purchase-and-manage-seats-on-team-plans), `premium` to `standard` is a possible manual downgrade. Check capacity, usage limits and reassignment restrictions; an additional Standard seat can cost money and freeing Premium doesn't guarantee a refund. Don't assume [Enterprise](https://support.claude.com/en/articles/13393991-purchase-and-manage-seats-on-enterprise-plans) has these tiers. Confirm legacy agreements separately. Apart from the Team downgrade, Seatwise allows `keep` and separately guarded `remove_access` on Team and Enterprise. Unrecognized plans allow only `keep`. [SCIM](https://support.claude.com/en/articles/13133195-set-up-jit-or-scim-provisioning) requires Enterprise, not just JIT. Removing a role group can remove membership, while removing a seat group alone may leave the current tier unchanged.
+For [Claude Team](https://support.claude.com/en/articles/12004354-purchase-and-manage-seats-on-team-plans), `premium` to `standard` is a possible manual downgrade. Check capacity, usage limits and reassignment restrictions; an additional Standard seat can cost money and freeing Premium doesn't guarantee a refund. Don't assume [Enterprise](https://support.claude.com/en/articles/13393991-purchase-and-manage-seats-on-enterprise-plans) has these tiers. Confirm legacy agreements separately. Apart from the Team downgrade, Seatwise allows `keep` and separately guarded `remove_access` on the existing `team` and `enterprise` keys. Unrecognized plans allow only `keep`. [SCIM](https://support.claude.com/en/articles/13133195-set-up-jit-or-scim-provisioning) requires Enterprise, not just JIT. Removing a role group can remove membership, while removing a seat group alone may leave the current tier unchanged.
 
 ### Compare collector formats
 
@@ -2422,6 +2422,63 @@ seatwise app compare-connector workshop --format signals-v1-to-v2 \
 Expect `matches: true`, `assignments: 4` and `changed_assignments: 0`. Both reports must pass their own import and audit checks. Only the validated `seatwise_collector` marker differs by design. Changing two dates for one protected assignment counts once. Filling an unknown date also counts as a change. Differences exit **3** even when recommendations match. A wrong digest, swapped versions or incomplete roster join exits **1** without a comparison.
 
 `signals-v1-to-v2` is a comparison mode, not an import format. It never rewrites an export, pins a profile or relaxes a pin. Once pinned, compare two `signals-v2` reports instead. Keep the original specification and evidence private. Don't copy a digest onto a legacy report to make it pass.
+
+### Claude Enterprise activity
+
+Use `enterprise-usage` only after confirming a single [Enterprise seat type](https://support.claude.com/en/articles/13393991-purchase-and-manage-seats-on-enterprise-plans) with separate usage charges. This is a Seatwise plan key, not an API field. Analytics access alone doesn't identify the contract. Keep Team, HIPAA-ready and older Chat/Chat + Claude Code or Standard/Premium agreements separate.
+
+```sh
+seatwise app add claude --plan enterprise-usage --recommended \
+  --account aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa --coverage-days 180
+seatwise app check claude
+seatwise app roster claude --source claude --out seats.csv
+```
+
+Fill `seats.csv` independently from the assignment inventory. Bind the [organization UUID](https://platform.claude.com/docs/en/api/beta/organization/retrieve) in lowercase. Include every active assigned person once, with the current assignment date and exact tagged user ID. Seatwise accepts `user_` followed by ASCII letters or digits; never rewrite an ID to fit. Normalize roles to `user`, `admin`, `owner`, `primary-owner` or `custom`. Protect everyone except ordinary users, and always protect integration owners. Exclude unassigned members and invitations from the rows. Repeat the independently confirmed counts: active assignments plus pending invitations must fit the purchased allocation (at least 20 seats).
+
+Set `activity_through` only when coverage is verified through the roster day. Supply `last_other_use` from independent evidence of work on this entitlement. Check Chat, unified Chat and Cowork, Code, Office and other applicable surfaces. Account for delayed data, encryption-related gaps and excluded activity such as Code via Bedrock; don't attribute a separate subscription's use to this seat. Leave unknown dates blank.
+
+```csv
+email,license,assigned_on,protected,account,user_id,snapshot_date,product_scope,member_status,member_role,integration_owner,active_seats,pending_invites,purchased_seats,activity_through,last_other_use
+jo@example.com,seat,2026-01-10,true,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,user_ExampleA,2026-12-20,enterprise-usage,active,owner,true,5,2,20,2026-12-20,
+kim@example.com,seat,2026-01-10,false,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,user_ExampleB,2026-12-20,enterprise-usage,active,user,false,5,2,20,2026-12-20,
+lee@example.com,seat,2026-01-10,false,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,user_ExampleC,2026-12-20,enterprise-usage,active,user,false,5,2,20,2026-12-20,2026-12-17
+pat@example.com,seat,2026-01-10,false,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,user_ExampleD,2026-12-20,enterprise-usage,active,user,false,5,2,20,2026-12-20,2026-08-02
+rae@example.com,seat,2026-01-10,false,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,user_ExampleE,2026-12-20,enterprise-usage,active,user,false,5,2,20,2026-12-20,2026-09-01
+```
+
+Have an authorized collector retrieve [List User Activity](https://platform.claude.com/docs/en/api/organization/analytics/users/list) (`GET /v1/organizations/analytics/users`) outside Seatwise. Use an [Enterprise Analytics key](https://platform.claude.com/docs/en/manage-claude/analytics-api) with `read:analytics`, not a Console key. Request the complete organization without `filter[]`, `group_by[]` or single-day `date`. Start on or after 2026-01-01. The range covers up to 366 completed UTC days; `ending_date` is **exclusive**, one day after `--as-of`. Allow for reporting lag and revisions. A 90-day window requires at least 91 days of history to observe an older date.
+
+Save only this **Seatwise capture format** as `activity.json`. The collector records `organization_id`, the request bounds and each request's `page` (null first). Retain each response's `next_page` (null last) and only the fields shown for each individual. Seatwise checks the chain, bounds and exact roster match, not the origin of the file or what was actually requested. Don't supply keys, conversations, raw metrics or spend reports. If the API omits `last_activity_date`, or the populations differ, investigate and use mapped evidence instead of editing the result to fit.
+
+```json
+{
+  "organization_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+  "starting_date": "2026-06-24",
+  "ending_date": "2026-12-21",
+  "pages": [
+    {"page": null, "data": [
+      {"user":{"type":"user","id":"user_ExampleA","email_address":"jo@example.com"},"distinct_user_count":null,"last_activity_date":null},
+      {"user":{"type":"user","id":"user_ExampleB","email_address":"kim@example.com"},"distinct_user_count":null,"last_activity_date":"2026-12-20"},
+      {"user":{"type":"user","id":"user_ExampleC","email_address":"lee@example.com"},"distinct_user_count":null,"last_activity_date":"2026-07-03"}
+    ], "next_page": "example-next"},
+    {"page": "example-next", "data": [
+      {"user":{"type":"user","id":"user_ExampleD","email_address":"pat@example.com"},"distinct_user_count":null,"last_activity_date":"2026-06-24"},
+      {"user":{"type":"user","id":"user_ExampleE","email_address":"rae@example.com"},"distinct_user_count":null,"last_activity_date":null}
+    ], "next_page": null}
+  ]
+}
+```
+
+```sh
+seatwise app import claude --format claude --roster seats.csv \
+  --report activity.json --as-of 2026-12-20 --period 180 --out joined.csv
+seatwise audit --app claude joined.csv --as-of 2026-12-20
+```
+
+Of 20 purchased seats, five are assigned and two reserved for invitations, leaving 13 available. The example keeps three seats: one protected owner and two people with recent use. Two need review. Pat has two old dates; Rae's null Analytics date means insufficient evidence, not inactivity. The importer writes `last_claude_activity` only for reported days in the range. A recent date in either source can retain a seat when the other is blank. Never substitute the start date for missing evidence.
+
+This profile makes **no change proposals or savings estimates**. Assigning no seat preserves membership but blocks access. Provisioning may assign a seat again. Releasing an assignment does not reduce the annual purchase; confirm renewal terms and usage charges separately.
 
 ### ChatGPT workspace analytics
 

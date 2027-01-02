@@ -9564,6 +9564,75 @@ fn chatgpt_import_checks_workspace_and_matches_both_identifiers_without_exposing
 }
 
 #[test]
+fn claude_single_tier_discovery_requires_an_organization_and_independent_use() {
+    let dir = Workspace::new("claude-usage");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let add = |account: &str| {
+        run(&[
+            "app",
+            "add",
+            "claude",
+            "--plan",
+            "enterprise-usage",
+            "--account",
+            account,
+            "--recommended",
+            "--coverage-days",
+            "180",
+        ])
+    };
+    let account = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    assert!(!add("personal").status.success());
+    assert!(add(account).status.success());
+    let check = run(&["app", "check", "claude", "--json"]);
+    assert!(!text(&check.stdout).contains(account));
+    let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    let sources = info["sources"].as_array().unwrap();
+    assert!(!sources.iter().any(|s| s["kind"] == "api"));
+    let native = sources.iter().find(|s| s["format"] == "claude").unwrap();
+    assert_eq!(native["date"], "completed_day");
+    assert_eq!(native["history"]["first_stale_period"], 91);
+    assert_eq!(native["periods"]["range"]["maximum"], 366);
+    assert_eq!(
+        native["supplied"],
+        serde_json::json!(["last_claude_activity"])
+    );
+    assert_eq!(
+        native["roster_activity"],
+        serde_json::json!(["last_other_use"])
+    );
+    assert!(
+        run(&[
+            "app",
+            "roster",
+            "claude",
+            "--source",
+            "claude",
+            "--out",
+            "seats.csv"
+        ])
+        .status
+        .success()
+    );
+    let headers = fs::read_to_string(dir.0.join("seats.csv")).unwrap();
+    assert!(headers.contains("pending_invites,purchased_seats,activity_through,last_other_use"));
+    assert!(!headers.contains("last_claude_activity"));
+    let profile = dir.0.join("seatwise.d/claude.toml");
+    let settings = fs::read_to_string(&profile).unwrap();
+    fs::write(&profile, settings.replace("days = 90", "days = 367")).unwrap();
+    let long = run(&["app", "check", "claude"]);
+    assert!(text(&long.stdout).contains("at most 366 days"));
+    assert!(
+        !run(&[
+            "app", "roster", "claude", "--source", "claude", "--out", "long.csv"
+        ])
+        .status
+        .success()
+    );
+    assert!(!dir.0.join("long.csv").exists());
+}
+
+#[test]
 fn claude_team_downgrades_are_not_available_on_single_tier_enterprise() {
     let dir = Workspace::new("claude");
     let run = |args: &[&str]| run_in(&dir.0, args);

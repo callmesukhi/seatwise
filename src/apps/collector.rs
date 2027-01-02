@@ -365,6 +365,11 @@ impl Scope<'_> {
             {
                 return Err("bind the lowercase Microsoft 365 tenant GUID with --account");
             }
+            if product == super::membership::Membership::Claude
+                && !self.account.is_some_and(crate::user::lowercase_uuid)
+            {
+                return Err("bind the lowercase Claude organization UUID with --account");
+            }
             if product == super::membership::Membership::Slack
                 && !self
                     .account

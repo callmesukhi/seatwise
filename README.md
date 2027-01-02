@@ -83,7 +83,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | [Enrolled users, reservations and available licenses](docs/applications.md#lastpass-company-licenses) | LastPass Teams, Business and Business Max (review only) |
 | [Counted team roster](docs/applications.md#dropbox-team-licenses) and mapped activity | Dropbox team plans (review only) |
 | Mapped [Usage Insights](docs/applications.md#zoominfo-usage-insights) login and activity dates | ZoomInfo (review only) |
-| Mapped CSV with product-specific guidance | Claude |
+| [Enterprise Analytics range pages and a counted seat roster](docs/applications.md#claude-enterprise-activity) | Claude single-tier Enterprise (review only); mapped CSV for Team and other Enterprise plans |
 | [Compare aggregate contract quantities](docs/applications.md#compare-contract-quantities) without user profiles or savings estimates | CrowdStrike Falcon and Jamf devices, Workday employee counts and Flex Credits |
 | Operator-supplied named-seat evidence and rules | Custom applications |
 
