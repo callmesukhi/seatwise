@@ -5,13 +5,18 @@ use std::io::{self, Read};
 use std::path::Path;
 
 const SETTINGS_MIB: u64 = 1;
+pub(crate) const EVIDENCE_MIB: u64 = 64;
 
 struct BoundedReader<R> {
     input: io::Take<R>,
     max_mib: u64,
 }
 
-pub(crate) fn bounded_reader(input: impl Read, max_mib: u64) -> impl Read {
+pub(crate) fn evidence_reader(input: impl Read) -> impl Read {
+    bounded_reader(input, EVIDENCE_MIB)
+}
+
+fn bounded_reader(input: impl Read, max_mib: u64) -> impl Read {
     BoundedReader {
         input: input.take(max_mib * 1024 * 1024 + 1),
         max_mib,

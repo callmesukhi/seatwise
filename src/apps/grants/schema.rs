@@ -1,5 +1,6 @@
 //! Offline inputs for assignment connectors. These are normalized Seatwise
 //! columns, not vendor export layouts or permission to change a grant.
+//! Each CSV stream, including observation evidence, is limited to 64 MiB.
 
 use std::io::Read;
 use std::path::Path;
@@ -27,14 +28,17 @@ pub struct Input {
 }
 
 impl Input {
-    pub(in crate::apps) fn reader<R: Read>(self, data: R) -> Result<csv::Reader<R>, &'static str> {
+    pub(in crate::apps) fn reader(
+        self,
+        data: impl Read,
+    ) -> Result<csv::Reader<impl Read>, &'static str> {
         let mut csv = csv::ReaderBuilder::new()
             .trim(if self.trim {
                 csv::Trim::All
             } else {
                 csv::Trim::None
             })
-            .from_reader(data);
+            .from_reader(crate::artifact::evidence_reader(data));
         let headers = csv.headers().map_err(|_| "cannot read grant CSV header")?;
         if headers.len() != self.columns.len()
             || self

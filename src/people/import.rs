@@ -142,7 +142,7 @@ pub enum ImportError {
     Empty,
 }
 
-/// Reads a UTF-8 Figma People CSV, honoring quotes, embedded newlines and column order.
+/// Reads a UTF-8 Figma People CSV up to 64 MiB, honoring quotes, embedded newlines and column order.
 ///
 /// Inspect [`People::quarantined`] as well as [`People::rows`]. All occurrences
 /// of a duplicate email are quarantined, even if one also has an invalid seat.
@@ -154,7 +154,7 @@ pub fn read_people(reader: impl Read) -> Result<People, ImportError> {
     let mut csv = ReaderBuilder::new()
         .trim(Trim::All)
         .flexible(true)
-        .from_reader(reader);
+        .from_reader(crate::artifact::evidence_reader(reader));
     let headers = csv.headers()?.clone();
     let header = validate_header(&headers)?;
     let columns: HashMap<_, _> = headers.iter().map(column_name).zip(0..).collect();

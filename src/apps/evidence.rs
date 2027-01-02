@@ -509,7 +509,7 @@ pub(crate) fn protect_base(
     Ok(())
 }
 
-/// Evaluate a complete assignment inventory. Reject malformed or ambiguous identities
+/// Evaluate a complete assignment inventory up to 64 MiB. Reject malformed or ambiguous identities
 /// rather than projecting savings from a partially imported file.
 ///
 /// # Errors
@@ -686,10 +686,10 @@ enum Input {
     CollectorRoster,
 }
 
-pub(crate) fn inventory_reader<R: Read>(reader: R) -> csv::Reader<R> {
+pub(crate) fn inventory_reader(reader: impl Read) -> csv::Reader<impl Read> {
     csv::ReaderBuilder::new()
         .trim(csv::Trim::Headers)
-        .from_reader(reader)
+        .from_reader(crate::artifact::evidence_reader(reader))
 }
 
 pub(crate) fn header_index(

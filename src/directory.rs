@@ -178,7 +178,7 @@ impl Config {
         Ok(())
     }
 
-    /// Attach a trusted directory CSV to this policy. No other input is read.
+    /// Attach a trusted directory CSV up to 64 MiB to this policy. No other input is read.
     ///
     /// # Errors
     ///
@@ -186,7 +186,7 @@ impl Config {
     pub fn with_directory(mut self, reader: impl Read) -> Result<Self, DirectoryError> {
         let mut csv = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
-            .from_reader(reader);
+            .from_reader(crate::artifact::evidence_reader(reader));
         let header = csv.headers().map_err(|_| DirectoryError::Invalid)?;
         let fields = [
             "as_of",

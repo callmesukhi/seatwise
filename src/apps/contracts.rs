@@ -17,7 +17,7 @@ mod true_up;
 pub use true_up::{Frequency, PeakEstimate, PeakRate, Settlement, TrueUp};
 
 fn statement_csv(input: impl Read) -> csv::Reader<impl Read> {
-    csv::Reader::from_reader(crate::artifact::bounded_reader(input, super::EVIDENCE_MIB))
+    csv::Reader::from_reader(crate::artifact::evidence_reader(input))
 }
 
 /// Renewal date and advance notice for a subscription or shared agreement.

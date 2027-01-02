@@ -38,7 +38,7 @@ pub use sources::{ActivityHistory, EvidenceDate, Source, SourceKind};
 pub(crate) mod usage;
 pub mod verification;
 
-pub(crate) const EVIDENCE_MIB: u64 = 64;
+pub(crate) use crate::artifact::EVIDENCE_MIB;
 const EVIDENCE_LIMIT: usize = EVIDENCE_MIB as usize * 1024 * 1024;
 
 fn check_evidence_size(bytes: &[u8]) -> Result<(), &'static str> {

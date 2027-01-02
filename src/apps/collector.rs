@@ -595,7 +595,7 @@ impl Scope<'_> {
         Ok(())
     }
 
-    /// Evaluate a raw or enriched inventory with application rules and optional scoped grants.
+    /// Evaluate a raw or enriched inventory up to 64 MiB with application rules and optional scoped grants.
     pub fn evaluate(
         &self,
         inventory: impl Read,

@@ -2732,6 +2732,31 @@ fn frozen_connector_evidence_requires_the_same_candidate_and_comparison_context(
 }
 
 #[test]
+fn connector_streams_cannot_hide_excess_bytes_after_valid_records() {
+    use seatwise::apps::evidence::{self, Action, Policy, Rule};
+    use seatwise::apps::grants::Grants;
+    use std::io::{Read, repeat};
+
+    let day = "2026-01-31".parse().unwrap();
+    let inventory = b"email,license,protected,assigned_on,last_active\n\
+        kit@example.com,pro,false,2024-01-01,2025-12-01\n";
+    let policy = Policy {
+        licenses: BTreeMap::from([("pro".into(), Rule::new(Action::Review))]),
+        ..Policy::default()
+    };
+    let grants = include_bytes!("../examples/connector.grants.csv");
+    let padded = |csv: &'static [u8], extra: u64| {
+        csv.chain(repeat(b'\n').take(64 * 1024 * 1024 - csv.len() as u64 + extra))
+    };
+    let evaluate = |extra| evidence::evaluate(padded(inventory, extra), &policy, day);
+    let read = |extra| Grants::read_bound(padded(grants, extra), "custom", "workshop", day);
+    assert_eq!(evaluate(0).unwrap().len(), 1);
+    assert!(read(0).is_ok());
+    assert!(evaluate(1).is_err());
+    assert!(read(1).is_err());
+}
+
+#[test]
 fn collector_upgrade_compares_all_dates_but_never_relaxes_a_reviewed_mapping() {
     use seatwise::apps::{ConnectorComparison, collector, portfolio::Workspace};
 
