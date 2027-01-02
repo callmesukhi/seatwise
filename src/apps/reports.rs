@@ -518,24 +518,7 @@ pub(super) fn check_join(
     {
         return Err("native report columns do not match the current profile; import again");
     }
-    if format == NativeReport::Notion {
-        notion::check_end(date)?;
-    }
-    if matches!(format, NativeReport::Docusign | NativeReport::LeverActivity) {
-        check_completed_period(date, period)?;
-    }
-    if format == NativeReport::Gemini {
-        gemini::check_period(date, period)?;
-    }
-    if format == NativeReport::Claude {
-        claude::check_period(date, period)?;
-    }
-    if format == NativeReport::Asana {
-        asana::check_period(date, period)?;
-    }
-    if format == NativeReport::Intercom {
-        intercom::check_period(date, period)?;
-    }
+    format.check_window(date, period)?;
     if format == NativeReport::Canva {
         for person in people {
             let login = person
@@ -545,15 +528,6 @@ pub(super) fn check_join(
                 .ok_or("missing Canva login observation")?;
             canva::check_login(login.last, date)?;
         }
-    }
-    if format == NativeReport::Postman {
-        postman::check_end(date)?;
-    }
-    if format == NativeReport::Cursor {
-        cursor::check_period(date, period)?;
-    }
-    if format == NativeReport::SlackActivity {
-        slack_activity::completed(date)?;
     }
     // A range export cannot report an event before the range. Last-seen
     // snapshots, in contrast, may legitimately predate the requested coverage.
@@ -578,6 +552,21 @@ fn check_completed_period(end: Date, days: u32) -> Result<()> {
 }
 
 impl NativeReport {
+    pub(crate) fn check_window(self, date: Date, period: u32) -> Result<()> {
+        match self {
+            Self::Notion => notion::check_end(date),
+            Self::Docusign | Self::LeverActivity => check_completed_period(date, period),
+            Self::Gemini => gemini::check_period(date, period),
+            Self::Claude => claude::check_period(date, period),
+            Self::Asana => asana::check_period(date, period),
+            Self::Intercom => intercom::check_period(date, period).map(|_| ()),
+            Self::Postman => postman::check_end(date),
+            Self::Cursor => cursor::check_period(date, period).map(|_| ()),
+            Self::SlackActivity => slack_activity::completed(date),
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn inventory_reader(self) -> Option<&'static str> {
         (self == Self::MicrosoftLicenses).then(|| self.key())
     }

@@ -2813,7 +2813,15 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             source,
             format,
             out,
-        }) => import(ui, source, *format, None, None, ImportTarget::File(out)),
+        }) => import(
+            ui,
+            source,
+            *format,
+            None,
+            None,
+            ImportTarget::File(out),
+            None,
+        ),
         Some(AppCommand::Import {
             source,
             format,
@@ -2827,18 +2835,18 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         }) => {
             let target = match (*check_only, *audit, *deliver, out, verify) {
                 (true, false, false, None, None) => ImportTarget::Check,
-                (false, false, false, None, Some(path)) => ImportTarget::Verify(path, None),
+                (false, false, false, None, Some(path)) => ImportTarget::Verify(path),
                 (false, true, false, None, None) => {
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                         return Err("an import audit uses the profile's own configuration".into());
                     }
-                    ImportTarget::Audit(None)
+                    ImportTarget::Audit
                 }
                 (false, false, true, None, None) => {
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                         return Err("delivery uses the profile's own configuration".into());
                     }
-                    ImportTarget::Inbox(None)
+                    ImportTarget::Inbox
                 }
                 (false, false, false, Some(path), None) => ImportTarget::File(path),
                 _ => {
@@ -2854,6 +2862,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 Some(report),
                 graph_usage.as_deref(),
                 target,
+                None,
             )
         }
         Some(AppCommand::Login { profile }) => {
@@ -3207,9 +3216,9 @@ fn guided_jetbrains(ui: &mut Terminal<'_>) -> Result<()> {
 enum ImportTarget<'a> {
     File(&'a Path),
     Check,
-    Verify(&'a Path, Option<&'a Profile>),
-    Audit(Option<&'a Profile>),
-    Inbox(Option<&'a Profile>),
+    Verify(&'a Path),
+    Audit,
+    Inbox,
 }
 
 fn check_collection_profile(original: Option<&Profile>, current: &Profile) -> Result<()> {
@@ -3228,6 +3237,7 @@ fn import(
     input: Option<&Path>,
     graph_usage: Option<&Path>,
     target: ImportTarget<'_>,
+    original: Option<&Profile>,
 ) -> Result<()> {
     let ImportSource {
         profile,
@@ -3257,6 +3267,7 @@ fn import(
     };
     let mut window = None;
     let mut prepare = |p: &Profile| -> Result<Vec<u8>> {
+        check_collection_profile(original, p)?;
         let policy = p
             .policy
             .as_ref()
@@ -3280,18 +3291,14 @@ fn import(
         }
     };
     let message = match target {
-        ImportTarget::Inbox(original) => {
+        ImportTarget::Inbox => {
             let file = input.ok_or("only completed reports can be delivered")?;
             let mut sources = vec![roster.as_path(), file];
             sources.extend(graph_usage);
-            portfolio::delivery::publish(profile, *as_of, &sources, |current, _| {
-                check_collection_profile(original, current)?;
-                prepare(current)
-            })?
+            portfolio::delivery::publish(profile, *as_of, &sources, |current, _| prepare(current))?
         }
-        ImportTarget::Audit(original) => {
+        ImportTarget::Audit => {
             let current = load(profile)?;
-            check_collection_profile(original, &current)?;
             let csv = prepare(&current)?;
             audit_joined(ui, &current, &csv, *as_of)?.into()
         }
@@ -3322,12 +3329,9 @@ fn import(
         }
         ImportTarget::Check | ImportTarget::Verify(..) => {
             let p = load(profile)?;
-            if let ImportTarget::Verify(_, original) = target {
-                check_collection_profile(original, &p)?;
-            }
             let csv = prepare(&p)?;
             let count = p.check_import(&csv, *as_of)?;
-            if let ImportTarget::Verify(path, _) = target {
+            if let ImportTarget::Verify(path) = target {
                 if csv != read(path, "saved inventory")? {
                     return Err("saved inventory differs from the rebuilt import; check the original inputs and CSV bytes".into());
                 }
@@ -3573,7 +3577,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 else {
                     continue;
                 };
-                let Some(peaks) = prompt_csv(
+                let Some(peaks) = prompt_file(
                     ui,
                     "Peak statement CSV for completed periods (Enter to cancel):",
                     None,
@@ -3625,7 +3629,7 @@ fn portfolio_configured(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) ->
     Ok(true)
 }
 
-fn prompt_csv(
+fn prompt_file(
     ui: &mut Terminal<'_>,
     prompt: &str,
     prepare_for: Option<&str>,
@@ -3645,14 +3649,14 @@ fn prompt_csv(
         }
         match fs::metadata(&path) {
             Ok(meta) if meta.is_file() => return Ok(Some(PathBuf::from(path))),
-            Ok(_) => writeln!(ui.out, "Choose a CSV file, not a directory or device.")?,
+            Ok(_) => writeln!(ui.out, "Choose a file, not a directory or device.")?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 writeln!(
                     ui.out,
-                    "CSV not found. Check the path or press Enter to cancel."
+                    "File not found. Check the path or press Enter to cancel."
                 )?;
             }
-            Err(e) => return Err(format!("cannot inspect CSV: {e}").into()),
+            Err(e) => return Err(format!("cannot inspect input file: {e}").into()),
         }
     }
 }
@@ -3670,7 +3674,7 @@ fn guided_audit(
         } else {
             "One-time Figma People CSV path (Enter to cancel):"
         };
-        let Some(path) = prompt_csv(ui, prompt, profile.policy.as_ref().map(|_| key.as_str()))?
+        let Some(path) = prompt_file(ui, prompt, profile.policy.as_ref().map(|_| key.as_str()))?
         else {
             return Ok(());
         };
@@ -3689,17 +3693,38 @@ fn guided_audit(
     audit_profile(ui, Some(key), export, level, one_off)
 }
 
-fn report_period(input: &str, source: &apps::Source<'_>, graph_usage: bool) -> Result<u32> {
-    let days = input
-        .parse::<u32>()
-        .map_err(|_| "expected a whole number of days")?;
-    if !source.periods.as_ref().is_some_and(|p| p.accepts(days)) {
-        return Err("choose a report period matching the displayed coverage requirements".into());
+fn prompt_period(
+    ui: &mut Terminal<'_>,
+    prompt: &str,
+    source: &apps::Source<'_>,
+    graph_usage: bool,
+) -> Result<Option<u32>> {
+    let periods = source
+        .periods
+        .as_ref()
+        .ok_or("source has no report periods")?;
+    loop {
+        let input = ui.prompt(prompt)?;
+        if input.is_empty() {
+            return Ok(None);
+        }
+        match input.parse::<u32>() {
+            Err(_) => writeln!(ui.out, "Enter a whole number of days.")?,
+            Ok(days) if !periods.accepts(days) => {
+                writeln!(
+                    ui.out,
+                    "Choose a period matching the displayed coverage requirements."
+                )?;
+            }
+            Ok(days) if graph_usage && !source.graph_usage_periods.contains(&days) => {
+                writeln!(
+                    ui.out,
+                    "Choose one of the displayed Graph coverage periods."
+                )?;
+            }
+            Ok(days) => return Ok(Some(days)),
+        }
     }
-    if graph_usage && !source.graph_usage_periods.contains(&days) {
-        return Err("choose one of the displayed Graph coverage periods".into());
-    }
-    Ok(days)
 }
 
 fn choose_roster<'a>(
@@ -3724,6 +3749,93 @@ fn choose_roster<'a>(
             return Ok(Some(source));
         }
         writeln!(ui.out, "Choose an available roster source.")?;
+    }
+}
+
+fn prompt_import_window(
+    ui: &mut Terminal<'_>,
+    source: &apps::Source<'_>,
+    graph_usage: bool,
+) -> Result<Option<(Date, u32)>> {
+    let label = if source.kind == SourceKind::Native(NativeReport::Docker) {
+        "Insights Last updated"
+    } else if graph_usage || source.date == EvidenceDate::Refresh {
+        "Graph refresh date"
+    } else {
+        date_label(source.date)
+    };
+    let prompt = format!("UTC {label} matching the roster (YYYY-MM-DD, Enter to cancel):");
+    loop {
+        let answer = ui.prompt(&prompt)?;
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        let date = match parse_date(&answer) {
+            Ok(date) if source.date.allows_collection(date, crate::people::today()) => date,
+            Ok(_) => {
+                writeln!(
+                    ui.out,
+                    "Use the actual UTC {label}, not a future or incomplete day."
+                )?;
+                continue;
+            }
+            Err(message) => {
+                writeln!(ui.out, "{message}")?;
+                continue;
+            }
+        };
+        let Some(days) = prompt_period(
+            ui,
+            "Continuous coverage in days (Enter to cancel):",
+            source,
+            graph_usage,
+        )?
+        else {
+            return Ok(None);
+        };
+        if let SourceKind::Native(format) = source.kind {
+            if let Err(message) = format.check_window(date, days) {
+                writeln!(ui.out, "{message}. Check both the date and coverage.")?;
+                continue;
+            }
+        }
+        return Ok(Some((date, days)));
+    }
+}
+
+fn prompt_new_file(
+    ui: &mut Terminal<'_>,
+    prompt: &str,
+    extension: &str,
+    shortcuts: &[&str],
+) -> Result<Option<String>> {
+    loop {
+        let answer = ui.prompt(prompt)?;
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        if shortcuts.contains(&answer.as_str()) {
+            return Ok(Some(answer));
+        }
+        let path = Path::new(&answer);
+        if answer.starts_with(':') {
+            writeln!(
+                ui.out,
+                "That option isn't available. Choose a listed option or a new file."
+            )?;
+        } else if path
+            .parent()
+            .is_some_and(|p| !p.as_os_str().is_empty() && !p.is_dir())
+        {
+            writeln!(ui.out, "Choose an existing output directory.")?;
+        } else if path.extension().is_none_or(|ext| ext != extension) || path.try_exists()? {
+            writeln!(
+                ui.out,
+                "Choose a new .{extension} file. Existing files won't be replaced."
+            )?;
+        } else {
+            return Ok(Some(answer));
+        }
     }
 }
 
@@ -3847,17 +3959,27 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
                 let Some(source) = choose_roster(ui, &sources)? else {
                     return Ok(());
                 };
-                let out = ui.prompt("New private roster .csv path (Enter to cancel):")?;
-                if out.is_empty() {
+                let Some(out) = prompt_new_file(
+                    ui,
+                    "New private roster .csv path (Enter to cancel):",
+                    "csv",
+                    &[],
+                )?
+                else {
                     return Ok(());
-                }
+                };
                 return write_roster(ui, source, Path::new(&out));
             }
             ("6", .., Some(_)) => {
-                let out = ui.prompt("New private specification .json path (Enter to cancel):")?;
-                if out.is_empty() {
+                let Some(out) = prompt_new_file(
+                    ui,
+                    "New private specification .json path (Enter to cancel):",
+                    "json",
+                    &[],
+                )?
+                else {
                     return Ok(());
-                }
+                };
                 return save_collector_spec(ui, &p, Path::new(&out));
             }
             ("7", .., Some(s)) => (None, s),
@@ -3869,53 +3991,56 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
         };
     };
     show_source(ui, source)?;
+    writeln!(
+        ui.out,
+        "Press Enter at a file, date or coverage prompt to cancel."
+    )?;
     let graph_usage = if !source.graph_usage_periods.is_empty()
         && ui.confirm(
             "Include a Graph active user detail CSV from the same tenant and refresh date?",
             false,
         )? {
-        let path = ui.prompt("Active user detail CSV (Enter to cancel):")?;
-        if path.is_empty() {
+        let Some(path) = prompt_file(ui, "Active user detail CSV (Enter to cancel):", None)? else {
             return Ok(());
-        }
-        Some(PathBuf::from(path))
+        };
+        Some(path)
     } else {
         None
     };
-    let roster = ui.prompt(if format == Some(ImportFormat::SlackBilling) {
-            "Trusted paid-role roster CSV with billing flags, access dates and independent human activity:"
-        } else if format == Some(ImportFormat::Claude) {
-            "Trusted Claude Enterprise seat roster with invitation counts and independent last_other_use:"
-        } else if format == Some(ImportFormat::SlackActivity) {
-            "Trusted full-member roster with Slack organization roles and independent last_other_use:"
-        } else if graph_usage.is_some() {
-            "Trusted roster CSV with Entra IDs, assignment paths, blank or matching service dates and independent last_other_use:"
-        } else if format == Some(ImportFormat::MicrosoftLicenses) {
-            "Trusted roster CSV with Entra IDs, assignment paths and all five activity dates:"
-        } else if format == Some(ImportFormat::LucidLicenses) {
-            "Trusted paid Suite roster CSV with Lucid user IDs, grant dates and independent work in both products:"
-        } else if format == Some(ImportFormat::ApolloUsers) {
-            "Trusted Apollo paid roster CSV with permission profile IDs and independent access and work dates:"
-        } else if format == Some(ImportFormat::DatadogSeats) {
-            "Datadog Incident Response roster CSV with protected duties and independent activity:"
-        } else if format == Some(ImportFormat::GreenhouseUsers) {
-            "Full Greenhouse Site Admin roster CSV with service accounts and independent activity:"
-        } else if format == Some(ImportFormat::LeverActivity) {
-            "Active Lever users CSV with access roles, approvals and independent last_recruiting_work:"
-        } else if format == Some(ImportFormat::LeverUsers) {
-            "Active Lever users CSV with roles, approvals, independent last_login and last_recruiting_work:"
-        } else if format == Some(ImportFormat::MarketoUsers) {
-            "Complete Marketo roster CSV with API-only accounts, pack counts and independent human activity:"
-        } else if format == Some(ImportFormat::NavigatorLicenses) {
-            "Trusted roster CSV with activated Seat IDs, permissions and independent Sales Navigator work:"
-        } else if format == Some(ImportFormat::GithubLicenses) {
-            "Trusted roster CSV with verified logins, IDs and independent activity:"
-        } else {
-            "Trusted roster CSV without the supplied activity columns:"
-        })?;
-    if roster.is_empty() {
+    let roster_prompt = if format == Some(ImportFormat::SlackBilling) {
+        "Trusted paid-role roster CSV with billing flags, access dates and independent human activity:"
+    } else if format == Some(ImportFormat::Claude) {
+        "Trusted Claude Enterprise seat roster with invitation counts and independent last_other_use:"
+    } else if format == Some(ImportFormat::SlackActivity) {
+        "Trusted full-member roster with Slack organization roles and independent last_other_use:"
+    } else if graph_usage.is_some() {
+        "Trusted roster CSV with Entra IDs, assignment paths, blank or matching service dates and independent last_other_use:"
+    } else if format == Some(ImportFormat::MicrosoftLicenses) {
+        "Trusted roster CSV with Entra IDs, assignment paths and all five activity dates:"
+    } else if format == Some(ImportFormat::LucidLicenses) {
+        "Trusted paid Suite roster CSV with Lucid user IDs, grant dates and independent work in both products:"
+    } else if format == Some(ImportFormat::ApolloUsers) {
+        "Trusted Apollo paid roster CSV with permission profile IDs and independent access and work dates:"
+    } else if format == Some(ImportFormat::DatadogSeats) {
+        "Datadog Incident Response roster CSV with protected duties and independent activity:"
+    } else if format == Some(ImportFormat::GreenhouseUsers) {
+        "Full Greenhouse Site Admin roster CSV with service accounts and independent activity:"
+    } else if format == Some(ImportFormat::LeverActivity) {
+        "Active Lever users CSV with access roles, approvals and independent last_recruiting_work:"
+    } else if format == Some(ImportFormat::LeverUsers) {
+        "Active Lever users CSV with roles, approvals, independent last_login and last_recruiting_work:"
+    } else if format == Some(ImportFormat::MarketoUsers) {
+        "Complete Marketo roster CSV with API-only accounts, pack counts and independent human activity:"
+    } else if format == Some(ImportFormat::NavigatorLicenses) {
+        "Trusted roster CSV with activated Seat IDs, permissions and independent Sales Navigator work:"
+    } else if format == Some(ImportFormat::GithubLicenses) {
+        "Trusted roster CSV with verified logins, IDs and independent activity:"
+    } else {
+        "Trusted roster CSV without the supplied activity columns:"
+    };
+    let Some(roster) = prompt_file(ui, roster_prompt, None)? else {
         return Ok(());
-    }
+    };
     let report = if let Some(format) = format {
         let prompt = match format {
             ImportFormat::MicrosoftLicenses => {
@@ -3991,66 +4116,62 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
             ImportFormat::Smartsheet => "Smartsheet Seat type report CSV for this plan:",
             _ => "Activity report CSV:",
         };
-        let path = ui.prompt(prompt)?;
-        if path.is_empty() {
+        let Some(path) = prompt_file(ui, prompt, None)? else {
             return Ok(());
-        }
-        Some(PathBuf::from(path))
+        };
+        Some(path)
     } else {
         None
     };
-    let date = ui.prompt(
-        if matches!(
-            source.date,
-            EvidenceDate::PeriodEnd | EvidenceDate::CompletedDay
-        ) {
-            "UTC period end and roster date (YYYY-MM-DD):"
-        } else if format == Some(ImportFormat::Docker) {
-            "UTC Insights Last updated and inventory date (YYYY-MM-DD):"
-        } else if source.date == EvidenceDate::Refresh || graph_usage.is_some() {
-            "UTC Graph refresh and inventory date (YYYY-MM-DD):"
-        } else {
-            "UTC export date (YYYY-MM-DD):"
-        },
-    )?;
-    if date.is_empty() {
+    let Some((as_of, period)) = prompt_import_window(ui, source, graph_usage.is_some())? else {
         return Ok(());
-    }
-    let as_of = parse_date(&date)?;
-    let days = ui.prompt("Continuous coverage in days:")?;
-    if days.is_empty() {
-        return Ok(());
-    }
-    let period = report_period(&days, source, graph_usage.is_some())?;
-    let out = ui.prompt(if report.is_some() && p.inbox.is_some() {
-        "New private CSV path, :check to validate, :verify a saved CSV, :audit for totals or :deliver to the saved inbox (Enter to cancel):"
-    } else if report.is_some() {
-        "New private CSV path, :check to validate, :verify a saved CSV or :audit for totals without saving (Enter to cancel):"
+    };
+    let (prompt, shortcuts): (_, &[&str]) = if report.is_none() {
+        ("New private .csv path (Enter to cancel):", &[])
+    } else if p.inbox.is_some() && crate::people::fresh_export(as_of, crate::people::today()) {
+        (
+            "New private .csv path, :check to validate, :verify a saved CSV, :audit for totals or :deliver to the saved inbox (Enter to cancel):",
+            &[":check", ":verify", ":audit", ":deliver"],
+        )
     } else {
-        "New private CSV path (Enter to cancel):"
-    })?;
-    if out.is_empty() {
+        if p.inbox.is_some() {
+            writeln!(
+                ui.out,
+                "Inbox delivery requires an export from today or yesterday UTC."
+            )?;
+        }
+        (
+            "New private .csv path, :check to validate, :verify a saved CSV or :audit for totals without saving (Enter to cancel):",
+            &[":check", ":verify", ":audit"],
+        )
+    };
+    let Some(out) = prompt_new_file(ui, prompt, "csv", shortcuts)? else {
         return Ok(());
-    }
+    };
     let saved;
     let target = match out.as_str() {
-        ":check" if report.is_some() => ImportTarget::Check,
-        ":verify" if report.is_some() => {
-            saved = ui.prompt("Existing joined CSV to match exactly (Enter to cancel):")?;
-            if saved.is_empty() {
+        ":check" => ImportTarget::Check,
+        ":verify" => {
+            let Some(path) = prompt_file(
+                ui,
+                "Existing joined CSV to match exactly (Enter to cancel):",
+                None,
+            )?
+            else {
                 return Ok(());
-            }
-            ImportTarget::Verify(Path::new(&saved), Some(&p))
+            };
+            saved = path;
+            ImportTarget::Verify(&saved)
         }
-        ":audit" if report.is_some() => ImportTarget::Audit(Some(&p)),
-        ":deliver" if report.is_some() && p.inbox.is_some() => {
+        ":audit" => ImportTarget::Audit,
+        ":deliver" => {
             if !ui.confirm(
                 "Publish this private inventory for scheduled audits?",
                 false,
             )? {
                 return Ok(());
             }
-            ImportTarget::Inbox(Some(&p))
+            ImportTarget::Inbox
         }
         _ => ImportTarget::File(Path::new(&out)),
     };
@@ -4058,7 +4179,7 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
         ui,
         &ImportSource {
             profile,
-            roster: roster.into(),
+            roster,
             as_of,
             period,
         },
@@ -4066,6 +4187,7 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
         report.as_deref(),
         graph_usage.as_deref(),
         target,
+        Some(&p),
     )
 }
 

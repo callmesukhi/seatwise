@@ -529,11 +529,10 @@ fn comparison(
             show_source(ui, source)?;
             "Continuous days covered by both reports (Enter to cancel):"
         };
-        let days = ui.prompt(prompt)?;
-        if days.is_empty() {
+        let Some(days) = super::prompt_period(ui, prompt, source, graph_usage)? else {
             return Ok(None);
-        }
-        Some(super::report_period(&days, source, graph_usage)?)
+        };
+        Some(days)
     } else {
         if folders {
             let files = profile
@@ -982,7 +981,7 @@ mod tests {
             ));
             assert_eq!(screen.matches("Choose a displayed number").count(), 3);
             assert!(screen.contains("Compare two exports") && screen.contains("1  sales |"));
-            assert!(screen.contains("today or yesterday") && screen.contains("CSV not found"));
+            assert!(screen.contains("today or yesterday") && screen.contains("File not found"));
             assert!(screen.contains("estimated term-to-date overage USD 432.00"));
             assert!(!screen.contains("private-") && !screen.contains("private.toml"));
             assert!(!Path::new("private-inbox").exists());
@@ -1088,7 +1087,7 @@ mod tests {
             assert_eq!(screen.matches("Portfolio audit not started").count(), 4);
             assert!(screen.contains("Create a blank assignment roster"));
             assert!(screen.contains("Choose an available activity source"));
-            assert!(screen.contains("CSV not found") && !screen.contains("missing.csv"));
+            assert!(screen.contains("File not found") && !screen.contains("missing.csv"));
             assert!(screen.contains("not a directory") && screen.contains("from the future"));
             assert!(
                 screen.contains("enter the UTC export date")
@@ -1104,6 +1103,130 @@ mod tests {
             assert_eq!(saved["summary"]["audited"], 1);
             assert!(!saved.to_string().contains('@'));
         });
+    }
+
+    #[test]
+    fn guided_import_retries_inputs_but_stops_on_inconsistent_evidence_or_settings() {
+        use super::super::{ImportSource, ImportTarget, guided_import, import};
+        use std::{fs, path::Path};
+
+        super::super::reader::tests::reader_workspace("guided-import", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let settings = include_str!("../../../examples/connector.toml");
+            let roster = include_bytes!("../../../examples/connector.roster.csv");
+            fs::write("seatwise.d/team.toml", settings).unwrap();
+            fs::write("roster.csv", roster).unwrap();
+            fs::write(
+                "report.csv",
+                include_bytes!("../../../examples/connector.signals.csv"),
+            )
+            .unwrap();
+            let run = |answers: &str| -> Result<String> {
+                let mut input = answers.as_bytes();
+                let mut out = Vec::new();
+                guided_import(
+                    &mut Terminal {
+                        input: Some(&mut input),
+                        out: &mut out,
+                        color: false,
+                    },
+                    "team".into(),
+                )?;
+                assert!(input.is_empty());
+                Ok(String::from_utf8(out).unwrap())
+            };
+            let files = "2\nroster.csv\nreport.csv\n2026-01-31\n120\n";
+            let screen = run(
+                "2\nmissing.csv\nincoming\nroster.csv\nmissing.csv\nreport.csv\n\
+                bad\n2099-01-01\n2026-01-31\nnever\n1\n120\n:deliver\nroster.csv\n\
+                missing/out.csv\njoined.txt\nincoming/joined.csv\n",
+            )
+            .unwrap();
+            assert!(screen.contains("Private CSV saved"));
+            assert!(!screen.contains("missing.csv") && !screen.contains('@'));
+            assert_eq!(fs::read("roster.csv").unwrap(), roster);
+            let verified = run(&format!(
+                "{files}:verify\nabsent.csv\nincoming/joined.csv\n"
+            ))
+            .unwrap();
+            assert!(verified.contains("Exact CSV match: 4 assignments"));
+            for suffix in [":verify\n\n", ":deliver\n\n", "roster.csv\n\n"] {
+                let cancelled = run(&format!("{files}{suffix}")).unwrap();
+                assert!(!cancelled.contains("CSV saved") && !cancelled.contains("Exact CSV match"));
+            }
+            fs::write("report.csv", "not a report").unwrap();
+            assert!(run(&format!("{files}incoming/bad.csv\n")).is_err());
+            let before = load("team").unwrap();
+            fs::write(
+                "seatwise.d/team.toml",
+                settings.replace("days = 90", "days = 80"),
+            )
+            .unwrap();
+            for target in [
+                ImportTarget::Check,
+                ImportTarget::File(Path::new("incoming/bad.csv")),
+            ] {
+                let err = import(
+                    &mut Terminal {
+                        input: None,
+                        out: &mut Vec::new(),
+                        color: false,
+                    },
+                    &ImportSource {
+                        profile: "team".into(),
+                        roster: "roster.csv".into(),
+                        as_of: "2026-01-31".parse().unwrap(),
+                        period: 120,
+                    },
+                    SourceKind::Collector,
+                    Some(Path::new("report.csv")),
+                    None,
+                    target,
+                    Some(&before),
+                )
+                .unwrap_err();
+                assert!(err.to_string().contains("profile changed during setup"));
+            }
+            assert_eq!(fs::read_dir("incoming").unwrap().count(), 1);
+        });
+    }
+
+    #[test]
+    fn guided_import_checks_completed_days_and_vendor_history_before_asking_for_output() {
+        let profile = Profile::parse(
+            "review",
+            "version=1\napplication='claude'\nworkspace='review'\n\
+            account='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'\n[policy]\nplan='enterprise-usage'\n\
+            coverage_days=180\nsignals=['last_claude_activity','last_other_use']\n\
+            licenses.seat.inactive='review'",
+        )
+        .unwrap();
+        let sources = profile.sources().unwrap();
+        let source = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Native(NativeReport::Claude))
+            .unwrap();
+        let answers = format!(
+            "{}\n2026-01-05\n180\n2026-12-20\n367\n180\n",
+            crate::people::today()
+        );
+        let mut input = answers.as_bytes();
+        let mut out = Vec::new();
+        let result = super::super::prompt_import_window(
+            &mut Terminal {
+                input: Some(&mut input),
+                out: &mut out,
+                color: false,
+            },
+            source,
+            false,
+        )
+        .unwrap();
+        assert_eq!(result, Some(("2026-12-20".parse().unwrap(), 180)));
+        assert!(input.is_empty());
+        let screen = String::from_utf8(out).unwrap();
+        assert!(screen.contains("incomplete day") && screen.contains("2026-01-01"));
     }
 
     #[test]
@@ -1182,13 +1305,14 @@ mod tests {
             account='10000000-0000-0000-0000-000000000001'\n\
             [policy]\nplan='spe-e5'\ncoverage_days=180\nlicenses.seat.inactive='review'\n\
             signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']";
-        let prefix = "3\n180\n2026-12-20\nroster.csv\n";
+        let prefix = "3\n120\n180\n2026-12-20\nroster.csv\n";
         assert!(choose(suite, &format!("{prefix}\n")).0.is_none());
         let (usage, screen) = choose(suite, &format!("{prefix}sku.json\nref.csv\nnew.csv\n"));
         let usage = usage.unwrap();
         assert_eq!(usage.format, "microsoft-usage");
         assert_eq!(usage.licenses.unwrap().to_str(), Some("sku.json"));
         assert!(screen.contains("90 or 180") && screen.contains("candidate Graph CSV"));
+        assert!(screen.contains("Graph coverage periods"));
         let longer = format!("{suite}\nsignal_days.last_other_use=181");
         assert!(!choose(&longer, "\n").1.contains("Graph activity CSVs"));
         let miro = "version=1\napplication='miro'\nworkspace='boards'\naccount='987654321'\n\

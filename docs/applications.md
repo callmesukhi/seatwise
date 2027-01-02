@@ -2186,7 +2186,9 @@ For **any completed file report**, choose one destination per import:
 | `--out FILE` | Save a new private joined CSV for separate audits, review or history. |
 | `--deliver` or `:deliver` | Validate and [publish to the saved inbox](#deliver-an-inventory) for recurring audits. |
 
-Enter the `:` choices at the guided output prompt. Checking, verifying and auditing require every mapped header. Leave unknown dates blank. No destination replaces a saved inventory, creates an approval or proves that the source is complete. To use the result in `audit --all`, configure the saved CSV and date or deliver to the configured inbox.
+In **13**, enter a new `.csv` path or one of the listed `:` choices. `:deliver` needs a configured inbox and an export from today or yesterday UTC. Press Enter to cancel. You can correct a missing file, a mistyped date, an unsupported reporting period or an existing output name without starting over. If a date range falls outside the vendor's available history, recheck both the end date and coverage against the actual report. Never change the dates merely to pass validation.
+
+Checking, verifying and auditing require every mapped header. Leave unknown dates blank. Invalid evidence or changed profile settings stop the import. No destination replaces a saved inventory, creates an approval or proves that the source is complete. To use the result in `audit --all`, configure the saved CSV and date or deliver to the configured inbox.
 
 Expect one downgrade proposal and one review. `period` is the shortest continuous coverage in days through `as_of`, not the age of the oldest event. A missing date means unknown, never a zero-usage claim. Don't invent a date for an empty log. Keep the template, report and joined file private. They contain identities and may contain spreadsheet formulas from your inputs. Use a CSV parser, not a spreadsheet.
 

@@ -366,11 +366,16 @@ impl<'a> Reader<'a> {
                     if path.is_empty() {
                         return Ok(());
                     }
-                    let days = ui.prompt("Actual report coverage in days (Enter to cancel):")?;
-                    if days.is_empty() {
+                    let Some(days) = super::prompt_period(
+                        ui,
+                        "Actual report coverage in days (Enter to cancel):",
+                        native,
+                        false,
+                    )?
+                    else {
                         return Ok(());
-                    }
-                    Some((path, super::report_period(&days, native, false)?))
+                    };
+                    Some((path, days))
                 } else {
                     super::show_source(ui, source)?;
                     None

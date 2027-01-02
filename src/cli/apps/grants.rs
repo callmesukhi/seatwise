@@ -865,7 +865,7 @@ fn guided_check(ui: &mut Terminal<'_>, key: &str, check: Check<'_>) -> Result<()
     let profile = super::load(key)?;
     let input = if profile.inventory_source().is_none() {
         let Some(csv) =
-            super::prompt_csv(ui, "One-time inventory CSV path (Enter to cancel):", None)?
+            super::prompt_file(ui, "One-time inventory CSV path (Enter to cancel):", None)?
         else {
             return Ok(());
         };

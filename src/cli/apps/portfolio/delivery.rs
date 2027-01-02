@@ -17,7 +17,7 @@ const STAGE: &str = ".seatwise-delivery.tmp";
 
 pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, key: &str) -> Result<()> {
     let csv = loop {
-        let Some(csv) = super::super::prompt_csv(
+        let Some(csv) = super::super::prompt_file(
             ui,
             "Completed inventory CSV outside the inbox (Enter to cancel):",
             None,
