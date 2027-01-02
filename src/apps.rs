@@ -1,6 +1,9 @@
 //! Application capabilities are distinct from upstream identity providers.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -1375,6 +1378,10 @@ pub fn find(id: &str) -> Option<&'static Application> {
     CATALOG.iter().find(|a| a.id == id)
 }
 
+fn relative(path: &Path) -> &Path {
+    path.strip_prefix(".").unwrap_or(path)
+}
+
 pub(crate) fn valid_key(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value.as_bytes()[0].is_ascii_lowercase()
@@ -1474,6 +1481,8 @@ pub(crate) struct Profile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scheduled_day: Option<crate::people::ScheduledDay>,
     pub grants: Option<grants::Source>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_inbox: Option<PathBuf>,
     #[serde(
         default,
         deserialize_with = "grants::DirectoryCheck::from_table",
@@ -1585,6 +1594,20 @@ impl Profile {
         if self.access_checks.is_some() && self.grants.is_none() {
             return Err("access checks require independent assignment evidence");
         }
+        if let Some(dir) = &self.grant_inbox {
+            if dir.file_name().is_none()
+                || dir
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+                || self.inbox.as_deref().map(relative) == Some(relative(dir))
+            {
+                return Err("use a dedicated grant_inbox separate from the inventory inbox");
+            }
+            self.grants
+                .as_ref()
+                .ok_or("grant_inbox requires assignment evidence")?
+                .check_names(self.access_checks.as_deref())?;
+        }
         match (&self.direct_check, &self.group_check) {
             (Some(_), Some(_)) => {
                 return Err("choose either direct_check or group_check, not both");
@@ -1598,6 +1621,19 @@ impl Profile {
                 check.validate()?;
                 if check.report_inbox.is_some() && check.report_inbox == self.inbox {
                     return Err("use separate inboxes for inventory and provider reports");
+                }
+                if self.grant_inbox.as_ref().is_some_and(|dir| {
+                    let root = relative(dir);
+                    check.report_inbox.as_deref().map(relative) == Some(root)
+                        || check
+                            .report
+                            .iter()
+                            .chain([&check.map])
+                            .any(|path| relative(path).starts_with(root))
+                }) {
+                    return Err(
+                        "keep the reviewed map and provider reports separate from grant_inbox",
+                    );
                 }
             }
             (None, None) => {}

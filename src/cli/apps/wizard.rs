@@ -241,9 +241,15 @@ pub(super) fn configure(
                 1..=u32::MAX,
             )?);
         }
-        let grants = ui.prompt("Complete assignment or dependency CSV (Enter to skip):")?;
-        if !grants.is_empty() {
-            profile.grants = Some(grant_source(ui, grants, p.owner, true)?);
+        let path = ui.prompt(
+            "Complete assignment or dependency CSV (:inbox for daily folders, Enter to skip):",
+        )?;
+        if !path.is_empty() {
+            let Some((source, inbox)) = saved_grant_source(ui, path, p.owner, true)? else {
+                return Ok(false);
+            };
+            profile.grants = Some(source);
+            profile.grant_inbox = inbox;
         }
         p.max_changes = number(ui, "Maximum records per worklist", Some(25), 1..=500)? as usize;
     }
@@ -553,6 +559,30 @@ pub(super) fn grant_source(
     })
 }
 
+fn saved_grant_source(
+    ui: &mut Terminal<'_>,
+    mut grants: String,
+    owner: Owner,
+    can_bind: bool,
+) -> Result<Option<(GrantSource, Option<PathBuf>)>> {
+    let inbox = if grants == ":inbox" {
+        let root =
+            ui.prompt("Private grant directory containing YYYY-MM-DD folders (Enter to cancel):")?;
+        if root.is_empty() {
+            return Ok(None);
+        }
+        ui.step("Enter distinct lowercase key.csv filenames only. Include impact checks in the same UTC inventory folder.")?;
+        grants = ui.prompt("Assignment or dependency filename (Enter to cancel):")?;
+        Some(PathBuf::from(root))
+    } else {
+        None
+    };
+    if grants.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((grant_source(ui, grants, owner, can_bind)?, inbox)))
+}
+
 fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     let guarded = profile.requires_directory_check();
     let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
@@ -563,13 +593,17 @@ fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
             "remove the required IdP check in setting 18 or 19 before switching owners".into(),
         );
     }
-    let grants =
-        ui.prompt("Complete assignment or dependency CSV (Enter to keep current source):")?;
-    let changed = owner != p.owner || !grants.is_empty();
-    p.owner = owner;
-    if !grants.is_empty() {
-        profile.grants = Some(grant_source(ui, grants, owner, profile.account.is_some())?);
+    let path = ui.prompt("Complete assignment or dependency CSV (:inbox for daily folders, Enter to keep current source):")?;
+    let changed = owner != p.owner || !path.is_empty();
+    if !path.is_empty() {
+        let Some((source, inbox)) = saved_grant_source(ui, path, owner, profile.account.is_some())?
+        else {
+            return Ok(());
+        };
+        profile.grants = Some(source);
+        profile.grant_inbox = inbox;
     }
+    p.owner = owner;
     if changed && profile.access_checks.is_some() {
         profile.access_checks = None;
         writeln!(
@@ -583,6 +617,12 @@ fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
             "No independent assignment evidence. Shared grants cannot be checked."
         )?;
     } else if p.licenses.values().any(|r| r.inactive.access_risk()) {
+        if profile.grant_inbox.is_some() {
+            writeln!(
+                ui.out,
+                "Use a key.csv filename in the same dated grant folder."
+            )?;
+        }
         let impact =
             ui.prompt("Same-day access impact CSV (Enter to keep current setting, - to clear):")?;
         match impact.as_str() {
@@ -2440,6 +2480,19 @@ mod tests {
         profile.account = Some("sample".into());
         edit(&mut profile, "\nroles.csv\nmembers.csv\n\nbound.csv\ny\n\n");
         assert!(profile.grants.as_ref().unwrap().bound());
+        edit(
+            &mut profile,
+            "\n:inbox\ndaily\nroles.csv\nmembers.csv\nlinks.csv\nbound.csv\ny\nimpact.csv\n",
+        );
+        assert_eq!(profile.grant_inbox.as_deref(), Some(Path::new("daily")));
+        assert!(profile.grants.as_ref().unwrap().bound());
+        let saved = toml::to_string(&profile).unwrap();
+        for answers in ["okta\n:inbox\n\n", "okta\n:inbox\nnew\n\n", "\n\n\n"] {
+            edit(&mut profile, answers);
+            assert_eq!(toml::to_string(&profile).unwrap(), saved);
+        }
+        edit(&mut profile, "\nfixed.csv\n\ny\n\n");
+        assert!(profile.grant_inbox.is_none() && profile.access_checks.is_none());
     }
 
     #[test]

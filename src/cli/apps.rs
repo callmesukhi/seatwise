@@ -859,6 +859,9 @@ pub struct AddProfile {
     owner: Option<String>,
     #[command(flatten)]
     grant_files: grants::GrantFiles,
+    /// Read grants and access checks from DIR/YYYY-MM-DD/ using bare key.csv filenames.
+    #[arg(long, value_name = "DIR")]
+    grant_inbox: Option<PathBuf>,
     /// Dated, per-user impact checks for manual access-loss proposals. Requires grants.
     #[arg(long)]
     access_checks: Option<PathBuf>,
@@ -2074,6 +2077,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if dated_reports {
             report["report_inbox"] = json!(true);
         }
+        if profile.grant_inbox.is_some() {
+            report["grant_inbox"] = json!(true);
+        }
         if let Some(terms) = &shared {
             report["agreement_members"] = json!(terms.members.len());
         }
@@ -2127,6 +2133,12 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             None => "declaration only (no independent grant export)",
         };
         writeln!(ui.out, "Ownership evidence: {source}")?;
+        if profile.grant_inbox.is_some() {
+            writeln!(
+                ui.out,
+                "  Grant inbox: use the YYYY-MM-DD folder for the UTC inventory date, including any impact checks."
+            )?;
+        }
         if profile.direct_check.is_some() {
             writeln!(
                 ui.out,
@@ -2709,6 +2721,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 plan,
                 owner,
                 grant_files,
+                grant_inbox,
                 access_checks,
                 email_column,
                 license_column,
@@ -2735,6 +2748,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     || protected_column.is_some()
                     || assigned_column.is_some()
                     || grants.is_some()
+                    || grant_inbox.is_some()
                     || access_checks.is_some()
                     || *recommended
                     || coverage_days.is_some())
@@ -2827,6 +2841,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     direct_check: None,
                     group_check: None,
                     grants,
+                    grant_inbox: grant_inbox.clone(),
                     usage: None,
                     required_by: Default::default(),
                     access_checks: access_checks.clone(),
@@ -3788,6 +3803,7 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
         inbox: None,
         scheduled_day: None,
         grants: None,
+        grant_inbox: None,
         direct_check: None,
         group_check: None,
         access_checks: None,

@@ -249,10 +249,16 @@ fn review(
             profile.push_str("tiers.basic.monthly_cents=500\n");
         }
     }
+    let path = if downgrade {
+        profile.insert_str(0, "grant_inbox='daily'\n");
+        "daily/2026-12-20/workflow.csv"
+    } else {
+        "workflow.csv"
+    };
     let workspace = Workspace::from_files([
         ("seatwise.d/ops.toml", profile.as_bytes()),
         ("ops.csv", people.as_bytes()),
-        ("workflow.csv", grants.as_bytes()),
+        (path, grants.as_bytes()),
     ])
     .unwrap();
     let day = DAY.parse().unwrap();

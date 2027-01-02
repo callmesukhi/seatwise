@@ -10056,13 +10056,16 @@ fn check_linked_okta_evidence(group: bool) {
     let daily = dir.0.join("daily");
     fs::create_dir(&daily).unwrap();
     let file = daily.join(format!("assignments-{day}.json"));
+    let folder = dir.0.join("directory").join(&day);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("roles.csv"), &roles).unwrap();
     fs::write(
         dir.0.join("seatwise.d/desk.toml"),
         addon
             .replace("report='users.json'", "report_inbox='daily'")
             .replace(
                 &format!("csv='desk.csv'\nas_of='{day}'"),
-                "inbox='incoming'",
+                "inbox='incoming'\ngrant_inbox='directory'",
             ),
     )
     .unwrap();
@@ -10078,6 +10081,10 @@ fn check_linked_okta_evidence(group: bool) {
             "app", "deliver", "desk", "--csv", "desk.csv", "--as-of", &day,
         ])
     };
+    fs::write(&file, &original).unwrap();
+    assert!(!deliver().status.success());
+    fs::remove_file(&file).unwrap();
+    fs::write(folder.join("members.csv"), &members).unwrap();
     fs::write(daily.join("assignments-2000-01-01.json"), &original).unwrap();
     assert!(!deliver().status.success());
     #[cfg(unix)]
@@ -10097,6 +10104,9 @@ fn check_linked_okta_evidence(group: bool) {
     }
     assert!(deliver().status.success());
     assert!(run(&["audit", "--app", "base"]).status.success());
+    fs::remove_file(folder.join("members.csv")).unwrap();
+    assert!(!run(&["audit", "--app", "base"]).status.success());
+    fs::write(folder.join("members.csv"), &members).unwrap();
     fs::remove_file(&file).unwrap();
     assert!(!run(&["audit", "--app", "base"]).status.success());
     assert_eq!(
@@ -18706,6 +18716,307 @@ fn collector_delivery_requires_a_valid_join_and_a_dedicated_fresh_inbox() {
             .status
             .success()
     );
+}
+
+#[test]
+fn grant_inbox_rolls_over_with_the_inventory_and_binds_impact_bytes() {
+    use serde_json::Value;
+    let dir = Workspace::new("daily-grants");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let prior = today.yesterday().unwrap().to_string();
+    let day = today.to_string();
+    let root = dir.0.join("private-grants");
+    let current = root.join(&day);
+    let older = root.join(&prior);
+    let inbox = dir.0.join("incoming");
+    fs::create_dir_all(&older).unwrap();
+    fs::create_dir_all(&current).unwrap();
+    fs::create_dir(&inbox).unwrap();
+    let add = run(&[
+        "app",
+        "add",
+        "custom",
+        "--name",
+        "sketch",
+        "--account",
+        "team",
+        "--owner",
+        "direct",
+        "--inbox",
+        "incoming",
+        "--grant-inbox",
+        "private-grants",
+        "--bound-grants",
+        "roles.csv",
+        "--access-checks",
+        "impact.csv",
+    ]);
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    let check = run(&["app", "check", "sketch", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&check.stdout).unwrap()["grant_inbox"],
+        true
+    );
+    assert!(!text(&check.stdout).contains("private-grants"));
+    let inventory = "account,user_id,email,license,assigned_on,protected,last_active\n\
+        team,u1,kit@example.org,pro,2025-01-01,false,2025-02-02\n";
+    fs::write(dir.0.join("seats.csv"), inventory).unwrap();
+    let grants = |stamp: &str| {
+        format!(
+            "as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n\
+        {stamp},custom,sketch,team,u1,kit@example.org,pro,direct,direct,vendor,private-grant\n"
+        )
+    };
+    let impact = |stamp: &str| {
+        format!(
+            "{}\n{stamp},custom,sketch,team,u1,kit@example.org,pro,direct,deactivate,true,true,true,true,true,true\n",
+            seatwise::apps::grants::schema::ACCESS_CHECKS
+                .columns
+                .join(",")
+        )
+    };
+    fs::write(older.join("roles.csv"), grants(&prior)).unwrap();
+    fs::write(older.join("impact.csv"), impact(&prior)).unwrap();
+    let deliver = |stamp: &str| {
+        run(&[
+            "app",
+            "deliver",
+            "sketch",
+            "--csv",
+            "seats.csv",
+            "--as-of",
+            stamp,
+        ])
+    };
+    let owners = || run(&["app", "ownership", "sketch", "--json"]);
+    let capture = || {
+        let output = run(&["app", "check", "--all", "--show-settings-pin", "--json"]);
+        assert!(output.status.success(), "{}", text(&output.stdout));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["settings_pin"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = deliver(&prior);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    let pin = capture();
+    let original = owners();
+    assert!(original.status.success() && text(&original.stdout).contains(&prior));
+    fs::write(dir.0.join("impact.csv"), impact(&day)).unwrap();
+    fs::write(current.join("roles.csv"), grants(&day)).unwrap();
+    assert_eq!(deliver(&day).status.code(), Some(1));
+    fs::write(current.join("impact.csv"), impact(&prior)).unwrap();
+    assert_eq!(deliver(&day).status.code(), Some(1));
+    fs::write(current.join("impact.csv"), impact(&day)).unwrap();
+    fs::write(current.join("roles.csv"), grants(&prior)).unwrap();
+    assert_eq!(deliver(&day).status.code(), Some(1));
+    assert_eq!(owners().stdout, original.stdout);
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    fs::write(current.join("roles.csv"), grants(&day)).unwrap();
+    assert_eq!(capture(), pin);
+    assert!(deliver(&day).status.success());
+    assert_eq!(capture(), pin);
+    assert!(text(&owners().stdout).contains(&day));
+    assert_eq!(
+        fs::read_to_string(older.join("roles.csv")).unwrap(),
+        grants(&prior)
+    );
+    let historical = run(&[
+        "app",
+        "ownership",
+        "sketch",
+        "--csv",
+        "seats.csv",
+        "--as-of",
+        &prior,
+        "--json",
+    ]);
+    assert_eq!(
+        historical.stdout,
+        original.stdout,
+        "{}",
+        text(&historical.stderr)
+    );
+    let review = |file: &str| {
+        let result = run(&[
+            "audit",
+            "--app",
+            "sketch",
+            "--report-details",
+            "records",
+            "--export",
+            file,
+        ]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let report: Value = serde_json::from_slice(&fs::read(dir.0.join(file)).unwrap()).unwrap();
+        report["review_id"].as_str().unwrap().to_owned()
+    };
+    let saved = review("before.json");
+    fs::write(older.join("impact.csv"), "broken").unwrap();
+    assert_eq!(review("historical.json"), saved);
+    fs::write(current.join("impact.csv"), format!("{}\n", impact(&day))).unwrap();
+    let changed = review("after.json");
+    assert_ne!(changed, saved);
+    fs::write(current.join("roles.csv"), format!("{}\n", grants(&day))).unwrap();
+    assert_ne!(review("reformatted.json"), changed);
+    #[cfg(unix)]
+    for path in [
+        &root,
+        &current,
+        &current.join("roles.csv"),
+        &current.join("impact.csv"),
+    ] {
+        let saved = dir.0.join("retained");
+        fs::rename(path, &saved).unwrap();
+        std::os::unix::fs::symlink(&saved, path).unwrap();
+        assert!(!run(&["audit", "--app", "sketch"]).status.success());
+        fs::remove_file(path).unwrap();
+        fs::rename(&saved, path).unwrap();
+    }
+    fs::remove_file(current.join("impact.csv")).unwrap();
+    let blocked = run(&["app", "check", "--all", "--show-settings-pin", "--json"]);
+    assert_eq!(blocked.status.code(), Some(3));
+    assert!(text(&blocked.stdout).contains("invalid_evidence"));
+    assert!(!text(&blocked.stdout).contains("private-grant"));
+    assert!(
+        !run(&["audit", "--all", "--scheduled", "--export", "blocked.json"])
+            .status
+            .success()
+    );
+    assert!(!dir.0.join("blocked.json").exists());
+}
+
+#[test]
+fn grant_inbox_distinguishes_sources_and_blocks_split_authority_days() {
+    let dir = Workspace::new("grant-inbox-shared");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let prior = today.yesterday().unwrap().to_string();
+    let day = today.to_string();
+    let header = "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n";
+    let row = |date: &str, key: &str, authority: &str| {
+        format!("{date},custom,{key},{key}@example.org,pro,okta,group,{authority},{key}-group\n")
+    };
+    let deliver = |key: &str, date: &str| {
+        run(&[
+            "app",
+            "deliver",
+            key,
+            "--csv",
+            &format!("{key}.csv"),
+            "--as-of",
+            date,
+        ])
+    };
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    let profile = |key: &str, root: &str| {
+        format!(
+            "version=1\napplication='custom'\nworkspace='{key}'\ninbox='{key}'\n\
+         grant_inbox='{root}'\ngrants='roles.csv'\n[policy]\nowner='okta'\nlicenses.pro.inactive='keep'"
+        )
+    };
+    for key in ["east", "west"] {
+        fs::create_dir(dir.0.join(key)).unwrap();
+        fs::write(
+            dir.0.join(format!("seatwise.d/{key}.toml")),
+            profile(key, "shared"),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join(format!("{key}.csv")),
+            format!(
+                "email,user_id,license,assigned_on,protected,last_active\n\
+            {key}@example.org,{key}-id,pro,2025-01-01,false,2025-03-01\n"
+            ),
+        )
+        .unwrap();
+    }
+    for date in [&prior, &day] {
+        let folder = dir.0.join("shared").join(date);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("roles.csv"),
+            format!(
+                "{header}{}{}",
+                row(date, "east", "org"),
+                row(date, "west", "org")
+            ),
+        )
+        .unwrap();
+    }
+    for key in ["east", "west"] {
+        let result = deliver(key, &prior);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let all = || run(&["app", "ownership", "--all", "--json"]);
+    let scoped = || run(&["audit", "--all", "--only", "east"]);
+    assert!(all().status.success());
+    assert!(deliver("east", &day).status.success());
+    assert!(!all().status.success());
+    assert!(text(&scoped().stderr).contains("inconsistent grant snapshots"));
+    assert!(deliver("west", &day).status.success());
+    assert!(all().status.success() && scoped().status.success());
+    let west = dir.0.join("seatwise.d/west.toml");
+    fs::write(&west, profile("west", "separate")).unwrap();
+    fs::remove_file(dir.0.join(format!("west/people-{day}.csv"))).unwrap();
+    assert!(!scoped().status.success());
+    let other = dir.0.join("separate").join(&prior);
+    fs::create_dir_all(&other).unwrap();
+    fs::remove_file(dir.0.join(format!("east/people-{day}.csv"))).unwrap();
+    fs::copy(
+        dir.0.join(format!("shared/{prior}/roles.csv")),
+        other.join("roles.csv"),
+    )
+    .unwrap();
+    assert!(all().status.success());
+    assert!(!deliver("east", &day).status.success());
+    let staged = dir.0.join("separate").join(&day);
+    fs::create_dir(&staged).unwrap();
+    for authority in ["other", "org"] {
+        fs::write(
+            staged.join("roles.csv"),
+            format!("{header}{}", row(&day, "west", authority)),
+        )
+        .unwrap();
+        assert!(!deliver("east", &day).status.success());
+        assert!(all().status.success());
+    }
+    fs::copy(
+        dir.0.join(format!("shared/{day}/roles.csv")),
+        staged.join("roles.csv"),
+    )
+    .unwrap();
+    assert!(deliver("east", &day).status.success());
+    assert_eq!(
+        run(&["app", "check", "--all", "--json"]).status.code(),
+        Some(3)
+    );
+    assert!(deliver("west", &day).status.success());
+    assert!(all().status.success());
+    fs::remove_file(dir.0.join(format!("west/people-{day}.csv"))).unwrap();
+    fs::write(
+        other.join("roles.csv"),
+        format!("{header}{}", row(&prior, "east", "second")),
+    )
+    .unwrap();
+    assert!(text(&scoped().stderr).contains("incomplete grant coverage"));
+    fs::write(
+        other.join("roles.csv"),
+        format!("{header}{}", row(&prior, "west", "second")),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join(format!("shared/{day}/roles.csv")),
+        format!("{header}{}", row(&day, "east", "org")),
+    )
+    .unwrap();
+    assert!(all().status.success() && scoped().status.success());
+    assert!(run(&["audit", "--all"]).status.success());
 }
 
 #[test]

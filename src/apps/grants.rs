@@ -58,6 +58,45 @@ pub(crate) enum FlatSource {
     Bound { bound: PathBuf },
 }
 
+pub(crate) fn read_grant_file<B: AsRef<[u8]>>(
+    path: &Path,
+    inbox: Option<&Path>,
+    day: Date,
+    mut read: impl FnMut(&Path, Option<DirectoryFile>) -> Result<B, &'static str>,
+) -> Result<B, &'static str> {
+    let Some(dir) = inbox else {
+        return read(path, None);
+    };
+    let bytes = read(
+        &dir.join(day.to_string()).join(path),
+        Some(DirectoryFile::DatedGrant),
+    )?;
+    if bytes.as_ref().len() > 64 * 1024 * 1024 {
+        return Err("dated assignment file exceeds 64 MiB");
+    }
+    Ok(bytes)
+}
+
+impl super::Profile {
+    // Coverage needs the other subscription's grant day, not its roster.
+    // Before its first inventory, require exports for the day under review.
+    pub(crate) fn coverage_day(
+        &self,
+        day: Date,
+        latest: impl FnOnce(&Path) -> Result<Option<Date>, &'static str>,
+    ) -> Result<Date, &'static str> {
+        if self.grant_inbox.is_some() {
+            if let Some(date) = &self.as_of {
+                return crate::people::parse_export_date(date);
+            }
+            if let Some(dir) = &self.inbox {
+                return Ok(latest(dir)?.unwrap_or(day));
+            }
+        }
+        Ok(day)
+    }
+}
+
 impl Source {
     pub(crate) fn bound(&self) -> bool {
         matches!(
@@ -70,6 +109,28 @@ impl Source {
         )
     }
 
+    pub(crate) fn check_names(&self, impact: Option<&Path>) -> Result<(), &'static str> {
+        let mut names = BTreeSet::new();
+        for path in self
+            .inputs()
+            .into_iter()
+            .map(|(_, path)| path)
+            .chain(impact)
+        {
+            if !path
+                .to_str()
+                .and_then(|s| s.strip_suffix(".csv"))
+                .is_some_and(valid_key)
+                || !names.insert(path)
+            {
+                return Err(
+                    "use distinct lowercase key.csv filenames without paths in grant_inbox",
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn assignments(&self) -> &Path {
         match self {
             Self::Flat(FlatSource::Legacy(path) | FlatSource::Bound { bound: path }) => path,
@@ -78,16 +139,20 @@ impl Source {
     }
 
     // For unselected sources keep all authority claims, without selecting
-    // anyone or requiring the other subscription's application inventory.
+    // anyone. Fixed exports still carry their own date.
     pub(crate) fn read_export<B: AsRef<[u8]>>(
         &self,
-        selected: Option<(Scope<'_>, Date)>,
-        mut file: impl FnMut(&Path) -> Result<B, &'static str>,
+        selected: Option<Scope<'_>>,
+        day: Date,
+        inbox: Option<&Path>,
+        mut read: impl FnMut(&Path, Option<DirectoryFile>) -> Result<B, &'static str>,
     ) -> Result<Grants, &'static str> {
+        let mut file = |path: &Path| read_grant_file(path, inbox, day, &mut read);
         let assignments = file(self.assignments())?;
         let bytes = assignments.as_ref();
         let (app, workspace, date) = match selected {
-            Some((scope, date)) => (scope.application, scope.workspace, date),
+            Some(scope) => (scope.application, scope.workspace, day),
+            None if inbox.is_some() => ("", "", day),
             None => ("", "", export_date(bytes)?),
         };
         self.parse_inputs(bytes, app, workspace, date, |path, _| file(path))

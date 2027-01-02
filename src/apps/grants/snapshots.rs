@@ -52,12 +52,43 @@ impl Authorities {
                 *prior = None;
             }
         }
+        self.record_claims(grants);
+    }
+
+    fn record_claims(&mut self, grants: &Grants) {
         for (subscription, ids) in &grants.claims {
             self.by_subscription
                 .entry(subscription.clone())
                 .or_default()
                 .extend(ids.iter().cloned());
         }
+    }
+
+    // Inventory delivery may lead a peer by one day. Only shared authorities
+    // need a staged copy; independent subscriptions can stay on their own day.
+    #[cfg(feature = "cli")]
+    pub(crate) fn record_delivery(
+        &mut self,
+        selected: &Grants,
+        prior: &Grants,
+        staged: impl FnOnce() -> Result<Grants, &'static str>,
+    ) -> Result<(), &'static str> {
+        let mut shared = prior
+            .authorities
+            .keys()
+            .filter(|id| selected.authorities.contains_key(*id))
+            .peekable();
+        if shared.peek().is_none() {
+            self.record(prior);
+        } else {
+            let next = staged()?;
+            if shared.any(|id| !next.authorities.contains_key(id)) {
+                return Err("the staged grant export omits a shared authority");
+            }
+            self.record_claims(prior);
+            self.record(&next);
+        }
+        Ok(())
     }
 
     pub(crate) fn check(

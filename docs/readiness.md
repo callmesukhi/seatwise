@@ -76,6 +76,8 @@ Before setup, compare the [assignment templates](applications.md#assignment-conn
 
 Run [the standalone grant check](applications.md#check-an-assignment-export-before-sharing-it) on the workshop export without a workspace. Reuse an application ID for two different people, then restore the file and add the documented shared group. Expect two mismatches and one shared blocker respectively, even though both have four scoped assignments. An incorrect independent count must stop without a summary.
 
+Rehearse [daily assignments](applications.md#keep-assignments-by-inventory-date) with two subscriptions sharing an authority. Omit a required grant file from today's folder. Delivery must stop without breaking yesterday's audit. Restore all copies and advance one inventory. Readiness must block on the split dates, then recover after the other delivery. Recheck the original settings and ownership pins.
+
 Run `app ownership --all --json` with a matched profile, a mapped profile without grants and a native Figma profile. Only the first should appear in `checked`; expect exit 3 until every mapped subscription has matched evidence. Point the last mapped profile at a missing grant file. Expect exit 1 with no partial comparison.
 
 In an ordinary mapped inventory, reuse a protected person's application ID on another email. Confirm that ownership is unresolved for both, the affected proposal is withheld and the subscription cannot be priced. Restore distinct identities and check the result again.

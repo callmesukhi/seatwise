@@ -98,7 +98,7 @@ impl PortfolioOwnership {
                 .inventory(scope.application, Sha256::digest(bytes).into())
                 .map_err(at)?;
             let grants = source
-                .read_export(Some((scope, as_of)), |path| file(path, None))
+                .read_export(Some(scope), as_of, p.grant_inbox.as_deref(), &mut file)
                 .map_err(at)?;
             p.require_directory(&grants, bytes, |path, kind| file(path, Some(kind)))
                 .map_err(at)?;

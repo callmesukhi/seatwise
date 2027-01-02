@@ -10483,6 +10483,130 @@ fn saved_okta_check_blocks_swapped_links_and_binds_reviews_but_not_future_delive
 }
 
 #[test]
+fn grant_inbox_requires_separate_roots_and_unique_portable_csv_names() {
+    let valid = "version=1\napplication='custom'\nworkspace='ops'\ninbox='incoming'\n\
+        grant_inbox='daily'\ngrants={assignments='roles.csv',memberships='users.csv',group_links='links.csv',flat='extra.csv'}\n\
+        access_checks='impact.csv'\n[policy]";
+    let parse = |profile: &str| workspace(&[("seatwise.d/ops.toml", profile)]).is_ok();
+    assert!(parse(valid));
+    for name in [
+        "",
+        "/roles.csv",
+        "./roles.csv",
+        "a/b.csv",
+        "a\\b.csv",
+        "C:roles.csv",
+        "../a.csv",
+        "nul.csv",
+        "COM1.csv",
+        "Users.csv",
+        "users.csv",
+        "extra.csv",
+        "links.csv",
+        "impact.csv",
+        "roles.csv.",
+    ] {
+        assert!(!parse(&valid.replace("roles.csv", name)), "{name}");
+    }
+    for root in ["", ".", "../daily", "incoming", "./incoming"] {
+        assert!(!parse(&valid.replace("'daily'", &format!("'{root}'"))));
+    }
+    assert!(!parse(
+        "version=1\napplication='custom'\nworkspace='ops'\ngrant_inbox='daily'\n[policy]"
+    ));
+    assert!(!parse(
+        "version=1\napplication='figma'\nworkspace='ops'\nconfig='policy.toml'\ngrant_inbox='daily'\ngrants='roles.csv'"
+    ));
+}
+
+#[test]
+fn grant_inbox_checks_each_subscription_date_without_opening_unrelated_rosters() {
+    use seatwise::apps::portfolio::{Schedule, SchedulePins};
+    let today = jiff::civil::date(2026, 12, 21);
+    let [people, roles, members] = directory_csvs(ENTRA_EXAMPLE);
+    let map = documented_block("Save `art-map.toml`", "```toml");
+    let report = documented_block(ENTRA_EXAMPLE, "```json");
+    let original = documented_block(ENTRA_EXAMPLE, "```toml");
+    let profile = format!(
+        "grant_inbox='directory'\n{original}\n[direct_check]\nmap='map.toml'\nmap_sha256='{}'\nreport_inbox='daily'",
+        digest(map)
+    );
+    for invalid in [
+        profile.replace("'daily'", "'./directory'"),
+        profile.replace("'map.toml'", "'directory/map.toml'"),
+    ] {
+        assert!(workspace(&[("seatwise.d/art.toml", &invalid)]).is_err());
+    }
+    let mut files = [
+        ("seatwise.d/art.toml", profile.as_str()),
+        ("art.csv", people),
+        ("directory/2026-12-20/art-roles.csv", roles),
+        ("directory/2026-12-20/art-members.csv", members),
+        ("map.toml", map),
+        ("daily/assignments-2026-12-20.json", report),
+        ("directory/2026-12-21/art-roles.csv", "broken"),
+    ];
+    let saved = workspace(&files).unwrap();
+    let capture = SchedulePins {
+        settings: Some(None),
+        ..Default::default()
+    };
+    let pin = saved
+        .check_schedule_with_pins(today, Schedule::default(), capture)
+        .unwrap()
+        .settings_pin
+        .unwrap();
+    assert!(
+        saved
+            .compare_saved_direct("art", today)
+            .unwrap()
+            .reconciled()
+    );
+    let other = "version=1\napplication='custom'\nworkspace='other'\ninbox='second'\n\
+        grant_inbox='another'\ngrants='art-roles.csv'\n[policy]\nowner='okta'";
+    let header = "as_of,application,workspace,email,license,owner,kind,authority_id,grant_id\n";
+    let flat = format!(
+        "{header}2026-12-21,custom,other,other@example.org,pro,okta,group,tenant,group-one\n"
+    );
+    let compare = |bytes: &str| {
+        let mut inputs = files.to_vec();
+        inputs.extend([
+            ("seatwise.d/other.toml", other),
+            ("second/people-2026-12-21.csv", "not a roster"),
+            ("another/2026-12-21/art-roles.csv", bytes),
+        ]);
+        workspace(&inputs)
+            .unwrap()
+            .compare_saved_direct("art", today)
+    };
+    assert!(compare(&flat).unwrap().reconciled());
+    assert!(compare(&flat.replace("12-21", "12-20")).is_err());
+    assert!(
+        compare(&flat.replace("custom,other,", "custom,art,"))
+            .unwrap_err()
+            .contains("incomplete grant coverage")
+    );
+    let moved = profile.replace("'directory'", "'another'");
+    files[0].1 = &moved;
+    files[2].0 = "another/2026-12-20/art-roles.csv";
+    files[3].0 = "another/2026-12-20/art-members.csv";
+    let redirected = workspace(&files).unwrap();
+    assert!(redirected.scheduled(today).is_ok());
+    assert!(
+        redirected
+            .run_schedule_with_pins(
+                today,
+                Schedule::default(),
+                SchedulePins {
+                    settings: Some(&pin),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn dated_provider_reports_follow_the_inventory_not_the_clock_or_newest_file() {
     use seatwise::apps::portfolio::{Schedule, SchedulePins};
 

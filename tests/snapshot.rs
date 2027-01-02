@@ -643,6 +643,33 @@ fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
     let schedule = Schedule::default();
     host.run_schedule_with_ownership_pin(day, schedule, pin)
         .unwrap();
+    let dated = format!("grant_inbox='directory'\n{profile}");
+    let dated_files = [
+        ("seatwise.d/team.toml", dated.as_str()),
+        ("people.csv", people),
+        ("directory/2026-01-31/roles.csv", roles),
+        ("directory/2026-01-31/users.csv", users),
+        ("directory/2026-01-31/links.csv", links),
+        ("directory/2026-01-31/flat.csv", flat),
+    ];
+    let daily =
+        Workspace::from_files(dated_files.map(|(name, csv)| (name, csv.as_bytes()))).unwrap();
+    daily
+        .run_schedule_with_ownership_pin(day, schedule, pin)
+        .unwrap();
+    assert!(daily.ownership(day).unwrap().mapped_reconciled());
+    for i in 2..dated_files.len() {
+        let mut missing = dated_files;
+        missing[i] = files[i];
+        let incomplete =
+            Workspace::from_files(missing.map(|(name, csv)| (name, csv.as_bytes()))).unwrap();
+        assert!(incomplete.ownership(day).is_err());
+        assert!(
+            incomplete
+                .run_schedule_with_ownership_pin(day, schedule, pin)
+                .is_err()
+        );
+    }
     for (old, new) in [
         ("subject-1", "app-11"),
         ("design", "replacement"),
@@ -672,6 +699,12 @@ fn mixed_grants_v1_keeps_directory_and_application_subjects_distinct() {
         host.compare_directory("team", people.as_bytes(), &reference, candidate, day)
     };
     let mut candidate = reference.clone();
+    assert!(
+        daily
+            .compare_directory("team", people.as_bytes(), &reference, &candidate, day)
+            .unwrap()
+            .matches()
+    );
     let reordered = "email,user_id,grant_id,authority_id,as_of,inherited\n\
         JO@example.com,subject-3,parent,west,2026-01-31,true\n\
         LEA@example.com,subject-1,design,west,2026-01-31,false\n\

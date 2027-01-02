@@ -72,6 +72,14 @@ pub(in crate::cli::apps) fn destination(
         .as_deref()
         .ok_or("configure a dedicated inbox first with `seatwise app edit PROFILE` (setting 1)")?;
     let inbox = trusted_inbox(inbox)?.canonicalize()?;
+    if profile
+        .grant_inbox
+        .iter()
+        .chain(entries.iter().filter_map(|(_, p)| p.grant_inbox.as_ref()))
+        .any(|root| root.canonicalize().is_ok_and(|path| path == inbox))
+    {
+        return Err("use separate grant and inventory inboxes".into());
+    }
     for source in sources {
         let name = source
             .file_name()
@@ -146,7 +154,10 @@ pub(in crate::cli::apps) fn publish(
     }
     let entry = collect(
         (key, &profile),
-        &mut Coverage::default(),
+        &mut Coverage {
+            grants: super::super::grants::Exports::for_delivery(),
+            ..Coverage::default()
+        },
         &inventory,
         None,
         ReportDetails::Summary,

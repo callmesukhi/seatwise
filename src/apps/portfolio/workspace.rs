@@ -22,19 +22,15 @@ use crate::apps::{
     evidence::Policy,
     grants::{
         Authorities, DirectComparison, EntraGroupComparison, EntraRoles, Grants, GroupComparison,
-        OktaGroupComparison, OktaUsers, schema,
+        OktaGroupComparison, OktaUsers, read_grant_file, schema,
     },
-    valid_key,
+    relative, valid_key,
 };
 use crate::people::{InventoryWindow, delivery_date, fresh_export, parse_export_date};
 
 pub(crate) const ROOT: &str = "seatwise.d";
 pub(crate) type Bindings = BTreeMap<String, (Profile, Option<Agreement>)>;
 type Inventories<'a> = BTreeMap<&'a str, (Date, &'a [u8])>;
-
-fn relative(path: &Path) -> &Path {
-    path.strip_prefix(".").unwrap_or(path)
-}
 
 // Check both directions so an omitted profile binding cannot turn a shared
 // invoice into a standalone bill, even for a filtered CLI audit.
@@ -180,7 +176,8 @@ enum Run<'a> {
 impl<'a> Workspace<'a> {
     /// Load versioned `seatwise.d/KEY.toml` and `seatwise.d/agreements/ID.toml`
     /// from unique, relative names. Include the CSVs, Figma policy and all
-    /// dependencies under their configured names. Profile scopes and shared
+    /// dependencies under their configured names. For a `grant_inbox`, supply
+    /// `DIR/YYYY-MM-DD/NAME.csv` for each grant and impact file. Profile scopes and shared
     /// invoice bindings must be complete. Evidence is read at audit time.
     pub fn from_files(
         files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
@@ -450,7 +447,7 @@ impl<'a> Workspace<'a> {
     ) -> Result<Grants, &'static str> {
         use crate::apps::grants::{FlatSource, Source};
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
-        let Some(Source::Flat(FlatSource::Bound { bound })) = &profile.grants else {
+        let Some(source @ Source::Flat(FlatSource::Bound { .. })) = &profile.grants else {
             return Err("workflow execution requires a bound-flat profile");
         };
         if profile.access_checks.is_some() {
@@ -458,11 +455,11 @@ impl<'a> Workspace<'a> {
                 "workflow execution requires a bound-flat profile without other grant sources",
             );
         }
-        Grants::read_bound(
-            self.file(bound)?,
-            &profile.application,
-            &profile.workspace,
+        source.read_export(
+            Some(profile.scope()),
             today,
+            profile.grant_inbox.as_deref(),
+            |path, _| self.file(path),
         )
     }
 
@@ -481,16 +478,21 @@ impl<'a> Workspace<'a> {
             .inventory(profile, today, InventoryWindow::Historical)
             .map_err(|(_, e)| e)?;
         let scope = profile.scope();
-        let grants = source.read_export(Some((scope, date)), |path| self.file(path))?;
+        let inbox = profile.grant_inbox.as_deref();
+        let grants = source.read_export(Some(scope), date, inbox, |path, _| self.file(path))?;
         let mut index = Authorities::default();
-        let others: BTreeSet<_> = self
-            .profiles
-            .values()
-            .filter_map(|(p, _)| p.grants.as_ref())
-            .filter(|&s| s != source)
-            .collect();
-        for other in others {
-            index.record(&other.read_export(None, |path| self.file(path))?);
+        let mut seen = BTreeSet::from([(source, inbox, date)]);
+        for (p, _) in self.profiles.values() {
+            let Some(other) = &p.grants else { continue };
+            let other_day = p.coverage_day(date, |dir| {
+                Ok(self
+                    .latest_delivery(relative(dir), today)?
+                    .map(|(day, _)| day))
+            })?;
+            let dir = p.grant_inbox.as_deref();
+            if seen.insert((other, dir, other_day)) {
+                index.record(&other.read_export(None, other_day, dir, |path, _| self.file(path))?);
+            }
         }
         index.check(scope, Some(&grants))?;
         Ok(DirectoryInputs {
@@ -1190,13 +1192,20 @@ impl<'a> Workspace<'a> {
                 "save a dated CSV or inbox for each profile",
             ))?;
         let (date, bytes) = self
-            .latest(dir, today)
+            .latest_delivery(dir, today)
+            .and_then(|delivery| {
+                delivery.ok_or("no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)")
+            })
             .map_err(|e| (InputStatus::InboxUnavailable, e))?;
         window.check(date, today).map_err(invalid)?;
         Ok((date, bytes))
     }
 
-    fn latest(&self, dir: &Path, today: Date) -> Result<(Date, &'a [u8]), &'static str> {
+    fn latest_delivery(
+        &self,
+        dir: &Path,
+        today: Date,
+    ) -> Result<Option<(Date, &'a [u8])>, &'static str> {
         let mut latest = None;
         for (&path, &bytes) in &self.files {
             if path.parent() != Some(dir) {
@@ -1217,7 +1226,7 @@ impl<'a> Workspace<'a> {
                 latest = Some((date, bytes));
             }
         }
-        latest.ok_or("no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)")
+        Ok(latest)
     }
 
     fn grants(
@@ -1230,17 +1239,22 @@ impl<'a> Workspace<'a> {
         let Some(source) = &p.grants else {
             return Ok(None);
         };
-        let mut dependency = |path: &Path| {
+        let mut dependency = |path: &Path, _: Option<crate::apps::grants::DirectoryFile>| {
             let bytes = self.file(path)?;
             if let Some(id) = &mut binding {
                 id.dependency(Sha256::digest(bytes).into());
             }
             Ok(bytes)
         };
-        let grants = source.read_export(Some((p.scope(), date)), &mut dependency)?;
-        p.require_directory(&grants, inventory, |path, _| dependency(path))?;
+        let inbox = p.grant_inbox.as_deref();
+        let grants = source.read_export(Some(p.scope()), date, inbox, &mut dependency)?;
+        p.require_directory(&grants, inventory, |path, kind| {
+            dependency(path, Some(kind))
+        })?;
         Ok(Some(match &p.access_checks {
-            Some(path) => grants.with_access_checks(dependency(path)?)?,
+            Some(path) => {
+                grants.with_access_checks(read_grant_file(path, inbox, date, dependency)?)?
+            }
             None => grants,
         }))
     }

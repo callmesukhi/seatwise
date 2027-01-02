@@ -141,10 +141,13 @@ fn inbox_path(profile: &Profile, day: Date) -> Result<PathBuf> {
     if check.map.canonicalize()?.starts_with(&dir)
         || profile
             .inbox
-            .as_ref()
-            .is_some_and(|inventory| inventory.canonicalize().is_ok_and(|path| path == dir))
+            .iter()
+            .chain(&profile.grant_inbox)
+            .any(|inbox| inbox.canonicalize().is_ok_and(|path| path == dir))
     {
-        return Err("use a private report inbox separate from the map and inventory inbox".into());
+        return Err(
+            "use a private report inbox separate from the map, inventory and grant inboxes".into(),
+        );
     }
     let path = check.report_path(day)?;
     Ok(dir.join(path.file_name().ok_or("missing report filename")?))

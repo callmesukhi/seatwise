@@ -3245,6 +3245,29 @@ def smoke_test(directory, binary, version):
     if (changed["blocked_at"] != "grant_continuity" or changed["ownership_pin"] is not None
             or not changed["mapped_reconciled"] or refused or (directory / "rerouted.json").exists()):
         raise SystemExit("Replacing a grant must block reporting even when ownership reconciles")
+    profile.write_text('grant_inbox = "grant-history"\n' + profile.read_text(encoding="utf-8"),
+                       encoding="utf-8")
+    old_grants = directory / "grant-history" / wrong_day / path.name
+    new_grants = directory / "grant-history" / stamp / path.name
+    old_grants.parent.mkdir(parents=True)
+    new_grants.parent.mkdir()
+    old_grants.write_text(grant.replace(stamp, wrong_day), encoding="ascii")
+    roster = directory / "fresh-seats.csv"
+    roster.write_bytes(delivery.read_bytes())
+    delivery.rename(previous)
+    previous.write_bytes(previous.read_bytes().replace(stamp.encode(), wrong_day.encode()))
+    settings_pin = json.loads(run(*check, "--show-settings-pin"))["settings_pin"]
+    publish = ("app", "deliver", "fresh", "--csv", roster.name, "--as-of", stamp)
+    run(*publish, expected=1)
+    if delivery.exists() or json.loads(run("app", "ownership", "fresh", "--json"))["as_of"] != wrong_day:
+        raise SystemExit("Missing dated grants replaced or blocked the prior inventory")
+    new_grants.write_text(grant, encoding="ascii")
+    run(*check, "--expect-date", wrong_day, *pinned)
+    run(*publish)
+    run(*check, *strict, "--expect-settings-pin", settings_pin, *pinned)
+    if old_grants.read_text(encoding="ascii") != grant.replace(stamp, wrong_day):
+        raise SystemExit("Delivery changed prior grant evidence")
+    previous.unlink()
     profile.unlink()
     delivery.unlink()
     inbox.rmdir()

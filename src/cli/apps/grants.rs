@@ -17,7 +17,7 @@ use crate::apps::evidence::Owner;
 use crate::apps::grants::{
     Authorities, DirectComparison, DirectoryFile, EntraGroupComparison, EntraRoles, GrantRecord,
     Grants, GroupComparison, OktaGroupComparison, OktaUsers, Ownership, OwnershipRecords, Source,
-    schema,
+    read_grant_file, schema,
 };
 use crate::apps::portfolio::document::ReviewId;
 
@@ -236,7 +236,7 @@ fn preflight(
         return Err("use a non-future export date".into());
     }
     let mut size = 0;
-    let grants = source.read_export(Some((scope, day)), |path| {
+    let grants = source.read_export(Some(scope), day, None, |path, _| {
         let bytes = crate::cli::managed::read_artifact(path, "grant export", 64)
             .map_err(|_| "expected a readable grant export of at most 64 MiB")?;
         size += bytes.len();
@@ -502,11 +502,19 @@ fn show_records(ui: &mut Terminal<'_>, records: &OwnershipRecords) -> Result<()>
 
 #[derive(Default)]
 pub(super) struct Exports {
-    authorities: Option<Authorities>,
+    authorities: Option<(Date, Authorities)>,
     files: BTreeMap<PathBuf, [u8; 32]>,
+    delivering: bool,
 }
 
 impl Exports {
+    pub(super) fn for_delivery() -> Self {
+        Self {
+            delivering: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn audit(
         &mut self,
         profile: &Profile,
@@ -520,8 +528,10 @@ impl Exports {
         self.require_directory(profile, &grants, inventory, Some(digest))?;
         Ok(Some(match &profile.access_checks {
             Some(path) => {
-                let checks = fs::read(path).map_err(|_| "cannot read access impact evidence")?;
-                digest.dependency(Sha256::digest(&checks).into());
+                let checks =
+                    read_grant_file(path, profile.grant_inbox.as_deref(), date, |path, kind| {
+                        self.dependency(path, kind, Some(digest))
+                    })?;
                 grants.with_access_checks(checks.as_slice())?
             }
             None => grants,
@@ -551,6 +561,18 @@ impl Exports {
                 let limit = match kind {
                     DirectoryFile::Map => 1,
                     DirectoryFile::Report => 16,
+                    DirectoryFile::DatedGrant => {
+                        let invalid = "expected regular grant CSVs in a trusted YYYY-MM-DD folder for the inventory date";
+                        let day = path.parent().ok_or(invalid)?;
+                        let root = day.parent().ok_or(invalid)?;
+                        for dir in [root, day] {
+                            crate::cli::activity::trusted_inbox(dir).map_err(|_| invalid)?;
+                        }
+                        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                            return Err(invalid);
+                        }
+                        64
+                    }
                     DirectoryFile::DatedReport => {
                         let dir = path.parent().ok_or("missing report inbox")?;
                         if crate::cli::activity::trusted_inbox(dir).is_err()
@@ -564,8 +586,9 @@ impl Exports {
                     }
                 };
                 crate::cli::managed::read_artifact(path, "directory assignment evidence", limit)
-                    .map_err(|_| {
-                        "check directory assignment evidence (map up to 1 MiB, report up to 16 MiB)"
+                    .map_err(|_| match kind {
+                        DirectoryFile::DatedGrant => "check dated grant CSVs (up to 64 MiB each)",
+                        _ => "check directory assignment evidence (map up to 1 MiB, report up to 16 MiB)",
                     })?
             }
             None => fs::read(path).map_err(|_| "cannot read assignment dependency export")?,
@@ -586,18 +609,42 @@ impl Exports {
         date: Date,
         digest: Option<&mut ReviewId>,
     ) -> Result<Option<Grants>> {
-        let source = profile.grants.as_ref();
-        let grants = source
-            .map(|s| self.parse(s, Some((profile, date)), digest))
+        let grants = profile
+            .grants
+            .as_ref()
+            .map(|source| {
+                let mut digest = digest;
+                source.read_export(
+                    Some(profile.scope()),
+                    date,
+                    profile.grant_inbox.as_deref(),
+                    |path, kind| self.dependency(path, kind, digest.as_deref_mut()),
+                )
+            })
             .transpose()?;
+        // A subscription without a published inventory uses the day under
+        // review. Don't reuse that choice for a different inventory day.
         let index = match &mut self.authorities {
-            Some(index) => index,
-            None => {
+            Some((day, index)) if *day == date => index,
+            _ => {
                 let mut index = Authorities::default();
-                for other in other_sources(source)? {
-                    index.record(&self.parse(&other, None, None)?);
+                let delivery = self.delivering && profile.grant_inbox.is_some();
+                for other in other_sources(profile, date, delivery)? {
+                    let mut read = |day| {
+                        other
+                            .source
+                            .read_export(None, day, other.inbox.as_deref(), |path, kind| {
+                                self.dependency(path, kind, None)
+                            })
+                    };
+                    let active = read(other.day)?;
+                    if let Some(selected) = grants.as_ref().filter(|_| other.advancing) {
+                        index.record_delivery(selected, &active, || read(date))?;
+                    } else {
+                        index.record(&active);
+                    }
                 }
-                self.authorities.insert(index)
+                &mut self.authorities.insert((date, index)).1
             }
         };
         index.check(profile.scope(), grants.as_ref())?;
@@ -606,25 +653,25 @@ impl Exports {
         }
         Ok(grants)
     }
-
-    fn parse(
-        &mut self,
-        source: &Source,
-        selected: Option<(&Profile, Date)>,
-        mut digest: Option<&mut ReviewId>,
-    ) -> Result<Grants> {
-        Ok(
-            source.read_export(selected.map(|(p, date)| (p.scope(), date)), |path| {
-                self.dependency(path, None, digest.as_deref_mut())
-            })?,
-        )
-    }
 }
 
-fn other_sources(selected: Option<&Source>) -> Result<BTreeSet<Source>> {
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct CoverageSource {
+    source: Source,
+    inbox: Option<PathBuf>,
+    day: Date,
+    advancing: bool,
+}
+
+fn other_sources(
+    selected: &Profile,
+    date: Date,
+    delivering: bool,
+) -> Result<BTreeSet<CoverageSource>> {
     #[derive(Deserialize)]
     struct Binding {
         grants: Option<Source>,
+        grant_inbox: Option<PathBuf>,
     }
     let mut sources = BTreeSet::new();
     let mut malformed = false;
@@ -635,14 +682,39 @@ fn other_sources(selected: Option<&Source>) -> Result<BTreeSet<Source>> {
             Ok(binding) => binding,
             // A filtered, declaration-only audit does not require unrelated
             // profiles to load. A malformed grant in valid TOML is still fatal.
-            Err(_) if selected.is_none() && toml::from_str::<toml::Table>(&text).is_err() => {
+            Err(_)
+                if selected.grants.is_none() && toml::from_str::<toml::Table>(&text).is_err() =>
+            {
                 malformed = true;
                 continue;
             }
             Err(_) => return Err(format!("invalid grant settings for profile {key}").into()),
         };
-        if let Some(source) = binding.grants.filter(|s| Some(s) != selected) {
-            sources.insert(source);
+        let mut day = date;
+        let mut advancing = false;
+        let same = binding.grants == selected.grants && binding.grant_inbox == selected.grant_inbox;
+        if binding.grant_inbox.is_some() {
+            let other = Profile::parse(&key, &text)?;
+            if same
+                && other.application == selected.application
+                && other.workspace == selected.workspace
+            {
+                continue;
+            }
+            day = other.coverage_day(date, |dir| {
+                crate::cli::activity::latest_delivery(dir, crate::people::today())
+                    .map(|delivery| delivery.map(|(_, day)| day))
+                    .map_err(|_| "cannot determine the inventory date for grant coverage")
+            })?;
+            advancing = delivering && other.inbox.is_some() && day < date;
+        }
+        if let Some(source) = binding.grants.filter(|_| !same || day != date) {
+            sources.insert(CoverageSource {
+                source,
+                inbox: binding.grant_inbox,
+                day,
+                advancing,
+            });
         }
     }
     if malformed {

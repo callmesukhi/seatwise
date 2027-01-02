@@ -4646,6 +4646,35 @@ These physical counts can still compare after a currency change or an invoice sp
 
 `--json` prints `portfolio_history` v1 with chronological `runs` and `trends`, without profile names, agreement identifiers or individual records. A single run has an empty `trends` array. Amounts are in hundredths of the currency. In `trends[].currencies`, `null` means coverage changed, not zero. For example, an annual opportunity moving from USD 360 to USD 240 yields `renewal_annual_savings_cents: -12000`. That's a smaller forecast, not money spent or saved. Use [confirmed invoices](#reconcile-paid-invoices) for realized savings. Keep comparisons private and retain the original summaries for future comparisons.
 
+### Keep assignments by inventory date
+
+Use `grant_inbox` when replacing a fixed assignment export would break an audit of the previous inventory. For example, register a mapped subscription with two private directories:
+
+```sh
+seatwise app add custom --name sketch --account demo-team --owner direct \
+  --inbox incoming --grant-inbox directory --bound-grants roles.csv
+```
+
+Or type `:inbox` at the **assignment** prompt during setup or `app edit sketch` setting **11**. Enter the grant directory, then just the filenames. Enter at the original prompt keeps the current source when editing. Supplying a fixed path instead switches back to fixed files. Replacing a source clears the old impact setting, not the evidence files. `app check sketch --json` shows `grant_inbox: true` without the path.
+
+For an inventory exported on 2026-12-20 UTC, prepare `directory/2026-12-20/roles.csv` before [delivering the inventory](#deliver-an-inventory). The next day's export belongs in `directory/2026-12-21/roles.csv`. Seatwise reads these files; it doesn't collect, move or delete them. Keep each completed set private and unchanged for as long as its inventory is needed.
+
+This also works with a saved `csv` and `as_of`, or an explicit inventory and date. The selected inventory determines the folder, never the run date or the newest grant folder. Each row must still match the export date. There is no fallback to fixed paths or other days. Without `grant_inbox`, existing paths work as before.
+
+For a mixed directory and application export, the top-level settings might instead be:
+
+```toml
+grant_inbox = "assignment-evidence"
+grants = { assignments = "roles.csv", memberships = "members.csv", group_links = "links.csv", flat = { bound = "extra.csv" } }
+access_checks = "impact.csv"
+```
+
+Put **all** configured [assignment CSVs](#assignment-connector-files) and any [impact checks](#review-potential-access-loss) in the same day folder. Use distinct `key.csv` names: a lowercase letter followed by lowercase letters, digits or hyphens, up to 64 characters before `.csv`. No paths or reserved device names. Use regular files of at most 64 MiB each and trusted directories, not symlinks. Keep inventories, reviewed maps and [provider reports](#keep-provider-reports-by-inventory-date) separate. Ownership comparisons don't evaluate impact checks; audits and delivery do.
+
+If several subscriptions use one authority, stage its **complete** export for all of them first. They can share the same grant folder, but each needs its own inventory inbox. Delivery checks matching staged copies for a peer still on yesterday's inventory. Ordinary audits, including filtered ones, reject inconsistent snapshots until all affected inventories advance. Independent authorities can use different dates. For coverage, a profile without a saved date or fresh delivery needs grants for the day being checked, even before its first inventory.
+
+Stop on any failed delivery. After all deliveries, run `seatwise app check --all --expect-date YYYY-MM-DD --json` with the intended date, or [set the day per profile](#require-a-different-day-per-profile). Daily rollover preserves the settings pin; changing the folder or filenames does not. Even formatting changes to the selected files invalidate earlier reviews.
+
 ### Deliver an inventory
 
 Use a different **private, trusted directory** for each subscription. Create the directories first, on a filesystem supporting hard links. During setup or `seatwise app edit PROFILE` (setting **1**), type `:inbox` and enter the directory path. Confirm before replacing saved settings. Alternatively, use `--inbox DIR` with `app add`. `app check PROFILE --json` reports `inventory` as `inbox`, `csv` or `null`, never the path.
@@ -4659,7 +4688,7 @@ seatwise app check --all
 seatwise audit --all --scheduled --export reports/new.json
 ```
 
-Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. Refresh independent grant files and deliver linked add-ons before their bases.
+Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. Prepare [independent grant files for that day](#keep-assignments-by-inventory-date) and deliver linked add-ons before their bases.
 
 For an [authorized API reader](#explicit-read-only-activity-enrichment-experimental), you can deliver the saved enriched CSV or skip the extra copy. With a saved inbox and credential, choose **13**, the profile, **4**, then **2**. Enter `:deliver` instead of a filename and confirm both the read and publication (default **no**). The scripted equivalent is:
 

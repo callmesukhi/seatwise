@@ -2,6 +2,7 @@
 //! columns, not vendor export layouts or permission to change a grant.
 
 use std::io::Read;
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -174,32 +175,48 @@ pub const FILES: &[Input] = &[
 ];
 
 impl FlatSource {
-    fn input(&self) -> Input {
+    fn input(&self) -> (Input, &Path) {
         match self {
-            Self::Legacy(_) => FLAT,
-            Self::Bound { .. } => BOUND_FLAT,
+            Self::Legacy(path) => (FLAT, path),
+            Self::Bound { bound } => (BOUND_FLAT, bound),
+        }
+    }
+}
+
+impl Source {
+    pub(super) fn inputs(&self) -> Vec<(Input, &Path)> {
+        match self {
+            Self::Flat(flat) => vec![flat.input()],
+            Self::Directory {
+                assignments,
+                memberships,
+                group_links,
+                flat,
+            } => {
+                let mut files = vec![
+                    (ASSIGNMENTS, assignments.as_path()),
+                    (MEMBERSHIPS, memberships.as_path()),
+                ];
+                if let Some(path) = group_links {
+                    files.push((GROUP_LINKS, path));
+                }
+                if let Some(flat) = flat {
+                    files.push(flat.input());
+                }
+                files
+            }
         }
     }
 }
 
 impl Profile {
     pub(crate) fn grant_inputs(&self) -> Vec<Input> {
-        let mut files = Vec::new();
-        match &self.grants {
-            None => {}
-            Some(Source::Flat(flat)) => files.push(flat.input()),
-            Some(Source::Directory {
-                group_links, flat, ..
-            }) => {
-                files.extend([ASSIGNMENTS, MEMBERSHIPS]);
-                if group_links.is_some() {
-                    files.push(GROUP_LINKS);
-                }
-                if let Some(flat) = flat {
-                    files.push(flat.input());
-                }
-            }
-        }
+        let mut files: Vec<_> = self
+            .grants
+            .iter()
+            .flat_map(Source::inputs)
+            .map(|(input, _)| input)
+            .collect();
         if self.access_checks.is_some() {
             files.push(ACCESS_CHECKS);
         }

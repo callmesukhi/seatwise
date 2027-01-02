@@ -29,6 +29,7 @@ pub(crate) enum DirectoryFile {
     Map,
     Report,
     DatedReport,
+    DatedGrant,
 }
 
 /// Aggregate results for a profile's required direct assignment evidence.
