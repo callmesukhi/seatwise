@@ -713,8 +713,26 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             command: Some(ContractCommand::Agreement { id, members }),
         } => apps::agreements::manage(ui, id, *members),
         Command::Contracts {
-            command: Some(ContractCommand::TrueUp { app, peaks, export }),
-        } => apps::invoices::true_up(ui, app, peaks, export.as_deref()),
+            command:
+                Some(ContractCommand::TrueUp {
+                    app,
+                    peaks,
+                    terms,
+                    json,
+                    export,
+                }),
+        } => {
+            if let Some(terms) = terms {
+                if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                    return Err(
+                        "contracts true-up --terms uses the saved profile, not --config".into(),
+                    );
+                }
+                apps::portfolio::compare_peak_terms(ui, app, peaks, terms, *json, export.as_deref())
+            } else {
+                apps::invoices::true_up(ui, app, peaks, *json, export.as_deref())
+            }
+        }
         Command::Contracts {
             command:
                 Some(ContractCommand::Template {

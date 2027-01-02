@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{BillingModel, Contract};
 
 /// How overages are priced during one twelve-month contract term.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Frequency {
     /// New high-water seats are charged for quarters remaining after each close.
@@ -19,7 +19,7 @@ pub enum Frequency {
 }
 
 /// Net overage terms for a single tier. Independent of subsequent seat purchases.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeakRate {
     /// Seats already paid for at the start of this term.
@@ -29,7 +29,7 @@ pub struct PeakRate {
 }
 
 /// Explicit peak-based agreement; never inferred from a vendor name or plan.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrueUp {
     /// First day of this contract year, YYYY-MM-DD.
@@ -52,6 +52,8 @@ struct Peak {
     peak: u32,
 }
 
+type Peaks = BTreeMap<(String, String, String), u32>;
+
 /// Estimated charges for a completed period and tier, never an invoice or a saving.
 #[derive(Debug, Serialize)]
 pub struct Settlement {
@@ -71,6 +73,17 @@ pub struct Settlement {
     pub months: u32,
     /// Incremental estimate in the contract currency.
     pub charge_cents: i64,
+}
+
+/// Cumulative overage for all closed periods, before any payments or credits.
+#[derive(Debug, Serialize)]
+pub struct PeakEstimate {
+    /// Opening quantities, calendar and net rates used for this estimate.
+    pub terms: TrueUp,
+    /// High-water charges in period and tier order.
+    pub periods: Vec<Settlement>,
+    /// Total in hundredths of the contract currency.
+    pub estimated_charge_cents: i64,
 }
 
 impl TrueUp {
@@ -104,62 +117,39 @@ impl TrueUp {
         }
         Ok(())
     }
-}
 
-impl Contract {
-    /// Reconcile all closed periods of the configured term from a complete vendor peak CSV up to 64 MiB.
-    /// `today` is the UTC run date, not a roster date. Coverage never falls after a lower peak.
-    pub fn settle_peaks(
-        &self,
-        application: &str,
-        workspace: &str,
-        today: Date,
-        readings: impl Read,
-    ) -> Result<Vec<Settlement>, &'static str> {
-        self.validate()?;
-        let terms = self
-            .true_up
-            .as_ref()
-            .ok_or("configure contract.true_up first")?;
-        let mut covered: BTreeMap<_, _> = terms
-            .tiers
+    fn estimate(&self, today: Date, peaks: &Peaks) -> Result<PeakEstimate, &'static str> {
+        let periods = self.settle(today, peaks)?;
+        let estimated_charge_cents = periods
             .iter()
-            .map(|(key, t)| (key, t.opening))
-            .collect();
-        let mut peaks = BTreeMap::new();
-        for row in super::statement_csv(readings).deserialize::<Peak>() {
-            let row = row.map_err(|_| "invalid peak statement CSV")?;
-            if row.application != application
-                || row.workspace != workspace
-                || row.currency != self.currency
-                || !terms.tiers.contains_key(&row.license)
-                || peaks
-                    .insert((row.start, row.end_exclusive, row.license), row.peak)
-                    .is_some()
-            {
-                return Err("duplicate peak or mismatched subscription, currency or license");
-            }
+            .try_fold(0i64, |sum, row| sum.checked_add(row.charge_cents))
+            .ok_or("total true-up exceeds supported amount")?;
+        Ok(PeakEstimate {
+            terms: self.clone(),
+            periods,
+            estimated_charge_cents,
+        })
+    }
 
-            if peaks.len() > terms.tiers.len() * 4 {
-                return Err("too many peaks for one contract year");
-            }
-        }
+    fn settle(&self, today: Date, peaks: &Peaks) -> Result<Vec<Settlement>, &'static str> {
+        let mut covered: BTreeMap<_, _> =
+            self.tiers.iter().map(|(key, t)| (key, t.opening)).collect();
         let mut result = Vec::new();
-        let mut start = terms.start.clone();
+        let mut start = self.start.clone();
         for quarter in 1..=4 {
-            let months = match terms.frequency {
+            let months = match self.frequency {
                 Frequency::Quarterly => 12 - quarter * 3,
                 Frequency::Annual if quarter == 4 => 12,
                 Frequency::Annual => continue,
             };
-            let end = terms.boundary(i64::from(quarter * 3))?;
+            let end = self.boundary(i64::from(quarter * 3))?;
             if end > today {
                 break;
             }
             let end = end.to_string();
-            for (license, rate) in &terms.tiers {
-                let peak = peaks
-                    .remove(&(start.clone(), end.clone(), license.clone()))
+            for (license, rate) in &self.tiers {
+                let &peak = peaks
+                    .get(&(start.clone(), end.clone(), license.clone()))
                     .ok_or("expected a peak for every configured license and closed period")?;
                 let count = covered.get_mut(license).ok_or("unknown true-up tier")?;
                 let additional = peak.saturating_sub(*count);
@@ -180,10 +170,101 @@ impl Contract {
             }
             start = end;
         }
-        if result.is_empty() || !peaks.is_empty() {
+        if result.is_empty() || result.len() != peaks.len() {
             return Err("use only closed periods of the configured contract year");
         }
         Ok(result)
+    }
+}
+
+impl Contract {
+    fn read_peaks(
+        &self,
+        application: &str,
+        workspace: &str,
+        readings: impl Read,
+    ) -> Result<(&TrueUp, Peaks), &'static str> {
+        self.validate()?;
+        let terms = self
+            .true_up
+            .as_ref()
+            .ok_or("configure contract.true_up first")?;
+        let mut peaks = BTreeMap::new();
+        for row in super::statement_csv(readings).deserialize::<Peak>() {
+            let row = row.map_err(|_| "invalid peak statement CSV")?;
+            if row.application != application
+                || row.workspace != workspace
+                || row.currency != self.currency
+                || !terms.tiers.contains_key(&row.license)
+                || peaks
+                    .insert((row.start, row.end_exclusive, row.license), row.peak)
+                    .is_some()
+            {
+                return Err("duplicate peak or mismatched subscription, currency or license");
+            }
+            if peaks.len() > terms.tiers.len() * 4 {
+                return Err("too many peaks for one contract year");
+            }
+        }
+        Ok((terms, peaks))
+    }
+
+    /// Reconcile all closed periods of the configured term from a complete vendor peak CSV up to 64 MiB.
+    /// `today` is the UTC run date, not a roster date. Coverage never falls after a lower peak.
+    pub fn settle_peaks(
+        &self,
+        application: &str,
+        workspace: &str,
+        today: Date,
+        readings: impl Read,
+    ) -> Result<Vec<Settlement>, &'static str> {
+        let (terms, peaks) = self.read_peaks(application, workspace, readings)?;
+        terms.settle(today, &peaks)
+    }
+
+    /// Estimate the cumulative charge for the same complete statement as [`Self::settle_peaks`].
+    pub fn peak_estimate(
+        &self,
+        application: &str,
+        workspace: &str,
+        today: Date,
+        readings: impl Read,
+    ) -> Result<PeakEstimate, &'static str> {
+        let (terms, peaks) = self.read_peaks(application, workspace, readings)?;
+        terms.estimate(today, &peaks)
+    }
+
+    pub(crate) fn compare_peaks(
+        &self,
+        proposed: &Contract,
+        application: &str,
+        workspace: &str,
+        today: Date,
+        readings: impl Read,
+    ) -> Result<(PeakEstimate, PeakEstimate), &'static str> {
+        proposed.validate()?;
+        let (Some(before), Some(after)) = (&self.true_up, &proposed.true_up) else {
+            return Err("both contracts must specify peak true-up terms");
+        };
+        if self.currency != proposed.currency
+            || before.start != after.start
+            || before.frequency != after.frequency
+            || before.tiers.keys().ne(after.tiers.keys())
+        {
+            return Err("keep the saved true-up currency, start, frequency and tier names");
+        }
+        let (_, peaks) = self.read_peaks(application, workspace, readings)?;
+        if peaks.iter().any(|((_, _, tier), &peak)| {
+            [self, proposed]
+                .iter()
+                .any(|c| c.tiers[tier].maximum.is_some_and(|max| peak > max))
+        }) {
+            return Err("a reported peak exceeds a current or proposed tier allocation cap");
+        }
+        Ok((
+            before.estimate(today, &peaks)?,
+            after.estimate(today, &peaks)?,
+        ))
     }
 }
 

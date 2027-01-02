@@ -171,7 +171,7 @@ const FINANCE: &[Task] = &[
     (
         "37",
         "Compare contract offers",
-        "Copy saved pricing or compare costs with unchanged assignments, all proposals or accepted decisions",
+        "Copy pricing or compare peak charges, unchanged assignments, proposals or accepted decisions",
     ),
     (
         "36",
@@ -186,7 +186,7 @@ const FINANCE: &[Task] = &[
     (
         "12",
         "Estimate peak-seat overages",
-        "Prepaid true-up statements",
+        "Prepaid true-up statements; compare rates in task 37",
     ),
     ("16", "Reconcile paid invoices", "Check realized savings"),
     (
@@ -1185,6 +1185,42 @@ mod tests {
         )?;
         assert!(input.is_empty());
         Ok(String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn guided_peak_offer_uses_one_statement_without_an_inventory() {
+        use std::{fs, path::Path};
+
+        super::super::reader::tests::reader_workspace("guided-peak-offer", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let base = include_str!("../../../examples/custom.toml")
+                .lines()
+                .filter(|line| !line.starts_with("csv =") && !line.starts_with("as_of ="))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let source = format!(
+                "{base}\n[contract.true_up]\nstart='2024-01-01'\nfrequency='annual'\ntiers.pro={{opening=5,annual_cents=21600}}\n"
+            );
+            fs::write("seatwise.d/team.toml", &source).unwrap();
+            fs::write("peaks.csv", "application,workspace,currency,start,end_exclusive,license,peak\ncustom,sample,USD,2024-01-01,2025-01-01,pro,7\n").unwrap();
+            let offer = &source[source.find("[contract]").unwrap()..];
+            fs::write("offer.toml", offer.replace("21600", "24000")).unwrap();
+            fs::write("wrong.toml", offer.replace("USD", "CAD")).unwrap();
+            let screen = run_home(
+                "37\nteam\n6\npeaks.csv\nwrong.toml\noffer.toml\nalready.csv\nincoming/report.json\n\n",
+            )
+            .unwrap();
+            assert!(screen.contains("keep the saved true-up currency"));
+            assert!(screen.contains("annual rate per extra seat: 216.00 vs 240.00"));
+            assert!(screen.contains("current 432.00 | offer 480.00 | 48.00 more"));
+            assert!(!screen.contains("Compare with current assignments"));
+            assert!(!Path::new("already.csv").exists());
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read("incoming/report.json").unwrap()).unwrap();
+            assert_eq!(report["difference_cents"], 4800);
+            assert_eq!(fs::read_to_string("seatwise.d/team.toml").unwrap(), source);
+        });
     }
 
     #[test]

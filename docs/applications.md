@@ -5591,7 +5591,7 @@ Include all other tiers, even free ones. The first three pro seats cost 20.00 ea
 
 ### Compare contract offers
 
-Choose **37** (or search `?contract offers`) and select a profile. Choose **3** to copy its saved prices, or **4** for the shared invoice's charges and quantity pool. Edit the copy, then return to **37**. Choose **1** to keep every assignment, **2** to model all proposals or **5** to model only accepted decisions. Each comparison uses the same assignments under both sets of terms. It never updates settings, approves recommendations or changes access.
+Choose **37** (or search `?contract offers`) and select a profile. Choose **3** to copy its saved prices, or **4** for the shared invoice's charges and quantity pool. Edit the copy, then return to **37**. Choose **1** to keep every assignment, **2** to model all proposals or **5** to model only accepted decisions. These comparisons use the same assignments under both sets of terms. Choose **6** to [compare historical peak charges](#estimate-peak-seat-overages) instead. None of these options updates settings, approves recommendations or changes access.
 
 ```sh
 seatwise contracts template training --out new.offer.toml
@@ -5620,7 +5620,7 @@ The new offer raises monthly spend from USD 109 to USD 154 before any changes. I
 
 With `--unchanged`, the same offer costs **USD 216 more per year** at renewal (USD 1,254 instead of USD 1,038). Seatwise retains all assignments, including those needing review. It can still model reducing unused prepaid stock at renewal. A missing rate for a destination that nobody would occupy does not block this scenario. Missing rates for assigned seats still do.
 
-Supply exactly one pricing table, including its subtables, in a regular UTF-8 TOML file up to 1 MiB. This is a replacement, not a patch. Include every negotiated discount, stock quantity and other applicable term. For Figma, use just the [native `[billing]` table](reports.md#estimate-billing-impact), not the whole policy. For metered contracts, keep the same meter names and bases. Seatwise prices the saved readings at each rate. Current-cycle prorated top-ups are shown separately. Peak charges are excluded; `contracts true-up` uses **saved** terms only.
+Supply exactly one pricing table, including its subtables, in a regular UTF-8 TOML file up to 1 MiB. This is a replacement, not a patch. Include every negotiated discount, stock quantity and other applicable term. For Figma, use just the [native `[billing]` table](reports.md#estimate-billing-impact), not the whole policy. For metered contracts, keep the same meter names and bases. Seatwise prices the saved readings at each rate. Current-cycle prorated top-ups are shown separately. Recurring forecasts exclude peak charges. Compare them separately with `contracts true-up --terms FILE` when both contracts have matching settlement periods.
 
 For a member of a [shared agreement](#shared-commercial-agreements), `[contract]` replaces only that member's rates and quantities. To compare shared charges instead, copy them from any member with `seatwise contracts template east --agreement --out suite.offer.toml`. Supply an `[agreement]` table like this for `suite`:
 
@@ -5791,6 +5791,20 @@ custom,sample,USD,2024-10-01,2025-01-01,pro,9
 Run `seatwise contracts true-up --app training --peaks peaks.csv --export overage.json` or choose **Estimate peak-seat overages**. In this quarterly model each new high above the opening commitment is charged only for the remaining quarters. The first two extra seats cost USD 324 for nine months. The drop to six does not undo that charge. The eighth seat costs USD 54 for three months. The ninth has no remaining months. Total: **USD 378**. For `frequency = "annual"` supply one peak for the entire closed year instead. A peak of nine costs **USD 864** at the full annual rate.
 
 Use this only for matching twelve-month agreements with constant net overage rates and no separate mid-term purchases, credits or resets. [GitLab's reconciliation guide](https://docs.gitlab.com/subscriptions/quarterly_reconciliation/) illustrates the distinction; use the signed agreement for actual terms. Seatwise rounds each tier's period charge to the nearest hundredth, ties up. This is a cumulative estimate, not the outstanding balance. It does not change the profile, current capacity, projections or paid invoice totals.
+
+**Compare an offer on these same peaks.** Choose **37**, select the profile, then **6**. Supply the vendor statement and a complete `[contract]` offer. No inventory is required. For example, copy the sample contract after adding the quarterly terms above:
+
+```sh
+seatwise contracts template training --out peak.offer.toml
+# In [contract.true_up.tiers.pro], set opening = 6 and annual_cents = 24000.
+seatwise contracts true-up --app training --peaks peaks.csv --terms peak.offer.toml
+```
+
+The offer covers one more opening seat but charges USD 240 rather than USD 216 per extra seat per year. The same peaks would cost USD 180 in the first quarter and USD 60 in the third, **USD 240 total instead of USD 378**. The USD 138 difference excludes the cost of buying extra opening coverage. Compare [recurring prices](#compare-contract-offers) separately. This is not an invoice, a forecast of future usage or realized savings.
+
+Both sides must be standalone prepaid contracts for the same subscription. Keep the currency, start date, frequency and set of peak tiers fixed. A missing or duplicate reading, a period that hasn't closed or a peak above either tier's allocation cap blocks comparison. Check combined limits separately: peaks for different tiers need not occur together.
+
+Use `--json` for private machine-readable output or `--export comparison.json` for a new private file. With `--terms`, `peak_charge_comparison` v1 includes the UTC run date, both sets of peak terms, period charges, totals and `difference_cents` (offer minus current, here `-13800`). Without `--terms`, `peak_charge_estimate` v1 reports only the saved contract.
 
 ### Reconcile paid invoices
 

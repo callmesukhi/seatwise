@@ -15667,8 +15667,28 @@ fn financial_statements_must_be_regular_files_within_the_evidence_limit() {
         .unwrap()
         .set_len(64 * 1024 * 1024 + 1)
         .unwrap();
+    let template = run_in(
+        &dir.0,
+        &[
+            "contracts",
+            "template",
+            "training",
+            "--out",
+            "peak.offer.toml",
+        ],
+    );
+    assert!(template.status.success(), "{}", text(&template.stderr));
     for command in [
         vec!["contracts", "true-up", "--app", "training", "--peaks"],
+        vec![
+            "contracts",
+            "true-up",
+            "--app",
+            "training",
+            "--terms",
+            "peak.offer.toml",
+            "--peaks",
+        ],
         vec!["contracts", "reconcile", "--invoices"],
     ] {
         for source in ["seatwise.d", "oversized.csv"] {
@@ -15680,6 +15700,83 @@ fn financial_statements_must_be_regular_files_within_the_evidence_limit() {
             assert!(!dir.0.join("totals.json").exists());
         }
     }
+}
+
+#[test]
+fn peak_offer_compares_annual_charges_without_publishing_partial_results() {
+    let dir = mapped_workspace("peak-offer");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let profile = format!(
+        "{}\n[contract.true_up]\nstart='2024-01-01'\nfrequency='annual'\ntiers.pro={{opening=5,annual_cents=21600}}\n",
+        fs::read_to_string(&path).unwrap()
+    );
+    fs::write(&path, &profile).unwrap();
+    let offered = profile[profile.find("[contract]").unwrap()..].replace("21600", "16200");
+    let terms = dir.0.join("terms.toml");
+    let statement = dir.0.join("statement.csv");
+    let header = "application,workspace,currency,start,end_exclusive,license,peak\n";
+    let row = "custom,sample,USD,2024-01-01,2025-01-01,pro,9\n";
+    let valid = format!("{header}{row}");
+    let compare = || {
+        run_in(
+            &dir.0,
+            &[
+                "contracts",
+                "true-up",
+                "--app",
+                "training",
+                "--peaks",
+                "statement.csv",
+                "--terms",
+                "terms.toml",
+                "--json",
+                "--export",
+                "comparison.json",
+            ],
+        )
+    };
+    let export = dir.0.join("comparison.json");
+    let refuse = || {
+        let result = compare();
+        assert!(!result.status.success() && result.stdout.is_empty() && !export.exists());
+    };
+    fs::write(&statement, &valid).unwrap();
+    fs::write(&terms, &offered).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&terms)
+        .unwrap()
+        .set_len(1024 * 1024 + 1)
+        .unwrap();
+    refuse();
+    fs::write(&terms, &offered).unwrap();
+    for invalid in [
+        header.to_owned(),
+        format!("{valid}{row}"),
+        valid.replace("sample", "other"),
+        format!("{valid}custom,sample,USD,2025-01-01,2026-01-01,pro,9\n"),
+    ] {
+        fs::write(&statement, invalid).unwrap();
+        refuse();
+    }
+    fs::write(&statement, &valid).unwrap();
+    let result = compare();
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let bytes = fs::read(&export).unwrap();
+    assert_eq!(
+        report,
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    );
+    assert_eq!(report["current"]["estimated_charge_cents"], 86400);
+    assert_eq!(report["proposed"]["estimated_charge_cents"], 64800);
+    assert_eq!(report["difference_cents"], -21600);
+    let occupied = compare();
+    assert!(!occupied.status.success() && occupied.stdout.is_empty());
+    assert_eq!(fs::read(export).unwrap(), bytes);
+    assert_eq!(fs::read_to_string(path).unwrap(), profile);
+    assert_eq!(fs::read_to_string(terms).unwrap(), offered);
+    assert_eq!(fs::read_to_string(statement).unwrap(), valid);
 }
 
 #[test]

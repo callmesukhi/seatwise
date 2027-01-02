@@ -850,6 +850,25 @@ impl<'a> Workspace<'a> {
         self.price_offer(today, key, terms, true)
     }
 
+    /// Compare historical peak charges on one vendor CSV (up to 64 MiB), without
+    /// inventories. The replacement `[contract]` must retain the currency, term
+    /// start, frequency and true-up tiers. Only overages are priced here; use
+    /// [`Self::compare_pricing`] separately for recurring costs.
+    pub fn compare_peak_pricing(
+        &self,
+        today: Date,
+        key: &str,
+        terms: &str,
+        statement: &[u8],
+    ) -> Result<super::PeakComparison, &'static str> {
+        crate::apps::check_evidence_size(statement)?;
+        super::pricing::Offer::parse(&self.profiles, key, terms, true)?.compare_peaks(
+            &self.profiles,
+            today,
+            statement,
+        )
+    }
+
     /// Rebuild a complete fresh proposal audit and compare invoice prices for
     /// accepted decisions only. Pending, declined and Figma assignments stay
     /// unchanged. Recheck all evidence, including subscriptions on other bills.

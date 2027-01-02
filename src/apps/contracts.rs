@@ -14,7 +14,7 @@ pub(crate) mod agreement;
 pub use agreement::{Agreement, AgreementMember, Estimate as AgreementEstimate, PoolQuantities};
 pub mod invoices;
 mod true_up;
-pub use true_up::{Frequency, PeakRate, Settlement, TrueUp};
+pub use true_up::{Frequency, PeakEstimate, PeakRate, Settlement, TrueUp};
 
 fn statement_csv(input: impl Read) -> csv::Reader<impl Read> {
     csv::Reader::from_reader(crate::artifact::bounded_reader(input, super::EVIDENCE_MIB))

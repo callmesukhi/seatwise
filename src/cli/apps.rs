@@ -3780,14 +3780,13 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 else {
                     continue;
                 };
-                let output =
-                    ui.prompt("New private estimate JSON path (Enter for screen only):")?;
-                invoices::true_up(
+                let output = prompt_new_file(
                     ui,
-                    &key,
-                    &peaks,
-                    (!output.is_empty()).then(|| Path::new(&output)),
+                    "New private estimate JSON path (Enter for screen only):",
+                    "json",
+                    &[],
                 )?;
+                invoices::true_up(ui, &key, &peaks, false, output.as_deref().map(Path::new))?;
             }
             _ => {
                 let key = if matches!(choice.as_str(), "2" | "4") {

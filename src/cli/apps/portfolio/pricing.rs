@@ -11,7 +11,9 @@ use super::{
     consolidate, decimal, decision_counts, display_costs, evaluate_bytes, profiles, summarize,
     today,
 };
-use crate::apps::portfolio::{ContractComparison, Mapped, document::ReviewId, pricing::Offer};
+use crate::apps::portfolio::{
+    ContractComparison, Mapped, PeakComparison, document::ReviewId, pricing::Offer,
+};
 use crate::cli::apps::{
     Agreement, Agreements, Bindings, ROOT, billing_profiles, check_collection_profile, discovery,
     display_selection_estimate, display_top_up, display_usage, evaluate_assignments, handoff,
@@ -166,7 +168,7 @@ pub(in crate::cli::apps) fn guided_offer(
     } else {
         writeln!(
             ui.out,
-            "Save a dated inventory or inbox before comparing offers."
+            "Save a dated inventory or inbox before comparing recurring costs."
         )?;
     }
     if priced {
@@ -197,17 +199,56 @@ pub(in crate::cli::apps) fn guided_offer(
             "  5  Compare with accepted decisions from a full workspace review"
         )?;
     }
+    let has_peaks = profile
+        .contract
+        .as_ref()
+        .is_some_and(|c| c.true_up.is_some());
+    if has_peaks {
+        writeln!(
+            ui.out,
+            "  6  Compare peak-seat overages on one vendor statement"
+        )?;
+    }
     let choice = loop {
         let answer = ui.prompt("Choose a listed option (Enter to cancel):")?;
         match answer.as_str() {
             "" => return Ok(()),
             "1" | "2" if sourced => break answer,
             "5" if reviewable => break answer,
+            "6" if has_peaks => break answer,
             "3" if priced => break answer,
             "4" if profile.agreement.is_some() => break answer,
             _ => writeln!(ui.out, "Choose a displayed number.")?,
         }
     };
+    if choice == "6" {
+        let Some(peaks) = prompt_file(
+            ui,
+            "Peak statement CSV for completed periods (Enter to cancel):",
+            None,
+        )?
+        else {
+            return Ok(());
+        };
+        let report = loop {
+            let Some(path) = prompt_file(ui, "Proposed pricing TOML (Enter to cancel):", None)?
+            else {
+                return Ok(());
+            };
+            let settings = billing_profiles()?;
+            let (current, _) = settings.get(&key).ok_or("missing pricing profile")?;
+            check_collection_profile(Some(profile), current)?;
+            match peak_offer(&settings, &key, &path, &peaks) {
+                Ok(report) => break report,
+                Err(error) => writeln!(
+                    ui.out,
+                    "{error}. Check the offer or cancel to choose another statement."
+                )?,
+            }
+        };
+        display_peaks(ui, &report)?;
+        return guided_export(ui, &report);
+    }
     if matches!(choice.as_str(), "3" | "4") {
         let agreement = choice == "4";
         let settings = billing_profiles()?;
@@ -310,15 +351,90 @@ pub(in crate::cli::apps) fn guided_offer(
         }
     };
     display_comparison(ui, &report)?;
+    guided_export(ui, &report)
+}
+
+fn guided_export(ui: &mut Terminal<'_>, report: &impl serde::Serialize) -> Result<()> {
     if let Some(path) = prompt_new_file(
         ui,
         "New private comparison .json file (Enter for screen only):",
         "json",
         &[],
     )? {
-        super::export_json(Path::new(&path), &report)?;
+        super::export_json(Path::new(&path), report)?;
         writeln!(ui.out, "Private cost comparison saved.")?;
     }
+    Ok(())
+}
+
+fn peak_offer(settings: &Bindings, key: &str, path: &Path, peaks: &Path) -> Result<PeakComparison> {
+    let offer = read_offer(settings, key, path, true)?;
+    let statement =
+        crate::artifact::open_artifact(peaks, "peak statement CSV", crate::apps::EVIDENCE_MIB)?;
+    Ok(offer.compare_peaks(settings, today(), statement)?)
+}
+
+pub(in crate::cli) fn compare_peak_terms(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    peaks: &Path,
+    terms: &Path,
+    json: bool,
+    export: Option<&Path>,
+) -> Result<()> {
+    let settings = billing_profiles()?;
+    let report = peak_offer(&settings, key, terms, peaks)?;
+    if let Some(path) = export {
+        super::export_json(path, &report)?;
+    }
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
+    }
+    display_peaks(ui, &report)
+}
+
+fn display_peaks(ui: &mut Terminal<'_>, report: &PeakComparison) -> Result<()> {
+    writeln!(
+        ui.out,
+        "{} | Peak-seat overages in {} | periods closed by {} UTC",
+        report.profile, report.currency, report.run_date
+    )?;
+    for (tier, rate) in &report.current.terms.tiers {
+        let offer = &report.proposed.terms.tiers[tier];
+        writeln!(
+            ui.out,
+            "{tier} | opening seats: {} vs {} | annual rate per extra seat: {} vs {} (current vs offer)",
+            rate.opening,
+            offer.opening,
+            decimal(rate.annual_cents.into()),
+            decimal(offer.annual_cents.into())
+        )?;
+    }
+    for (current, proposed) in report.current.periods.iter().zip(&report.proposed.periods) {
+        writeln!(
+            ui.out,
+            "{} to {} (exclusive) | {} | peak {} | current {} | offer {}",
+            current.start,
+            current.end_exclusive,
+            current.license,
+            current.peak,
+            decimal(current.charge_cents.into()),
+            decimal(proposed.charge_cents.into())
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Estimated overage in {} | current {} | offer {} | {}",
+        report.currency,
+        decimal(report.current.estimated_charge_cents.into()),
+        decimal(report.proposed.estimated_charge_cents.into()),
+        super::bill_change(-i128::from(report.difference_cents))
+    )?;
+    writeln!(
+        ui.out,
+        "Peak charges only. Not a recurring cost, invoice or realized savings."
+    )?;
     Ok(())
 }
 
@@ -452,7 +568,7 @@ fn display_comparison(ui: &mut Terminal<'_>, report: &ContractComparison) -> Res
     if report.peak_charges_excluded {
         writeln!(
             ui.out,
-            "Peak charges excluded. `seatwise contracts true-up` uses saved terms only."
+            "Peak charges excluded. Compare matching true-up terms separately with `seatwise contracts true-up --terms FILE`."
         )?;
     }
     if let Some(review) = &report.decisions {

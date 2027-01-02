@@ -129,6 +129,12 @@ pub enum ContractCommand {
         /// Vendor-reported billing peaks for all closed periods of the configured term.
         #[arg(long)]
         peaks: PathBuf,
+        /// Compare an offered `[contract]` on the same statement instead of estimating saved terms alone.
+        #[arg(long, value_name = "TOML")]
+        terms: Option<PathBuf>,
+        /// Print the private estimate or comparison as JSON.
+        #[arg(long)]
+        json: bool,
         /// Optional new private JSON file.
         #[arg(long)]
         export: Option<PathBuf>,
@@ -157,6 +163,7 @@ pub(in crate::cli) fn true_up(
     ui: &mut Terminal<'_>,
     key: &str,
     peaks: &Path,
+    json: bool,
     export: Option<&Path>,
 ) -> Result<()> {
     let profile = super::load(key)?;
@@ -167,23 +174,25 @@ pub(in crate::cli) fn true_up(
         .contract
         .ok_or("true-up requires a mapped prepaid contract")?;
     let input = open_artifact(peaks, "peak statement CSV", EVIDENCE_MIB)?;
-    let rows = contract.settle_peaks(&profile.application, &profile.workspace, today(), input)?;
-    let total = rows
-        .iter()
-        .try_fold(0i64, |sum, row| sum.checked_add(row.charge_cents))
-        .ok_or("total true-up exceeds supported amount")?;
-    if let Some(path) = export {
-        export_json(
-            path,
-            &json!({
-                "kind":"peak_charge_estimate","version":1,"profile":key,
-                "application":profile.application,"workspace":profile.workspace,
-                "currency":contract.currency,"terms":contract.true_up,"periods":rows,
-                "estimated_charge_cents":total
-            }),
-        )?;
+    let estimate =
+        contract.peak_estimate(&profile.application, &profile.workspace, today(), input)?;
+    let total = estimate.estimated_charge_cents;
+    if json || export.is_some() {
+        let report = json!({
+            "kind":"peak_charge_estimate","version":1,"profile":key,
+            "application":profile.application,"workspace":profile.workspace,
+            "currency":contract.currency,"terms":estimate.terms,"periods":estimate.periods,
+            "estimated_charge_cents":total
+        });
+        if let Some(path) = export {
+            export_json(path, &report)?;
+        }
+        if json {
+            writeln!(ui.out, "{report}")?;
+            return Ok(());
+        }
     }
-    for row in rows {
+    for row in estimate.periods {
         writeln!(
             ui.out,
             "{} to {} (exclusive) | {} | covered {} | peak {} | additional {} | {} months | {} {}",

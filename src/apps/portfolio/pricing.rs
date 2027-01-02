@@ -11,7 +11,7 @@ use super::{
     figma, report_versions, totals,
     workspace::Bindings,
 };
-use crate::apps::contracts::{Basis, Commitment, UsageCosts};
+use crate::apps::contracts::{Basis, Commitment, PeakEstimate, UsageCosts};
 use crate::config::Billing;
 
 /// Fresh evidence for a reviewed offer comparison, never permission to act.
@@ -100,6 +100,25 @@ pub struct InvoiceAmounts {
     pub next_month_cents: i128,
     /// Annualized amount at renewal for the modeled assignments.
     pub renewal_annual_cents: i128,
+}
+
+/// Historical peak charges only. Neither side includes recurring fees or payments.
+#[derive(Debug, Serialize)]
+pub struct PeakComparison {
+    kind: &'static str,
+    version: u8,
+    /// Local subscription key.
+    pub profile: String,
+    /// UTC run date that determines which periods have closed.
+    pub run_date: String,
+    /// Common currency for both estimates.
+    pub currency: String,
+    /// Estimate using the saved contract.
+    pub current: PeakEstimate,
+    /// Estimate using the offered true-up terms on the same statement.
+    pub proposed: PeakEstimate,
+    /// Proposed minus saved in currency hundredths. Positive means more expensive.
+    pub difference_cents: i64,
 }
 
 impl InvoiceForecast {
@@ -359,6 +378,38 @@ impl Offer {
 
     pub(crate) fn bills(&self, key: &str) -> bool {
         self.invoice.contains(key)
+    }
+
+    pub(crate) fn compare_peaks(
+        self,
+        settings: &Bindings,
+        today: jiff::civil::Date,
+        statement: impl std::io::Read,
+    ) -> Result<PeakComparison, &'static str> {
+        let Terms::Mapped(proposed) = self.terms else {
+            return Err("peak comparisons require a standalone mapped [contract]");
+        };
+        let saved = settings
+            .get(&self.key)
+            .and_then(|(profile, _)| profile.contract.as_ref())
+            .ok_or("missing saved contract")?;
+        let (current, proposed) = saved.compare_peaks(
+            &proposed,
+            &self.application,
+            &self.workspace,
+            today,
+            statement,
+        )?;
+        Ok(PeakComparison {
+            kind: "peak_charge_comparison",
+            version: 1,
+            profile: self.key,
+            run_date: today.to_string(),
+            currency: saved.currency.clone(),
+            difference_cents: proposed.estimated_charge_cents - current.estimated_charge_cents,
+            current,
+            proposed,
+        })
     }
 
     pub(crate) fn mapped(&mut self, m: &Mapped<'_>, rows: &[Finding]) {

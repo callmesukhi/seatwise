@@ -3360,10 +3360,25 @@ def check_peaks(directory, run):
         "custom,sample,USD,2024-07-01,2024-10-01,pro,8\n"
         "custom,sample,USD,2024-10-01,2025-01-01,pro,9\n", encoding="ascii"
     )
-    run("contracts", "true-up", "--app", "demo", "--peaks", "peaks.csv", "--export", "peak.json")
+    command = ("contracts", "true-up", "--app", "demo", "--peaks", "peaks.csv", "--json")
+    saved = json.loads(run(*command, "--export", "peak.json"))
     estimate = json.loads((directory / "peak.json").read_bytes())
-    if estimate["kind"] != "peak_charge_estimate" or estimate["estimated_charge_cents"] != 37800:
+    if saved != estimate or estimate["kind"] != "peak_charge_estimate" or estimate["estimated_charge_cents"] != 37800:
         raise SystemExit("Unexpected peak charge estimate")
+    offer = directory / "peak.offer.toml"
+    run("contracts", "template", "demo", "--out", offer.name)
+    terms = offer.read_bytes().replace(b"opening = 5", b"opening = 6").replace(b"21600", b"24000")
+    offer.write_bytes(terms)
+    quote = json.loads(run(*command, "--terms", offer.name, "--export", "peak-comparison.json"))
+    if (quote != json.loads((directory / "peak-comparison.json").read_bytes())
+            or quote["kind"] != "peak_charge_comparison" or quote["version"] != 1
+            or quote["current"]["periods"] != estimate["periods"]
+            or quote["proposed"]["estimated_charge_cents"] != 24000 or quote["difference_cents"] != -13800):
+        raise SystemExit("Compare the same peak statement independently of recurring costs")
+    offer.write_bytes(terms.replace(b"quarterly", b"annual"))
+    if (run(*command, "--terms", offer.name, "--export", "invalid-peak.json", expected=1)
+            or (directory / "invalid-peak.json").exists()):
+        raise SystemExit("Mismatched peak calendars cannot produce a comparison")
 
 
 def check_connector(directory, run):

@@ -114,6 +114,54 @@ fn contract_register_needs_native_settings_but_not_usage_or_assignments() {
 }
 
 #[test]
+fn peak_offer_replays_closed_quarters_and_rejects_incomparable_terms() {
+    use seatwise::apps::portfolio::Workspace;
+
+    let profile = format!(
+        "{}\n[contract.true_up]\nstart='2024-01-01'\nfrequency='quarterly'\n\
+         tiers.pro={{opening=5,annual_cents=21600}}\n",
+        include_str!("../examples/custom.toml")
+    );
+    let workspace = Workspace::from_files([("seatwise.d/team.toml", profile.as_bytes())]).unwrap();
+    let saved = workspace.pricing_template("team", false).unwrap();
+    let offered = saved
+        .replace("opening = 5", "opening = 6")
+        .replace("21600", "24000");
+    let peaks = b"application,workspace,currency,start,end_exclusive,license,peak\n\
+        custom,sample,USD,2024-07-01,2024-10-01,pro,8\n\
+        custom,sample,USD,2024-01-01,2024-04-01,pro,7\n\
+        custom,sample,USD,2024-04-01,2024-07-01,pro,6\n";
+    let day = "2024-10-01".parse().unwrap();
+    let compare = |terms: &str| workspace.compare_peak_pricing(day, "team", terms, peaks);
+    let quote = compare(&offered).unwrap();
+    assert_eq!(quote.current.estimated_charge_cents, 37800);
+    assert_eq!(quote.proposed.estimated_charge_cents, 24000);
+    assert_eq!(quote.proposed.periods[2].covered, 7);
+    assert_eq!(quote.difference_cents, -13800);
+    assert_eq!(compare(&saved).unwrap().difference_cents, 0);
+    let ordinary = include_str!("../examples/custom.toml");
+    for invalid in [
+        offered.replace("2024-01-01", "2024-02-01"),
+        offered.replace("quarterly", "annual"),
+        offered.replace("USD", "CAD"),
+        saved.replace("true_up.tiers.pro", "true_up.tiers.basic"),
+        offered.replace("opening = 6", "opening = 11"),
+        offered.replace("maximum = 10", "maximum = 7"),
+        offered.replace("prepaid", "per_assignment"),
+        ordinary[ordinary.find("[contract]").unwrap()..].to_owned(),
+        ordinary.to_owned(),
+    ] {
+        assert!(compare(&invalid).is_err());
+    }
+    let next = "2025-01-01".parse().unwrap();
+    assert!(
+        workspace
+            .compare_peak_pricing(next, "team", &offered, peaks)
+            .is_err()
+    );
+}
+
+#[test]
 fn compare_pricing_uses_the_same_assignments_and_distinguishes_cost_from_opportunity() {
     use seatwise::apps::portfolio::Workspace;
 
