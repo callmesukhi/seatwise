@@ -5,7 +5,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use super::collector;
 use super::evidence::{self, Policy};
-use super::reports::{column, salesforce};
+use super::reports::{column, salesforce, zendesk};
 use crate::config::ObjectId;
 
 #[cfg(feature = "cli")]
@@ -103,6 +103,7 @@ pub(crate) enum Adapter<'a> {
     Outreach(&'a str),
     Salesforce(&'a str),
     Clickup(&'a str),
+    Zendesk(&'a str),
     Miro(&'a str),
     Monday(&'a str),
     Zoom(&'a str),
@@ -235,6 +236,12 @@ impl<'a> Adapter<'a> {
             Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
             Collection::MondayUsers if numeric_id(account) => Self::Monday(account),
             Collection::Mapped if app == "clickup" && numeric_id(account) => Self::Clickup(account),
+            Collection::Mapped if app == "zendesk" && zendesk::subdomain(account) => {
+                if p.signals != application.signals {
+                    return Err("use the exact Zendesk access and independent agent work signals");
+                }
+                Self::Zendesk(account)
+            }
             Collection::Mapped if app == "salesforce" => {
                 salesforce::requirements(Some(account), p)?;
                 super::NativeReport::Salesforce.check_mapping(p)?;
@@ -308,6 +315,7 @@ impl<'a> Adapter<'a> {
             Self::Gong(_) => "last_gong_activity",
             Self::Outreach(_) => "last_sign_in",
             Self::Clickup(_) => "last_active",
+            Self::Zendesk(_) => "last_login_or_api",
             Self::Miro(_) => "last_miro_activity",
             Self::Monday(_) => "last_account_day",
             Self::Zoom(_) => zoom::HOSTS.signal,
@@ -334,6 +342,7 @@ impl<'a> Adapter<'a> {
             | Self::Outreach(a)
             | Self::Salesforce(a)
             | Self::Clickup(a)
+            | Self::Zendesk(a)
             | Self::Slack(a)
             | Self::SlackEnterprise(a)
             | Self::Copilot(a)
@@ -351,6 +360,7 @@ impl<'a> Adapter<'a> {
             Self::Outreach(_) => "outreach",
             Self::Salesforce(_) => "salesforce",
             Self::Clickup(_) => "clickup",
+            Self::Zendesk(_) => "zendesk",
             Self::Miro(_) => "miro",
             Self::Monday(_) => "monday",
             Self::Zoom(_) => "zoom",
@@ -432,6 +442,7 @@ impl<'a> Adapter<'a> {
                 | Self::Outreach(_)
                 | Self::Salesforce(_)
                 | Self::Clickup(_)
+                | Self::Zendesk(_)
                 | Self::SlackEnterprise(_)
                 | Self::Zoom(_)
         ) && ids.len() != rows.len()
@@ -445,6 +456,7 @@ impl<'a> Adapter<'a> {
                 | Self::Copilot(_)
                 | Self::Miro(_)
                 | Self::Monday(_)
+                | Self::Zendesk(_)
                 | Self::Clickup(_) => numeric_id(id),
                 Self::Gong(_) => gong_id(id),
                 Self::Outreach(_) => super::grants::valid_user_id(id),
@@ -471,6 +483,9 @@ impl<'a> Adapter<'a> {
             return Err(
                 "ClickUp fetch supports up to 1,000 members; import a complete snapshot instead",
             );
+        }
+        if matches!(self, Self::Zendesk(_)) && rows.len() > 100 * zendesk::BATCH_SIZE {
+            return Err("over 10,000 Zendesk agents; import all saved responses offline instead");
         }
         Ok(())
     }
@@ -513,6 +528,7 @@ impl<'a> Adapter<'a> {
                 | Self::Outreach(_)
                 | Self::Salesforce(_)
                 | Self::SlackEnterprise(_)
+                | Self::Zendesk(_)
                 | Self::Clickup(_)
         ) {
             for name in policy.columns().chain([&policy.assigned]) {

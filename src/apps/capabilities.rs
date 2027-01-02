@@ -970,9 +970,9 @@ impl Application {
                 }),
             ),
             Collection::Mapped if self.id == "zendesk" && plan_keys.contains(&plan) => (
-                Unsupported,
+                Conditional,
                 Some(
-                    "Offline Show Many Users v2: authorized agent, users:read for OAuth. Check API entitlement and reconcile every paid seat independently in Admin Center.",
+                    "Show Many Users v2: authorized agent with users:read OAuth access. Verify API entitlement and paid seats in Admin Center. Fetch sends up to 10,000 agent IDs in batches of 100 to your Zendesk subdomain. Offline import also available.",
                 ),
             ),
             Collection::Mapped if self.id == "gemini" && plan_keys.contains(&plan) => (

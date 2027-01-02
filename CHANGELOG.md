@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v77 adds optional [Zendesk Suite and Support reads](docs/applications.md#read-zendesk-agent-access). `app fetch` sends paid agent IDs to your Zendesk subdomain. Check the roster offline first and verify work separately. Login can include API token traffic. No seat changes.
 - [Verify a saved or delivered inventory](docs/applications.md#verify-a-saved-import) with `app import --verify FILE` or guided `:verify`. Rebuild from the original evidence offline and get the CSV SHA-256 only on an exact match.
 - Catalog v76 adds [individual Google Directory lookups](docs/applications.md#complete-a-workspace-edition-with-directory-lookups) with `app fetch --google-licenses FILE --period DAYS`. Check the paid roster and Licensing pages offline first. Only this opt-in Google route sends each roster ID to Directory. The native CSV supports combined edition audits.
 - [Plan scheduled collection](docs/applications.md#plan-scheduled-collection) with `:days`, `app list --scheduled` or `Workspace::collection_calendar`. Check date conflicts across linked subscriptions and distinguish available files from readers that can run today.

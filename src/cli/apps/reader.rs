@@ -69,6 +69,7 @@ impl<'a> Reader<'a> {
                 account: credential_account,
                 label: match profile.application.as_str() {
                     "clickup" => "ClickUp OAuth access",
+                    "zendesk" => "Zendesk users:read OAuth access",
                     "salesforce" => "Salesforce OAuth access",
                     _ => "application activity",
                 },
@@ -143,7 +144,9 @@ impl<'a> Reader<'a> {
             Destination::Check | Destination::Audit => None,
         };
         let read_roster = || -> Result<Vec<u8>> {
-            if matches!(reference, Some(Report::GoogleLicenses { .. })) {
+            if matches!(adapter, Adapter::Zendesk(_)) {
+                read_artifact(roster, "trusted Zendesk roster", 64)
+            } else if matches!(reference, Some(Report::GoogleLicenses { .. })) {
                 read_artifact(roster, "trusted Workspace roster", 64)
             } else {
                 fs::read(roster).map_err(|_| "cannot read the trusted roster".into())
@@ -201,6 +204,12 @@ impl<'a> Reader<'a> {
                     "ClickUp fetch requires {} read requests: two seat counts and one per member. Each member ID is sent to ClickUp.",
                     prepared.assignments() + 2
                 )?;
+            } else if matches!(adapter, Adapter::Zendesk(_)) {
+                writeln!(
+                    ui.out,
+                    "Live fetch sends paid agent IDs to Zendesk in batches of up to 100. GET requests: {}. Agent work stays local.",
+                    prepared.zendesk_requests()
+                )?;
             }
             if matches!(reference, Some(Report::Require(..))) {
                 writeln!(
@@ -231,13 +240,18 @@ impl<'a> Reader<'a> {
             }
             check_date(&adapter, as_of)
         };
+        let sends_ids =
+            lookup.is_some() || matches!(adapter, Adapter::Zendesk(_) | Adapter::Clickup(_));
+        if sends_ids {
+            recheck(&super::load(self.key)?)?;
+        }
+        let (agent, token) = connect()?;
+        if sends_ids {
+            recheck(&super::load(self.key)?)?;
+        }
         let csv = if let Some(lookup) = lookup {
-            recheck(&super::load(self.key)?)?;
-            let (agent, token) = connect()?;
-            recheck(&super::load(self.key)?)?;
             lookup.fetch(&agent, &token)?
         } else {
-            let (agent, token) = connect()?;
             prepared.enrich_from(&agent, &token, self.profile.salesforce_domain.as_ref())?
         };
         if let Some(expected) = inbox {
@@ -419,6 +433,12 @@ impl<'a> Reader<'a> {
                     writeln!(
                         ui.out,
                         "This uses the saved OAuth token to read seat counts and sends each member ID to ClickUp. No licenses change."
+                    )?;
+                } else if matches!(adapter, Adapter::Zendesk(_)) {
+                    writeln!(
+                        ui.out,
+                        "This uses the saved OAuth token to send paid agent IDs to {}.zendesk.com in batches of up to 100. Agent work stays local. No licenses change.",
+                        self.account
                     )?;
                 } else if matches!(adapter, Adapter::Salesforce(_)) {
                     writeln!(
@@ -799,6 +819,79 @@ pub(super) mod tests {
             assert!(
                 text.contains("1 audited") && !text.contains('@') && !text.contains("sample-kit")
             );
+        });
+    }
+
+    #[test]
+    fn zendesk_discloses_ids_and_rechecks_the_roster_before_delivery() {
+        reader_workspace("zendesk-reader", || {
+            use crate::figma::mock::{Requests, agent, response};
+            use serde_json::json;
+
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            fs::write(
+                "seatwise.d/desk.toml",
+                "version=1\napplication='zendesk'\nworkspace='desk'\naccount='example'\ninbox='incoming'\n\
+                 [policy]\nplan='support'\ncoverage_days=120\nlicenses.agent.inactive='review'\n\
+                 signals=['last_login_or_api','last_agent_work']",
+            ).unwrap();
+            let profile = super::super::load("desk").unwrap();
+            let reader = Reader::new("desk", &profile).unwrap();
+            let day = today();
+            let roster = Path::new("paid.csv");
+            let input = "account,user_id,email,license,protected,assigned_on,suspended,seats_used,last_agent_work\n\
+                example,42,lee@example.com,agent,false,2025-01-01,false,1,2025-02-01\n";
+            fs::write(roster, input).unwrap();
+            let answers = format!("2\npaid.csv\n{day}\n:deliver\n\n");
+            let mut input_bytes = answers.as_bytes();
+            let mut screen = Vec::new();
+            let mut ui = Terminal {
+                input: Some(&mut input_bytes),
+                out: &mut screen,
+                color: false,
+            };
+            reader.guided(&mut ui).unwrap();
+            reader
+                .fetch_with(&mut ui, roster, day, Destination::Check, None, || {
+                    panic!("offline check opened credentials")
+                })
+                .unwrap();
+            let requests = Requests::default();
+            let connect = || {
+                let users = json!({"users":[{"id":42,"email":"lee@example.com","active":true,
+                    "url":"https://example.zendesk.com/api/v2/users/42","role":"agent","suspended":false,
+                    "last_login_at":format!("{day}T00:00:00Z"),"notes":"private"}]});
+                Ok((
+                    agent(
+                        "example.zendesk.com",
+                        "Bearer sample",
+                        [response(200, users)],
+                        &requests,
+                    ),
+                    zeroize::Zeroizing::new("sample".into()),
+                ))
+            };
+            let error = reader
+                .fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
+                    fs::write(roster, input.replace(",42,", ",43,"))?;
+                    connect()
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("roster changed"));
+            assert!(requests.lock().unwrap().is_empty());
+            assert!(fs::read_dir("incoming").unwrap().next().is_none());
+            fs::write(roster, input).unwrap();
+            reader
+                .fetch_with(&mut ui, roster, day, Destination::Inbox, None, connect)
+                .unwrap();
+            let csv = fs::read_to_string(format!("incoming/people-{day}.csv")).unwrap();
+            assert!(csv.ends_with(&format!(",zendesk,{day},{day}\n")) && !csv.contains("private"));
+            let text = String::from_utf8(screen).unwrap();
+            assert!(text.contains("send paid agent IDs to example.zendesk.com"));
+            assert!(text.contains("Cancelled. No credential read or vendor contacted."));
+            assert!(text.contains("GET requests: 1") && text.contains("1 audited"));
+            assert!(!text.contains('@') && !text.contains("Your roster stays local"));
         });
     }
 

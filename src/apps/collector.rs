@@ -482,12 +482,7 @@ impl Scope<'_> {
             }
         }
         if self.zendesk_agents(policy) {
-            if !self.account.is_some_and(|id| {
-                id.len() <= 63
-                    && !id.starts_with('-')
-                    && !id.ends_with('-')
-                    && !id.bytes().any(|b| b.is_ascii_uppercase())
-            }) {
+            if !self.account.is_some_and(super::reports::zendesk::subdomain) {
                 return Err("bind the lowercase Zendesk subdomain with --account");
             }
             if invalid_fixed_mapping(&["suspended", "seats_used"]) {

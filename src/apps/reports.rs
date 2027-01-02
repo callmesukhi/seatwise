@@ -43,7 +43,7 @@ pub(super) mod slack_billing;
 pub(super) mod smartsheet;
 mod webex;
 pub(super) mod workspace;
-mod zendesk;
+pub(super) mod zendesk;
 
 type Result<T> = std::result::Result<T, &'static str>;
 

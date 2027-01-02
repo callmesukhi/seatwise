@@ -1164,6 +1164,9 @@ fn inspect_csv(
         };
         let slack_enterprise = membership == Some(super::membership::Membership::SlackEnterprise);
         let assigned = date(get(&policy.assigned), as_of);
+        if zendesk && reader_adapter.is_some() {
+            super::reports::zendesk::reader_assignment(get(&policy.protected), assigned)?;
+        }
         if datadog && assigned.is_none() {
             return Err("confirm every Datadog bundle seat assignment date");
         }

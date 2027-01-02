@@ -345,7 +345,7 @@ pub enum AppCommand {
     Fetch {
         /// Local profile key.
         profile: String,
-        /// Trusted inventory including stable user_id values.
+        /// Trusted inventory including stable user_id values. Live ClickUp and Zendesk reads send those IDs to the vendor.
         #[arg(long)]
         roster: PathBuf,
         /// UTC inventory date (today, yesterday for Zoom or Slack Enterprise+, a completed day for Gong, or the Microsoft Copilot refresh date).
@@ -2329,7 +2329,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                     "Cursor daily usage JSON requires Enterprise and a numeric team ID. Use mapped dates for teams-legacy or teams-x."
                 }
                 "zendesk" => {
-                    "Zendesk agent imports require the suite or support plan family and the lowercase account subdomain."
+                    "Zendesk agent imports and API reads require the suite or support plan family and the lowercase account subdomain."
                 }
                 "docker" => {
                     "Desktop Insights requires Business, the organization account, catalog signals and windows covered by at most three months of data."

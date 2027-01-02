@@ -1830,7 +1830,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v76 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v77 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2017,7 +2017,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `apollo` | [Organization paid users](#apollo-organization), optional offline user pages and separate work dates. Free managers have administrative access. |
 | `linkedin-sales-navigator` | [Activated sales licenses](#linkedin-sales-navigator) on one contract. Admin Center checks assignments; Days Active can include LinkedIn.com. |
 | `zoominfo` | Map [Usage Insights](#zoominfo-usage-insights) last login and last activity. Credit consumption is separate from seat use. |
-| `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center and local Users API responses. A recent login can be token traffic. |
+| `zendesk` | [Paid agent seats](#zendesk-agent-seats) from Admin Center with saved Users API responses or [optional reads by ID](#read-zendesk-agent-access). A recent login can be token traffic. |
 | `freshdesk` | [Full-time support agents](#freshdesk-full-time-agents) with dated replies or notes and other verified work. Excludes occasional day passes. |
 | `linear` | [Workspace members](#linear-workspace-members), including billed guests. Map contributions and other workspace use. |
 | `asana` | [Organization seats](#asana-organization-seats). Distinguish accepted paid members from guests, paused users, View only licenses and invitations. Login is not proof of work. |
@@ -2310,6 +2310,7 @@ Seatwise runs the native import in memory. The reference must be the **original 
 | [`slack-activity`](#slack-enterprise-member-activity) | Slack Enterprise+ organization metadata and activity for the same completed day. Use `--period 90`. A read counts even without a post. |
 | [`github-copilot`](#github-copilot-organization-activity) | Organization activity CSV, `--period 90`. Independently bind `github_login` to the numeric ID. Every `pending_cancellation` must be `false` because pending seats can have different reporting behavior. Don't drop rows to qualify. |
 | [`google-workspace`](#google-workspace-editions) | One paid SKU, independent `licenses_assigned` count, Licensing pages and Directory users. Compare `last_login` only. A report containing `service_events` needs a native-to-native comparison instead. |
+| [`zendesk`](#read-zendesk-agent-access) | Complete Show Many Users responses for the paid roster. Compare `last_login_or_api`, not proof of ticket work. Check notification emails, roles and suspension independently. |
 
 A match means the normalized observations and resulting protection agree, not that either source is complete. Two blanks still mean unknown. Confirm the tenant, workspace, identity mapping, coverage and assignment status independently. Directory login alone doesn't establish a paid SKU, and a locally protected row can't show whether the reader also applied protection.
 
@@ -4254,6 +4255,26 @@ The import requires every roster identity exactly once. Account, ID, email and s
 
 `last_login_at` supplies `last_login_or_api`, including requests made with API tokens. You can also map both dates yourself. In the example, Jo has two stale dates, Lee has recent access without recent work and Kim is suspended. All three need review; only Jo is classified inactive. Pat is protected. No proposal releases a seat. For pricing, use a finite prepaid `agent` tier with the contracted **purchased** count, not just used seats.
 
+### Read Zendesk agent access
+
+For Suite or Support, use today's complete [paid agent roster](#zendesk-agent-seats), including suspended and protected staff. Confirm the subdomain, current assignment dates and protection flags. Leave uncertain `last_agent_work` blank and omit `last_login_or_api`. The offline check shows how many requests a live fetch would make:
+
+```sh
+seatwise app fetch zendesk --roster agents.csv --as-of YYYY-MM-DD --check-only
+```
+
+Only proceed if an authorized agent can read all those users with an OAuth access token scoped to `users:read`. Do not enter an API token or password. **A live fetch sends the numeric IDs in the query string** to `https://<subdomain>.zendesk.com/api/v2/users/show_many`, up to 100 per GET. Consider request logs when authorizing this. Seatwise doesn't send email addresses or work dates, request tickets, follow returned URLs or save the raw responses.
+
+```sh
+seatwise app login zendesk
+seatwise app fetch zendesk --roster agents.csv --as-of YYYY-MM-DD --audit
+seatwise app logout zendesk
+```
+
+Each response must cover exactly the requested IDs and pass the offline identity, status and protection checks. Missing, invalid or future access times stay unknown. Use `--out current.csv` instead of `--audit` to save the enriched roster. To [require agreement](#require-a-report-during-collection) with a separate same-day export, add `--require-report users.json --period 120` to both fetch commands, using the actual coverage.
+
+The reader checks the IDs you provide, **not** which people are billed. It cannot detect a paid user omitted from both the roster and the count. Independently verify sharing, special roles, brand coverage and any permissions omitted from the response. Avoid concurrent edits. A failed batch or rate limit stops the read without partial output. For more than 10,000 agents, use the complete offline import rather than splitting the pool.
+
 ### Outreach unlocked seats
 
 Outreach [doesn't include sign-ins in its admin CSV](https://support.outreach.io/support/solutions/articles/159000425489-can-user-login-data-be-exported-from-outreach-). Import a saved [REST v2 users response](https://developers.outreach.io/api/reference/user/paths/~1users/get) offline or opt into the experimental reader. Confirm API access for your agreement, `users.read` and visibility of **all** unlocked users. Verify the organization independently: `account` is your local label, not a tenant ID returned by the users endpoint. Both paths require an exact match of all global user GUIDs and normalized emails, including protected users.
@@ -4642,7 +4663,7 @@ Use one Graph v1.0 CSV period (90 or 180 days; D7 and D28 cannot cover the minim
 
 ### Explicit read-only activity enrichment (experimental)
 
-Use only after authorizing the integration. No background reads. `app login` uses a hidden prompt and the native credential manager. Only an explicit fetch sends a token to the vendor. Seatwise doesn't upload the roster file, but ClickUp and [Google Workspace with `--google-licenses`](#complete-a-workspace-edition-with-directory-lookups) send individual roster IDs. `app logout` forgets the local credential; separately revoke it with the vendor.
+Use only after authorizing the integration. No background reads. `app login` uses a hidden prompt and the native credential manager. Only an explicit fetch sends a token to the vendor. Seatwise doesn't upload the roster file, but ClickUp, [Zendesk](#read-zendesk-agent-access) and [Google Workspace with `--google-licenses`](#complete-a-workspace-edition-with-directory-lookups) send roster IDs. `app logout` forgets the local credential; separately revoke it with the vendor.
 
 In a terminal choose **13**, enter an account-bound profile, then choose **4** to see the reader's scope and permissions. Storing a token and fetching activity are separate operations. Check the account, independent signals and UTC date before confirming a fetch (default **no**). The reader may retrieve data for the whole account, not just the people in the roster. To save a new private CSV, supply a filename. Audit it with the matching date or set it as the saved source in `app edit`. For scripted collection:
 
@@ -4670,6 +4691,7 @@ Replace the fictional account and dates. Use today's UTC inventory except for [G
 - [Outreach](#outreach-unlocked-seats): use `users.read`, verify the token's organization separately and supply `last_outreach_activity` for all unlocked seats. The reader appends `last_sign_in`, not a last-work date.
 - [Salesforce](#read-salesforce-logins): verify the production My Domain, organization and API access. Match all active users, including protected accounts, to their base license IDs. Supply independent `last_active`; the reader appends `last_login`.
 - [ClickUp Enterprise](#clickup-workspace-members): use a Workspace-authorized OAuth access token, numeric `team_id` and complete roster with independent `last_workspace_work`. The reader appends `last_active`.
+- [Zendesk Suite and Support](#read-zendesk-agent-access): use `users:read` OAuth access and a counted paid roster with independent `last_agent_work`. The reader appends `last_login_or_api`.
 - Slack: `--account T...` with `pro`, `business-plus` or the corresponding [Fair Billing](#slack-fair-billing) key. Use a workspace user token with the broad `admin` scope or offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
 - GitHub Copilot: `--account example-org --plan business` or `enterprise`, GitHub.com organization owner with read access to Copilot seats (classic token: `read:org`). Use the organization login and numeric assignee IDs. Each billed ID must occur exactly once in both sources. Pending cancellations are protected. Corroborate `last_copilot_activity` with independent Copilot usage, not commits or GitHub logins.
 - GitLab.com: `seatwise app add gitlab --plan premium --account 42` (replace `42` with the numeric top-level group ID). Premium or Ultimate only. Use a group Owner's [read-only API token](https://docs.gitlab.com/api/rest/authentication/) with `read_api`. Supply one row per billed numeric user ID, including the group ID in `account`. Protect owners and automation in the roster. The reader requires exact ID coverage, matching emails where returned and complete pagination counts (at most 10,000 members). Invited, non-removable, non-active and unfamiliar membership types stay protected. No membership changes, account suspension or deactivation.

@@ -180,6 +180,7 @@ impl Source<'_> {
                     NativeReport::Outreach
                         | NativeReport::Salesforce
                         | NativeReport::Clickup
+                        | NativeReport::Zendesk
                         | NativeReport::SlackActivity
                         | NativeReport::GoogleWorkspace
                         | NativeReport::GithubCopilot
@@ -597,6 +598,7 @@ impl Scope<'_> {
                 match reader {
                     Adapter::Zoom(_) => Some("licensed"),
                     Adapter::Outreach(_) => Some("seat"),
+                    Adapter::Zendesk(_) => Some("agent"),
                     _ => None,
                 },
                 None,

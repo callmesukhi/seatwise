@@ -50,7 +50,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | Mapped [paid package seats](docs/applications.md#salesloft-package-seats), registration, login and human work | Salesloft Advanced and Premier (review only) |
 | [Full paid seats](docs/applications.md#apollo-organization) and optional offline identity checks, excluding free Billing and Seat Managers | Apollo Organization (review only) |
 | [Activated sales licenses](docs/applications.md#linkedin-sales-navigator), optional Admin Center CSV and independent work | LinkedIn Sales Navigator Advanced and Advanced Plus (review only) |
-| Offline [Show Many Users JSON](docs/applications.md#zendesk-agent-seats) plus independent agent work | Zendesk Suite and Support (paid agent review only) |
+| [Show Many Users](docs/applications.md#zendesk-agent-seats) from saved JSON or optional OAuth reads by ID, plus independent agent work | Zendesk Suite and Support (paid agent review only) |
 | [Accepted Full seats](docs/applications.md#intercom-full-seats), independent work and optional offline teammate and login JSON | Intercom Essential, Advanced and Expert (review only; Lite counted separately) |
 | Mapped [full-time support agents](docs/applications.md#freshdesk-full-time-agents), replies, notes and other work | Freshdesk Growth, Pro and Enterprise (review only, no day passes) |
 | [Group allocations and fulfillment work](docs/applications.md#servicenow-itsm-fulfiller-users) compared with purchased subscriptions | ServiceNow ITSM Fulfiller Users (review only) |
@@ -122,7 +122,7 @@ The collector can [check your request](docs/applications.md#check-a-collector-re
 
 **Just need totals?** Enter `:audit` at the output prompt in task **13**. [File imports](docs/applications.md#external-activity-collectors) stay offline. [`app fetch --audit`](docs/applications.md#explicit-read-only-activity-enrichment-experimental) reads the vendor API with your saved credential. Both skip saving the joined CSV and leave your default inventory unchanged.
 
-Before switching readers, [compare two saved `app fetch` outputs](docs/applications.md#compare-saved-reader-output) offline with **31** or `app compare-connector PROFILE --format api`. A changed activity date or protection flag can leave audit totals unchanged. For ClickUp Enterprise, Outreach, Salesforce, Slack Enterprise+, GitHub Copilot and Google Workspace, you can also [check one saved read against a vendor report](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) with `--format native-to-api`.
+Before switching readers, [compare two saved `app fetch` outputs](docs/applications.md#compare-saved-reader-output) offline with **31** or `app compare-connector PROFILE --format api`. A changed activity date or protection flag can leave audit totals unchanged. For ClickUp Enterprise, Outreach, Salesforce, Slack Enterprise+, GitHub Copilot, Google Workspace and Zendesk, you can also [check one saved read against a vendor report](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) with `--format native-to-api`.
 
 For repeat comparisons, [pin the reviewed reference](docs/applications.md#pin-a-connector-reference) with `--show-reference-pin`, then require it with `--expect-reference-pin SHA256`. This catches changes to the common roster or policy even when both outputs still match.
 

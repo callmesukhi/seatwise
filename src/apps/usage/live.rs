@@ -26,6 +26,7 @@ mod monday;
 mod outreach;
 mod salesforce;
 mod slack_enterprise;
+mod zendesk;
 mod zoom;
 
 const INVALID: &str = "incomplete or inconsistent application response";
@@ -477,6 +478,12 @@ impl Adapter<'_> {
         let mut missing_activity = 0;
         for (row, person) in csv.records().zip(original) {
             let row = row.map_err(|_| "invalid roster")?;
+            if matches!(self, Self::Zendesk(_)) {
+                crate::apps::reports::zendesk::reader_assignment(
+                    &row[protected],
+                    evidence::date(&row[assigned], as_of),
+                )?;
+            }
             if person
                 .observations
                 .iter()
@@ -595,6 +602,7 @@ impl Roster<'_> {
             Adapter::Zoom(a) => zoom::fetch(agent, &auth, a, as_of, ids)?,
             Adapter::Monday(a) => monday::fetch(agent, &auth, a, &self)?,
             Adapter::Clickup(a) => clickup::fetch(agent, &auth, a, &self)?,
+            Adapter::Zendesk(a) => zendesk::fetch(agent, &auth, a, &self)?,
             Adapter::Outreach(_) => outreach::fetch(agent, &auth, &self)?,
             Adapter::Salesforce(account) => salesforce::fetch(
                 agent,

@@ -1208,6 +1208,14 @@ def check_evidence(directory, binary, run):
         "--recommended", "--coverage-days", "120")
     complete_roster("zendesk", "zendesk", "agents.csv", example.split("```csv\n")[1].split("```")[0])
     (directory / "agents.json").write_text(example.split("```json\n")[1].split("```")[0], encoding="ascii")
+    check = run("app", "fetch", "zendesk", "--roster", "agents.csv", "--check-only",
+                "--as-of", datetime.now(timezone.utc).date().isoformat(),
+                "--require-report", "agents.json", "--period", "120")
+    if ("GET requests: 1" not in check or "paid agent IDs to Zendesk" not in check
+            or "No credential read" not in check or "@" in check or "example" in check):
+        raise SystemExit("Unexpected Zendesk reader preflight or identity disclosure")
+    check_reader_reference("zendesk", "zendesk", "agents.csv", "agents.json",
+                           120, {"101": "2026-05-12", "102": "2026-12-19", "103": "", "104": ""})
     run("app", "import", "zendesk", "--format", "zendesk", "--roster", "agents.csv",
         "--report", "agents.json", "--as-of", "2026-12-20", "--period", "120", "--out", "zendesk.csv")
     audit = run("audit", "--app", "zendesk", "zendesk.csv", "--as-of", "2026-12-20")

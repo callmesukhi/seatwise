@@ -89,7 +89,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 76;
+pub const CATALOG_VERSION: u32 = 77;
 
 pub(crate) fn people_plan(key: &str) -> Option<crate::FigmaPlan> {
     use crate::FigmaPlan::{Enterprise, Organization, Professional};
@@ -1128,7 +1128,7 @@ pub const CATALOG: &[Application] = &[
         category: SUPPORT,
         name: "Zendesk",
         collection: Collection::Mapped,
-        activity: "Offline Support Users v2 JSON. Last login includes API token traffic. Supply independent dated agent work and the Admin Center used seat count.",
+        activity: "Import saved Support Users v2 JSON or look up paid agents by ID. Last login includes API token traffic. Supply independent dated agent work and the Admin Center used seat count.",
         actions: "Review only. Suspended agents still consume seats. Check ticket routing, ownership, integrations and roles across all products.",
         source: "https://developer.zendesk.com/api-reference/ticketing/users/users/#show-many-users",
         signals: &["last_login_or_api", "last_agent_work"],
