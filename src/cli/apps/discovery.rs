@@ -1367,7 +1367,7 @@ mod tests {
 
     #[test]
     fn guided_import_retries_inputs_but_stops_on_inconsistent_evidence_or_settings() {
-        use super::super::{ImportSource, ImportTarget, guided_import, import};
+        use super::super::{ImportSource, ImportTarget, Population, guided_import, import};
         use std::{fs, path::Path};
 
         super::super::reader::tests::reader_workspace("guided-import", || {
@@ -1424,7 +1424,7 @@ mod tests {
             )
             .unwrap();
             for target in [
-                ImportTarget::Check,
+                ImportTarget::Check(&Population::NONE),
                 ImportTarget::File(Path::new("incoming/bad.csv")),
             ] {
                 let err = import(

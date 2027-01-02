@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Check [counts and roster pins](docs/applications.md#check-the-population-before-delivery) directly in `app import` and `app fetch` with `--check-only` or `--deliver`, or choose `:counts`, `:roster` or `:both` in **13**. Reader checks run before credential access and again on the completed delivery. Capturing a pin stays offline.
 - [Check an incoming inventory](docs/applications.md#check-the-population-before-delivery) against a trusted portfolio summary or a reviewed roster pin before it takes the day's slot. Use `app deliver --expect-counts-from FILE` to catch missing rows and `--expect-roster-pin SHA256` to catch replacements, or choose `:both` in **29**.
 - Catalog v79 adds an [optional Claude Enterprise reader](docs/applications.md#claude-enterprise-activity) for `enterprise-usage`. Check 180 completed UTC days against every assigned member and optionally require agreement with an independent Analytics report. Review only, no changes or savings estimates.
 - [Preview an inventory delivery](docs/applications.md#deliver-an-inventory) with **29** or `app deliver --check-only [--json]`. Confirm the totals before publishing. Guided delivery and `--expect-delivery-pin` recheck the reviewed inventory, audit inputs and destination.

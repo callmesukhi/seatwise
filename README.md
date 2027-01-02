@@ -134,6 +134,8 @@ To [stop conflicting data before use](docs/applications.md#require-a-report-duri
 
 For recurring audits, type `:inbox` at the inventory prompt. Each profile needs its own private folder. [Preview a delivery](docs/applications.md#deliver-an-inventory) with **29** or `seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD --check-only`. For stable rosters, [check counts and assignments](docs/applications.md#check-the-population-before-delivery) with `--expect-counts-from approved.json` and `--expect-roster-pin SHA256` before taking the day's slot. Keep those checks and replace `--check-only` with `--expect-delivery-pin SHA256` using the delivery pin from the preview. Stop on delivery failure, then check all inputs with **28** before scheduling.
 
+To skip the intermediate CSV, use those count and roster checks with `app import` or `app fetch`. Start offline with `--check-only`, then repeat the checks with `--deliver`. Only the latter contacts the vendor for `app fetch`. In **13**, choose `:both` instead of `:deliver` to check both references.
+
 For [daily assignment evidence](docs/applications.md#keep-assignments-by-inventory-date), use `--grant-inbox DIR` or enter `:inbox` at the assignment prompt. Prepare `DIR/YYYY-MM-DD/` before delivering that day's inventory. Yesterday's audit keeps using yesterday's files.
 
 If one vendor reports today and another reports yesterday, [set each profile's required UTC day](docs/applications.md#require-a-different-day-per-profile) with `app edit` setting **17**. Otherwise either day qualifies, so yesterday's file could hide a missed refresh.

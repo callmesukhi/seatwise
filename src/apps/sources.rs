@@ -329,12 +329,20 @@ impl Profile {
     }
 
     pub(crate) fn check_import(&self, inventory: &[u8], date: Date) -> Result<usize, &'static str> {
+        Ok(self.import_rows(inventory, date)?.len())
+    }
+
+    pub(crate) fn import_rows(
+        &self,
+        inventory: &[u8],
+        date: Date,
+    ) -> Result<Vec<super::evidence::Finding>, &'static str> {
         self.check_mapped_headers(inventory)?;
         let policy = self
             .policy
             .as_ref()
             .ok_or("use the native Figma People workflow")?;
-        Ok(self.scope().evaluate(inventory, policy, date, None)?.len())
+        self.scope().evaluate(inventory, policy, date, None)
     }
 
     pub(crate) fn ownership_columns(&self) -> &'static [&'static str] {

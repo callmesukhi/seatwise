@@ -26,6 +26,7 @@ use crate::apps::{
     self, ActivityHistory, CATALOG, EvidenceDate, NativeReport, Periods, Profile, SourceKind,
 };
 use crate::people::ScheduledDay;
+use portfolio::delivery::Population;
 
 pub(super) mod agreements;
 mod calendar;
@@ -320,16 +321,19 @@ pub enum AppCommand {
         #[arg(long)]
         check_only: bool,
         /// Rebuild the import offline and require an exact match to a saved CSV. No writes.
-        #[arg(long, value_name = "CSV")]
+        #[arg(long, value_name = "CSV", conflicts_with = "population")]
         verify: Option<PathBuf>,
         /// Audit the joined inventory with this profile's dependencies and pricing. Totals only, no file.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "population")]
         audit: bool,
         /// Validate the joined inventory and publish it directly to this profile's saved inbox.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "show_roster_pin")]
         deliver: bool,
+        /// Optional roster checks for --check-only or --deliver.
+        #[command(flatten)]
+        population: Population,
         /// New private output CSV.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "population")]
         out: Option<PathBuf>,
     },
     /// Read live activity and add a dated signal to a trusted assignment CSV.
@@ -357,13 +361,16 @@ pub enum AppCommand {
         #[arg(long)]
         check_only: bool,
         /// Read the vendor API and audit the result in memory. Totals only, no file.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "population")]
         audit: bool,
         /// Read the vendor API and publish the validated inventory to this profile's saved inbox.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "show_roster_pin")]
         deliver: bool,
+        /// Optional roster checks for --check-only or --deliver.
+        #[command(flatten)]
+        population: Population,
         /// New private enriched CSV. Never overwrites input.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "population")]
         out: Option<PathBuf>,
     },
     /// Create a local profile. Use --config to reference an existing Figma policy.
@@ -2832,10 +2839,12 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             verify,
             audit,
             deliver,
+            population,
             out,
         }) => {
+            population.validate(*check_only, *deliver)?;
             let target = match (*check_only, *audit, *deliver, out, verify) {
-                (true, false, false, None, None) => ImportTarget::Check,
+                (true, false, false, None, None) => ImportTarget::Check(population),
                 (false, false, false, None, Some(path)) => ImportTarget::Verify(path),
                 (false, true, false, None, None) => {
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
@@ -2847,7 +2856,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                         return Err("delivery uses the profile's own configuration".into());
                     }
-                    ImportTarget::Inbox
+                    ImportTarget::Inbox(population)
                 }
                 (false, false, false, Some(path), None) => ImportTarget::File(path),
                 _ => {
@@ -2882,8 +2891,10 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             check_only,
             audit,
             deliver,
+            population,
             out,
         }) => {
+            population.validate(*check_only, *deliver)?;
             let reference = match (require_report, google_licenses, period) {
                 (Some(path), None, Some(days)) => Some(reader::Report::Require(path, *days)),
                 (None, Some(path), Some(days)) => Some(reader::Report::GoogleLicenses {
@@ -2899,7 +2910,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 }
             };
             let destination = match (*check_only, *audit, *deliver, out) {
-                (true, false, false, None) => reader::Destination::Check,
+                (true, false, false, None) => reader::Destination::Check(population),
                 (false, true, false, None) => {
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                         return Err("a reader audit uses the profile's own configuration".into());
@@ -2910,7 +2921,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                         return Err("delivery uses the profile's own configuration".into());
                     }
-                    reader::Destination::Inbox
+                    reader::Destination::Inbox(population)
                 }
                 (false, false, false, Some(path)) => reader::Destination::File(path),
                 _ => return Err("choose one of --out, --check-only, --audit or --deliver".into()),
@@ -3217,10 +3228,10 @@ fn guided_jetbrains(ui: &mut Terminal<'_>) -> Result<()> {
 enum ImportTarget<'a> {
     File(&'a Path),
     FirstInventory,
-    Check,
+    Check(&'a Population),
     Verify(&'a Path),
     Audit,
-    Inbox,
+    Inbox(&'a Population),
 }
 
 fn check_collection_profile(original: Option<&Profile>, current: &Profile) -> Result<()> {
@@ -3296,11 +3307,13 @@ fn import(
         }
     };
     let message = match target {
-        ImportTarget::Inbox => {
+        ImportTarget::Inbox(population) => {
             let file = input.ok_or("only completed reports can be delivered")?;
             let mut sources = vec![roster.as_path(), file];
             sources.extend(graph_usage);
-            portfolio::delivery::publish(profile, *as_of, &sources, |current, _| prepare(current))?
+            portfolio::delivery::publish(profile, *as_of, &sources, population, |current, _, _| {
+                prepare(current)
+            })?
         }
         ImportTarget::Audit => {
             let current = load(profile)?;
@@ -3345,23 +3358,29 @@ fn import(
                 )
             }
         }
-        ImportTarget::Check | ImportTarget::Verify(..) => {
+        ImportTarget::Check(population) => {
+            let p = load(profile)?;
+            let reference = population.preflight_reference(profile, &p)?;
+            let csv = prepare(&p)?;
+            let rows = p.import_rows(&csv, *as_of)?;
+            let pin = population.check_mapped(&p, &rows, reference.as_ref())?;
+            population.display(ui, pin.as_deref())?;
+            format!(
+                "Import checked: {} assignments. No file written. Check ownership and other subscriptions separately.",
+                rows.len()
+            )
+        }
+        ImportTarget::Verify(path) => {
             let p = load(profile)?;
             let csv = prepare(&p)?;
             let count = p.check_import(&csv, *as_of)?;
-            if let ImportTarget::Verify(path) = target {
-                if csv != read(path, "saved inventory")? {
-                    return Err("saved inventory differs from the rebuilt import; check the original inputs and CSV bytes".into());
-                }
-                format!(
-                    "Exact CSV match: {count} assignments. No file written. Check ownership and other subscriptions separately.\nSHA-256: {}",
-                    crate::hex_digest(Sha256::digest(&csv))
-                )
-            } else {
-                format!(
-                    "Import checked: {count} assignments. No file written. Check ownership and other subscriptions separately."
-                )
+            if csv != read(path, "saved inventory")? {
+                return Err("saved inventory differs from the rebuilt import; check the original inputs and CSV bytes".into());
             }
+            format!(
+                "Exact CSV match: {count} assignments. No file written. Check ownership and other subscriptions separately.\nSHA-256: {}",
+                crate::hex_digest(Sha256::digest(&csv))
+            )
         }
     };
     if let Some(window) = window {
@@ -3942,7 +3961,19 @@ fn prompt_inventory_output(
         }
         Ok(_) if profile.inbox.is_some() => {
             if crate::people::fresh_export(as_of, crate::people::today()) {
-                choices.push((":deliver", "publish to the saved inbox"));
+                choices.extend([
+                    (":deliver", "publish to the saved inbox"),
+                    (":counts", "deliver only if trusted portfolio counts match"),
+                ]);
+                if profile.account.is_some() {
+                    choices.extend([
+                        (
+                            ":roster",
+                            "deliver with a reviewed roster pin or preview a pin offline",
+                        ),
+                        (":both", "check counts and roster before delivery"),
+                    ]);
+                }
             } else {
                 writeln!(
                     ui.out,
@@ -4273,8 +4304,9 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
         return Ok(());
     };
     let saved;
+    let population;
     let target = match out.as_str() {
-        ":check" => ImportTarget::Check,
+        ":check" => ImportTarget::Check(&Population::NONE),
         ":verify" => {
             let Some(path) = prompt_file(
                 ui,
@@ -4289,14 +4321,21 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
         }
         ":audit" => ImportTarget::Audit,
         ":use" => ImportTarget::FirstInventory,
-        ":deliver" => {
-            if !ui.confirm(
+        ":deliver" | ":counts" | ":roster" | ":both" => {
+            let Some(checks) = Population::prompt(ui, &out)? else {
+                return Ok(());
+            };
+            population = checks;
+            if population.capture_only() {
+                ImportTarget::Check(&population)
+            } else if ui.confirm(
                 "Publish this private inventory for scheduled audits?",
                 false,
             )? {
+                ImportTarget::Inbox(&population)
+            } else {
                 return Ok(());
             }
-            ImportTarget::Inbox
         }
         _ => ImportTarget::File(Path::new(&out)),
     };

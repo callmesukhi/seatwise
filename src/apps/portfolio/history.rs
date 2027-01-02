@@ -105,9 +105,21 @@ pub(crate) struct ScheduleGuard {
 
 impl ScheduleGuard {
     pub(crate) fn count_mismatch(&self, s: &Summary) -> bool {
+        self.counts_differ(
+            &s.application,
+            &s.workspace,
+            [s.audited, s.excluded, s.quarantined],
+        )
+    }
+
+    pub(crate) fn counts_differ(
+        &self,
+        application: &str,
+        workspace: &str,
+        actual: [usize; 3],
+    ) -> bool {
         self.counts.as_ref().is_some_and(|counts| {
-            counts.get(&(s.application.clone(), s.workspace.clone()))
-                != Some(&[s.audited, s.excluded, s.quarantined])
+            counts.get(&(application.to_owned(), workspace.to_owned())) != Some(&actual)
         })
     }
 }

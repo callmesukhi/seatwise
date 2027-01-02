@@ -91,6 +91,13 @@ def cursor_example(example):
     return json.dumps(report)
 
 
+def roster_pin(output):
+    pins = re.findall(r"^Roster pin: ([0-9a-f]{64})$", output, re.MULTILINE)
+    if len(pins) != 1 or "@" in output:
+        raise SystemExit("Expected one private roster pin without identities")
+    return pins[0]
+
+
 def terminal_confirmation(directory, command, initial, prompt, reply):
     import select
     import time
@@ -1438,7 +1445,9 @@ def check_evidence(directory, binary, run):
         raise SystemExit("Unexpected Claude Enterprise capacity, activity, charges or disclosure")
     preflight = ("app", "fetch", "claude", "--roster", "claude-seats.csv", "--check-only",
                  "--as-of", "2026-12-20", "--require-report", report.name)
-    checked = run(*preflight, "--period", "180")
+    checked = run(*preflight, "--period", "180", "--show-roster-pin")
+    if roster_pin(checked) != roster_pin(run(*command, "--check-only", "--show-roster-pin")):
+        raise SystemExit("Claude native import and offline reader disagree on assigned seats")
     if ("5 assignments checked locally" not in checked or "No credential read" not in checked
             or any(key in checked for key in ("@", organization, "user_Example", "2026-07-03"))):
         raise SystemExit("Unexpected Claude reader preflight or identity disclosure")
@@ -3569,7 +3578,11 @@ def smoke_test(directory, binary, version):
         f"signals-v1,custom,fresh,demo-team,{stamp},120,u1,lee@example.com,seat,\n", encoding="ascii")
     join = ("app", "import", "fresh", "--format", "signals-v1", "--roster", "fresh-roster.csv",
             "--report", "fresh-report.csv", "--period", "120", "--as-of", stamp)
-    joined = run(*join, "--deliver")
+    expected_roster = roster_pin(run(*join, "--check-only", "--show-roster-pin"))
+    run(*join, "--deliver", "--expect-roster-pin", "0" * 64, expected=1)
+    if delivery.exists():
+        raise SystemExit("Unreviewed collector assignments occupied a delivery slot")
+    joined = run(*join, "--deliver", "--expect-roster-pin", expected_roster)
     if ("@" in joined or inbox.name in joined or not json.loads(run(*check, "--expect-date", stamp))["ready"]
             or b"signals-v1,custom,fresh," not in delivery.read_bytes()):
         raise SystemExit("Direct collector delivery failed scheduled pickup or disclosed private inputs")
@@ -3581,8 +3594,8 @@ def smoke_test(directory, binary, version):
         raise SystemExit("Missing assignment evidence must prevent a guarded forecast")
     capture = json.loads(run(*check, "--show-mapped-pin"))
     pin = capture["mapped_pin"]
-    if capture["version"] != 5 or not re.fullmatch("[0-9a-f]{64}", pin):
-        raise SystemExit("Missing private mapped assignment pin")
+    if capture["version"] != 5 or pin != expected_roster:
+        raise SystemExit("Scheduled assignments differ from the reviewed collector roster")
     pinned = ("--expect-mapped-pin", pin)
     run("audit", "--all", "--scheduled", *pinned, "--export", "matched.json", expected=3)
     delivery.write_bytes(delivery.read_bytes().replace(b",u1,", b",u2,"))

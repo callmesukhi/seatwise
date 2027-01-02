@@ -9,8 +9,9 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, Inventory, Profile, ReportDetails, Result, SUMMARY_LIMIT_MIB, ScheduleChecks,
-    Summary, Terminal, collect, parse_date, profiles, read_artifact, summary_guard,
+    Coverage, Finding, Inventory, Profile, ReportDetails, Result, SUMMARY_LIMIT_MIB,
+    ScheduleChecks, ScheduleGuard, Summary, Terminal, collect, parse_date, profiles, read_artifact,
+    summary_guard,
 };
 use crate::apps::portfolio::{MappedPin, SchedulePins};
 use crate::cli::{
@@ -20,6 +21,7 @@ use crate::cli::{
 use crate::people::{delivery_date, fresh_export, today};
 
 const STAGE: &str = ".seatwise-delivery.tmp";
+const COUNT_MISMATCH: &str = "inventory counts changed; verify the complete roster before delivery";
 
 /// Review and publish a completed local inventory.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -38,18 +40,216 @@ pub struct Options {
     /// Print the aggregate delivery check as JSON. Requires --check-only.
     #[arg(long, requires = "check_only")]
     json: bool,
+    #[command(flatten)]
+    population: Population,
+    /// Require the reviewed CSV, audit inputs, population checks and local destination to match.
+    #[arg(long, value_name = "SHA256")]
+    expect_delivery_pin: Option<String>,
+}
+
+// Keep the command descriptions on the variants that flatten these arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[group(id = "population")]
+pub struct Population {
     /// Match the portfolio scope and this subscription's counts against a trusted audit --all summary.
     #[arg(long, value_name = "JSON")]
     expect_counts_from: Option<PathBuf>,
-    /// Show a private, reusable assignment pin for this subscription. Requires verified IDs.
+    /// Show a private assignment pin for this subscription. Requires --check-only and verified IDs.
     #[arg(long, requires = "check_only", conflicts_with = "expect_roster_pin")]
     show_roster_pin: bool,
     /// Require this subscription's assignments to match a separately reviewed roster.
     #[arg(long, value_name = "SHA256")]
     expect_roster_pin: Option<String>,
-    /// Require the reviewed CSV, audit inputs, population checks and local destination to match.
-    #[arg(long, value_name = "SHA256")]
-    expect_delivery_pin: Option<String>,
+}
+
+pub(in crate::cli::apps) struct Reference {
+    guard: ScheduleGuard,
+    pub(in crate::cli::apps) digest: [u8; 32],
+}
+
+impl Population {
+    pub(in crate::cli::apps) const NONE: Self = Self {
+        expect_counts_from: None,
+        show_roster_pin: false,
+        expect_roster_pin: None,
+    };
+
+    pub(in crate::cli::apps) fn capture_only(&self) -> bool {
+        self.show_roster_pin
+    }
+
+    pub(in crate::cli::apps) fn prompt(
+        ui: &mut Terminal<'_>,
+        choice: &str,
+    ) -> Result<Option<Self>> {
+        let (counts, roster) = match choice {
+            "y" | "yes" | ":deliver" => return Ok(Some(Self::NONE)),
+            ":counts" => (true, false),
+            ":roster" => (false, true),
+            ":both" => (true, true),
+            _ => return Err("unknown delivery option".into()),
+        };
+        let mut population = Self::NONE;
+        if counts {
+            let Some(path) = super::super::prompt_file(
+                ui,
+                "Trusted audit --all summary JSON for scope and counts (Enter to cancel):",
+                None,
+            )?
+            else {
+                return Ok(None);
+            };
+            population.expect_counts_from = Some(path);
+        }
+        if roster {
+            loop {
+                let pin = ui.prompt("Reviewed roster pin for this subscription, :show for preview only (Enter to cancel):")?;
+                if pin.is_empty() {
+                    return Ok(None);
+                }
+                if pin == ":show" {
+                    population.show_roster_pin = true;
+                    break;
+                }
+                if crate::valid_pin(&pin) {
+                    population.expect_roster_pin = Some(pin);
+                    break;
+                }
+                writeln!(ui.out, "Use 64 lowercase hexadecimal characters.")?;
+            }
+        }
+        Ok(Some(population))
+    }
+
+    pub(in crate::cli::apps) fn validate(&self, check_only: bool, deliver: bool) -> Result<()> {
+        if !check_only && !deliver && self != &Self::NONE {
+            return Err("population checks require --check-only or --deliver".into());
+        }
+        if self.show_roster_pin && (!check_only || self.expect_roster_pin.is_some()) {
+            return Err(
+                "use --show-roster-pin only with --check-only and no expected roster pin".into(),
+            );
+        }
+        if self
+            .expect_roster_pin
+            .as_deref()
+            .is_some_and(|pin| !crate::valid_pin(pin))
+        {
+            return Err("expected a 64-character lowercase hexadecimal roster pin".into());
+        }
+        Ok(())
+    }
+
+    pub(in crate::cli::apps) fn reference(
+        &self,
+        entries: &[(String, Profile)],
+        delivery: Option<(&Path, Date)>,
+    ) -> Result<Option<Reference>> {
+        let Some(path) = self.expect_counts_from.as_deref() else {
+            return Ok(None);
+        };
+        check_input(path, delivery)?;
+        let bytes = read_artifact(path, "expected portfolio summary", SUMMARY_LIMIT_MIB)?;
+        let guard = summary_guard(&bytes, true, today(), entries)?;
+        if !guard.scope.matches() {
+            return Err("portfolio scope changed; verify subscriptions before delivery".into());
+        }
+        Ok(Some(Reference {
+            guard,
+            digest: Sha256::digest(bytes).into(),
+        }))
+    }
+
+    pub(in crate::cli::apps) fn preflight_reference(
+        &self,
+        key: &str,
+        p: &Profile,
+    ) -> Result<Option<Reference>> {
+        if self.expect_counts_from.is_none() {
+            return Ok(None);
+        }
+        let entries = profiles()?;
+        let (_, current) = entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .ok_or("unknown profile")?;
+        super::super::check_collection_profile(Some(p), current)?;
+        self.reference(&entries, None)
+    }
+
+    fn pin_roster(&self) -> bool {
+        self.show_roster_pin || self.expect_roster_pin.is_some()
+    }
+
+    fn checks(&self, figma: bool) -> std::result::Result<ScheduleChecks, &'static str> {
+        if !self.pin_roster() {
+            return Ok(ScheduleChecks::default());
+        }
+        ScheduleChecks::new(
+            false,
+            SchedulePins {
+                mapped: (!figma).then_some(MappedPin::Assignments(None)),
+                figma: figma.then_some(None),
+                settings: None,
+            },
+        )
+    }
+
+    fn compare(
+        &self,
+        checks: &ScheduleChecks,
+    ) -> std::result::Result<Option<String>, &'static str> {
+        let pin = self.pin_roster().then(|| checks.roster_pin()).transpose()?;
+        if self.expect_roster_pin.is_some() && self.expect_roster_pin != pin {
+            return Err("roster pin mismatch; verify assignments before delivery");
+        }
+        Ok(pin)
+    }
+
+    pub(in crate::cli::apps) fn check_mapped(
+        &self,
+        profile: &Profile,
+        rows: &[Finding],
+        reference: Option<&Reference>,
+    ) -> std::result::Result<Option<String>, &'static str> {
+        if reference.is_some_and(|r| {
+            r.guard
+                .counts_differ(&profile.application, &profile.workspace, [rows.len(), 0, 0])
+        }) {
+            return Err(COUNT_MISMATCH);
+        }
+        if !self.pin_roster() {
+            return Ok(None);
+        }
+        let policy = profile.policy.as_ref().ok_or("expected a mapped policy")?;
+        let mut checks = self.checks(false)?;
+        checks.observe(profile.scope(), &policy.plan, rows, None);
+        self.compare(&checks)
+    }
+
+    pub(in crate::cli::apps) fn display(
+        &self,
+        ui: &mut Terminal<'_>,
+        pin: Option<&str>,
+    ) -> Result<()> {
+        if self.expect_counts_from.is_some() {
+            writeln!(
+                ui.out,
+                "Portfolio scope and this subscription's counts match."
+            )?;
+        }
+        if let Some(pin) = pin {
+            if self.show_roster_pin {
+                writeln!(
+                    ui.out,
+                    "Roster pin: {pin}\nVerify independently before reusing this pin with :roster or --expect-roster-pin."
+                )?;
+            } else {
+                writeln!(ui.out, "Reviewed roster matches.")?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // Pickup treats even a malformed people-*.csv name as a delivery error.
@@ -103,18 +303,19 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, key: &str) -> Result<(
             "Deliver only an actual export from today or yesterday UTC."
         )?;
     };
-    let (counts, roster) = loop {
+    let choice = loop {
         let answer = ui.prompt(
             "Check the inventory and inbox without writing a file? [y/N] Or :counts, :roster or :both for extra checks:",
         )?;
-        match answer.to_ascii_lowercase().as_str() {
+        let answer = answer.to_ascii_lowercase();
+        match answer.as_str() {
             "" | "n" | "no" => return Ok(()),
-            "y" | "yes" => break (false, false),
-            ":counts" => break (true, false),
-            ":roster" => break (false, true),
-            ":both" => break (true, true),
+            "y" | "yes" | ":counts" | ":roster" | ":both" => break answer,
             _ => writeln!(ui.out, "Enter y, n, :counts, :roster or :both.")?,
         }
+    };
+    let Some(population) = Population::prompt(ui, &choice)? else {
+        return Ok(());
     };
     let mut options = Options {
         profile: key.to_owned(),
@@ -122,38 +323,11 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, key: &str) -> Result<(
         as_of: date,
         check_only: true,
         json: false,
-        expect_counts_from: None,
-        show_roster_pin: false,
-        expect_roster_pin: None,
+        population,
         expect_delivery_pin: None,
     };
-    if counts {
-        let Some(path) = super::super::prompt_file(
-            ui,
-            "Trusted audit --all summary JSON for scope and counts (Enter to cancel):",
-            None,
-        )?
-        else {
-            return Ok(());
-        };
-        options.expect_counts_from = Some(path);
-    }
-    if roster {
-        loop {
-            let pin = ui.prompt("Reviewed roster pin for this subscription, :show for preview only (Enter to cancel):")?;
-            if pin.is_empty() {
-                return Ok(());
-            }
-            if pin == ":show" {
-                options.show_roster_pin = true;
-                return options.run(ui);
-            }
-            if crate::valid_pin(&pin) {
-                options.expect_roster_pin = Some(pin);
-                break;
-            }
-            writeln!(ui.out, "Use 64 lowercase hexadecimal characters.")?;
-        }
+    if options.population.capture_only() {
+        return options.run(ui);
     }
     let pin = {
         let checked = options.check()?;
@@ -184,8 +358,9 @@ impl Options {
     }
 
     fn check(&self) -> Result<Checked> {
-        if (self.json || self.show_roster_pin) && !self.check_only {
-            return Err("--json and --show-roster-pin require --check-only".into());
+        self.population.validate(self.check_only, true)?;
+        if self.json && !self.check_only {
+            return Err("--json requires --check-only".into());
         }
         if self
             .expect_delivery_pin
@@ -194,30 +369,16 @@ impl Options {
         {
             return Err("expected a 64-character lowercase hexadecimal delivery pin".into());
         }
-        if self
-            .expect_roster_pin
-            .as_deref()
-            .is_some_and(|pin| !crate::valid_pin(pin))
-        {
-            return Err("expected a 64-character lowercase hexadecimal roster pin".into());
-        }
         if !self.csv.extension().is_some_and(|ext| ext == "csv") {
             return Err("supply a completed .csv inventory".into());
         }
-        let reference = self.expect_counts_from.as_deref();
-        let mut sources = vec![self.csv.as_path()];
-        sources.extend(reference);
         let checked = check(
             &self.profile,
             self.as_of,
-            &sources,
-            reference,
-            self.show_roster_pin || self.expect_roster_pin.is_some(),
-            |_, _| Ok(fs::read(&self.csv).map_err(|_| "cannot read completed inventory")?),
+            &[&self.csv],
+            &self.population,
+            |_, _, _| Ok(fs::read(&self.csv).map_err(|_| "cannot read completed inventory")?),
         )?;
-        if self.expect_roster_pin.is_some() && self.expect_roster_pin != checked.roster_pin {
-            return Err("roster pin mismatch; verify assignments before delivery".into());
-        }
         if self
             .expect_delivery_pin
             .as_ref()
@@ -229,6 +390,29 @@ impl Options {
         }
         Ok(checked)
     }
+}
+
+fn check_input(path: &Path, delivery: Option<(&Path, Date)>) -> Result<()> {
+    if !path
+        .symlink_metadata()
+        .map_err(|_| "cannot inspect delivery input; check the file and permissions")?
+        .is_file()
+    {
+        return Err("use regular input files, not links".into());
+    }
+    if let Some((inbox, as_of)) = delivery {
+        let name = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or("invalid delivery input filename")?;
+        if delivery_date(name)?.is_some_and(|stamp| stamp != as_of) {
+            return Err("the delivery filename must match the UTC export date".into());
+        }
+        if path.canonicalize()?.starts_with(inbox) {
+            return Err("prepare all inputs outside the delivery directory".into());
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::cli::apps) fn destination<'a>(
@@ -258,23 +442,7 @@ pub(in crate::cli::apps) fn destination<'a>(
         return Err("use separate grant and inventory inboxes".into());
     }
     for source in sources {
-        let name = source
-            .file_name()
-            .and_then(|v| v.to_str())
-            .ok_or("invalid delivery input filename")?;
-        if delivery_date(name)?.is_some_and(|stamp| stamp != as_of) {
-            return Err("the delivery filename must match the UTC export date".into());
-        }
-        if !source
-            .symlink_metadata()
-            .map_err(|_| "cannot inspect delivery input; check the file and permissions")?
-            .is_file()
-        {
-            return Err("use regular input files, not links".into());
-        }
-        if source.canonicalize()?.starts_with(&inbox) {
-            return Err("prepare all inputs outside the delivery directory".into());
-        }
+        check_input(source, Some((&inbox, as_of)))?;
     }
     let filename = format!("people-{as_of}.csv");
     let mut coverage = Coverage {
@@ -337,9 +505,10 @@ pub(in crate::cli::apps) fn publish(
     key: &str,
     as_of: Date,
     sources: &[&Path],
-    prepare: impl FnOnce(&Profile, &Path) -> Result<Vec<u8>>,
+    population: &Population,
+    prepare: impl FnOnce(&Profile, &Path, Option<[u8; 32]>) -> Result<Vec<u8>>,
 ) -> Result<String> {
-    check(key, as_of, sources, None, false, prepare)?.publish(key)
+    check(key, as_of, sources, population, prepare)?.publish(key)
 }
 
 struct Checked {
@@ -354,37 +523,17 @@ fn check(
     key: &str,
     as_of: Date,
     sources: &[&Path],
-    counts_from: Option<&Path>,
-    pin_roster: bool,
-    prepare: impl FnOnce(&Profile, &Path) -> Result<Vec<u8>>,
+    population: &Population,
+    prepare: impl FnOnce(&Profile, &Path, Option<[u8; 32]>) -> Result<Vec<u8>>,
 ) -> Result<Checked> {
     let entries = profiles()?;
     let (profile, inbox, mut coverage) = destination(key, as_of, sources, &entries)?;
-    let reference = if let Some(path) = counts_from {
-        let bytes = read_artifact(path, "expected portfolio summary", SUMMARY_LIMIT_MIB)?;
-        let guard = summary_guard(&bytes, true, today(), &entries)?;
-        if !guard.scope.matches() {
-            return Err("portfolio scope changed; verify subscriptions before delivery".into());
-        }
-        Some((guard, Sha256::digest(bytes)))
-    } else {
-        None
-    };
-    if pin_roster {
-        let figma = profile.config.is_some();
-        coverage.checks = ScheduleChecks::new(
-            false,
-            SchedulePins {
-                mapped: (!figma).then_some(MappedPin::Assignments(None)),
-                figma: figma.then_some(None),
-                settings: None,
-            },
-        )?;
-    }
+    let reference = population.reference(&entries, Some((&inbox, as_of)))?;
+    coverage.checks = population.checks(profile.config.is_some())?;
     let inventory = Inventory {
         path: inbox.join(format!("people-{as_of}.csv")),
         as_of,
-        bytes: prepare(profile, &inbox)?,
+        bytes: prepare(profile, &inbox, reference.as_ref().map(|r| r.digest))?,
     };
     if profile.policy.is_some() {
         profile.check_mapped_headers(&inventory.bytes)?;
@@ -412,13 +561,11 @@ fn check(
     }
     if reference
         .as_ref()
-        .is_some_and(|(guard, _)| guard.count_mismatch(&entry.summary))
+        .is_some_and(|r| r.guard.count_mismatch(&entry.summary))
     {
-        return Err("inventory counts changed; verify the complete roster before delivery".into());
+        return Err(COUNT_MISMATCH.into());
     }
-    let roster_pin = pin_roster
-        .then(|| coverage.checks.roster_pin())
-        .transpose()?;
+    let roster_pin = population.compare(&coverage.checks)?;
     // The review ID binds the evaluated inputs, not the resolved local inbox.
     let mut digest = Sha256::new();
     digest.update(b"seatwise-delivery-v1\0");
@@ -427,14 +574,14 @@ fn check(
     digest.update(review_id);
     digest.update(inbox.as_os_str().as_encoded_bytes());
     let mut pin = digest.finalize();
-    if reference.is_some() || pin_roster {
+    if reference.is_some() || roster_pin.is_some() {
         // A guarded preview cannot be published with either check dropped.
         let mut guarded = Sha256::new();
         guarded.update(b"seatwise-delivery-v2\0");
         guarded.update(pin);
-        guarded.update([reference.is_some() as u8, pin_roster as u8]);
-        if let Some((_, hash)) = reference {
-            guarded.update(hash);
+        guarded.update([reference.is_some() as u8, roster_pin.is_some() as u8]);
+        if let Some(reference) = reference {
+            guarded.update(reference.digest);
         }
         if let Some(roster) = &roster_pin {
             guarded.update(roster);
@@ -454,7 +601,7 @@ impl Checked {
     fn preview(&self, ui: &mut Terminal<'_>, options: &Options) -> Result<()> {
         let key = &options.profile;
         let s = &self.summary;
-        let counts = options.expect_counts_from.is_some();
+        let counts = options.population.expect_counts_from.is_some();
         if options.json {
             let mut report = serde_json::json!({
                 "kind": "inventory_delivery_check", "version": 1, "profile": key,
@@ -465,8 +612,8 @@ impl Checked {
             if counts || self.roster_pin.is_some() {
                 report["version"] = 2.into();
                 report["counts_checked"] = counts.into();
-                report["roster_checked"] = options.expect_roster_pin.is_some().into();
-                report["roster_pin"] = if options.show_roster_pin {
+                report["roster_checked"] = options.population.expect_roster_pin.is_some().into();
+                report["roster_pin"] = if options.population.show_roster_pin {
                     serde_json::json!(self.roster_pin)
                 } else {
                     serde_json::Value::Null
@@ -485,22 +632,7 @@ impl Checked {
             if s.activity_gaps {
                 writeln!(ui.out, "Incomplete activity coverage.")?;
             }
-            if counts {
-                writeln!(
-                    ui.out,
-                    "Portfolio scope and this subscription's counts match."
-                )?;
-            }
-            if let Some(pin) = &self.roster_pin {
-                if options.show_roster_pin {
-                    writeln!(
-                        ui.out,
-                        "Roster pin: {pin}\nVerify independently before reusing this pin with :roster or --expect-roster-pin."
-                    )?;
-                } else {
-                    writeln!(ui.out, "Reviewed roster matches.")?;
-                }
-            }
+            options.population.display(ui, self.roster_pin.as_deref())?;
             writeln!(
                 ui.out,
                 "Delivery pin: {}\nNo delivery made. Verify the full roster independently.",

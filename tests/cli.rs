@@ -2881,6 +2881,20 @@ fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_co
     );
     assert!(!summary.contains('@') && !summary.contains("987654321") && !summary.contains("2025"));
     assert!(valid.stderr.is_empty());
+    let captured = fetch(&["--check-only", "--show-roster-pin"]);
+    let output = text(&captured.stdout);
+    let pin = output
+        .lines()
+        .find_map(|s| s.strip_prefix("Roster pin: "))
+        .unwrap();
+    assert_eq!(pin.len(), 64);
+    assert!(output.contains("No credential read") && !output.contains('@'));
+    let matches = fetch(&["--check-only", "--expect-roster-pin", pin]);
+    assert!(matches.status.success() && !text(&matches.stdout).contains(pin));
+    fs::write(&path, roster.replace("222,", "333,")).unwrap();
+    let mismatch = fetch(&["--check-only", "--expect-roster-pin", pin]);
+    assert!(mismatch.stdout.is_empty() && text(&mismatch.stderr).contains("roster pin mismatch"));
+    fs::write(&path, roster).unwrap();
     for unpaired in [&["--period", "90"], &["--require-report", "roster.csv"]] {
         assert_eq!(
             fetch(&["--check-only", unpaired[0], unpaired[1]])
@@ -2907,6 +2921,14 @@ fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_co
         &["--deliver", "--check-only"],
         &["--deliver", "--out", "joined.csv"],
         &["--deliver", "--audit"],
+        &["--deliver", "--show-roster-pin"],
+        &["--audit", "--expect-roster-pin", pin],
+        &[
+            "--out",
+            "joined.csv",
+            "--expect-counts-from",
+            "summary.json",
+        ],
     ] {
         assert_eq!(fetch(conflict).status.code(), Some(2));
     }
@@ -19913,6 +19935,121 @@ fn pinned_collector_rejects_a_complete_legacy_replacement_in_the_inbox() {
     assert_eq!(changed.status.code(), Some(1));
     assert!(!dir.0.join("wrong.json").exists());
     assert!(!text(&changed.stderr).contains(&pin));
+}
+
+#[test]
+fn collector_delivery_checks_the_join_against_previously_reviewed_assignments() {
+    let dir = Workspace::new("collector-population");
+    let inbox = dir.0.join("incoming");
+    fs::create_dir(&inbox).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let prior = day.yesterday().unwrap();
+    let day = day.to_string();
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "custom",
+            "--account",
+            "demo-team",
+            "--inbox",
+            "incoming"
+        ])
+        .status
+        .success()
+    );
+    let original = "email,user_id,account,license,assigned_on,protected,last_active\n\
+        lee@example.com,u1,demo-team,seat,2020-01-01,false,\n\
+        kit@example.com,u2,demo-team,seat,2020-01-01,true,\n";
+    fs::write(inbox.join(format!("people-{prior}.csv")), original).unwrap();
+    assert!(
+        run(&["audit", "--all", "--export", "approved.json"])
+            .status
+            .success()
+    );
+    let verified: serde_json::Value = serde_json::from_slice(
+        &run(&["app", "check", "--all", "--show-mapped-pin", "--json"]).stdout,
+    )
+    .unwrap();
+    let pin = verified["mapped_pin"].as_str().unwrap();
+    let import = |extra: &[&str]| {
+        let args = [
+            "app",
+            "import",
+            "custom",
+            "--format",
+            "signals-v1",
+            "--roster",
+            "roster.csv",
+            "--report",
+            "report.csv",
+            "--as-of",
+            &day,
+            "--period",
+            "120",
+        ];
+        run(&[&args[..], extra].concat())
+    };
+    let input = |second: Option<&str>| {
+        let mut roster = "email,user_id,account,license,assigned_on,protected\n\
+            lee@example.com,u1,demo-team,seat,2020-01-01,false\n"
+            .to_owned();
+        let mut report = format!(
+            "format,application,workspace,account,as_of,period,user_id,email,license,last_active\n\
+            signals-v1,custom,custom,demo-team,{day},120,u1,lee@example.com,seat,{day}\n"
+        );
+        if let Some(id) = second {
+            roster.push_str(&format!(
+                "kit@example.com,{id},demo-team,seat,2020-01-01,true\n"
+            ));
+            report.push_str(&format!(
+                "signals-v1,custom,custom,demo-team,{day},120,{id},kit@example.com,seat,\n"
+            ));
+        }
+        fs::write(dir.0.join("roster.csv"), roster).unwrap();
+        fs::write(dir.0.join("report.csv"), report).unwrap();
+    };
+    let counts = ["--expect-counts-from", "approved.json"];
+    let both = [counts, ["--expect-roster-pin", pin]].concat();
+    for (second, reason) in [
+        (None, "inventory counts changed"),
+        (Some("u3"), "roster pin mismatch"),
+    ] {
+        input(second);
+        assert!(import(&["--check-only"]).status.success());
+        for mode in ["--check-only", "--deliver"] {
+            let blocked = import(&[&[mode], &both[..]].concat());
+            assert_eq!(blocked.status.code(), Some(1));
+            assert!(
+                blocked.stdout.is_empty() && text(&blocked.stderr).contains(reason),
+                "{}",
+                text(&blocked.stderr)
+            );
+            assert!(!text(&blocked.stderr).contains(pin));
+            assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+        }
+    }
+    input(Some("u2"));
+    for args in [
+        &["--verify", "saved.csv", "--expect-roster-pin", pin][..],
+        &["--audit", "--expect-counts-from", "approved.json"],
+        &["--out", "saved.csv", "--expect-roster-pin", pin],
+        &["--deliver", "--show-roster-pin"],
+    ] {
+        assert_eq!(import(args).status.code(), Some(2));
+    }
+    let capture = import(&[counts, ["--check-only", "--show-roster-pin"]].concat());
+    let screen = text(&capture.stdout);
+    assert!(screen.contains(pin) && screen.contains("counts match") && !screen.contains('@'));
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    let published = import(&[&["--deliver"], &both[..]].concat());
+    assert!(published.status.success(), "{}", text(&published.stderr));
+    assert!(!text(&published.stdout).contains(pin));
+    let saved = format!("incoming/people-{day}.csv");
+    assert!(import(&["--verify", &saved]).status.success());
 }
 
 #[test]

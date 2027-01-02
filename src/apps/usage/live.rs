@@ -461,6 +461,7 @@ fn microsoft_copilot(
 }
 
 impl Adapter<'_> {
+    #[cfg(test)]
     pub(crate) fn prepare<'a>(
         &'a self,
         workspace: &str,
@@ -468,7 +469,20 @@ impl Adapter<'_> {
         input: &'a [u8],
         as_of: Date,
     ) -> Result<Roster<'a>> {
+        let (roster, ()) = self.prepare_checked(workspace, p, input, as_of, |_| Ok(()))?;
+        Ok(roster)
+    }
+
+    pub(crate) fn prepare_checked<'a, T>(
+        &'a self,
+        workspace: &str,
+        p: &Policy,
+        input: &'a [u8],
+        as_of: Date,
+        check: impl FnOnce(&[evidence::Finding]) -> Result<T>,
+    ) -> Result<(Roster<'a>, T)> {
         let (mut csv, original) = self.checked_roster(workspace, p, input, as_of)?;
+        let checked = check(&original)?;
         let headers = csv.headers().map_err(|_| "invalid roster")?.clone();
         let id = column(&headers, "user_id")?;
         let protected = column(&headers, &p.protected)?;
@@ -495,7 +509,7 @@ impl Adapter<'_> {
             ids.insert(person.user_id.ok_or("missing user ID")?, person.email);
             records.push(row);
         }
-        Ok(Roster {
+        let roster = Roster {
             adapter: self,
             input,
             as_of,
@@ -508,7 +522,8 @@ impl Adapter<'_> {
             assigned,
             reference: None,
             missing_activity,
-        })
+        };
+        Ok((roster, checked))
     }
 
     #[cfg(test)]

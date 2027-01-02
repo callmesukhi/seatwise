@@ -2186,6 +2186,7 @@ For **any completed file report**, choose one destination per import:
 | `:use` (guided only) | [Preview and save the first inventory](#save-the-first-inventory) for a profile without a CSV or inbox. |
 | `--out FILE` | Save a new private joined CSV for separate audits, review or history. |
 | `--deliver` or `:deliver` | Validate and [publish to the saved inbox](#deliver-an-inventory) for recurring audits. |
+| `:counts`, `:roster` or `:both` | [Check a trusted population](#check-the-population-before-delivery) before delivery. A roster pin requires an account and stable IDs. |
 
 In **13**, enter a new `.csv` path or one of the listed `:` choices. `:deliver` needs a configured inbox and an export from today or yesterday UTC. Press Enter to cancel. You can correct a missing file, a mistyped date, an unsupported reporting period or an existing output name without starting over. If a date range falls outside the vendor's available history, recheck both the end date and coverage against the actual report. Never change the dates merely to pass validation.
 
@@ -5138,7 +5139,20 @@ seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD \
 
 Guarded previews use `inventory_delivery_check` v2. `counts_checked` and `roster_checked` identify successful comparisons. `roster_pin` is `null` except on explicit capture, which isn't a comparison. The delivery pin binds the chosen checks, exact summary bytes if supplied and the roster pin if requested. After capture use `--expect-roster-pin` instead of `--show-roster-pin` to publish. Reordering rows or refreshing activity doesn't change the roster pin but does require a new delivery preview. Keep references and pins private. Investigate legitimate changes independently before replacing a reference; neither check proves the export was complete in the first place.
 
-In **29**, enter `:counts`, `:roster` or `:both` at the check prompt. `:show` at the roster prompt only previews a new pin. Enter at the separate publish prompt cancels. To preview a joined CSV, use `app import --out` or `app fetch --out` outside the inbox first.
+In **29**, enter `:counts`, `:roster` or `:both` at the check prompt. In **13**, use the same choices **instead of `:deliver`** when selecting a destination for a completed import or activity read. `:roster` and `:both` need a saved account. Type `:show` at the roster prompt to preview a new pin offline without publishing or reading credentials. Otherwise, press Enter at confirmation to cancel.
+
+You can also check a file join or the roster for a reader without exporting an intermediate CSV. For example:
+
+```sh
+seatwise app import training --format signals-v1 --roster roster.csv \
+  --report activity.csv --as-of YYYY-MM-DD --period 120 --check-only --show-roster-pin
+seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --check-only \
+  --expect-counts-from approved.json --expect-roster-pin ROSTER_SHA256
+```
+
+Use a separate, independently reviewed pin for each subscription. Both commands accept either or both expectations with `--check-only` or `--deliver`. Capture with `--show-roster-pin` is check-only. Direct checks validate local inputs, not the inbox, vendor permissions or completeness. They don't reserve a slot or produce a delivery pin.
+
+To publish, repeat the expectations with `--deliver` instead of `--check-only`. **`app fetch --deliver` contacts the vendor.** It checks the roster before reading credentials and the enriched assignments before publication. If the trusted summary changes during collection, even in formatting, delivery stops. For an exact preview of the finished CSV, use `app import --out` or `app fetch --out` outside the inbox, then `app deliver --check-only --json` and `--expect-delivery-pin` as above.
 
 #### Prepare a completed inventory
 
