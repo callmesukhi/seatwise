@@ -3898,29 +3898,55 @@ fn prompt_new_file(
     }
 }
 
+type EditionRequirement = std::result::Result<Option<NativeReport>, &'static str>;
+
+fn edition_requirement(selected: &Profile, entries: &[(String, Profile)]) -> EditionRequirement {
+    let mut index = apps::contracts::agreement::SubscriptionIndex::default();
+    for (_, p) in entries {
+        if selected.scope().shares_edition_account(p.scope()) {
+            index.include_profile(p.scope(), p.policy.as_ref(), p.contract.as_ref())?;
+        }
+    }
+    index.required_import(selected.scope())
+}
+
 fn prompt_inventory_output(
     ui: &mut Terminal<'_>,
     profile: &Profile,
     as_of: Date,
     file_import: bool,
+    kind: SourceKind,
+    required: EditionRequirement,
 ) -> Result<Option<String>> {
     let mut choices = Vec::new();
     if file_import {
         choices.extend([(":check", "validate"), (":verify", "match a saved CSV")]);
     }
     choices.push((":audit", "show totals without saving"));
-    if profile.inventory_source().is_none() {
-        choices.push((":use", "preview and save as this profile's first inventory"));
-    }
-    if profile.inbox.is_some() {
-        if crate::people::fresh_export(as_of, crate::people::today()) {
-            choices.push((":deliver", "publish to the saved inbox"));
-        } else {
-            writeln!(
-                ui.out,
-                "Inbox delivery requires an export from today or yesterday UTC."
-            )?;
+    match required {
+        Err(_) => writeln!(
+            ui.out,
+            "Resolve the subscription conflict before saving a portfolio inventory."
+        )?,
+        Ok(Some(format)) if kind != SourceKind::Native(format) => writeln!(
+            ui.out,
+            "This source is for separate audits only. Portfolio inventories require a native {} import.",
+            format.key()
+        )?,
+        Ok(_) if profile.inventory_source().is_none() => {
+            choices.push((":use", "preview and save as this profile's first inventory"));
         }
+        Ok(_) if profile.inbox.is_some() => {
+            if crate::people::fresh_export(as_of, crate::people::today()) {
+                choices.push((":deliver", "publish to the saved inbox"));
+            } else {
+                writeln!(
+                    ui.out,
+                    "Inbox delivery requires an export from today or yesterday UTC."
+                )?;
+            }
+        }
+        Ok(_) => {}
     }
     prompt_new_file(
         ui,
@@ -3937,7 +3963,11 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
     if profile == ":collector" {
         return discovery::check_collector(ui);
     }
-    let p = load(&profile)?;
+    let entries = profiles()?;
+    let (_, p) = entries
+        .iter()
+        .find(|(key, _)| key == &profile)
+        .ok_or("unknown profile")?;
     let app = p.validate()?;
     let Some(policy) = p.policy.as_ref() else {
         writeln!(
@@ -3946,6 +3976,19 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
         )?;
         return Ok(());
     };
+    let required = edition_requirement(p, &entries);
+    match required {
+        Ok(Some(format)) => writeln!(
+            ui.out,
+            "Multiple editions share this account. For portfolio audits use {} with the same UTC date and distinct users across editions.",
+            format.key()
+        )?,
+        Err(reason) => writeln!(
+            ui.out,
+            "Separate audits only: {reason}. See `seatwise app list --setup`."
+        )?,
+        Ok(None) => {}
+    }
     let sources = p.sources()?;
     let collector = sources.iter().find(|s| s.kind == SourceKind::Collector);
     if policy.collector_spec_sha256.is_some() {
@@ -4044,8 +4087,8 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
             ("1", Some(s), ..) => (None, s),
             ("2", Some(s), ..) => (Some(ImportFormat::SignalsV1), s),
             ("3" | "9", _, Some((format, s)), _) => (Some(native_import(format)), s),
-            ("4", ..) if suite => return suite_reader::guided(ui, &profile, &p),
-            ("4", ..) if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
+            ("4", ..) if suite => return suite_reader::guided(ui, &profile, p),
+            ("4", ..) if reader => return reader::Reader::new(&profile, p)?.guided(ui, required),
             ("5", ..) => {
                 let Some(source) = choose_roster(ui, &sources)? else {
                     return Ok(());
@@ -4071,7 +4114,7 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
                 else {
                     return Ok(());
                 };
-                return save_collector_spec(ui, &p, Path::new(&out));
+                return save_collector_spec(ui, p, Path::new(&out));
             }
             ("7", .., Some(s)) => (None, s),
             ("8", .., Some(s)) => (Some(ImportFormat::SignalsV2), s),
@@ -4218,7 +4261,7 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
         return Ok(());
     };
     let output = if report.is_some() {
-        prompt_inventory_output(ui, &p, as_of, true)?
+        prompt_inventory_output(ui, p, as_of, true, source.kind, required)?
     } else {
         prompt_new_file(ui, "New private .csv path (Enter to cancel):", "csv", &[])?
     };
@@ -4265,7 +4308,7 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
         report.as_deref(),
         graph_usage.as_deref(),
         target,
-        Some(&p),
+        Some(p),
     )
 }
 

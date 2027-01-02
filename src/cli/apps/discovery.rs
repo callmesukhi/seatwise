@@ -1428,6 +1428,43 @@ mod tests {
     }
 
     #[test]
+    fn guided_import_distinguishes_standalone_and_shared_suite_inventories() {
+        use std::fs;
+
+        super::super::reader::tests::reader_workspace("suite-options", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            fs::write("incoming/roster.csv", "not read before cancellation").unwrap();
+            fs::write("report.json", "not read before cancellation").unwrap();
+            let settings = "version=1\napplication='microsoft-365'\nworkspace='office'\n\
+                account='10000000-0000-0000-0000-000000000001'\n[policy]\nplan='spe-e3'\n\
+                signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']\n\
+                coverage_days=120\nlicenses.seat.inactive='review'";
+            fs::write("seatwise.d/office.toml", settings).unwrap();
+            let options = |operation: &str, answer: &str| {
+                run_home(&format!(
+                    "13\noffice\n{operation}\nincoming/roster.csv\nreport.json\n{}\n120\n{answer}\n\n",
+                    crate::people::today()
+                ))
+                .unwrap()
+            };
+            assert!(options("2", "").contains(":use  preview"));
+            let other = settings.replace("office", "other");
+            fs::write("seatwise.d/other.toml", other.replace("spe-e3", "spe-e5")).unwrap();
+            let screen = options("2", ":use\n");
+            assert!(screen.contains("require a native microsoft-licenses import"));
+            assert!(screen.contains("isn't available") && !screen.contains(":use  preview"));
+            for option in [":check", ":verify", ":audit"] {
+                assert!(screen.contains(option));
+            }
+            assert!(options("3\nn", "").contains(":use  preview"));
+            fs::write("seatwise.d/other.toml", other).unwrap();
+            let screen = options("3\nn", ":use\n");
+            assert!(screen.contains("subscription conflict") && !screen.contains(":use  preview"));
+        });
+    }
+
+    #[test]
     fn guided_import_checks_completed_days_and_vendor_history_before_asking_for_output() {
         let profile = Profile::parse(
             "review",

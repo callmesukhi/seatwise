@@ -33,6 +33,13 @@ pub(super) enum Report<'a> {
     },
 }
 
+fn inventory_kind(reference: Option<Report<'_>>) -> SourceKind {
+    match reference {
+        Some(Report::GoogleLicenses { .. }) => SourceKind::Native(NativeReport::GoogleWorkspace),
+        Some(Report::Require(..)) | None => SourceKind::Api,
+    }
+}
+
 pub(super) struct Reader<'a> {
     key: &'a str,
     profile: &'a Profile,
@@ -126,11 +133,7 @@ impl<'a> Reader<'a> {
     ) -> Result<()> {
         let adapter = self.adapter()?;
         check_date(&adapter, as_of)?;
-        let kind = if matches!(reference, Some(Report::GoogleLicenses { .. })) {
-            SourceKind::Native(NativeReport::GoogleWorkspace)
-        } else {
-            SourceKind::Api
-        };
+        let kind = inventory_kind(reference);
         let mut sources = vec![roster];
         if let Some(Report::Require(path, _) | Report::GoogleLicenses { path, .. }) = reference {
             sources.push(path);
@@ -322,7 +325,11 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    pub(super) fn guided(&self, ui: &mut Terminal<'_>) -> Result<()> {
+    pub(super) fn guided(
+        &self,
+        ui: &mut Terminal<'_>,
+        edition: super::EditionRequirement,
+    ) -> Result<()> {
         let app = self.profile.validate()?;
         ui.step(&format!(
             "{} / {} / account {}",
@@ -374,6 +381,12 @@ impl<'a> Reader<'a> {
                     ui.out,
                     "7  Check local Workspace Licensing pages and roster offline\n8  Read each licensed Directory ID from Google for a native edition CSV"
                 )?;
+                if matches!(edition, Ok(Some(_))) {
+                    writeln!(
+                        ui.out,
+                        "Only option 8 collects an inventory for combined audits. Options 2 and 6 supply login activity only."
+                    )?;
+                }
             }
         }
         let operation = loop {
@@ -447,7 +460,15 @@ impl<'a> Reader<'a> {
         if matches!(choice, "4" | "5" | "7") {
             return self.fetch(ui, &roster, as_of, Destination::Check, reference);
         }
-        let Some(out) = prompt_inventory_output(ui, self.profile, as_of, false)? else {
+        let Some(out) = prompt_inventory_output(
+            ui,
+            self.profile,
+            as_of,
+            false,
+            inventory_kind(reference),
+            edition,
+        )?
+        else {
             return Ok(());
         };
         let destination = match out.as_str() {
@@ -540,11 +561,14 @@ pub(super) mod tests {
             let mut output = Vec::new();
             Reader::new("chat", &profile)
                 .unwrap()
-                .guided(&mut Terminal {
-                    input: Some(&mut answers.as_bytes()),
-                    out: &mut output,
-                    color: false,
-                })
+                .guided(
+                    &mut Terminal {
+                        input: Some(&mut answers.as_bytes()),
+                        out: &mut output,
+                        color: false,
+                    },
+                    Ok(None),
+                )
                 .unwrap();
             String::from_utf8(output).unwrap()
         };
@@ -612,10 +636,10 @@ pub(super) mod tests {
         };
         Reader::new("chat", &profile)
             .unwrap()
-            .guided(&mut ui)
+            .guided(&mut ui, Ok(None))
             .unwrap();
         assert_eq!(
-            prompt_inventory_output(&mut ui, &profile, old, false)
+            prompt_inventory_output(&mut ui, &profile, old, false, SourceKind::Api, Ok(None))
                 .unwrap()
                 .as_deref(),
             Some(":audit")
@@ -669,11 +693,14 @@ pub(super) mod tests {
         let mut screen = Vec::new();
         let mut input = answers.as_bytes();
         reader
-            .guided(&mut Terminal {
-                input: Some(&mut input),
-                out: &mut screen,
-                color: false,
-            })
+            .guided(
+                &mut Terminal {
+                    input: Some(&mut input),
+                    out: &mut screen,
+                    color: false,
+                },
+                Ok(None),
+            )
             .unwrap();
         let screen = String::from_utf8(screen).unwrap();
         assert!(screen.contains("example-crm.my.salesforce.com"));
@@ -698,11 +725,14 @@ pub(super) mod tests {
         for input in ["5\n\n", "6\nexamples/connector.signals.csv\n\n", &answers] {
             let mut output = Vec::new();
             reader
-                .guided(&mut Terminal {
-                    input: Some(&mut input.as_bytes()),
-                    out: &mut output,
-                    color: false,
-                })
+                .guided(
+                    &mut Terminal {
+                        input: Some(&mut input.as_bytes()),
+                        out: &mut output,
+                        color: false,
+                    },
+                    Ok(None),
+                )
                 .unwrap();
             let screen = String::from_utf8(output).unwrap();
             assert!(screen.contains("Every pending_cancellation must be false."));
@@ -954,7 +984,7 @@ pub(super) mod tests {
                 out: &mut screen,
                 color: false,
             };
-            reader.guided(&mut ui).unwrap();
+            reader.guided(&mut ui, Ok(None)).unwrap();
             reader
                 .fetch_with(&mut ui, roster, day, Destination::Check, None, || {
                     panic!("offline check opened credentials")
@@ -1051,11 +1081,14 @@ pub(super) mod tests {
             let mut answers = answers.as_bytes();
             let mut terminal = Vec::new();
             reader
-                .guided(&mut Terminal {
-                    input: Some(&mut answers),
-                    out: &mut terminal,
-                    color: false,
-                })
+                .guided(
+                    &mut Terminal {
+                        input: Some(&mut answers),
+                        out: &mut terminal,
+                        color: false,
+                    },
+                    Ok(None),
+                )
                 .unwrap();
             let terminal = String::from_utf8(terminal).unwrap();
             assert!(
@@ -1128,6 +1161,29 @@ pub(super) mod tests {
                 .unwrap_err();
             assert!(drift.to_string().contains("native format"), "{drift}");
             assert!(fs::read_dir("incoming").unwrap().next().is_none());
+            let options = |operation: &str, output: &str| {
+                let answers = format!("4\n{operation}\npaid.csv\n{day}\n{output}\n\n");
+                let mut input = answers.as_bytes();
+                let mut screen = Vec::new();
+                super::super::guided_import(
+                    &mut Terminal {
+                        input: Some(&mut input),
+                        out: &mut screen,
+                        color: false,
+                    },
+                    "office".into(),
+                )
+                .unwrap();
+                let screen = String::from_utf8(screen).unwrap();
+                assert!(screen.contains("Only option 8") && screen.contains(":audit"));
+                assert!(!screen.contains("Fetch from Google Workspace"));
+                screen
+            };
+            for operation in ["2", "6\npages.json\n120"] {
+                let screen = options(operation, ":deliver");
+                assert!(screen.contains("isn't available") && !screen.contains(":deliver"));
+            }
+            assert!(options("8\npages.json\n120", "").contains(":deliver"));
             let blocked = reader
                 .fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
                     panic!("login-only delivery opened credentials for a shared customer")
@@ -1179,6 +1235,9 @@ pub(super) mod tests {
             )
             .unwrap();
             let first = super::super::load("office").unwrap();
+            let screen = options("2", ":use");
+            assert!(screen.contains("isn't available") && !screen.contains(":use"));
+            assert!(options("8\npages.json\n120", "").contains(":use"));
             let preview = |name: &str| -> Result<String> {
                 let answers = format!("{name}\n{day}\n\n");
                 let mut input = answers.as_bytes();
