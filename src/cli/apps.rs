@@ -3546,6 +3546,13 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         }
         match choice.as_str() {
             "" => return Ok(()),
+            ":home" => {
+                if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
+                    writeln!(ui.out, "Run `seatwise home` separately without --config.")?;
+                } else if super::install::open_home(ui, true)? {
+                    return Ok(());
+                }
+            }
             ":setup" => show_setup(ui, false)?,
             ":days" => {
                 let _ = show_collection_days(ui, false, None)?;

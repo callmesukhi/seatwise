@@ -9,7 +9,9 @@ Seatwise audits application licenses locally from the command line. It explains 
 
 **Try `seatwise demo`** or choose **32** at first launch. The [built-in example](docs/first-audit.md#try-the-demo) shows why downgrading two seats can save less than downgrading one. It needs no files or credentials.
 
-Run `seatwise` in a private working directory. Choose **0** to compare plans offline or **1** to connect an application. Search by name, key or category and pick a number. At the subscription prompt, type `?2` to preview the second plan without selecting it. For scripts, [inspect an exact edition](docs/applications.md#compare-plans-before-setup) with `seatwise app plans zoom --plan pro-workplace --json`.
+Run `seatwise home` to create or reopen [Seatwise Workspace](docs/install.md#open-your-home-workspace) in your home folder. Confirm the location before continuing. For a different organization, run `seatwise` in its own trusted private directory instead.
+
+Choose **0** to compare plans offline or **1** to connect an application. Search by name, key or category and pick a number. At the subscription prompt, type `?2` to preview the second plan without selecting it. For scripts, [inspect an exact edition](docs/applications.md#compare-plans-before-setup) with `seatwise app plans zoom --plan pro-workplace --json`.
 
 Press **?** at home for all tasks, or search with `?renewal savings`, `?verify csv` or `?okta drift`. Enter a matching task number to start. Type `:list` for saved profiles or `:setup` to [plan collection across subscriptions](docs/applications.md#plan-collection-before-an-audit) before the first inventory arrives. For scripts, use `seatwise app list --json`. With inventories configured, type `:refresh` to update the overview from local files.
 

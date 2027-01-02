@@ -54,7 +54,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     arg_required_else_help = true,
     long_about = "Audit application licenses locally. Live integrations require explicit commands.\n\
                   Seatwise never deactivates people or removes them from your organization.",
-    after_help = "Try `seatwise demo` without setup or use `seatwise app` for your own applications."
+    after_help = "Try `seatwise demo` without setup, `seatwise home` for your home workspace or `seatwise app` for this directory."
 )]
 pub struct Cli {
     /// Policy file to read, or create with init.
@@ -136,6 +136,8 @@ pub enum Command {
         #[arg(long, value_name = "SHA256", conflicts_with_all = ["welcome", "upgrade_from", "rollback_to"])]
         remove: Option<String>,
     },
+    /// Create or reopen Seatwise Workspace in your home folder after terminal confirmation.
+    Home,
     /// Choose an application, browse capabilities or configure a local workspace.
     App(AppMenu),
     /// Review a profile, preview a selection or export manual instructions. Never applies changes.
@@ -406,6 +408,7 @@ impl Command {
         match self {
             Command::Demo { .. } => "demo",
             Command::Install { .. } => "install",
+            Command::Home => "home",
             Command::App(_) => "app",
             Command::Review(_) => "review",
             Command::Decide { .. } => "decide",
@@ -585,6 +588,13 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 rollback_to.as_deref(),
                 remove.as_deref(),
             )
+        }
+        Command::Home => {
+            if cli.config != Path::new(DEFAULT_FILE_NAME) {
+                return Err("home uses the workspace's own settings, not --config".into());
+            }
+            install::open_home(ui, false)?;
+            Ok(())
         }
         Command::App(menu) => return apps::run(ui, &cli.config, menu),
         Command::Report(PortfolioReport {

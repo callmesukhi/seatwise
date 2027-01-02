@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 
 use super::{Result, Terminal, managed::hex_digest, write_private_file};
 
+const HOME_WORKSPACE: &str = "Seatwise Workspace";
+
 fn digest(path: &Path) -> Result<String> {
     if !path.symlink_metadata()?.is_file() {
         return Err("expected a regular executable, not a directory or link".into());
@@ -278,7 +280,7 @@ fn finish(
                 if folder.is_empty() {
                     continue;
                 }
-                let Some(path) = workspace(Path::new(&folder), source, bin)? else {
+                let Some(path) = workspace(Path::new(&folder), source, Some(bin))? else {
                     writeln!(
                         ui.out,
                         "Choose a full directory path outside the archive and installation bin, not a link."
@@ -287,13 +289,14 @@ fn finish(
                 };
                 path
             }
-            "3" => {
-                let home = user_directory(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-                let Some(path) = home_workspace(ui, &home, source, bin)? else {
+            "3" => match home_workspace(ui, &home_directory()?, source, Some(bin)) {
+                Ok(Some(path)) => path,
+                Ok(None) => continue,
+                Err(error) => {
+                    writeln!(ui.out, "{error}. Choose 2 for a trusted private path.")?;
                     continue;
-                };
-                path
-            }
+                }
+            },
             _ => {
                 writeln!(ui.out, "Choose 1, 2, 3 or Enter.")?;
                 continue;
@@ -303,45 +306,78 @@ fn finish(
         if digest(source)? != hash {
             return Err("archive executable changed; verify the archive again".into());
         }
-        let status = std::process::Command::new(source)
-            .arg("app")
-            .current_dir(path)
-            .status()?;
-        if !status.success() {
-            return Err("Seatwise is installed, but the workspace session failed".into());
-        }
+        launch_workspace(source, &path)?;
     }
+}
+
+fn launch_workspace(source: &Path, path: &Path) -> Result<()> {
+    let status = std::process::Command::new(source)
+        .arg("app")
+        .current_dir(path)
+        .status()?;
+    if !status.success() {
+        return Err("the workspace session failed".into());
+    }
+    Ok(())
+}
+
+fn home_directory() -> Result<PathBuf> {
+    user_directory(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+}
+
+/// Return true only when the new session replaced the current menu.
+pub(super) fn open_home(ui: &mut Terminal<'_>, from_menu: bool) -> Result<bool> {
+    if ui.input.is_none() {
+        return Err("a terminal is required to confirm the home workspace".into());
+    }
+    let home = home_directory()?;
+    let folder = home.join(HOME_WORKSPACE);
+    if from_menu
+        && folder.try_exists()?
+        && folder.canonicalize()? == env::current_dir()?.canonicalize()?
+    {
+        writeln!(
+            ui.out,
+            "Already in Seatwise Workspace. Use :refresh to reload it."
+        )?;
+        return Ok(false);
+    }
+    let source = env::current_exe()?;
+    let path = match home_workspace(ui, &home, &source, None) {
+        Ok(Some(path)) => path,
+        Ok(None) => return Ok(false),
+        Err(error) if from_menu => {
+            writeln!(ui.out, "Cannot open the home workspace: {error}")?;
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    launch_workspace(&source, &path)?;
+    Ok(true)
 }
 
 fn home_workspace(
     ui: &mut Terminal<'_>,
     home: &Path,
     source: &Path,
-    bin: &Path,
+    bin: Option<&Path>,
 ) -> Result<Option<PathBuf>> {
-    const NAME: &str = "Seatwise Workspace";
     let Some(parent) = workspace(home, source, bin)? else {
-        writeln!(
-            ui.out,
-            "Cannot use this home folder. Choose 2 for a trusted private path."
-        )?;
-        return Ok(None);
+        return Err("cannot use this home folder".into());
     };
-    let folder = parent.join(NAME);
+    let folder = parent.join(HOME_WORKSPACE);
     let existing = match folder.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => true,
-        Ok(_) => {
-            writeln!(
-                ui.out,
-                "Seatwise Workspace is not a regular folder. Choose 2 for another path."
-            )?;
-            return Ok(None);
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Ok(meta) if meta.is_dir() => Some(meta),
+        Ok(_) => return Err("Seatwise Workspace is not a regular folder".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    writeln!(ui.out, "Workspace: {}", home.join(NAME).display())?;
-    let question = if existing {
+    writeln!(
+        ui.out,
+        "Workspace: {}",
+        home.join(HOME_WORKSPACE).to_string_lossy().escape_debug()
+    )?;
+    let question = if existing.is_some() {
         "Open this existing folder? Only continue if it is private and you trust its contents."
     } else {
         "Create and open this empty folder? Only continue if the location is private."
@@ -352,32 +388,32 @@ fn home_workspace(
     if workspace(home, source, bin)?.as_ref() != Some(&parent) {
         return Err("home folder changed; check the location before retrying".into());
     }
-    if !existing {
+    if existing.is_none() {
         create_private_directory(&folder)
             .map_err(|e| format!("cannot create a new Seatwise workspace: {e}"))?;
     }
     let Some(path) = workspace(&folder, source, bin)? else {
-        writeln!(
-            ui.out,
-            "Expected a regular folder outside the archive and installation bin. Choose 2 for another path."
-        )?;
-        return Ok(None);
+        return Err("expected a regular folder outside the executable directory".into());
     };
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if path.metadata()?.permissions().mode() & 0o077 != 0 {
-            writeln!(
-                ui.out,
-                "This folder allows group or other access. Choose 2 for a private path."
-            )?;
-            return Ok(None);
+        use std::os::unix::fs::MetadataExt;
+        let current = path.metadata()?;
+        if existing.is_some_and(|original| {
+            (original.dev(), original.ino()) != (current.dev(), current.ino())
+        }) {
+            return Err(
+                "workspace changed during confirmation; check the folder before retrying".into(),
+            );
+        }
+        if current.mode() & 0o077 != 0 {
+            return Err("this folder allows group or other access".into());
         }
     }
     Ok(Some(path))
 }
 
-fn workspace(folder: &Path, source: &Path, bin: &Path) -> Result<Option<PathBuf>> {
+fn workspace(folder: &Path, source: &Path, bin: Option<&Path>) -> Result<Option<PathBuf>> {
     if !folder.is_absolute() || !folder.try_exists()? {
         return Ok(None);
     }
@@ -399,10 +435,15 @@ fn workspace(folder: &Path, source: &Path, bin: &Path) -> Result<Option<PathBuf>
         .parent()
         .ok_or("missing archive directory")?
         .canonicalize()?;
-    Ok(
-        (!folder.starts_with(archive) && !folder.starts_with(bin.canonicalize()?))
-            .then_some(folder),
-    )
+    if folder.starts_with(archive)
+        || bin
+            .map(Path::canonicalize)
+            .transpose()?
+            .is_some_and(|b| folder.starts_with(b))
+    {
+        return Ok(None);
+    }
+    Ok(Some(folder))
 }
 
 #[cfg(test)]
@@ -426,19 +467,22 @@ mod tests {
                 out: &mut output,
                 color: false,
             };
-            home_workspace(&mut ui, root, &archive.join("seatwise"), &bin).unwrap()
+            home_workspace(&mut ui, root, &archive.join("seatwise"), Some(&bin))
         };
         for root in [&archive, &bin, Path::new(".")] {
-            assert!(choose(root, "").is_none());
+            assert_eq!(
+                choose(root, "y\n").unwrap_err().to_string(),
+                "cannot use this home folder"
+            );
         }
-        assert!(choose(&home, "\n").is_none() && !folder.exists());
-        let path = choose(&home, "y\n").unwrap();
+        assert!(choose(&home, "\n").unwrap().is_none() && !folder.exists());
+        let path = choose(&home, "y\n").unwrap().unwrap();
         assert_eq!(path, folder.canonicalize().unwrap());
         assert_eq!(folder.read_dir().unwrap().count(), 0);
         let saved = folder.join("existing.toml");
         fs::write(&saved, "original").unwrap();
-        assert!(choose(&home, "\n").is_none());
-        assert_eq!(choose(&home, "yes\n"), Some(path));
+        assert!(choose(&home, "\n").unwrap().is_none());
+        assert_eq!(choose(&home, "yes\n").unwrap(), Some(path));
         assert_eq!(fs::read_to_string(&saved).unwrap(), "original");
         #[cfg(unix)]
         {
@@ -448,18 +492,18 @@ mod tests {
                 0o700
             );
             fs::set_permissions(&folder, fs::Permissions::from_mode(0o750)).unwrap();
-            assert!(choose(&home, "y\n").is_none());
+            assert!(choose(&home, "y\n").is_err());
         }
         fs::remove_file(saved).unwrap();
         fs::remove_dir(&folder).unwrap();
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&archive, &folder).unwrap();
-            assert!(choose(&home, "").is_none());
+            assert!(choose(&home, "y\n").is_err());
             fs::remove_file(&folder).unwrap();
         }
         fs::write(&folder, "not a directory").unwrap();
-        assert!(choose(&home, "").is_none());
+        assert!(choose(&home, "y\n").is_err());
         fs::remove_file(folder).unwrap();
         fs::remove_dir(bin).unwrap();
         fs::remove_dir(archive).unwrap();
@@ -485,11 +529,11 @@ mod tests {
         assert!(log.contains("17 assignments") && log.contains("Choose a full directory path"));
         assert!(!log.contains("Seatwise / Applications") && !log.contains('@'));
         for invalid in [Path::new("."), &bin.join("cli"), &bin.join("../examples")] {
-            assert!(workspace(invalid, &source, &bin).unwrap().is_none());
+            assert!(workspace(invalid, &source, Some(&bin)).unwrap().is_none());
         }
         let chosen = root.join("tests");
         assert_eq!(
-            workspace(&chosen, &source, &bin).unwrap(),
+            workspace(&chosen, &source, Some(&bin)).unwrap(),
             Some(chosen.canonicalize().unwrap())
         );
     }

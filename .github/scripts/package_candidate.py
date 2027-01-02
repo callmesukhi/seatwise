@@ -155,6 +155,30 @@ def check_first_workspace(directory, binary):
                 or list(folder.iterdir())):
             raise SystemExit("Expected one confirmed private workspace and no automatic reopening")
 
+        env, installed = environment(home)
+        run_isolated(installed, folder, env, "init", "--defaults")
+        run_isolated(installed, folder, env, "app", "add", "figma", "--name", "studio")
+        prompt = b"Open this existing folder?"
+        status, output = terminal_confirmation(home, [installed, "home"], b"", prompt, lambda _: b"\n")
+        if status or b"Seatwise / Applications" in output or b"studio" in output:
+            raise SystemExit("Declining home must not open the workspace")
+        for args, initial in ((["home"], b""), ([], b":home\n")):
+            status, output = terminal_confirmation(
+                home, [installed, *args], initial, prompt, lambda _: b"y\n:home\n\n")
+            if (status or b"studio" not in output or b"studio" in output.split(prompt)[0]
+                    or output.count(prompt) != 1 or b"Already in Seatwise Workspace" not in output
+                    or (home / "seatwise.d").exists()):
+                raise SystemExit("Expected only the confirmed workspace, without nested reopening")
+
+        def replace_workspace(_):
+            folder.rename(home / "previous workspace")
+            folder.mkdir(mode=0o700)
+            return b"y\n"
+
+        status, output = terminal_confirmation(home, [installed, "home"], b"", prompt, replace_workspace)
+        if status != 1 or b"changed during confirmation" not in output or b"Seatwise / Applications" in output:
+            raise SystemExit("Workspace replacement during confirmation must stop the session")
+
 
 def check_figma_setup(directory, binary):
     with TemporaryDirectory(prefix="seatwise subscriptions ") as temp:
@@ -2966,8 +2990,10 @@ def check_reviewed_offer(directory, binary, pin):
             answers = f"37\neast\n5\nmissing.json\njoint-proposals.json\njoint-reply.json\n{pin}\noffer.toml\n"
             status, screen = terminal_confirmation(
                 workspace, [cli, "app"], answers.encode("ascii"), b"New private comparison",
-                lambda _: b"accepted.json\n\n")
+                lambda _: b"joint-reply.json\naccepted.json\n\n")
             if (status or b"File not found" not in screen or b"After accepted decisions only" not in screen
+                    or screen.count(b"New private comparison") != 2 or b"from proposals" in screen
+                    or (workspace / "joint-reply.json").read_bytes() != (directory / "joint-reply.json").read_bytes()
                     or b"ticket-1" in screen or b"@" in screen
                     or json.loads((workspace / "accepted.json").read_bytes()) != report):
                 raise SystemExit("Guided offer must reproduce the pinned comparison privately")

@@ -76,6 +76,14 @@ The installer checks the executable and its staged copy against `BINARY.sha256`.
 
 Once the command is on your `PATH`, run [`seatwise demo`](first-audit.md#try-the-demo) from an empty directory. The installer doesn't need to copy the example files.
 
+### Open your home workspace
+
+Run `seatwise home` in a terminal. It opens the same folder as launcher option **3**, without the archive or a directory change in your shell. It does not read profiles in the directory you launched it from. Check the displayed location and privacy before confirming creation or reopening. Press Enter to cancel. Redirected input or output is refused.
+
+If you already started `seatwise` in another trusted directory, type `:home` at the application menu to switch. Declining leaves the current menu open. Confirming opens the home workspace with its own settings; quitting ends the session. No profiles are copied. Use `:refresh` if you're already there.
+
+Scripts and scheduled jobs still use their working directory. For this workspace, set it to `~/Seatwise Workspace` on macOS or Linux, or `%USERPROFILE%\Seatwise Workspace` on Windows. Keep separate directories for other organizations.
+
 ### Upgrade or roll back an archive installation
 
 Stop Seatwise jobs and [verify the new archive](#verify-a-prerelease-archive) in a fresh directory. From that directory, replace `OLD_SHA256` below with the previous **executable** digest, not the archive checksum. Use the recorded value or hash the executable from a separately verified copy of the old archive (`shasum -a 256 seatwise`, `sha256sum seatwise` or `Get-FileHash .\seatwise.exe`). Don't just trust whatever is currently on `PATH`.

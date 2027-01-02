@@ -62,6 +62,7 @@ fn help_lists_every_subcommand() {
     for subcommand in [
         "demo",
         "install",
+        "home",
         "audit",
         "init",
         "doctor",
@@ -1788,6 +1789,35 @@ fn check_receipt_compares_all_figma_members_independently_of_okta_outcomes() {
     assert_eq!(with_idp(&interrupted, &retained, 3)["state"], "interrupted");
     save("evidence/extra.csv", before);
     run(&interrupted, 1);
+}
+
+#[test]
+fn home_refuses_redirected_use_and_foreign_settings_without_opening_a_workspace() {
+    let dir = Workspace::new("home directory");
+    for (args, expected) in [
+        (&["home"][..], "a terminal is required"),
+        (&["home", "--config", "private.toml"], "not --config"),
+        (
+            &["home", "--directory", "private.csv"],
+            "does not use --directory",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_seatwise"))
+            .current_dir(&dir.0)
+            .env("HOME", &dir.0)
+            .env("USERPROFILE", &dir.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert!(
+            error.contains(expected) && !error.contains("home directory"),
+            "{error}"
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
 }
 
 #[test]

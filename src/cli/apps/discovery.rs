@@ -205,7 +205,13 @@ const FINANCE: &[Task] = &[
         "Historical reconciliation",
     ),
 ];
+const HOME: Task = (
+    ":home",
+    "Create or open Seatwise Workspace in your home folder",
+    "Switch to the installer's workspace after confirmation",
+);
 const SHORTCUTS: &[Task] = &[
+    HOME,
     (":list", "List saved profiles", "Find subscription keys"),
     (
         ":setup",
@@ -259,9 +265,10 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
     tasks(ui, START)?;
     if entries.is_empty() {
         tasks(ui, DEMO)?;
+        tasks(ui, &[HOME])?;
     } else {
         tasks(ui, COMMON)?;
-        writeln!(ui.out, " Workspace: :list, :setup, :days, :refresh")?;
+        writeln!(ui.out, " Workspace: :list, :setup, :days, :refresh, :home")?;
     }
     loop {
         let choice = ui.prompt(if entries.is_empty() {
@@ -2347,6 +2354,7 @@ mod tests {
         assert!(
             initial.contains("Connect an application")
                 && initial.contains("Try a sample audit")
+                && initial.contains(":home  Create or open Seatwise Workspace")
                 && !initial.contains("Audit one profile")
         );
         assert!(

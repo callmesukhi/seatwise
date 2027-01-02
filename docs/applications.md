@@ -2,6 +2,8 @@
 
 Run `seatwise` in a terminal, or search `seatwise app catalog [text]`. Work in a trusted private directory per organization. Keep the `seatwise.d` subdirectory and all reports outside source control. Profile and CSV paths are relative to the **working directory**, not the profile. Profiles contain no credentials. Keep the same working directory in scheduled jobs.
 
+To use the [home workspace](install.md#open-your-home-workspace) instead, start with `seatwise home` or type `:home` in the application menu. This requires a terminal and confirmation. It doesn't migrate profiles or change where scripts look for settings.
+
 Save each profile, shared agreement and Figma policy as a regular UTF-8 TOML file up to **1 MiB** including comments. This keeps Figma policies within the [receipt replay limit](approvals.md#reproduce-original-audit-decisions). If a file is too large, keep the original privately and remove redundant comments from a working copy, not protections or ownership rules. Recheck settings pins and review any prior decisions before using the copy.
 
 ### Choose an application in the terminal
