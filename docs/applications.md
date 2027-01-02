@@ -1779,7 +1779,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v72 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v73 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -1796,6 +1796,8 @@ seatwise app plans workday --plan flex-credits
 `--plan` accepts only an exact listed edition or meter key, or `unknown` to inspect the fallback. Unlisted keys fail rather than returning fallback results. `unknown` is the only row if no editions are listed. Selected `application_plans` v1 JSON contains exactly one row in `plans`, with the edition's evidence link in `application.source` and date columns in `application.signals`. Product notes can cover other editions; use the selected row for eligibility.
 
 Read the **Vendor** column with its provisioning note. For example, Slack Pro can use the optional workspace access-log reader without SCIM, while Enterprise has documented SCIM but cannot use this reader. **Report** names a local report and **Live API** describes optional activity collection. Figma uses the People CSV directly, not `app import`. **Rules** distinguishes operator-defined choices, retention, review and manual proposals. A Miro Enterprise reader does not unlock Free Restricted proposals without confirmed `enterprise-flp`. **Pricing** describes local calculations, not vendor rates or whether a particular agreement is eligible.
+
+`capabilities.inventory_reader`, when present, names a separate `app` subcommand for optional assignment collection. For example, Microsoft 365 `spe-e3` offers `microsoft-licenses` but no live activity reader. A profile must still be eligible for the corresponding native import in `app check PROFILE`.
 
 Read **Dates** before preparing a roster. For example, `seatwise app plans apollo` shows that `apollo-users` supplies no activity dates. Bring both `last_access` and `last_apollo_work` independently. On Slack Enterprise+, either `slack-activity` or the API supplies `last_read_or_post`; bring `last_other_use` separately. A blank date means unknown, not that the user was inactive.
 
@@ -4439,7 +4441,31 @@ The selected SKU must be enabled for users with no [warning, suspended or locked
 
 For an independent [ownership check](#manual-handoff-and-ownership), use `--owner entra` and bound-flat or directory evidence. Set `authority_id` to the tenant GUID and use the same Entra user object ID. A group needs its exact GUID as `grant_id`; direct assignments need distinct direct grant IDs. An email-only grant or a single grant for overlapping paths cannot establish ownership, even for protected users.
 
-Mapped CSV and `signals-v1` are alternatives to the licensing import, not additional proof from Graph. Use only `keep` or `review`. Check group dependencies, device management, security controls, Extra Features, Copilot, mailbox retention and [data consequences](https://learn.microsoft.com/microsoft-365/admin/manage/assign-licenses-to-users) before considering any manual action. Enabled units may span subscriptions and do not establish pricing, renewal quantities or savings. No live suite reader or write path is enabled.
+Mapped CSV and `signals-v1` are alternatives to the licensing import, not additional proof from Graph. Use only `keep` or `review`. Check group dependencies, device management, security controls, Extra Features, Copilot, mailbox retention and [data consequences](https://learn.microsoft.com/microsoft-365/admin/manage/assign-licenses-to-users) before considering any manual action. Enabled units may span subscriptions and do not establish pricing, renewal quantities or savings. There is no suite activity reader or write path.
+
+#### Collect Microsoft 365 license assignments
+
+Instead of assembling the JSON manually, you can explicitly read **inventory only** from global Microsoft Graph v1.0. This experimental reader handles `spe-e3` or `spe-e5` separately. It reads license properties for **all tenant users**, not just the roster. It never uploads the roster. Use an authorized, independent roster as described above, with `snapshot_date` set to today's UTC date. Keep unknown activity dates blank. In task **13**, choose the profile then **4**, or start offline:
+
+```sh
+seatwise app microsoft-licenses productivity --roster suite.csv --check-only
+```
+
+The check requires a complete roster and independent counts. It doesn't read credentials, contact Graph or verify the tenant. For an approved read, use a short-lived Graph OAuth token. For app-only access, `Organization.Read.All` covers the [tenant ID](https://learn.microsoft.com/graph/api/organization-list?view=graph-rest-1.0) and [subscribed SKUs](https://learn.microsoft.com/graph/api/subscribedsku-list?view=graph-rest-1.0); use `User.Read.All` for [user properties](https://learn.microsoft.com/graph/api/resources/user?view=graph-rest-1.0). Verify full license visibility. For delegated work or school access, check the required directory roles and least permissions for all three endpoints, including `LicenseAssignment.Read.All` for SKU listing. No write scope or reporting token is needed.
+
+```sh
+seatwise app microsoft-licenses productivity --login
+seatwise app microsoft-licenses productivity --roster suite.csv --out licenses.json
+seatwise app microsoft-licenses productivity --logout
+```
+
+`--login` stores an unverified token in the OS credential manager for this tenant and SKU, separate from app roles and Copilot. Only `--out` contacts Graph. Forget the token before changing the profile and revoke it upstream separately.
+
+Seatwise checks the organization, reads the selected SKU before and after paging through users, and compares [effective licenses](https://learn.microsoft.com/graph/api/resources/assignedlicense?view=graph-rest-1.0) with every direct and inherited assignment path for that SKU. Each effective disabled plan must appear on at least one path, and a plan disabled on all paths must appear in the effective list. Overlapping paths still require review. A missing path, conflicting sign-in status, changed total, ambiguous subscription, changed roster or incomplete read stops collection.
+
+A successful read creates a new private JSON file containing only the selected SKU and its holders, including protected and sign-in-disabled users. Keep the printed SHA-256 separately. Graph can [lag recent changes](https://learn.microsoft.com/graph/api/user-list?view=graph-rest-1.0); matching totals are not an atomic snapshot or proof of ownership.
+
+Use the saved file with `app import --format microsoft-licenses`, the same roster, the actual UTC collection day and the verified period of independent activity. Never relabel an older activity report to match a new license read. Use offline import for historical snapshots or larger tenants. Limits: 1 to 50,000 holders, one SKU listing page per read, up to 1,000 user pages, 10 MiB per response, 128 MiB across user pages and 64 MiB each for roster and saved report.
 
 #### Join Microsoft 365 service activity
 

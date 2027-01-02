@@ -129,7 +129,7 @@ Substitute the executable path for `seatwise` in the guides. Use an absolute pat
 
 To update, review the [changes](../CHANGELOG.md). Follow the [archive upgrade steps](#upgrade-or-roll-back-an-archive-installation), or check out the revision you want and repeat the locked install. Recheck `seatwise --version` and `seatwise doctor` with your existing private policy. Generate new previews rather than carrying plans across builds.
 
-Before removing Seatwise, stop scheduled jobs and use the `logout` commands in your [provider guide](../README.md#choose-a-seat-owner) to forget locally stored credentials. Include separate `--figma` entries, `app logout PROFILE`, `app okta-users PROFILE --logout`, `app entra-roles PROFILE --logout`, `activity logout` and `notify logout` where configured. Do this before changing connection settings. Revoke upstream access separately.
+Before removing Seatwise, stop scheduled jobs and use the `logout` commands in your [provider guide](../README.md#choose-a-seat-owner) to forget locally stored credentials. Include separate `--figma` entries, `app logout PROFILE`, `app okta-users PROFILE --logout`, `app entra-roles PROFILE --logout`, `app microsoft-licenses PROFILE --logout`, `activity logout` and `notify logout` where configured. Do this before changing connection settings. Revoke upstream access separately.
 
 For an **archive installation**, open a terminal in a separate, [verified copy of the same archive](#verify-a-prerelease-archive). Replace `BINARY_SHA256` with the independently recorded digest of the installed **executable**, not the archive. This is a noninteractive removal, not a preview.
 

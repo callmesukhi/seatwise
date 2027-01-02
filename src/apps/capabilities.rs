@@ -83,6 +83,9 @@ pub struct NativeActivity {
 pub struct Capabilities {
     /// Native roster import or administrator-mapped inventory.
     pub inventory: Support,
+    /// Optional inventory-only reader command, independent of activity collection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inventory_reader: Option<&'static str>,
     /// Offline import of a separate, vendor-format usage report.
     pub activity_import: Support,
     /// Native report format accepted by `app import --format`. Inventory-only
@@ -733,6 +736,12 @@ impl Application {
                     "Business or above: admin or authorized co-admin, unfiltered managed User Details export with group admin permissions",
                 ),
             ),
+            Collection::Mapped if self.id == "microsoft-365" && membership.is_some() => (
+                Unsupported,
+                Some(
+                    "Optional inventory only: app microsoft-licenses, global Graph v1.0, Organization.Read.All and User.Read.All with full license visibility. No activity API.",
+                ),
+            ),
             Collection::Mapped if self.id == "salesforce" => (
                 Unsupported,
                 Some(
@@ -1102,6 +1111,7 @@ impl Application {
         };
         Capabilities {
             native_format,
+            inventory_reader: native_format.and_then(NativeReport::inventory_reader),
             inventory_alternative: (native_format == Some(NativeReport::LeverActivity))
                 .then_some(NativeReport::LeverUsers),
             pool_report: (self.id == "jetbrains").then_some("jetbrains-usage"),

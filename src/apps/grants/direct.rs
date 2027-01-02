@@ -83,7 +83,7 @@ pub(super) fn supports(application: &str) -> bool {
 }
 
 #[cfg(feature = "cli")]
-pub(super) fn get(
+pub(in crate::apps) fn get(
     agent: &ureq::Agent,
     auth: &ureq::http::HeaderValue,
     url: &str,

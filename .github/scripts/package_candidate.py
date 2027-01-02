@@ -1650,6 +1650,17 @@ def check_evidence(directory, binary, run):
         "--csv", "reconciled.csv", "--as-of", "2026-12-20")
     complete_roster("productivity", "microsoft-licenses", "suite-users.csv",
                     (directory / "examples/microsoft-365.roster.csv").read_text(encoding="ascii"))
+    current = (directory / "suite-users.csv").read_text(encoding="ascii").replace("2026-12-20", today)
+    suite = directory / "suite-today.csv"
+    suite.write_text(current, encoding="ascii")
+    local = ("app", "microsoft-licenses", "productivity", "--roster", suite.name, "--check-only")
+    result = run(*local)
+    if ("5 assignments" not in result or "No credential read" not in result
+            or tenant in result or "@" in result):
+        raise SystemExit("Unexpected Microsoft 365 license inventory preflight or disclosure")
+    suite.write_text(current.replace(",5,8,", ",4,8,"), encoding="ascii")
+    run(*local, expected=1)
+    suite.unlink()
     report = "examples/microsoft-365.licenses.json"
     check = ("app", "import", "productivity", "--format", "microsoft-licenses", "--roster",
              "suite-users.csv", "--as-of", "2026-12-20", "--period", "120", "--out", "reconciled.csv")

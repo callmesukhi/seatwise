@@ -1,4 +1,7 @@
-//! Graph v1.0 usage CSVs. The administrator's roster stays authoritative.
+//! Graph v1.0 reports. The administrator's roster stays authoritative.
+
+#[cfg(feature = "cli")]
+pub(super) mod live;
 
 use std::collections::{BTreeMap, BTreeSet};
 

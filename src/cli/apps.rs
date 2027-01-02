@@ -37,6 +37,7 @@ pub(super) mod invoices;
 pub use invoices::ContractCommand;
 pub(super) mod portfolio;
 mod reader;
+mod suite_reader;
 mod wizard;
 
 /// Local application management. No implicit network discovery.
@@ -223,6 +224,8 @@ pub enum AppCommand {
     OktaUsers(directory_reader::Options),
     /// Collect direct Entra app roles with Graph read access. Only --out or --deliver contacts Graph.
     EntraRoles(directory_reader::Options),
+    /// Collect Microsoft 365 E3/E5 license inventory, not usage. Only --out contacts Graph.
+    MicrosoftLicenses(suite_reader::Options),
     /// Compare a mapped inventory with independent grant evidence. Exit 3 for unresolved assignments.
     Ownership {
         /// Local profile key with a configured grant source.
@@ -1599,7 +1602,8 @@ fn describe(ui: &mut Terminal<'_>, app: &apps::Application, c: &apps::Capabiliti
         writeln!(ui.out, "  Required license SKU: {sku}")?;
     }
     if let Some(access) = c.read_access {
-        let label = if c.activity_api == apps::Support::Conditional {
+        let label = if c.activity_api == apps::Support::Conditional || c.inventory_reader.is_some()
+        {
             "Reader prerequisites"
         } else {
             "Evidence notes (no live reader for this selection)"
@@ -1855,6 +1859,12 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
     };
     writeln!(ui.out, "{} | UTC {date}", source_label(source.kind))?;
     show_source_fields(ui, source)?;
+    if let Some(command) = source.inventory_reader {
+        writeln!(
+            ui.out,
+            "  Optional inventory only: app {command} PROFILE --roster CSV --check-only (today UTC). Only --out contacts Graph."
+        )?;
+    }
     if source.google_service_events.is_some() {
         writeln!(
             ui.out,
@@ -2504,6 +2514,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         Some(AppCommand::CheckGrants(args)) => return args.run(ui),
         Some(AppCommand::OktaUsers(args)) => args.run(ui, directory_reader::Provider::Okta),
         Some(AppCommand::EntraRoles(args)) => args.run(ui, directory_reader::Provider::Entra),
+        Some(AppCommand::MicrosoftLicenses(args)) => args.run(ui),
         Some(AppCommand::Ownership {
             profile,
             csv,
@@ -3467,7 +3478,13 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         )?;
     }
     let reader = sources.iter().any(|s| s.kind == SourceKind::Api);
-    if reader {
+    let suite = matches!(native, Some((NativeReport::MicrosoftLicenses, _)));
+    if suite {
+        writeln!(
+            ui.out,
+            "4  Review optional Graph license inventory and credential options (not activity)"
+        )?;
+    } else if reader {
         writeln!(
             ui.out,
             "4  Review optional API reader and local credential options"
@@ -3493,6 +3510,7 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
         ("1", Some(s), ..) => (None, s),
         ("2", Some(s), ..) => (Some(ImportFormat::SignalsV1), s),
         ("3" | "9", _, Some((format, s)), _) => (Some(native_import(format)), s),
+        ("4", ..) if suite => return suite_reader::guided(ui, &profile, &p),
         ("4", ..) if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
         ("5", ..) => {
             let Some(source) = choose_roster(ui, &sources)? else {

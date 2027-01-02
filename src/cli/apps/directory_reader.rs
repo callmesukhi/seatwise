@@ -113,7 +113,7 @@ struct Reader<'a> {
     credential: Credential,
 }
 
-fn check_output(out: &Path) -> Result<()> {
+pub(super) fn check_output(out: &Path) -> Result<()> {
     managed::check_new_json(out, "out")?;
     if out.is_symlink()
         || out

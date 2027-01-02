@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Catalog v73 adds [Microsoft 365 license collection](docs/applications.md#collect-microsoft-365-license-assignments) for SPE_E3 and SPE_E5. Use `app microsoft-licenses` or task **13** to check today's roster offline or explicitly read Graph. Only the selected SKU is saved. No activity or access changes.
 - [Remove an archive installation](docs/install.md#update-or-remove) with `install --remove SHA256` from the same verified archive. Keep rollback copies and private data. Native installation rehearsals now require removal and reinstall evidence before preparing checksums.
 - [Pin a connector reference](docs/applications.md#pin-a-connector-reference) with `app compare-connector`, guided task **31** or `Workspace::replay_connector`. Recheck the same roster, policy and reference against a new candidate. Unpinned comparisons retain JSON v1.
 - [Compare subscriptions on one invoice](docs/applications.md#compare-subscriptions-on-one-invoice) by repeating `--quantities` in a decision preview, entering space-separated selectors in **24**, or calling `Workspace::compare_invoice_mix`. Shared caps apply once, but prepaid seats stay with their subscription.

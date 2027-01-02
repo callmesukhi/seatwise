@@ -4339,6 +4339,91 @@ fn directory_connector_uses_only_explicit_complete_export_folders() {
 }
 
 #[test]
+fn microsoft_license_reader_checks_dated_independent_evidence_without_login() {
+    let dir = &Workspace::new("suite-reader").0;
+    let run = |args: &[&str]| run_in(dir, args);
+    let tenant = "10000000-0000-0000-0000-000000000001";
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let roster = include_str!("../examples/microsoft-365.roster.csv")
+        .replace("2026-12-20", &day.to_string())
+        .replace("SPE_E3", "SPE_E5")
+        .replace(
+            "05e9a617-0261-4cee-bb44-138d3ef5d965",
+            "06ebc4ee-1bb5-47dd-8120-11324bc54e06",
+        );
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "microsoft-365",
+            "--name",
+            "office",
+            "--plan",
+            "spe-e5",
+            "--account",
+            tenant,
+            "--recommended",
+            "--coverage-days",
+            "180"
+        ])
+        .status
+        .success()
+    );
+    let check = run(&["app", "check", "office", "--json"]);
+    let info: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(
+        info["capabilities"]["inventory_reader"],
+        "microsoft-licenses"
+    );
+    assert_eq!(info["capabilities"]["activity_api"], "unsupported");
+    assert!(
+        info["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["kind"] != "api")
+    );
+    let read = |args: &[&str]| {
+        let mut cmd = vec!["app", "microsoft-licenses", "office"];
+        cmd.extend_from_slice(args);
+        run(&cmd)
+    };
+    let local = ["--check-only", "--roster", "users.csv"];
+    fs::write(dir.join("users.csv"), &roster).unwrap();
+    let checked = read(&local);
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let stdout = text(&checked.stdout);
+    assert!(stdout.contains("5 assignments") && stdout.contains("No credential read"));
+    assert!(!stdout.contains('@') && !stdout.contains(tenant));
+    for invalid in [
+        roster.replace("SPE_E5", "SPE_E3"),
+        roster.replace(&day.to_string(), &day.yesterday().unwrap().to_string()),
+        roster.replace(",5,8,", ",4,8,"),
+        roster.replace("last_other_use", "missing"),
+    ] {
+        fs::write(dir.join("users.csv"), invalid).unwrap();
+        assert_eq!(read(&local).status.code(), Some(1));
+    }
+    for invalid in [
+        &["--check-only"][..],
+        &["--out", "report.json"],
+        &["--login", "--roster", "users.csv"],
+        &[
+            "--check-only",
+            "--roster",
+            "users.csv",
+            "--out",
+            "report.json",
+        ],
+    ] {
+        assert_eq!(read(invalid).status.code(), Some(2));
+    }
+    assert!(!dir.join("report.json").exists());
+}
+
+#[test]
 fn microsoft_suite_import_validates_every_assignment_before_writing() {
     let dir = &Workspace::new("microsoft-suite").0;
     let run = |args: &[&str]| run_in(dir, args);

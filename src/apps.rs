@@ -27,6 +27,8 @@ mod mural;
 pub(crate) mod onepassword;
 pub mod portfolio;
 mod reports;
+#[cfg(feature = "cli")]
+pub(crate) use reports::microsoft_licenses::live::SuiteReader;
 pub use reports::{NativeReport, Periods};
 mod sources;
 pub use sources::{ActivityHistory, EvidenceDate, Source, SourceKind};
@@ -87,7 +89,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 72;
+pub const CATALOG_VERSION: u32 = 73;
 
 pub(crate) fn people_plan(key: &str) -> Option<crate::FigmaPlan> {
     use crate::FigmaPlan::{Enterprise, Organization, Professional};
@@ -836,7 +838,7 @@ pub const CATALOG: &[Application] = &[
         category: PRODUCTIVITY,
         name: "Microsoft 365",
         collection: Collection::Mapped,
-        activity: "Graph active user detail CSV (Reports.Read.All) is not a license roster. For SPE_E3 or SPE_E5, reconcile the SKU, optionally join the four service dates with --graph-usage and supply other suite activity independently.",
+        activity: "Graph active user detail CSV (Reports.Read.All) is not a license roster. For SPE_E3 or SPE_E5, reconcile offline JSON or read assignments with app microsoft-licenses. Optionally join four service dates with --graph-usage and supply other suite activity independently.",
         actions: "SPE_E3 and SPE_E5: review only. Check group licensing, add-ons, device and security needs, mailbox retention and ownership. Other plans use custom rules.",
         source: "https://learn.microsoft.com/graph/api/reportroot-getoffice365activeuserdetail?view=graph-rest-1.0",
         signals: &graph::SUITE_SIGNALS,

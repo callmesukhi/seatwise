@@ -11,6 +11,8 @@ mod snapshots;
 
 #[cfg(feature = "cli")]
 pub(crate) use direct::check_reader_count;
+#[cfg(feature = "cli")]
+pub(super) use direct::get as directory_get;
 pub use direct::{DirectComparison, GroupComparison};
 pub(crate) use direct::{DirectoryCheck, DirectoryFile};
 #[cfg(feature = "cli")]

@@ -4458,6 +4458,7 @@ fn microsoft_suite_counts_people_not_paths_and_keeps_work_outside_graph() {
     let scope = SUITE_SCOPE;
     let app = find(scope.application).unwrap();
     let format = NativeReport::MicrosoftLicenses;
+    assert!(app.capabilities("unknown").inventory_reader.is_none());
     for plan in ["spe-e3", "spe-e5"] {
         let mut policy = app.recommended_policy_for(plan).unwrap();
         policy.coverage_days = Some(120);
@@ -4466,6 +4467,18 @@ fn microsoft_suite_counts_people_not_paths_and_keeps_work_outside_graph() {
             .iter()
             .find(|s| s.kind == SourceKind::Native(format))
             .unwrap();
+        assert_eq!(native.inventory_reader, Some("microsoft-licenses"));
+        assert_eq!(
+            app.capabilities(plan).inventory_reader,
+            native.inventory_reader
+        );
+        assert_eq!(
+            sources
+                .iter()
+                .filter(|s| s.inventory_reader.is_some())
+                .count(),
+            1
+        );
         let collector = sources
             .iter()
             .find(|s| s.kind == SourceKind::Collector)

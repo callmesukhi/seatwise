@@ -1,6 +1,9 @@
 //! A single Microsoft 365 SKU, not Office 365 or similarly named variants.
 //! <https://learn.microsoft.com/entra/identity/users/licensing-service-plan-reference>
 
+#[cfg(feature = "cli")]
+pub(crate) mod live;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
@@ -100,13 +103,19 @@ struct Sku {
     prepaid_units: Units,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Units {
     enabled: usize,
     locked_out: usize,
     suspended: usize,
     warning: usize,
+}
+
+fn enabled_user_sku(applies_to: &str, status: &str, units: &Units) -> bool {
+    applies_to == "User"
+        && status == "Enabled"
+        && (units.locked_out, units.suspended, units.warning) == (0, 0, 0)
 }
 
 #[derive(Deserialize)]
@@ -162,9 +171,7 @@ pub(super) fn parse(
         return Err("confirm the complete Microsoft 365 tenant snapshot and UTC date");
     }
     if sku(plan) != Some((&product.sku_part_number, &product.sku_id))
-        || product.applies_to != "User"
-        || product.capability_status != "Enabled"
-        || (units.locked_out, units.suspended, units.warning) != (0, 0, 0)
+        || !enabled_user_sku(&product.applies_to, &product.capability_status, &units)
         || product.consumed_units != people.len()
         || export.users.len() != people.len()
     {

@@ -125,6 +125,9 @@ pub struct Source<'a> {
     /// Local command or import format.
     #[serde(flatten)]
     pub kind: SourceKind,
+    /// Optional CLI command to collect this native inventory without activity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inventory_reader: Option<&'static str>,
     /// Assignment fields to include for review, not including activity columns.
     pub roster: Vec<&'a str>,
     /// Independent activity columns on the roster, including tier-specific dates.
@@ -419,6 +422,10 @@ impl Scope<'_> {
                 .collect();
             sources.push(Source {
                 kind,
+                inventory_reader: match kind {
+                    SourceKind::Native(format) => format.inventory_reader(),
+                    _ => None,
+                },
                 google_service_events: if kind == SourceKind::Native(NativeReport::GoogleWorkspace)
                 {
                     reports::workspace::service_columns(policy)

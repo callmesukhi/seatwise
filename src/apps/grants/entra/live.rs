@@ -7,35 +7,14 @@ use ureq::Agent;
 use super::{
     BTreeSet, Date, Deserialize, Export, Mapping, ObjectId, Owner, Resource, Serialize, direct,
 };
+use crate::apps::graph::live::{BASE, Client, MAX_PAGES, PAGES, Page, RESPONSE, cursor};
 use crate::apps::{Profile, parse_named_report};
 use crate::http;
 
-const BASE: &str = "https://graph.microsoft.com/v1.0";
 const FIELDS: &str = "id,principalId,principalType,resourceId,appRoleId,deletedDateTime";
-const RESPONSE: &str = "invalid or incomplete Microsoft Graph response";
-const PAGES: &str = "incomplete or unsafe Graph assignment pagination";
 const COUNT: &str = "Graph assignment count differs from the independent total";
 const SIZE: &str = "Entra app role report exceeds 16 MiB";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
-const MAX_PAGES: usize = 1_000;
-
-#[derive(Deserialize)]
-struct Page<T> {
-    value: Vec<T>,
-    #[serde(
-        rename = "@odata.nextLink",
-        default,
-        deserialize_with = "http::present"
-    )]
-    next: Option<String>,
-    #[serde(rename = "@odata.count", default, deserialize_with = "http::present")]
-    count: Option<usize>,
-}
-
-#[derive(Deserialize)]
-struct Organization {
-    id: ObjectId,
-}
 
 // Graph includes annotations and extra role properties even with $select.
 // Project only v1 fields without loosening the offline format.
@@ -77,34 +56,6 @@ struct Grant {
     deleted_date_time: (),
 }
 
-// Validate the projection without decoding or rebuilding Graph's skip token.
-fn cursor<'a>(link: &'a str, collection: &str) -> Result<&'a str, &'static str> {
-    if link.len() > 8192 || link.contains('#') {
-        return Err(PAGES);
-    }
-    let query = link.strip_prefix(collection).ok_or(PAGES)?;
-    let mut token = None;
-    let mut selected = false;
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').ok_or(PAGES)?;
-        let key = key
-            .strip_prefix('$')
-            .or_else(|| key.strip_prefix("%24"))
-            .ok_or(PAGES)?;
-        if key.eq_ignore_ascii_case("skiptoken") && token.is_none() && !value.is_empty() {
-            token = Some(value);
-        } else if key == "select"
-            && !selected
-            && value.replace("%2C", ",").replace("%2c", ",") == FIELDS
-        {
-            selected = true;
-        } else {
-            return Err(PAGES);
-        }
-    }
-    token.ok_or(PAGES)
-}
-
 pub(crate) struct EntraReader(Mapping);
 
 impl EntraReader {
@@ -126,31 +77,11 @@ impl EntraReader {
     ) -> Result<Vec<u8>, &'static str> {
         direct::check_reader_count(expected)?;
         let map = &self.0;
-        let auth = http::authorization("Bearer", token).ok_or("invalid Microsoft Graph token")?;
-        let get = |url: &str| {
-            let response = direct::get(
-                agent,
-                &auth,
-                url,
-                "Graph denied access; check tenant, read permissions and directory roles",
-            )?;
-            http::json_bytes(response).map_err(|_| RESPONSE)
-        };
-        let orgs: Page<Organization> = parse_named_report(
-            &get(&format!("{BASE}/organization?$select=id"))?,
-            &["value"],
-            RESPONSE,
-        )?;
-        if orgs.next.is_some()
-            || orgs.count.is_some_and(|n| n != 1)
-            || !matches!(orgs.value.as_slice(), [org] if org.id == map.tenant_id)
-        {
-            return Err("expected exactly the reviewed Entra tenant");
-        }
+        let client = Client::connect(agent, token, map.tenant_id.as_str())?;
 
         let app = format!("{BASE}/servicePrincipals/{}", map.service_principal_id);
         let check_app = || {
-            let bytes = get(&format!(
+            let bytes = client.get(&format!(
                 "{app}?$select=id,servicePrincipalType,accountEnabled,appRoleAssignmentRequired,appRoles"
             ))?;
             let observed: App = parse_named_report(&bytes, &["appRoles"], RESPONSE)?;
@@ -170,7 +101,7 @@ impl EntraReader {
         let mut total = 0;
         let mut size = 0;
         loop {
-            let page: Page<Grant> = parse_named_report(&get(&url)?, &["value"], RESPONSE)?;
+            let page: Page<Grant> = parse_named_report(&client.get(&url)?, &["value"], RESPONSE)?;
             total += page.value.len();
             if total > expected || page.count.is_some_and(|n| n != expected) {
                 return Err(COUNT);
@@ -183,7 +114,9 @@ impl EntraReader {
             pages.push(rows);
             // Empty pages do not terminate a Graph listing.
             let Some(next) = page.next else { break };
-            if pages.len() >= MAX_PAGES || !seen.insert(cursor(&next, &collection)?.to_owned()) {
+            if pages.len() >= MAX_PAGES
+                || !seen.insert(cursor(&next, &collection, FIELDS)?.to_owned())
+            {
                 return Err(PAGES);
             }
             url = next;

@@ -575,6 +575,10 @@ fn check_completed_period(end: Date, days: u32) -> Result<()> {
 }
 
 impl NativeReport {
+    pub(super) fn inventory_reader(self) -> Option<&'static str> {
+        (self == Self::MicrosoftLicenses).then(|| self.key())
+    }
+
     fn inventory_marker(self) -> Option<&'static str> {
         (self == Self::LeverUsers).then_some(INVENTORY_FORMAT)
     }
@@ -829,6 +833,15 @@ impl NativeReport {
         Ok(supplied)
     }
 
+    fn check_original(self, fields: &StringRecord) -> Result<()> {
+        if fields.iter().any(|h| {
+            MARKERS.contains(&h) || h == "seatwise_collector" || self.inventory_marker() == Some(h)
+        }) {
+            return Err("use the original roster without previously imported evidence");
+        }
+        Ok(())
+    }
+
     /// Import a vendor report using the roster's actual UTC evidence date. This
     /// checks identity and scope, but callers must establish trust in both inputs.
     pub fn import(
@@ -846,11 +859,7 @@ impl NativeReport {
             .trim(csv::Trim::All)
             .from_reader(roster);
         let fields = input.headers().map_err(|_| "invalid roster")?;
-        if fields.iter().any(|h| {
-            MARKERS.contains(&h) || h == "seatwise_collector" || self.inventory_marker() == Some(h)
-        }) {
-            return Err("use the original roster without previously imported evidence");
-        }
+        self.check_original(fields)?;
         let people = scope.evaluate(roster, policy, date, None)?;
         let mut supplied = self.supplied(scope, policy, fields, &people)?;
         let retained: Vec<_> = fields
