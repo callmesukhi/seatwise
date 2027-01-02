@@ -64,10 +64,10 @@ fn application_table<Level>(out: &mut impl Write, p: &Document<Level>) -> Result
     Ok(())
 }
 
-pub(super) fn dashboard<'a, Level: 'a>(
+pub(super) fn write_dashboard(
     path: &Path,
-    series: impl IntoIterator<Item = &'a Document<Level>>,
-    trends: &[Trend],
+    label: &str,
+    render: impl FnOnce(&mut std::fs::File) -> Result<()>,
 ) -> Result<()> {
     if !path.extension().is_some_and(|s| s == "html") {
         return Err("choose a new .html dashboard path".into());
@@ -76,10 +76,26 @@ pub(super) fn dashboard<'a, Level: 'a>(
         write!(out, "{}", include_str!("../../history/dashboard.html"))?;
         write!(
             out,
-            "<div class=\"identity\"><b>Seatwise</b><span>Private portfolio report</span></div>\
+            "<div class=\"identity\"><b>Seatwise</b><span>{label}</span></div>\
             <h1>License overview</h1><p>Estimates assume all proposed changes. Negative savings are cost increases. \
             Renewal opportunities include existing unused capacity. Do not add these estimates or treat them as realized savings.</p>"
         )?;
+        render(&mut out)?;
+        write!(
+            out,
+            "<footer>Local summary only. Counts are assignments, not unique people. No licenses changed.</footer></main></body></html>"
+        )?;
+        out.sync_all()?;
+        Ok(())
+    })
+}
+
+pub(super) fn dashboard<'a, Level: 'a>(
+    path: &Path,
+    series: impl IntoIterator<Item = &'a Document<Level>>,
+    trends: &[Trend],
+) -> Result<()> {
+    write_dashboard(path, "Private portfolio report", |out| {
         if !trends.is_empty() {
             write!(
                 out,
@@ -192,7 +208,7 @@ pub(super) fn dashboard<'a, Level: 'a>(
                     )?;
                 }
             }
-            application_table(&mut out, p)?;
+            application_table(out, p)?;
             write!(
                 out,
                 "<div class=\"scroll\" role=\"region\" aria-label=\"Subscriptions\" tabindex=\"0\">\
@@ -330,11 +346,6 @@ pub(super) fn dashboard<'a, Level: 'a>(
             }
             write!(out, "</section>")?;
         }
-        write!(
-            out,
-            "<footer>Local summary only. Counts are assignments, not unique people. No licenses changed.</footer></main></body></html>"
-        )?;
-        out.sync_all()?;
         Ok(())
     })
 }

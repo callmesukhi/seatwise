@@ -78,7 +78,7 @@ pub enum AppCommand {
         #[arg(long)]
         json: bool,
         /// Compare application forecasts separately, without local names.
-        #[arg(long, conflicts_with = "dashboard")]
+        #[arg(long)]
         by_application: bool,
     },
     /// Browse supported applications, optionally filtering by product name.
@@ -3517,8 +3517,19 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "3" | "7" => {
                 let dest = if choice == "7" {
-                    let path =
-                        ui.prompt("New report path (.html, .csv or .json, Enter to cancel):")?;
+                    let path = ui.prompt(
+                        "New report path (.html, .csv or .json), :apps to omit local names (Enter to cancel):",
+                    )?;
+                    if path == ":apps" {
+                        let path = ui.prompt(
+                            "New private application report (.html or .json, Enter to cancel):",
+                        )?;
+                        if !path.is_empty() {
+                            portfolio::applications(ui, &[], Some(Path::new(&path)), false)?;
+                            writeln!(ui.out, "Private application report saved.")?;
+                        }
+                        continue;
+                    }
                     if path.is_empty() {
                         continue;
                     }
@@ -3555,9 +3566,20 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 )?;
             }
             "8" => {
-                let first =
-                    ui.prompt("Portfolio summary JSON path (:apps to compare by application):")?;
-                let by_application = first == ":apps";
+                let first = ui.prompt(
+                    "Portfolio summary JSON path (:apps to compare by application, :html to save that dashboard):",
+                )?;
+                let by_application = matches!(first.as_str(), ":apps" | ":html");
+                let dashboard = if first == ":html" {
+                    let path =
+                        ui.prompt("New private application dashboard (.html, Enter to cancel):")?;
+                    if path.is_empty() {
+                        continue;
+                    }
+                    Some(PathBuf::from(path))
+                } else {
+                    None
+                };
                 let first = if by_application {
                     ui.prompt("First portfolio summary JSON path:")?
                 } else {
@@ -3574,7 +3596,10 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     }
                     files.push(path.into());
                 }
-                portfolio::history(ui, &files, None, false, by_application)?;
+                portfolio::history(ui, &files, dashboard.as_deref(), false, by_application)?;
+                if dashboard.is_some() {
+                    writeln!(ui.out, "Private application dashboard saved.")?;
+                }
             }
             "9" => {
                 if let Some(key) = discovery::profile(ui, &entries, &[])? {

@@ -2778,10 +2778,18 @@ def check_agreement(directory, run):
             or usd["renewal_split"] != {"without_changes_cents": 24000, "from_changes_cents": 12000}
             or b"@" in data):
         raise SystemExit("Unexpected shared pricing or partial selection")
-    grouped = json.loads(run("report", "--all", "--only", "east,west", "--by-application", "--json"))
+    grouped = json.loads(run("report", "--all", "--only", "east,west", "--by-application", "--json",
+                             "--export", "apps-joint.html"))
     if (set(grouped["applications"]) != {"custom"} or grouped["cross_application"]
             or grouped["applications"]["custom"]["currencies"] != {"USD": usd}):
         raise SystemExit("Shared invoice did not reconcile to one application")
+    page = (directory / "apps-joint.html").read_text(encoding="utf-8")
+    if ("custom</th><td>USD</td><td>2</td><td>190.00</td><td>-10.00</td><td>360.00</td>" not in page
+            or any(key in page for key in ("east", "west", "suite", "example.com", "<script"))):
+        raise SystemExit("Grouped dashboard lost the shared invoice or exposed local details")
+    run("app", "history", "joint-summary.json", "--by-application", "--dashboard", "apps-saved.html")
+    if (directory / "apps-saved.html").read_text(encoding="utf-8") != page:
+        raise SystemExit("Grouped dashboard changed on replay")
     run("app", "history", "joint-summary.json", "--dashboard", "joint.html")
     if b"Agreement suite" not in (directory / "joint.html").read_bytes():
         raise SystemExit("Historical report lost its agreement")
@@ -2871,7 +2879,8 @@ def check_agreement(directory, run):
                 "renewal_annual_savings_cents": -12000}
             or any(key in result for key in ("east", "west", "suite", "@"))):
         raise SystemExit("Incorrect shared forecast difference or unexpected subscription detail")
-    grouped = json.loads(run("app", "history", "pooled.json", "prior.json", "--by-application", "--json"))
+    grouped = json.loads(run("app", "history", "pooled.json", "prior.json", "--by-application", "--json",
+                             "--dashboard", "apps-changes.html"))
     interval = grouped["trends"][0]
     if (grouped["kind"] != "application_history" or grouped["version"] != 2
             or interval["cross_application"]
@@ -2880,6 +2889,10 @@ def check_agreement(directory, run):
                 "spares_used": 0, "reusable_after": 0, "additional_needed": 0}
             or interval["applications"]["custom"]["currencies"] != trends["trends"][0]["currencies"]):
         raise SystemExit("Application comparison lost the effect of the pooled commitment")
+    page = (directory / "apps-changes.html").read_text(encoding="utf-8")
+    if ("custom</th><td>USD</td><td>2</td><td>0.00</td><td>0.00</td><td>-120.00</td>" not in page
+            or any(key in page for key in ("east", "west", "suite", "example.com"))):
+        raise SystemExit("Grouped history lost the renewal change or exposed local details")
 
     # The nine prepaid Pro seats already fill the pool. A Basic top-up cannot fit.
     terms = profiles / "agreements/suite.toml"

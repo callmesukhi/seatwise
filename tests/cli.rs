@@ -15247,6 +15247,35 @@ fn application_overview_keeps_cross_product_invoices_out_of_product_costs() {
     assert_eq!(partial["cross_application"], serde_json::json!({}));
     assert!(partial["applications"]["custom"]["prepaid"].is_null());
     assert!(!run(&["app", "history", "overview.json"]).status.success());
+    let html = [&args[..], &["--export", "overview.html"]].concat();
+    let grouped = run(&html);
+    assert_eq!(grouped.stdout, result.stdout);
+    assert!(grouped.status.success(), "{}", text(&grouped.stderr));
+    let dashboard = dir.0.join("overview.html");
+    let page = fs::read_to_string(&dashboard).unwrap();
+    assert!(page.contains("default-src 'none'"));
+    assert_eq!(page.matches("<td>95.00</td>").count(), 2);
+    for scope in ["Cross-application invoices", "Portfolio total"] {
+        assert!(page.contains(&format!("{scope}</th><td>USD</td><td>2</td><td>95.00</td>")));
+    }
+    for private in ["suite", "east", "west", "example.com", "2020-02", "<script"] {
+        assert!(!page.contains(private), "{private}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            dashboard.metadata().unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+    assert!(!run(&html).status.success());
+    assert_eq!(fs::read_to_string(dashboard).unwrap(), page);
+    selected.extend(["--export", "partial.html"]);
+    assert!(run(&selected).status.success());
+    let page = fs::read_to_string(dir.0.join("partial.html")).unwrap();
+    assert!(page.contains("Subscriptions without estimates: 1"));
+    assert!(!page.contains("95.00") && !page.contains("Forecast by currency"));
     for invalid in [
         &["report", "--all", "--json"][..],
         &["report", "--by-application", "--json"],
@@ -15269,7 +15298,7 @@ fn application_overview_keeps_cross_product_invoices_out_of_product_costs() {
             "--all",
             "--by-application",
             "--export",
-            "invalid.html",
+            "invalid.htm",
         ],
     ] {
         let result = run(invalid);
@@ -15278,7 +15307,7 @@ fn application_overview_keeps_cross_product_invoices_out_of_product_costs() {
             "{invalid:?}"
         );
     }
-    assert!(!dir.0.join("invalid.html").exists() && !dir.0.join("invalid.csv").exists());
+    assert!(!dir.0.join("invalid.htm").exists() && !dir.0.join("invalid.csv").exists());
     assert!(!run(&save).status.success());
     assert_eq!(fs::read(path).unwrap(), bytes);
     fs::remove_file(dir.0.join("west.csv")).unwrap();
@@ -15343,6 +15372,51 @@ fn application_overview_groups_workspaces_without_converting_currencies_or_netti
     assert!(page.contains("Subscriptions grouped by application"));
     assert!(page.contains("CAD 378.00<br>USD 756.00"));
     assert_eq!(page, fs::read_to_string(dir.0.join("old.html")).unwrap());
+    assert!(
+        run(&[
+            "report",
+            "--all",
+            "--by-application",
+            "--export",
+            "apps.html"
+        ])
+        .status
+        .success()
+    );
+    fs::rename(dir.0.join("seatwise.d"), dir.0.join("detached")).unwrap();
+    assert!(
+        run(&[
+            "app",
+            "history",
+            "portfolio.json",
+            "--by-application",
+            "--dashboard",
+            "replayed.html"
+        ])
+        .status
+        .success()
+    );
+    let page = fs::read_to_string(dir.0.join("apps.html")).unwrap();
+    assert_eq!(
+        page,
+        fs::read_to_string(dir.0.join("replayed.html")).unwrap()
+    );
+    assert!(page.contains("2026-12-20 to 2026-12-21"));
+    assert!(page.contains("custom</th><td>CAD</td><td>1</td><td>109.00</td><td>-4.50</td><td>378.00</td><td>270.00</td><td>108.00</td>"));
+    assert!(page.contains("custom</th><td>USD</td><td>2</td><td>218.00</td>"));
+    assert!(page.contains(
+        "custom</th><td>3</td><td>21</td><td>6</td><td>6</td><td>3</td><td>9</td><td>3</td>"
+    ));
+    for private in [
+        "training",
+        "sample",
+        "north",
+        "south",
+        "example.com",
+        "last_premium",
+    ] {
+        assert!(!page.contains(private), "{private}");
+    }
 }
 
 #[test]
@@ -18909,10 +18983,28 @@ fn portfolio_history_compares_saved_forecasts_without_exposing_subscription_deta
             assert!(!text(&output.stdout).contains(private), "{private}");
         }
     }
-    let mut dashboard = grouped.to_vec();
-    dashboard.extend(["--dashboard", "names.html"]);
-    assert!(!run(&dashboard).status.success());
-    assert!(!dir.0.join("names.html").exists());
+    let mut dashboard = json.clone();
+    dashboard.extend(["--dashboard", "grouped.html"]);
+    let saved = run(&dashboard);
+    assert!(saved.status.success(), "{}", text(&saved.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&saved.stdout).unwrap(),
+        report
+    );
+    let page = fs::read_to_string(dir.0.join("grouped.html")).unwrap();
+    assert!(page.contains("gong</th><td>+0</td><td>-1</td><td>+1</td>"));
+    assert!(page.contains("Cross-application invoices</th><td>USD</td><td>2</td><td>1.00</td>"));
+    assert!(page.contains("custom prepaid changes"));
+    for private in [
+        "suite",
+        "east",
+        "west",
+        "example.com",
+        "2020-02",
+        "later.json",
+    ] {
+        assert!(!page.contains(private), "{private}");
+    }
 
     // The same priced subscriptions now have separate invoices. The portfolio
     // remains comparable but neither subtotal has like-for-like coverage.
@@ -18941,8 +19033,17 @@ fn portfolio_history_compares_saved_forecasts_without_exposing_subscription_deta
         "--by-application",
         "earlier.json",
         "different.json",
+        "--dashboard",
+        "different.html",
     ]);
     assert!(text(&changed_tiers.stdout).contains("Prepaid: not comparable"));
+    let page = fs::read_to_string(dir.0.join("different.html")).unwrap();
+    assert!(page.contains("custom prepaid seats are not comparable"));
+    assert_eq!(
+        page.matches("Not comparable: priced subscriptions changed")
+            .count(),
+        3
+    );
     let mut compare = vec!["app", "history", "--json", "earlier.json", "split.json"];
     let overall: serde_json::Value = serde_json::from_slice(&run(&compare).stdout).unwrap();
     assert_eq!(
@@ -18959,8 +19060,10 @@ fn portfolio_history_compares_saved_forecasts_without_exposing_subscription_deta
         assert_eq!(interval["applications"][key]["currencies"], changed);
     }
     compare.push("earlier.json");
+    compare.extend(["--dashboard", "invalid.html"]);
     let invalid = run(&compare);
     assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    assert!(!dir.0.join("invalid.html").exists());
 }
 
 #[test]

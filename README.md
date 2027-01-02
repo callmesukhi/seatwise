@@ -104,13 +104,14 @@ seatwise audit --app sales --export reviewed.json --report-details records
 seatwise audit --all --show follow-ups
 seatwise audit --all --export portfolio.json
 seatwise report --all --by-application
+seatwise report --all --by-application --export applications.html
 seatwise report --all --export overview.html
 seatwise renewals --within 90
 seatwise renewals --export renewals.ics
 seatwise renewals --scheduled --export deadlines.json
 ```
 
-Choose **33** or run [`report --all --by-application`](docs/applications.md#compare-applications) to combine workspaces by product. It keeps currencies separate and shows shared invoices without guessing each product's share.
+Choose **33** or run [`report --all --by-application`](docs/applications.md#compare-applications) to combine workspaces by product. It keeps currencies separate and shows shared invoices without guessing each product's share. For a private dashboard without local names, choose **7** then `:apps` for current figures or **8** then `:html` for [saved audits](docs/applications.md#compare-portfolio-runs). The ordinary `overview.html` includes subscription details.
 
 To see the cost of just the changes you selected, use `review --all --preview --by-application` with your selection or [returned decision sheet](docs/applications.md#record-external-review-decisions). In **24**, enter `:apps` at the sheet prompt. Pending and declined assignments stay on the bill.
 

@@ -76,6 +76,8 @@ For [shared agreements](applications.md#shared-commercial-agreements), verify ev
 
 For the [application overview](applications.md#compare-applications), check each currency separately. Product subtotals plus cross-application costs should equal the original portfolio total. Remove one member of a shared invoice with `--only`: the remaining assignments should still be counted without any estimate for that invoice.
 
+Export a grouped HTML report in **7** with `:apps`. Recreate it in **8** with `:html` from the same run's ordinary portfolio JSON. The two files should agree and contain no profile, workspace, agreement, tier or person identifiers. Compare two runs spanning an invoice split: affected subtotals should say **Not comparable**, even if the portfolio total is comparable.
+
 For [pooled commitments](applications.md#quantity-commitments-across-subscriptions), cross-check all four billable quantities against the contract. Try a selection that needs a top-up above the shared cap. The affected agreement must keep its findings but lose its estimate. Confirm historical totals survive an edit to the commitment while a detailed review made before the edit cannot be used.
 
 For [competing tiers](applications.md#compare-competing-tiers), compare Pro and Plus together using one spare Basic seat. With a Basic cap of one, only the combined move should be blocked. Raise the cap to two and repeat the audit and review. Moving both should require just one top-up. Verify that the original response cannot be reused and the new reply stays unchanged.

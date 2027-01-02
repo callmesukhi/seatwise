@@ -86,7 +86,7 @@ pub struct PortfolioReport {
     /// Print the application overview as aggregate JSON without local names.
     #[arg(long, requires = "by_application")]
     pub json: bool,
-    /// Save a new .html, .csv or .json summary. With --by-application, use .json only.
+    /// Save a new .html, .csv or .json summary. With --by-application, use .html or .json.
     #[arg(long)]
     pub export: Option<PathBuf>,
 }

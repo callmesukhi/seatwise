@@ -2,6 +2,7 @@
 
 pub(super) mod delivery;
 mod executive;
+mod grouped;
 mod readiness;
 
 pub(super) use readiness::check_all;
@@ -1505,7 +1506,11 @@ pub(in crate::cli) fn applications(
         overview: p.by_application()?,
     };
     if let Some(path) = export {
-        super::write_json(path, &report, Some(SUMMARY_LIMIT_MIB))?;
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("html") => grouped::current(path, report.run_date, &report.overview)?,
+            Some("json") => super::write_json(path, &report, Some(SUMMARY_LIMIT_MIB))?,
+            _ => return Err("use .html or .json for a report grouped by application".into()),
+        }
     }
     if json {
         writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
@@ -1705,7 +1710,12 @@ fn change_lines(
 const TREND_NOTE: &str =
     "Differences between runs (later minus earlier). Estimates, not realized savings.";
 
-fn application_history(ui: &mut Terminal<'_>, history: &History, json: bool) -> Result<()> {
+fn application_history(
+    ui: &mut Terminal<'_>,
+    history: &History,
+    dashboard: Option<&Path>,
+    json: bool,
+) -> Result<()> {
     #[derive(Serialize)]
     struct Report<'a> {
         kind: &'static str,
@@ -1714,6 +1724,9 @@ fn application_history(ui: &mut Terminal<'_>, history: &History, json: bool) -> 
         history: ApplicationHistory<'a>,
     }
     let grouped = history.application_history()?;
+    if let Some(path) = dashboard {
+        grouped::history(path, &grouped)?;
+    }
     if json {
         let report = Report {
             kind: "application_history",
@@ -1792,7 +1805,7 @@ pub(super) fn history(
         )?)?;
     }
     if by_application {
-        return application_history(ui, &history, json);
+        return application_history(ui, &history, dashboard, json);
     }
     let trends: Vec<_> = history.trends().collect();
     if let Some(path) = dashboard {

@@ -66,7 +66,7 @@ const COMMON: &[Task] = &[
     (
         "7",
         "Export executive report",
-        "Portfolio summary in HTML, CSV or JSON",
+        "Portfolio summary in HTML, CSV or JSON, :apps to omit local names",
     ),
     (
         "10",
@@ -172,7 +172,7 @@ const FINANCE: &[Task] = &[
     (
         "8",
         "Compare audit history",
-        "Portfolio summaries or :apps by application",
+        "Portfolio summaries, :apps by application or :html for a grouped dashboard",
     ),
     (
         "12",

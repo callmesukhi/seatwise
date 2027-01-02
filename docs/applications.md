@@ -5058,6 +5058,7 @@ Choose **33** or run the following from a configured workspace:
 ```sh
 seatwise report --all --by-application
 seatwise report --all --by-application --json
+seatwise report --all --by-application --export applications.html
 seatwise report --all --only east,west --by-application --export applications.json
 ```
 
@@ -5067,7 +5068,9 @@ For example, two workspaces sharing a USD 95 monthly invoice contribute USD 95 *
 
 In `application_overview` JSON v1, `activity_gaps` counts subscriptions with incomplete coverage, not people. Each entry in `applications` separates its own `currencies` (amounts in hundredths), the subscription count `priced_across_applications` and `without_estimate`. Its `prepaid` inventory includes finite stock on priced shared invoices, even when the price cannot be divided. Do not add those counts to currency-level stock. The ordinary HTML report and historical dashboards also show a grouped table when an application has multiple subscriptions.
 
-`--json` prints the overview. `--export` in this mode accepts only a new private `.json` file. Neither output names people, workspaces, profiles or agreements. Keep commercial terms and small counts private. Use the regular `report --all --export portfolio.json` for history and scheduled scope checks; the grouped file cannot establish which subscriptions were present.
+`--json` prints the overview. `--export` in this mode accepts a new private `.html` or `.json` file. In **7**, enter `:apps` before the path. The standalone HTML separates the forecast by currency, assignments by inventory date, evidence and pricing gaps, and finite prepaid stock. A product with no individual estimate can still appear in the assignment and coverage tables. Check **Priced across applications** before interpreting a missing price.
+
+Neither grouped output names people, workspaces, profiles, tiers or agreements. Product names, commercial figures and small counts can still be sensitive. Keep the file private. Use the regular `report --all --export portfolio.json` for history and scheduled scope checks; the grouped file cannot establish which subscriptions were present.
 
 ### Compare portfolio runs
 
@@ -5077,13 +5080,16 @@ Use **8** at home or supply private summary files in any order:
 seatwise app history earlier.json later.json --dashboard comparison.html
 seatwise app history earlier.json later.json --json
 seatwise app history earlier.json later.json --by-application --json
+seatwise app history earlier.json later.json --by-application --dashboard applications.html
 ```
 
 Each comparison subtracts the earlier run from the next supplied run. Missing days aren't filled in. Check how many inventory dates stayed the same or went backwards before interpreting the differences. A policy edit alone can change proposal counts. A fee increase can raise the monthly forecast even if no assignments changed.
 
 For each currency, Seatwise compares costs only if the **same application/workspace pairs** were priced both times. Changing a local profile name is fine. Replacing one priced subscription with another, switching currency or losing a shared estimate makes the affected currency totals incomparable, even if the priced count hasn't changed. Other currencies still compare. Each shared invoice counts once.
 
-To see increases and decreases that cancel out in the portfolio total, use `--by-application` or enter `:apps` at the first path prompt in **8**. Supply the original portfolio summaries, not grouped exports. This works without today's profiles or prices. The terminal and `--json` omit local names. Request `--dashboard` separately: it includes subscription details.
+To see increases and decreases that cancel out in the portfolio total, use `--by-application` or enter `:apps` at the first path prompt in **8**. Supply the original portfolio summaries, not grouped exports. This works without today's profiles or prices. The terminal and `--json` omit local names.
+
+For a private HTML comparison choose **8**, then `:html`, a new dashboard path and the original summaries. This combines `--by-application` and `--dashboard`. It shows each run newest first and compares adjacent runs, distinguishing changes in prepaid capacity from changes in the forecast. **Not comparable** means the priced subscriptions or finite tiers changed, not that the difference was zero. With a single summary you get the original grouped view. Without `--by-application`, the dashboard includes subscription and agreement details.
 
 With both `--by-application` and `--json`, `application_history` v2 contains `runs` keyed by UTC run date and a `trends` array, oldest interval first. Each interval compares `applications` separately and keeps `cross_application` invoices together. If two products move from one shared invoice to separate bills, the change in total spend can still be calculated. Their individual price changes and the shared subtotal are `null` for that currency: neither product had its own comparable price before. Assignment, proposal and review differences remain available.
 
