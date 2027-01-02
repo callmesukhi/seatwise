@@ -230,18 +230,52 @@ impl ReceivedSubmission {
     /// UTC day. False means stop: the original assignment or dedicated routing
     /// is not corroborated. This cannot prove completeness or effective access.
     pub fn matches_grants(&self, bytes: &[u8], sha256: &str) -> Result<bool, &'static str> {
+        Ok(self.checked_grants(bytes, sha256)?.is_some())
+    }
+
+    /// Check the same grants as [`Self::matches_grants`] plus independent
+    /// same-day `observations` for this user only. Require every granted tier,
+    /// explicit destination absence and active, non-admin application access.
+    /// A match does not establish permission to make a change.
+    pub fn matches_current_access(
+        &self,
+        grants: &[u8],
+        grants_sha256: &str,
+        observations: &[u8],
+        observations_sha256: &str,
+    ) -> Result<bool, &'static str> {
+        if observations.len() > MAX_SIZE
+            || !hex_digest(Sha256::digest(observations)).eq_ignore_ascii_case(observations_sha256)
+        {
+            return Err("current access exceeds 64 MiB or differs from the expected SHA-256");
+        }
+        let Some(current) = self.checked_grants(grants, grants_sha256)? else {
+            return Ok(false);
+        };
+        crate::apps::verification::matches_current_access(
+            &current,
+            self.user_id(),
+            self.item.record,
+            self.item.target.as_deref(),
+            observations,
+        )
+    }
+
+    fn checked_grants(&self, bytes: &[u8], sha256: &str) -> Result<Option<Grants>, &'static str> {
         if bytes.len() > MAX_SIZE || !hex_digest(Sha256::digest(bytes)).eq_ignore_ascii_case(sha256)
         {
             return Err("current grants exceed 64 MiB or differ from the expected SHA-256");
         }
         let scope = self.scope();
-        Grants::read_bound(bytes, scope.application, scope.workspace, self.day)?.matches_workflow(
+        let grants = Grants::read_bound(bytes, scope.application, scope.workspace, self.day)?;
+        let matches = grants.matches_workflow(
             &self.route.account,
             self.user_id(),
             self.authority_id(),
             self.source(),
             self.destination(),
-        )
+        )?;
+        Ok(matches.then_some(grants))
     }
 }
 

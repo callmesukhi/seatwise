@@ -209,6 +209,19 @@ def check_submission(directory, binary, run, guide, today, snapshot_pin, worklis
                 if (("Stop and reconcile" if code else "obtain separate approval") not in output
                         or any(s in output for s in ("@", "app-1", "workflow-A", "rule-pro", "orgA", identity))):
                     raise SystemExit("Incorrect or identifying receiver grant comparison")
+            current.write_bytes(grants)
+            access = directory / "receiver-access.csv"
+            sample_csv = sample.split("#### Check a received request\n", 1)[1].split("```csv\n", 1)[1]
+            before = sample_csv.split("```", 1)[0].replace("2026-12-20", today)
+            for observation, code in ((before, 0), (before.replace("true,true,false", "true,true,true"), 3)):
+                access.write_bytes(observation.encode("ascii"))
+                output = run(*check, "--current-grants", current.name, "--current-grants-sha256",
+                             hashlib.sha256(grants).hexdigest(), "--current-access", access.name,
+                             "--current-access-sha256", hashlib.sha256(access.read_bytes()).hexdigest(),
+                             expected=code)
+                if (("Stop and reconcile" if code else "application observations confirm") not in output
+                        or any(s in output for s in ("@", "app-1", "workflow-A", "rule-pro", "orgA", identity))):
+                    raise SystemExit("Incorrect or identifying application access comparison")
     return ("--route", path, "--route-sha256", route_pin)
 
 

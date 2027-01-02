@@ -90,6 +90,8 @@ Rehearse [local submission](applications.md#submit-a-request-to-local-middleware
 
 At the [receiver](applications.md#check-a-received-request), keep the submission unchanged but replace its rule in a fresh `bound-flat` export. Check with `--current-grants` and the new `--current-grants-sha256`. Expect exit 3. Repeat with a shared rule and a partially completed downgrade. Reusing the old digest should fail before comparison.
 
+With matching grants, add `--current-access` and `--current-access-sha256` for a separate application export. Confirm active, non-admin access and all current tiers. Give the user admin rights in the synthetic observations, omit an add-on or omit the explicit unassigned destination. Update the digest each time. Expect exit 3 without a success message or identifying details.
+
 For [nested groups](applications.md#nested-directory-groups), follow one user through an intermediate group into a different application. Audit only the child application. The child grant must stay in review. Omit the parent membership, introduce a cycle and change the links after selection; none should produce a new worklist.
 
 Split one shared group between two configured exports of the same directory. Even `app ownership` and a single-profile audit must reject the disagreement without exposing identities. Restore the complete snapshot in both profiles: both assignments should require review, not show projected savings.

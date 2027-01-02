@@ -10950,17 +10950,39 @@ fn receiver_rechecks_dedicated_middleware_rules_without_the_sender_workspace() {
     for incomplete in [
         ["--current-grants", "current.csv"],
         ["--current-grants-sha256", &pin],
+        ["--current-access", "access.csv"],
+        ["--current-access-sha256", &pin],
     ] {
         assert_eq!(check(&incomplete).status.code(), Some(2));
     }
-    let compare = |csv: &str, expected: i32| {
+    let access_args = [
+        "--current-access",
+        "access.csv",
+        "--current-access-sha256",
+        &pin,
+    ];
+    assert_eq!(check(&access_args).status.code(), Some(2));
+    let verify = |csv: &str, access: Option<&str>, expected: i32| {
         fs::write(dir.0.join("current.csv"), csv).unwrap();
-        let result = check(&[
+        let grant_pin = sha256(csv.as_bytes());
+        let mut args = vec![
             "--current-grants",
             "current.csv",
             "--current-grants-sha256",
-            &sha256(csv.as_bytes()),
-        ]);
+            &grant_pin,
+        ];
+        let access_pin;
+        if let Some(observed) = access {
+            fs::write(dir.0.join("access.csv"), observed).unwrap();
+            access_pin = sha256(observed.as_bytes());
+            args.extend([
+                "--current-access",
+                "access.csv",
+                "--current-access-sha256",
+                &access_pin,
+            ]);
+        }
+        let result = check(&args);
         assert_eq!(
             result.status.code(),
             Some(expected),
@@ -10970,11 +10992,16 @@ fn receiver_rechecks_dedicated_middleware_rules_without_the_sender_workspace() {
         let summary = text(&result.stdout);
         match expected {
             0 => assert!(
-                summary.contains("Current grants confirm")
-                    && summary.contains("obtain separate approval")
+                summary.contains(if access.is_some() {
+                    "Current grants and application observations confirm"
+                } else {
+                    "Current grants confirm"
+                }) && summary.contains("obtain separate approval")
             ),
             3 => assert!(
-                summary.contains("Stop and reconcile") && !summary.contains("Submission matches")
+                summary.contains("Stop and reconcile")
+                    && !summary.contains("Submission matches")
+                    && !summary.contains("Current grants confirm")
             ),
             _ => assert!(summary.is_empty()),
         }
@@ -10982,6 +11009,7 @@ fn receiver_rechecks_dedicated_middleware_rules_without_the_sender_workspace() {
             assert!(!summary.contains(private) && !text(&result.stderr).contains(private));
         }
     };
+    let compare = |csv: &str, expected| verify(csv, None, expected);
     let base = fs::read_to_string(dir.0.join("rules.csv")).unwrap();
     let grants = format!(
         "{base}{day},custom,ops,orgA,app-3,ren@example.com,basic,middleware,middleware,flowA,rule-basic\n"
@@ -11018,6 +11046,62 @@ fn receiver_rechecks_dedicated_middleware_rules_without_the_sender_workspace() {
     ] {
         compare(&changed, 3);
     }
+
+    let header =
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n";
+    let who = format!("custom,ops,orgA,{day},app-1,lee@example.com");
+    let source = format!("{who},pro,true,true,false\n");
+    let target = format!("{who},basic,false,true,false\n");
+    let access = format!("{header}{target}{source}");
+    verify(&grants, Some(&access), 0);
+    let grant_pin = sha256(grants.as_bytes());
+    for (extra, code) in [
+        (&access_args[..2], 2),
+        (&access_args[2..], 2),
+        (&access_args[..], 1),
+    ] {
+        let mut args = vec![
+            "--current-grants",
+            "current.csv",
+            "--current-grants-sha256",
+            &grant_pin,
+        ];
+        args.extend_from_slice(extra);
+        let output = check(&args);
+        assert_eq!(output.status.code(), Some(code));
+        assert!(output.stdout.is_empty());
+    }
+    verify(&grants.replace("rule1", "other"), Some(&access), 3);
+    for differing in [
+        format!("{header}{source}"),
+        format!("{header}{target}"),
+        access.replace("pro,true", "pro,false"),
+        access.replace("basic,false", "basic,true"),
+        access.replace("pro,true,true", "pro,true,false"),
+        access.replace("basic,false,true,false", "basic,false,true,true"),
+        format!("{access}{who},extra,true,true,false\n"),
+    ] {
+        verify(&grants, Some(&differing), 3);
+    }
+    for invalid in [
+        access.replace("orgA", "orgB"),
+        access.replace("app-1", "app-2"),
+        access.replace("lee@", "kit@"),
+        access.replace(&day, "2001-01-01"),
+        format!("{access}{source}"),
+        format!("{access}{}", source.replace("app-1", "app-2")),
+    ] {
+        verify(&grants, Some(&invalid), 1);
+    }
+    let multiple = format!(
+        "{grants}{day},custom,ops,orgA,app-1,lee@example.com,extra,middleware,middleware,flowA,rule-extra\n"
+    );
+    verify(&multiple, Some(&access), 3);
+    verify(
+        &multiple,
+        Some(&format!("{access}{who},extra,true,true,false\n")),
+        0,
+    );
 }
 
 #[test]

@@ -1017,6 +1017,16 @@ impl Grants {
             .map(|((email, _), s)| (email, s.user_id.as_str()))
     }
 
+    pub(super) fn bound_licenses<'a>(
+        &'a self,
+        user_id: &'a str,
+    ) -> impl Iterator<Item = (&'a UserEmail, &'a str)> {
+        self.subjects
+            .iter()
+            .filter(move |(_, subject)| subject.user_id == user_id)
+            .map(|((email, tier), _)| (email, tier.as_str()))
+    }
+
     // Directory subjects identify the upstream person, not the application user.
     pub(super) fn bound_grant(&self, row: &Finding) -> Option<(&'static str, &Subject)> {
         let key = (row.email.clone(), row.license.clone());

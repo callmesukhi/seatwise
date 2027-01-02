@@ -110,6 +110,12 @@ pub struct Check {
     /// Independently retained digest of the exact current grant export.
     #[arg(long, value_name = "SHA256", requires = "current_grants")]
     current_grants_sha256: Option<String>,
+    /// Also compare today's effective application observations for the selected user only.
+    #[arg(long, value_name = "CSV", requires_all = ["current_grants", "current_access_sha256"])]
+    current_access: Option<PathBuf>,
+    /// Independently retained digest of the exact application observations.
+    #[arg(long, value_name = "SHA256", requires = "current_access")]
+    current_access_sha256: Option<String>,
 }
 
 impl Check {
@@ -125,27 +131,50 @@ impl Check {
             snapshot_sha256: &self.snapshot_sha256,
         };
         let bytes = read_artifact(&self.submission, "workflow submission", 1)?;
-        let request = evidence.inspect(today(), &bytes, &self.submission_sha256)?;
+        let day = today();
+        let request = evidence.inspect(day, &bytes, &self.submission_sha256)?;
         let name = format!("request-{}.json", request.request_id());
         if self.submission.file_name() != Some(name.as_ref()) {
             return Err("expected the exact request filename for this assignment".into());
         }
-        if let Some(path) = &self.current_grants {
-            let pin = self
-                .current_grants_sha256
-                .as_deref()
-                .ok_or("provide --current-grants-sha256")?;
-            if !request.matches_grants(&read_artifact(path, "current grants", 64)?, pin)? {
+        let current = match (
+            &self.current_grants,
+            &self.current_grants_sha256,
+            &self.current_access,
+            &self.current_access_sha256,
+        ) {
+            (None, None, None, None) => None,
+            (Some(path), Some(pin), None, None) => Some((
+                "Current grants",
+                request.matches_grants(&read_artifact(path, "current grants", 64)?, pin)?,
+            )),
+            (Some(path), Some(pin), Some(access), Some(access_pin)) => Some((
+                "Current grants and application observations",
+                request.matches_current_access(
+                    &read_artifact(path, "current grants", 64)?,
+                    pin,
+                    &read_artifact(access, "current access", 64)?,
+                    access_pin,
+                )?,
+            )),
+            _ => {
+                return Err(
+                    "provide pinned current grants before adding pinned access observations".into(),
+                );
+            }
+        };
+        if today() != day {
+            return Err("UTC day changed during the check; review fresh evidence".into());
+        }
+        if let Some((label, matches)) = current {
+            if !matches {
                 writeln!(
                     ui.out,
-                    "Current grants do not confirm the reviewed assignment and route. Stop and reconcile with the workflow owner. No changes made."
+                    "{label} do not confirm the reviewed assignment and route. Stop and reconcile with the workflow owner. No changes made."
                 )?;
                 return Ok(ExitCode::from(3));
             }
-            writeln!(
-                ui.out,
-                "Current grants confirm the reviewed assignment and route."
-            )?;
+            writeln!(ui.out, "{label} confirm the reviewed assignment and route.")?;
         }
         writeln!(
             ui.out,

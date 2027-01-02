@@ -1623,6 +1623,22 @@ fn prior_cli_middleware_simulation_and_bound_receipt_replay_without_current_sett
             .matches_grants(current.as_bytes(), current_pin)
             .unwrap()
     );
+    let access = "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
+        custom,ops,orgA,2027-01-01,app-1,lee@example.com,pro,true,true,false\n";
+    let access_pin = "0b7b45fddaa422fb018a59a29fe1e681e5445d43d394858c9ffce052bfa927fa";
+    let compare = |csv: &str, pin| {
+        received.matches_current_access(current.as_bytes(), current_pin, csv.as_bytes(), pin)
+    };
+    assert!(compare(access, access_pin).unwrap());
+    let admin = access.replace("false", "true");
+    assert!(compare(&admin, access_pin).is_err());
+    assert!(
+        !compare(
+            &admin,
+            "139af18df7e3d70704ca135f61037d207eea39ed556d29ae09d7684b37be4ff4"
+        )
+        .unwrap()
+    );
     let replaced = current.replace("rule1", "other-rule");
     assert!(
         received

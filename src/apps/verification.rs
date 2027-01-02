@@ -57,6 +57,7 @@ struct Observation {
     admin: bool,
 }
 
+#[derive(Default)]
 struct Scenario<'a> {
     email_sha256: &'a str,
     expected: BTreeMap<&'a str, bool>,
@@ -224,11 +225,7 @@ impl Baseline {
             }
             let mut scenario = Scenario {
                 email_sha256: email,
-                expected: BTreeMap::new(),
-                observed: BTreeMap::new(),
-                conflicting_access: false,
-                checked: Vec::new(),
-                access_loss: false,
+                ..Scenario::default()
             };
             for row in &member.assignments {
                 let selected = row.action.is_some();
@@ -384,6 +381,39 @@ pub fn compare_for(
     coverage: Coverage,
 ) -> Result<BTreeMap<usize, Status>, &'static str> {
     Baseline::project(rows, scope)?.compare(observations, as_of, coverage)
+}
+
+// A receiver has no sender roster. Use the independently reconciled grants
+// for all of this person's tiers, not just the one named in the request.
+pub(super) fn matches_current_access(
+    grants: &super::grants::Grants,
+    user_id: &str,
+    record: usize,
+    target: Option<&str>,
+    observations: &[u8],
+) -> Result<bool, &'static str> {
+    let scope = grants.scope();
+    let mut licenses = grants.bound_licenses(user_id).peekable();
+    let (email, _) = licenses.peek().ok_or("missing current grant identity")?;
+    let digest = email_digest(scope, email);
+    let mut scenario = Scenario {
+        email_sha256: &digest,
+        expected: licenses.map(|(_, tier)| (tier, true)).collect(),
+        checked: vec![record],
+        ..Scenario::default()
+    };
+    if let Some(tier) = target {
+        if scenario.expected.insert(tier, false).is_some() {
+            return Ok(false);
+        }
+    }
+    let results = compare_scenarios(
+        BTreeMap::from([(user_id, scenario)]),
+        observations,
+        scope,
+        grants.date,
+    )?;
+    Ok(results.get(&record) == Some(&Status::Matches))
 }
 
 fn compare_scenarios(

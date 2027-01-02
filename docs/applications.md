@@ -415,7 +415,7 @@ seatwise app grant-formats --template group-links --out links.csv
 | `assignments` and `memberships` | Directory bindings and effective members with stable directory IDs |
 | `group-links` | Direct child-to-parent relationships for [nested groups](#nested-directory-groups) |
 | `access-checks` | Independent [impact evidence](#review-potential-access-loss) before considering loss of access |
-| `observations` | Effective application state **after** manual work, for `verify --observed` |
+| `observations` | Effective application state before receiver approval or directory changes, or after manual work for `verify --observed` |
 
 These are normalized Seatwise inputs for mapped applications, not native vendor exports. The `assignment_inputs` JSON (version 1) identifies `grants-v1` independently of the catalog. Read `files[].key`, `columns` and `trim`. Use UTF-8 CSV with each listed header once, in any order, no additional columns and **no version column**. Only `flat` trims surrounding whitespace. Use `YYYY-MM-DD` UTC dates and `true` or `false` for booleans. Empty templates cannot establish coverage or confirm a change.
 
@@ -627,9 +627,18 @@ seatwise app check-submission --submission request-ID.json --submission-sha256 S
   --current-grants current.csv --current-grants-sha256 CURRENT_PIN
 ```
 
-The original application user must still hold the source tier through that exact workflow and rule. For a downgrade, another person must hold the destination tier through the reviewed destination rule, and the selected person must not already hold it. Shared rules, competing assignments or ambiguous ID/email links in the subscription stop the check. A disagreement returns exit 3 without identifying people. A wrong digest, malformed CSV, wrong day or file over 64 MiB returns exit 1. Without both flags, the original command checks only the submission and its bindings.
+The original application user must still hold the source tier through that exact workflow and rule. For a downgrade, another person must hold the destination tier through the reviewed destination rule, and the selected person must not already hold it. Shared rules, competing assignments or ambiguous ID/email links in the subscription stop the check. Omit both grant flags to check only the submission and its bindings.
 
-The export cannot establish coverage by itself. The request has no email or administrator status. Independently confirm the person's identity, protections and effective application access; do not infer these from a matching rule.
+**Check effective access separately.** A rule can still match after the person loses access or becomes an administrator. Use `seatwise app grant-formats --template observations --out access.csv`. Fill it from today's independent application export for the selected user only, not from the grant export or simulation. For the unassignment above, the person should **still have** Pro before any work:
+
+```csv
+application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin
+custom,ops,orgA,2026-12-20,app-1,lee@example.com,pro,true,true,false
+```
+
+Use today's UTC date. Include every tier held by that user, even unrelated add-ons. For a downgrade, also include the destination with `assigned=false` only if the application confirms it. Never treat a missing row as a negative answer. Keep both grant flags and add `--current-access access.csv --current-access-sha256 ACCESS_PIN` with the independently confirmed digest.
+
+The joint check requires matching account, immutable ID and normalized email, active access, no admin role, and agreement on all assigned tiers. A missing required tier, an unexpected assignment or a disagreement returns exit 3 without identifying anyone. Invalid evidence, including a wrong digest, date, scope or identity, duplicate rows, an empty file or a CSV over 64 MiB, returns exit 1. Independently confirm export completeness and other protections. These checks cannot prove that a later change will preserve access.
 
 Exit 0 means the file matches, **not permission to apply it**. The receiver must authenticate the sender, deduplicate the ID across all queues, check prior outcomes and current assignments, confirm dedicated rules and continued access, and obtain separate approval. After any change, [verify the entire inventory](#preserve-a-middleware-review) using `ops-reviewed.json` and [compare the actual rules](#check-independent-middleware-grants).
 

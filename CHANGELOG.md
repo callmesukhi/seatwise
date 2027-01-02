@@ -4,7 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
-- [Check current middleware grants](docs/applications.md#check-a-received-request) before receiver approval with `app check-submission --current-grants CSV --current-grants-sha256 PIN` or `SubmissionEvidence::inspect` and `ReceivedSubmission::matches_grants`. A matching request alone cannot detect a replaced rule.
+- [Check current middleware grants](docs/applications.md#check-a-received-request) before receiver approval with `app check-submission --current-grants CSV --current-grants-sha256 PIN` or `SubmissionEvidence::inspect` and `ReceivedSubmission::matches_grants`. Add `--current-access CSV --current-access-sha256 PIN` or use `matches_current_access` to catch admin, access and tier changes even when the rule still matches.
 - `app fetch --audit` and `--out` now recheck the profile, roster and reader date rule after collection, just like `--deliver`. A failed recheck stops the audit or file save.
 - [Compare a vendor report with a saved reader](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) for compatible Outreach, Slack Enterprise+, Google Workspace and GitHub Copilot profiles. Use `app compare-connector PROFILE --format native-to-api`, task **31** or `Workspace::compare_native_to_reader`.
 - [Compare saved reader output](docs/applications.md#compare-saved-reader-output) offline with `app compare-connector PROFILE --format api`, task **31** or `Workspace::compare_reader`. Catch changes to activity and protection even when both audit summaries agree.

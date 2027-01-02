@@ -144,7 +144,7 @@ pub const ACCESS_CHECKS: Input = Input {
     ],
 };
 
-/// Independently observed effective state after manual work, not an IdP response.
+/// Independently observed application state before or after work, not an IdP response.
 pub const OBSERVATIONS: Input = Input {
     key: "observations",
     trim: false,
