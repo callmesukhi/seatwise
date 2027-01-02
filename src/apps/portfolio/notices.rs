@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::{Costs, History, Summary, document::Document, totals, workspace::Bindings};
 use crate::people::parse_export_date;
@@ -40,6 +41,12 @@ pub struct Notices {
     pub notices: Vec<Notice>,
     /// Profile or agreement keys without terms, regardless of lookahead.
     pub missing: Vec<String>,
+    /// Private digest of the reviewed scope, renewal terms and window, if requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice_pin: Option<String>,
+    /// `Some(true)` for a matched expectation, `Some(false)` for capture only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice_checked: Option<bool>,
 }
 
 /// Non-overlapping estimates for a saved audit or accepted-only forecast, not confirmed savings.
@@ -200,6 +207,53 @@ impl<'a> RenewalOutlook<'a> {
 }
 
 impl Notices {
+    pub(crate) fn with_pin(
+        profiles: &Bindings,
+        today: Date,
+        within: u16,
+        expected: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        if profiles.is_empty() {
+            return Err("no application profiles to check for renewals");
+        }
+        if expected
+            .is_some_and(|pin| pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("provide the full reviewed SHA-256 notice pin");
+        }
+        // Bind all members before deduplication or date filtering. Neither today's
+        // date nor routine inventory deliveries should move the baseline.
+        let subscriptions: Vec<_> = profiles
+            .iter()
+            .map(|(key, (p, shared))| {
+                let renewal = shared.as_ref().map_or(&p.renewal, |terms| &terms.renewal);
+                (
+                    key,
+                    &p.application,
+                    &p.workspace,
+                    &p.account,
+                    p.declared_plan(None),
+                    &p.config,
+                    &p.agreement,
+                    renewal.as_ref().map(|r| (&r.date, r.notice_days)),
+                )
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&("seatwise-renewal-notices-v1", within, subscriptions))
+            .map_err(|_| "cannot encode renewal settings")?;
+        let pin = crate::hex_digest(Sha256::digest(bytes));
+        if expected.is_some_and(|value| !pin.eq_ignore_ascii_case(value)) {
+            return Err(
+                "renewal settings changed; check subscriptions, agreements, notice terms and window",
+            );
+        }
+        let mut report = Self::from_profiles(profiles, today, Some(within))?;
+        report.version = 3;
+        report.notice_pin = Some(pin);
+        report.notice_checked = Some(expected.is_some());
+        Ok(report)
+    }
+
     pub(crate) fn from_profiles(
         profiles: &Bindings,
         today: Date,
@@ -254,6 +308,8 @@ impl Notices {
             profiles: profiles.len(),
             notices,
             missing,
+            notice_pin: None,
+            notice_checked: None,
         })
     }
 }

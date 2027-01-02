@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Protect renewal alerts](docs/applications.md#protect-a-renewal-schedule) against missing subscriptions and changed deadlines with `renewals --show-notice-pin` and `--expect-notice-pin`, guided task **6** or `Workspace::renewals_with_pin`.
 - Choose **3** in the [installer](docs/install.md#install-the-verified-cli-for-your-user) to create or reopen a workspace in your home folder. Both actions require confirmation.
 - `contracts list` identifies policy tiers missing from an existing rate table. Use [subscription setting 5](docs/applications.md#update-a-subscription) to add a confirmed rate without replacing other pricing or renewal terms.
 - Inspect the [private contract register](docs/applications.md#contracts-and-deadlines) with `contracts list`, guided task **5** or `Workspace::contract_register`. It checks all saved subscriptions before showing terms, includes prepaid Figma quantities and notice deadlines, and counts shared invoices once. Use `--json` or `--export terms.json` without loading inventories.

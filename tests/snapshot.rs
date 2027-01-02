@@ -6,6 +6,52 @@ use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
+fn notice_pin_stays_fixed_as_deadlines_approach_without_reading_policy_or_inventory() {
+    use seatwise::apps::portfolio::Workspace;
+
+    fn saved(profile: &str) -> Workspace<'_> {
+        Workspace::from_files([
+            ("seatwise.d/training.toml", profile.as_bytes()),
+            (
+                "seatwise.d/design.toml",
+                b"version=1\napplication='figma'\nworkspace='studio'\nconfig='policy.toml'",
+            ),
+        ])
+        .unwrap()
+    }
+    let training = include_str!("../examples/custom.toml");
+    let day = "2027-08-03".parse().unwrap();
+    let later = "2027-08-04".parse().unwrap();
+    let report = saved(training).renewals_with_pin(day, 90, None).unwrap();
+    assert!(report.notices.is_empty());
+    assert_eq!(report.missing, ["design"]);
+    let pin = report.notice_pin.unwrap();
+    assert_eq!(
+        pin,
+        "087d34b8941fbfe56805486f498c1a19ddb4adec52625db8f9d91b41349744f4"
+    );
+    let delivered = training
+        .replace("2026-12-20", "2027-08-04")
+        .replace("2000,", "2100,");
+    let due = saved(&delivered)
+        .renewals_with_pin(later, 90, Some(&pin))
+        .unwrap();
+    assert_eq!(due.notices[0].days_remaining, 90);
+    assert_eq!(due.notices[0].profile, "training");
+    for changed in [
+        training.replace("2028-01-01", "2028-02-01"),
+        training.replace("notice_days = 60", "notice_days = 30"),
+        training.replace("team", "other"),
+    ] {
+        assert!(
+            saved(&changed)
+                .renewals_with_pin(day, 90, Some(&pin))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn contract_register_needs_native_settings_but_not_usage_or_assignments() {
     use seatwise::apps::portfolio::{Pricing, Workspace};
 

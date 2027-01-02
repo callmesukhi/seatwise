@@ -14579,6 +14579,136 @@ fn renewal_alerts_use_notice_dates_without_reading_inventory_or_exposing_account
 }
 
 #[test]
+fn renewal_pin_blocks_a_false_all_clear_before_writing_or_disclosing_a_replacement() {
+    let dir = Workspace::new("renewal-continuity");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let capture = ["renewals", "--show-notice-pin", "--export", "review.json"];
+    assert_eq!(run(&capture).status.code(), Some(1));
+    let profiles = dir.0.join("seatwise.d");
+    fs::create_dir(&profiles).unwrap();
+    let profile = |key, date| {
+        format!(
+            "version=1\napplication='figma'\nworkspace='{key}'\nconfig='{key}.toml'\n\
+         [renewal]\ndate='{date}'\nnotice_days=30\n"
+        )
+    };
+    fs::write(profiles.join("east.toml"), profile("east", "9999-01-01")).unwrap();
+    let west = profiles.join("west.toml");
+    fs::write(&west, profile("west", "2020-01-01")).unwrap();
+    let shown = run(&capture);
+    assert!(shown.status.success(), "{}", text(&shown.stderr));
+    let saved = fs::read_to_string(dir.0.join("review.json")).unwrap();
+    assert!(!saved.contains(".toml"));
+    let report: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(report["version"], 3);
+    assert_eq!(report["notice_checked"], false);
+    let pin = report["notice_pin"].as_str().unwrap();
+    assert!(text(&shown.stdout).contains(pin));
+    let check = |expected: &str, days: &str, file: &str| {
+        run(&[
+            "renewals",
+            "--scheduled",
+            "--within",
+            days,
+            "--expect-notice-pin",
+            expected,
+            "--export",
+            file,
+        ])
+    };
+    let due = check(&pin.to_uppercase(), "90", "due.json");
+    assert_eq!(due.status.code(), Some(3));
+    assert!(!text(&due.stdout).contains(pin) && !text(&due.stdout).contains("west"));
+    let verified: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("due.json")).unwrap()).unwrap();
+    assert_eq!(verified["notice_pin"], pin);
+    assert_eq!(verified["notice_checked"], true);
+    assert_eq!(verified["notices"][0]["profile"], "west");
+    let refused = |expected: &str, days: &str| {
+        let output = check(expected, days, "refused.json");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty() && !dir.0.join("refused.json").exists());
+        let message = text(&output.stderr);
+        assert!(!message.contains(pin) && !message.contains("west"));
+    };
+    refused(pin, "0");
+    refused("invalid", "90");
+    fs::remove_file(&west).unwrap();
+    refused(pin, "90");
+    fs::write(&west, profile("west", "9999-01-01")).unwrap();
+    refused(pin, "90");
+    assert!(
+        run(&["renewals", "--scheduled", "--export", "ordinary.json"])
+            .status
+            .success()
+    );
+    let old_format = fs::read_to_string(dir.0.join("ordinary.json")).unwrap();
+    assert!(!old_format.contains("notice_pin") && !old_format.contains("notice_checked"));
+    for args in [
+        &[
+            "renewals",
+            "--scheduled",
+            "--show-notice-pin",
+            "--export",
+            "invalid.json",
+        ][..],
+        &["renewals", "--show-notice-pin", "--expect-notice-pin", pin],
+        &["renewals", "--scheduled", "--expect-notice-pin", pin],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2));
+    }
+    assert!(!dir.0.join("invalid.json").exists());
+}
+
+#[test]
+fn renewal_pin_binds_each_shared_member_but_counts_the_invoice_only_once() {
+    let dir = shared_agreement("renewal-agreement");
+    let profiles = dir.0.join("seatwise.d");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let capture = run(&[
+        "renewals",
+        "--within",
+        "65535",
+        "--show-notice-pin",
+        "--export",
+        "all.json",
+    ]);
+    assert!(capture.status.success(), "{}", text(&capture.stderr));
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("all.json")).unwrap()).unwrap();
+    assert_eq!(report["profiles"], 2);
+    assert_eq!(report["notices"].as_array().unwrap().len(), 1);
+    assert_eq!(report["notices"][0]["profile"], "agreement/suite");
+    let pin = report["notice_pin"].as_str().unwrap();
+    let check = || run(&["renewals", "--within", "65535", "--expect-notice-pin", pin]);
+    let suite = profiles.join("agreements/suite.toml");
+    let terms = fs::read_to_string(&suite).unwrap();
+    fs::write(
+        &suite,
+        terms.replace(
+            "\"custom/east\", \"gong/west\"",
+            "\"gong/west\", \"custom/east\"",
+        ),
+    )
+    .unwrap();
+    assert!(check().status.success());
+    fs::write(
+        &suite,
+        terms.replace("notice_days = 60", "notice_days = 61"),
+    )
+    .unwrap();
+    assert!(text(&check().stderr).contains("renewal settings changed"));
+    fs::write(&suite, terms).unwrap();
+    let west = profiles.join("west.toml");
+    let original = fs::read_to_string(&west).unwrap();
+    fs::write(&west, format!("account='private-west'\n{original}")).unwrap();
+    let drift = check();
+    assert_eq!(drift.status.code(), Some(1));
+    assert!(text(&drift.stderr).contains("renewal settings changed"));
+    assert!(!text(&drift.stderr).contains("private-west"));
+}
+
+#[test]
 fn renewal_calendar_is_a_private_filtered_snapshot_not_an_invitation() {
     let dir = Workspace::new("calendar");
     let profiles = dir.0.join("seatwise.d");

@@ -805,6 +805,18 @@ impl<'a> Workspace<'a> {
         super::Notices::from_profiles(&self.profiles, today, within)
     }
 
+    /// Capture a private notice pin with `None`, or require the reviewed pin
+    /// with `Some`. Covers all profiles and shared renewal terms, even outside
+    /// the window. Does not read inventories or follow Figma policy paths.
+    pub fn renewals_with_pin(
+        &self,
+        today: Date,
+        within_days: u16,
+        expected: Option<&str>,
+    ) -> Result<super::Notices, &'static str> {
+        super::Notices::with_pin(&self.profiles, today, within_days, expected)
+    }
+
     /// Recheck the original audit and full response as in [`Self::preview_decisions`],
     /// retaining notice dates for [`super::DecisionForecast::renewal_outlook`].
     /// Verify the response bytes independently. No access or billing changes are made.

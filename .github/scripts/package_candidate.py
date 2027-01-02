@@ -3762,6 +3762,26 @@ def smoke_test(directory, binary, version):
     if (notices["missing"] != ["figma"] or len(notices["notices"]) != 1
             or notices["notices"][0]["notice_deadline"] != "2027-11-02"):
         raise SystemExit("Unexpected renewal date coverage")
+    settings = ["seatwise-renewal-notices-v1", 90, [
+        ["demo", "custom", "sample", None, "team", None, None, ["2028-01-01", 60]],
+        ["figma", "figma", "figma", None, "unknown", "examples/seatwise.toml", None, None],
+    ]]
+    pin = hashlib.sha256(json.dumps(settings, separators=(",", ":")).encode()).hexdigest()
+    if pin not in run("renewals", "--show-notice-pin"):
+        raise SystemExit("Expected the reviewed notice scope including the undated subscription")
+    guard = ("renewals", "--scheduled", "--expect-notice-pin", pin)
+    screen = run(*guard, "--export", "guarded.json", expected=3)
+    checked = json.loads((directory / "guarded.json").read_bytes())
+    if (checked["version"] != 3 or checked["notice_checked"] is not True
+            or checked["notice_pin"] != pin or checked["missing"] != ["figma"]
+            or pin in screen or "figma" in screen):
+        raise SystemExit("Guarded renewals must retain missing terms without logging the pin or profile")
+    demo = directory / "seatwise.d/demo.toml"
+    original = demo.read_bytes()
+    demo.write_bytes(original.replace(b"notice_days = 60", b"notice_days = 30"))
+    if run(*guard, "--export", "notice-drift.json", expected=1) or (directory / "notice-drift.json").exists():
+        raise SystemExit("Changed renewal terms must block the report before export")
+    demo.write_bytes(original)
     run("renewals", "--export", "review.ics")
     calendar = (directory / "review.ics").read_bytes().replace(b"\r\n ", b"")
     if (calendar.count(b"BEGIN:VEVENT\r\n") != 2 or b"DTSTART;VALUE=DATE:20271102\r\n" not in calendar

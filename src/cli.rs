@@ -178,6 +178,12 @@ pub enum Command {
         /// Require JSON and check the next 90 days by default. Exit 3 for a due or missing deadline.
         #[arg(long, requires = "export")]
         scheduled: bool,
+        /// Capture all subscriptions, notice terms and the window (default 90 days) for review.
+        #[arg(long, conflicts_with_all = ["scheduled", "expect_notice_pin"])]
+        show_notice_pin: bool,
+        /// Require the previously reviewed notice settings and window (default 90 days).
+        #[arg(long, value_name = "SHA256")]
+        expect_notice_pin: Option<String>,
     },
     /// Summarize the portfolio offline without saving any personal records.
     Report(PortfolioReport),
@@ -705,8 +711,17 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             within,
             export,
             scheduled,
+            show_notice_pin,
+            expect_notice_pin,
         } => {
-            return apps::renewals(ui, *within, export.as_deref(), *scheduled);
+            return apps::renewals(
+                ui,
+                *within,
+                export.as_deref(),
+                *scheduled,
+                (*show_notice_pin || expect_notice_pin.is_some())
+                    .then_some(expect_notice_pin.as_deref()),
+            );
         }
         Command::Init { defaults } => setup::init(ui, &cli.config, *defaults),
         Command::Doctor { csv, as_of } => doctor::run(ui, &config()?, csv.as_deref(), *as_of),

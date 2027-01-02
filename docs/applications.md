@@ -5498,7 +5498,23 @@ Run this from your scheduler with a new file each time. It reads profile setting
 
 Renewal checks and invoice reconciliation reject duplicate workspaces or vendor accounts (case-insensitive) within one application, even outside the selected notice window. [Distinct Google Workspace editions](#combine-editions-for-one-google-customer) can share an exact customer ID. [Microsoft 365 E3 and E5](#combine-e3-and-e5-in-one-tenant) can share a tenant but remain unpriced. Renewal checks use only the account saved in each profile. They cannot find overlapping tenants identified only in separate Figma policy files. Invoice reconciliation and portfolio audits also check the Figma tenant configured there when available. If you set `--account` for Figma, use the exact Figma tenant ID, not a directory tenant ID or workspace nickname. Setup, `app check`, audits and invoice calculations reject a conflict with the configured provider. The People CSV alone cannot prove which tenant it came from.
 
-The private `renewal_notices` JSON (v1) lists matching `notices` in deadline order with signed `days_remaining` and lists profile keys without terms in `missing`. Negative days mean a missed notice date, not a confirmed renewal. Without `--scheduled`, `--export` is optional, all dates are shown unless filtered, and findings do not change the exit code.
+The private `renewal_notices` JSON (v1, or v2 with shared agreements) lists matching `notices` in deadline order with signed `days_remaining` and lists keys without terms in `missing`. Shared contracts appear once as `agreement/ID`. Negative days mean a missed notice date, not a confirmed renewal. Without `--scheduled`, `--export` is optional, all dates are shown unless filtered, and findings do not change the exit code.
+
+### Protect a renewal schedule
+
+A missing profile can make an overdue contract disappear from an otherwise valid report. Before scheduling, compare `seatwise contracts list` with your full contract list, including dates beyond the alert window. Record a private notice pin for that scope, then require it in the scheduled job:
+
+```sh
+seatwise renewals --within 30 --show-notice-pin --export reports/review.json
+seatwise renewals --within 30 --expect-notice-pin SHA256
+seatwise renewals --within 30 --expect-notice-pin SHA256 --scheduled --export reports/checked.json
+```
+
+Replace `SHA256` with the reviewed 64-character `notice_pin`. In **6**, use `:pin` to capture it and `:check` to rehearse the match. Both options default to 90 days. A pin covers **every** profile, including those without terms and each shared member, even when no deadline matches. It binds the profile key, application, workspace, saved account, mapped plan, Figma policy path, agreement ID, renewal date, notice period and window. It ignores the run date, inventory deliveries and prices. It does not read separate Figma policies or prove your list was complete.
+
+With either option, JSON v3 adds `notice_pin` and `notice_checked` (false for capture, true for a match). Scheduled jobs cannot capture pins. A mismatch exits **1** before printing results or writing a file. Investigate missing subscriptions and verify changed terms independently before replacing the pin. Don't recapture it automatically. A match still reports missing terms and approaching or overdue deadlines with scheduled exit **3**.
+
+### Export a renewal calendar
 
 To plan a review in a calendar, choose **Review renewal deadlines** in the menu or run:
 
@@ -5509,6 +5525,8 @@ seatwise renewals --within 90 --export reports/renewals.ics
 The notice deadline determines which subscriptions match, including overdue notices. Each match includes both the notice deadline and the contractual renewal date, even if renewal is later than the window. With zero notice days they share one event. These are tentative all-day reminders that leave you free, not invitations, alarms, cancellation requests or confirmed renewals. The file contains profile keys and dates, not vendor account IDs, prices or people. Protect it just like other reports. Import into a separate private calendar and replace that calendar when terms change; a snapshot cannot remove old events.
 
 Profiles without terms appear on screen only. No calendar is created if no dates match. Scheduled checks require JSON so a missing contract cannot disappear from the results.
+
+### Set subscription prices
 
 For Figma use [native billing](reports.md#estimate-billing-impact). For mapped applications see [the example](../examples/custom.toml). Each subscription has its own `[contract]`, currency and `tiers`, including zero-cost tiers. Supply negotiated monthly equivalents in hundredths, a per-tier `minimum` commitment and optional `maximum` allocation. Enter `purchased` for every finite prepaid tier and omit it for `per_assignment`. Apply `discount_bps` (100 basis points = 1%) to the total monthly seat amount before adding `fixed_monthly_cents`; rounding is to the nearest hundredth, ties up.
 

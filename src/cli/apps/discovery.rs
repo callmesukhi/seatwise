@@ -65,7 +65,7 @@ const COMMON: &[Task] = &[
     (
         "6",
         "Review renewal deadlines",
-        "Calendar, notice periods or :outlook from a saved audit",
+        "Calendar, notice periods, :pin or :check renewal settings, or :outlook from a saved audit",
     ),
     (
         "7",

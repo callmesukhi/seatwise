@@ -3593,7 +3593,21 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "5" => contracts(ui, false, None)?,
             "36" => capacity::guided_overview(ui)?,
             "6" => {
-                let path = ui.prompt("New private .ics or .json path (Enter for screen only, :outlook for a saved audit):")?;
+                let path = ui.prompt("New private .ics or .json path (Enter for screen only, :pin or :check for renewal settings, :outlook for a saved audit):")?;
+                if matches!(path.as_str(), ":pin" | ":check") {
+                    let within = portfolio::notice_window(ui, "today")?;
+                    let pin = if path == ":check" {
+                        let value = ui.prompt("Reviewed notice pin (Enter to cancel):")?;
+                        if value.is_empty() {
+                            continue;
+                        }
+                        Some(value)
+                    } else {
+                        None
+                    };
+                    let _ = renewals(ui, Some(within), None, false, Some(pin.as_deref()))?;
+                    continue;
+                }
                 if path == ":outlook" {
                     let from = ui.prompt("Portfolio summary JSON path (Enter to cancel):")?;
                     if !from.is_empty() {
@@ -3607,6 +3621,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     None,
                     (!path.is_empty()).then(|| Path::new(&path)),
                     false,
+                    None,
                 )?;
             }
             "8" => {
@@ -4811,14 +4826,26 @@ pub(super) fn renewals(
     within: Option<u16>,
     export: Option<&Path>,
     scheduled: bool,
+    notice_pin: Option<Option<&str>>,
 ) -> Result<ExitCode> {
     let subscriptions = billing_profiles()?;
     if subscriptions.is_empty() && export.is_some() {
         return Err("no application profiles; run `seatwise app` first".into());
     }
     let today = crate::people::today();
-    let within = within.or(scheduled.then_some(NOTICE_WINDOW));
-    let report = Notices::from_profiles(&subscriptions, today, within)?;
+    let report = match notice_pin {
+        Some(expected) => Notices::with_pin(
+            &subscriptions,
+            today,
+            within.unwrap_or(NOTICE_WINDOW),
+            expected,
+        )?,
+        None => Notices::from_profiles(
+            &subscriptions,
+            today,
+            within.or(scheduled.then_some(NOTICE_WINDOW)),
+        )?,
+    };
     if let Some(path) = export {
         match path.extension().and_then(|s| s.to_str()) {
             Some("json") => export_json(path, &report)?,
@@ -4845,6 +4872,20 @@ pub(super) fn renewals(
         } else {
             ExitCode::from(3)
         });
+    }
+    if let (Some(pin), Some(days)) = (&report.notice_pin, report.within_days) {
+        if report.notice_checked == Some(true) {
+            writeln!(ui.out, "Notice pin matched for the {days}-day window.")?;
+        } else {
+            writeln!(
+                ui.out,
+                "Notice pin (all subscriptions, {days}-day window): {pin}"
+            )?;
+            writeln!(
+                ui.out,
+                "Review all renewal terms with `seatwise contracts list` before scheduling."
+            )?;
+        }
     }
     for notice in report.notices {
         let remaining = match notice.days_remaining {
