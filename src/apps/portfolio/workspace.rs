@@ -819,6 +819,7 @@ impl<'a> Workspace<'a> {
         super::pricing::Offer::template(&self.profiles, key, agreement, |path| {
             self.figma_config(path)
         })
+        .map(|(text, _)| text)
     }
 
     /// Compare replacement `[contract]`, Figma `[billing]` or shared `[agreement]`

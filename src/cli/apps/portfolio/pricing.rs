@@ -1,6 +1,6 @@
 //! Compare an edited contract with the saved one, keeping assignments fixed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
@@ -16,7 +16,6 @@ use crate::cli::apps::{
     Agreement, Agreements, Bindings, ROOT, billing_profiles, check_collection_profile, discovery,
     display_selection_estimate, display_top_up, display_usage, evaluate_assignments, handoff,
     invoices::OfferDecisions, parse_profile, prompt_file, prompt_new_file, read_usage,
-    saved_policy,
 };
 use crate::cli::write_private_file;
 
@@ -57,19 +56,47 @@ pub(in crate::cli) fn pricing_template(
     save_template(ui, key, agreement, path, None)
 }
 
+struct TemplateReview<'a> {
+    settings: &'a Bindings,
+    members: BTreeSet<String>,
+    text: String,
+    policy: Option<String>,
+}
+
+fn template_policy(path: &Path) -> std::result::Result<(String, crate::Config), &'static str> {
+    let text = crate::artifact::read_settings(path).map_err(|_| "cannot read Figma policy")?;
+    let policy = crate::Config::from_toml_str(&text).map_err(|_| "invalid Figma policy")?;
+    Ok((text, policy))
+}
+
 fn save_template(
     ui: &mut Terminal<'_>,
     key: &str,
     agreement: bool,
     path: &Path,
-    expected: Option<(&Profile, &str)>,
+    expected: Option<TemplateReview<'_>>,
 ) -> Result<()> {
     let settings = billing_profiles()?;
-    let text = Offer::template(&settings, key, agreement, saved_policy)?;
-    if let Some((profile, reviewed)) = expected {
-        check_collection_profile(Some(profile), &settings[key].0)?;
-        if text != reviewed {
-            return Err("saved pricing changed; prepare the offer again".into());
+    let (text, members) = Offer::template(&settings, key, agreement, |path| {
+        let (source, policy) = template_policy(path)?;
+        if expected
+            .as_ref()
+            .is_some_and(|review| review.policy.as_ref() != Some(&source))
+        {
+            return Err("Figma policy changed; prepare the offer again");
+        }
+        Ok(policy)
+    })?;
+    if let Some(review) = expected {
+        // The price-only copy omits sibling rates, membership and renewal terms.
+        if text != review.text
+            || members != review.members
+            || settings[key].1 != review.settings[key].1
+        {
+            return Err("invoice settings changed; prepare the offer again".into());
+        }
+        for name in members {
+            check_collection_profile(Some(&review.settings[&name].0), &settings[&name].0)?;
         }
     }
     check_template_path(path)?;
@@ -114,8 +141,9 @@ pub(in crate::cli::apps) fn guided_offer(
         .find(|(k, _)| *k == key)
         .ok_or("unknown pricing profile")?
         .1;
-    let (table, priced) = if let Some(path) = &profile.config {
-        ("billing", saved_policy(path)?.billing().is_some())
+    let native = profile.config.as_deref().map(template_policy).transpose()?;
+    let (table, priced) = if let Some((_, config)) = &native {
+        ("billing", config.billing().is_some())
     } else {
         ("contract", profile.contract.is_some())
     };
@@ -183,8 +211,16 @@ pub(in crate::cli::apps) fn guided_offer(
     if matches!(choice.as_str(), "3" | "4") {
         let agreement = choice == "4";
         let settings = billing_profiles()?;
-        let draft = Offer::template(&settings, &key, agreement, saved_policy)?;
-        check_collection_profile(Some(profile), &settings[&key].0)?;
+        let (selected, _) = settings.get(&key).ok_or("missing pricing profile")?;
+        check_collection_profile(Some(profile), selected)?;
+        let (policy, config) = native.unzip();
+        let (text, members) = Offer::template(&settings, &key, agreement, |_| {
+            config.ok_or("missing Figma policy")
+        })?;
+        if let Some(id) = &profile.agreement {
+            let names = members.iter().map(String::as_str).collect::<Vec<_>>();
+            writeln!(ui.out, "Invoice {id} includes: {}.", names.join(", "))?;
+        }
         if !agreement {
             let gaps = profile.unpriced_policy_tiers();
             if !gaps.is_empty() {
@@ -208,7 +244,12 @@ pub(in crate::cli::apps) fn guided_offer(
                 &key,
                 agreement,
                 Path::new(&path),
-                Some((profile, &draft)),
+                Some(TemplateReview {
+                    settings: &settings,
+                    members,
+                    text,
+                    policy,
+                }),
             )?;
         }
         return Ok(());

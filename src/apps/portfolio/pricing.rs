@@ -208,7 +208,7 @@ impl Offer {
         key: &str,
         agreement: bool,
         config: impl FnOnce(&std::path::Path) -> Result<crate::Config, &'static str>,
-    ) -> Result<String, &'static str> {
+    ) -> Result<(String, BTreeSet<String>), &'static str> {
         #[derive(Serialize)]
         #[serde(rename_all = "snake_case")]
         enum Template<'a> {
@@ -244,8 +244,8 @@ impl Offer {
             )
         };
         let text = toml::to_string_pretty(&table).map_err(|_| "cannot encode saved pricing")?;
-        Self::parse(settings, key, &text, false)?;
-        Ok(text)
+        let offer = Self::parse(settings, key, &text, false)?;
+        Ok((text, offer.invoice))
     }
 
     pub(crate) fn parse(

@@ -5602,6 +5602,8 @@ seatwise contracts compare training --terms new.offer.toml --json --export compa
 
 Save templates to a **new private `*.offer.toml` file outside `seatwise.d/`**. No inventory or usage statement is needed to prepare one. The CLI checks that all referenced Figma policy files exist so a template cannot fill a missing policy path. A template contains pricing only, not account settings, people, file paths, renewal dates or a member list. Protect negotiated prices and any agreement ID and pooled tier names. The copy preserves explicit zero prices and does not fill missing rates. With no saved prices, provide your own offer or add pricing in **10**, setting **4**.
 
+For a shared invoice, **37** lists every billed profile before you confirm the copy. Seatwise rechecks their settings and the full agreement, including the renewal and quantity pool. For Figma it rechecks the exact policy file. If anything changed, prepare the template again. This check does not lock prices for a later comparison: Seatwise compares the edited offer against the terms saved when you run the comparison.
+
 For the [example profile](../examples/custom.toml) saved as `seatwise.d/training.toml`, try this complete replacement in `new.offer.toml`:
 
 ```toml

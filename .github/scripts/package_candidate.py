@@ -256,6 +256,12 @@ def check_figma_setup(directory, binary):
         if (priced["changes"] != 2 or priced["billing"]["current_monthly_cents"] != 22600
                 or priced["billing"]["immediate_savings_cents"] != 0):
             raise SystemExit("Pricing changed protected decisions or claimed a prepaid refund")
+        original = policy.read_bytes()
+        status, output = terminal_confirmation(
+            workspace, command, b"37\nwest\n3\nwest.offer.toml\n", b"Save a private copy", change_policy)
+        if (status != 1 or b"Figma policy changed" not in output or b"@" in output
+                or (workspace / "west.offer.toml").exists()):
+            raise SystemExit("A changed Figma policy must stop the copy even with identical prices")
 
 
 def check_mapped_pricing(directory, binary):
@@ -348,6 +354,45 @@ def check_mapped_pricing(directory, binary):
         if (status != 1 or b"cannot combine these editions" not in output
                 or office.read_bytes() != edition or list(profiles.glob("*.bak"))):
             raise SystemExit("A new customer edition must stop incompatible pricing before backup")
+
+    with TemporaryDirectory(prefix="seatwise offers ") as temp:
+        workspace = Path(temp)
+        profiles = workspace / "seatwise.d"
+        (profiles / "agreements").mkdir(parents=True)
+        suite = profiles / "agreements/suite.toml"
+        suite.write_bytes(b'id="suite"\ncurrency="USD"\nmembers=["custom/east","custom/west"]\n'
+                          b'fixed_monthly_cents=500\n[renewal]\ndate="2028-01-01"\nnotice_days=60\n')
+        member = (b'agreement="suite"\n' + standalone.split(b"[renewal]")[0]
+                  + b"[contract]" + standalone.split(b"[contract]")[1])
+        for key in ("east", "west"):
+            (profiles / f"{key}.toml").write_bytes(
+                member.replace(b'"sample"', f'"{key}"'.encode()).replace(b"team.csv", f"{key}.csv".encode()))
+        other = profiles / "other.toml"
+        other.write_bytes(standalone)
+        template = workspace / "suite.offer.toml"
+        for choice, path, old, new in [
+            (4, profiles / "west.toml", b"2000", b"3000"),
+            (4, suite, b"notice_days=60", b"notice_days=70"),
+            (3, suite, b"cents=500", b"cents=700"),
+            (4, other, b"2000", b"3000"),
+        ]:
+            before = path.read_bytes()
+
+            def edit_terms(preview):
+                if b"Invoice suite includes: east, west." not in preview or old not in before:
+                    raise SystemExit("Missing shared offer context")
+                path.write_bytes(before.replace(old, new))
+                return b"y\n\n"
+
+            status, output = terminal_confirmation(
+                workspace, command, f"37\neast\n{choice}\nsuite.offer.toml\n".encode(),
+                b"Save a private copy", edit_terms)
+            path.write_bytes(before)
+            if path == other:
+                if status or b"[agreement]" not in template.read_bytes() or b"west" in template.read_bytes():
+                    raise SystemExit("Unrelated edits should not block a private shared offer")
+            elif status != 1 or b"changed" not in output or template.exists():
+                raise SystemExit("Invoice settings changed before template confirmation")
 
 
 def check_first_inventory(directory, binary):
