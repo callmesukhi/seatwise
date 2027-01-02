@@ -85,7 +85,7 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
         } else if entries.is_empty() {
             "Number, ? for all tasks, + to add, Enter to quit:"
         } else {
-            "Number or profile key, :list, :setup, :refresh, ? for all tasks, Enter to quit:"
+            "Number or profile key, :list, :setup, :days, :refresh, ? for all tasks, Enter to quit:"
         })?;
         match choice.as_str() {
             "?" if !expanded => {
@@ -103,7 +103,7 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
                 expanded = true;
             }
             "?" => writeln!(ui.out, "All tasks are listed above.")?,
-            "" | "+" | ":list" | ":setup" | ":refresh" => return Ok(choice),
+            "" | "+" | ":list" | ":setup" | ":days" | ":refresh" => return Ok(choice),
             _ if [START, DEMO, COMMON, EVIDENCE, REVIEW, FINANCE]
                 .into_iter()
                 .flatten()
@@ -721,7 +721,7 @@ mod tests {
             (key.to_owned(), Profile::parse(key, &text).unwrap())
         });
         let mut out = Vec::new();
-        let mut input = &b":setup\n"[..];
+        let mut input = &b":setup\n:days\n"[..];
         let mut ui = Terminal {
             input: Some(&mut input),
             out: &mut out,
@@ -729,6 +729,7 @@ mod tests {
         };
         super::super::overview(&mut ui, &entries).unwrap();
         assert_eq!(home_choice(&mut ui, &entries).unwrap(), ":setup");
+        assert_eq!(home_choice(&mut ui, &entries).unwrap(), ":days");
         let screen = String::from_utf8(out).unwrap();
         assert!(screen.contains("(6 of 7): sales, support, west, work, xray, ..."));
         assert!(!screen.contains("private") && !screen.contains("yard"));

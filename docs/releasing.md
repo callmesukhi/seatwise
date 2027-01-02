@@ -36,7 +36,7 @@ The [guarded Outreach preflight](applications.md#require-a-report-during-collect
 
 The [Salesforce preflight](applications.md#read-salesforce-logins) must check the two synthetic base assignments against the SOQL report without reading credentials or disclosing the domain or organization. Expect one review, one keep and no proposed changes.
 
-The scheduled audit rehearsal must reject yesterday's Figma file when today is required, then accept today's Figma delivery alongside a mapped subscription requiring yesterday. Check the actual dates in the saved summary.
+Before delivery, the [collection calendar](applications.md#plan-scheduled-collection) must offer Outreach reads only for today, retain yesterday's file option and flag a conflicting date for Figma. The scheduled audit rehearsal must reject yesterday's Figma file when today is required, then accept today's Figma delivery alongside a mapped subscription requiring yesterday. Check the actual dates in the saved summary.
 
 Compare `app collector-formats --json` with both workshop CSV headers and the private specification version. The workshop collector must request eight ordinary and four premium dates. Its completed response contains eleven dates and one unknown. Neither check should identify users or the account.
 The LastPass example must separate seven enrolled users and two reservations from three available licenses. Reject an inconsistent reservation count and never suggest access changes or invoice savings.

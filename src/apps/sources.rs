@@ -61,6 +61,17 @@ pub enum EvidenceDate {
     Today,
 }
 
+impl EvidenceDate {
+    pub(crate) fn allows_collection(self, date: Date, today: Date) -> bool {
+        match self {
+            Self::Today => date == today,
+            Self::Yesterday => today.yesterday().ok() == Some(date),
+            Self::CompletedDay => date < today,
+            Self::Export | Self::Refresh | Self::PeriodEnd => date <= today,
+        }
+    }
+}
+
 /// How the source supplies dates. This describes the reporting format, not
 /// proven coverage, current permissions or the availability of any user's data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -20,7 +20,9 @@ mod workspace;
 #[cfg(feature = "cli")]
 pub(crate) use applications::overview;
 pub use applications::{ApplicationOverview, ApplicationSummary};
-pub use collection::{CollectionPlan, ProfileSources};
+pub use collection::{
+    CollectionCalendar, CollectionDay, CollectionPlan, ProfileCalendar, ProfileSources,
+};
 pub use follow_ups::{FollowUp, FollowUps, UnresolvedActivity};
 pub(crate) use history::ScheduleGuard;
 pub use history::{

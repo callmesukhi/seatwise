@@ -237,6 +237,18 @@ impl<'a> Workspace<'a> {
         super::CollectionPlan::from_profiles(&self.profiles, |path| self.figma_config(path))
     }
 
+    /// Plan the inventory dates and collection options for a scheduled audit.
+    /// Pass the UTC run date and optionally the exact export day required by
+    /// the job. Does not inspect deliveries or establish audit readiness.
+    pub fn collection_calendar(
+        &self,
+        today: Date,
+        expected: Option<Date>,
+    ) -> Result<super::CollectionCalendar<'_>, &'static str> {
+        self.collection_plan()?
+            .calendar(&self.profiles, today, expected)
+    }
+
     /// Mapped source choices with the saved ownership and linked-ID requirements.
     /// Figma requires the separate People workflow.
     pub fn sources(&self, key: &str) -> Result<Vec<Source<'_>>, &'static str> {

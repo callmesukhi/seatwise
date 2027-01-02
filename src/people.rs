@@ -31,10 +31,13 @@ pub(crate) fn fresh_export(exported: Date, today: Date) -> bool {
     (0..=1).contains(&(today - exported).get_days())
 }
 
+/// Required UTC inventory day relative to a scheduled audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum ScheduledDay {
+pub enum ScheduledDay {
+    /// The UTC date of the run.
     Today,
+    /// The preceding UTC date.
     Yesterday,
 }
 

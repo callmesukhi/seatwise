@@ -140,6 +140,93 @@ fn quantity_mix_competes_for_one_destination_and_limits_the_full_grid() {
 }
 
 #[test]
+fn collection_calendar_propagates_same_day_constraints_through_linked_editions() {
+    use seatwise::apps::portfolio::Workspace;
+
+    let day = "2027-01-01".parse().unwrap();
+    let east = "version=1\napplication='microsoft-365'\nworkspace='east'\n\
+        account='10000000-0000-0000-0000-000000000001'\n\
+        [policy]\nplan='spe-e3'\ncoverage_days=120\nlicenses.seat.inactive='review'\n\
+        signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']";
+    let west = east.replace("east", "west").replace("spe-e3", "spe-e5");
+    let linked = format!(
+        "{east}\n[required_by.assistant]\napplication='microsoft-365-copilot'\n\
+        workspace='ai'\nlicense='copilot'\nbase='seat'"
+    );
+    let addon = "version=1\napplication='microsoft-365-copilot'\nworkspace='ai'\n\
+        account='10000000-0000-0000-0000-000000000001'\nscheduled_day='yesterday'\n\
+        policy.licenses.copilot.inactive='remove_addon'";
+    let conflict = format!("scheduled_day='today'\n{west}");
+    for (profile, blocked) in [(&west, false), (&conflict, true)] {
+        let host = Workspace::from_files([
+            ("seatwise.d/east.toml", linked.as_bytes()),
+            ("seatwise.d/west.toml", profile.as_bytes()),
+            ("seatwise.d/assistant.toml", addon.as_bytes()),
+            (
+                "seatwise.d/outside.toml",
+                b"version=1\napplication='custom'\nworkspace='training'\n[policy]",
+            ),
+        ])
+        .unwrap();
+        let plan = host.collection_calendar(day, None).unwrap();
+        assert_eq!(plan.has_conflicts(), blocked);
+        assert_eq!(plan.profiles["outside"].dates.len(), 2);
+        assert_eq!(plan.profiles["outside"].same_day_group, None);
+        for key in ["east", "west", "assistant"] {
+            let row = &plan.profiles[key];
+            assert_eq!(row.same_day_group, Some("assistant"));
+            assert_eq!(row.dates.is_empty(), blocked);
+            if !blocked && key != "assistant" {
+                assert_eq!(row.dates.len(), 1);
+                let previous = &row.dates["2026-12-31"];
+                assert_eq!(previous.formats, ["microsoft-licenses"]);
+                assert!(previous.inventory_reader.is_none());
+            }
+        }
+        let exact = host.collection_calendar(day, Some(day)).unwrap();
+        assert!(exact.has_conflicts());
+        assert!(exact.profiles["west"].dates.is_empty());
+        assert_eq!(exact.profiles["outside"].dates.len(), 1);
+    }
+    let host = Workspace::from_files([("seatwise.d/east.toml", east.as_bytes())]).unwrap();
+    let plan = host.collection_calendar(day, None).unwrap();
+    let today = &plan.profiles["east"].dates["2027-01-01"];
+    assert_eq!(today.inventory_reader, Some("microsoft-licenses"));
+    assert!(today.api_signal.is_none());
+}
+
+#[test]
+fn collection_calendar_separates_shared_pricing_from_required_dates() {
+    use seatwise::apps::portfolio::Workspace;
+
+    let date = "2026-12-20".parse().unwrap();
+    let east = "version=1\napplication='custom'\nworkspace='east'\nagreement='suite'\n\
+        scheduled_day='today'\npolicy.licenses.pro.inactive='review'\n\
+        contract.currency='USD'\ncontract.model='per_assignment'\ncontract.tiers.pro.monthly_cents=2000";
+    let west = east
+        .replace("east", "west")
+        .replace("scheduled_day='today'\n", "");
+    let conflict = format!("scheduled_day='yesterday'\n{west}");
+    for (profile, expected) in [(&west, vec!["2026-12-20"]), (&conflict, vec![])] {
+        let host = Workspace::from_files([
+            ("seatwise.d/east.toml", east.as_bytes()),
+            ("seatwise.d/west.toml", profile.as_bytes()),
+            (
+                "seatwise.d/agreements/suite.toml",
+                b"id='suite'\ncurrency='USD'\nmembers=['custom/east','custom/west']",
+            ),
+        ])
+        .unwrap();
+        let plan = host.collection_calendar(date, None).unwrap();
+        assert!(!plan.has_conflicts());
+        for row in plan.profiles.values() {
+            assert_eq!(row.same_day_group, None);
+            assert_eq!(row.shared_invoice_dates.as_ref().unwrap(), &expected);
+        }
+    }
+}
+
+#[test]
 fn invoice_quantities_share_the_cap_but_not_the_destination_inventory() {
     use seatwise::apps::{contracts::AllocationLimit, portfolio::Workspace};
 

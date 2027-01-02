@@ -371,9 +371,15 @@ pub enum AppCommand {
     /// List configured profiles in seatwise.d without opening inventories.
     List {
         /// Show saved sources and eligible collection methods for a combined audit.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "scheduled")]
         setup: bool,
-        /// Print the private setup summary as JSON. Implies --setup.
+        /// Plan UTC dates and collection methods for today's scheduled audit. Exit 3 on date conflicts.
+        #[arg(long)]
+        scheduled: bool,
+        /// Also require this inventory date across all profiles.
+        #[arg(long, requires = "scheduled", conflicts_with = "setup", value_name = "YYYY-MM-DD", value_parser = parse_date)]
+        expect_date: Option<Date>,
+        /// Print the private plan as JSON. Defaults to --setup.
         #[arg(long)]
         json: bool,
     },
@@ -1855,15 +1861,19 @@ fn source_label(kind: SourceKind) -> &'static str {
     }
 }
 
-fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
-    let date = match source.date {
+fn date_label(date: EvidenceDate) -> &'static str {
+    match date {
         EvidenceDate::Export => "export date",
         EvidenceDate::Refresh => "report refresh date",
         EvidenceDate::PeriodEnd => "inclusive period end",
         EvidenceDate::CompletedDay => "completed day ending the report",
         EvidenceDate::Yesterday => "yesterday (last completed day)",
         EvidenceDate::Today => "today",
-    };
+    }
+}
+
+fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
+    let date = date_label(source.date);
     writeln!(ui.out, "{} | UTC {date}", source_label(source.kind))?;
     show_source_fields(ui, source)?;
     if let Some(command) = source.inventory_reader {
@@ -2401,11 +2411,92 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn collection_plan(settings: &Bindings) -> Result<CollectionPlan<'_>> {
+    Ok(CollectionPlan::from_profiles(settings, |path| {
+        crate::Config::load(path).map_err(|_| "cannot read or validate a saved Figma policy")
+    })?)
+}
+
+fn show_collection_days(
+    ui: &mut Terminal<'_>,
+    json: bool,
+    expected: Option<Date>,
+) -> Result<ExitCode> {
+    let settings = billing_profiles()?;
+    let calendar =
+        collection_plan(&settings)?.calendar(&settings, crate::people::today(), expected)?;
+    let conflicts = calendar.has_conflicts();
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(&calendar)?)?;
+    } else if calendar.profiles.is_empty() {
+        list(ui, &[])?;
+    } else {
+        writeln!(
+            ui.out,
+            "Scheduled collection | {} UTC | Settings only. No evidence checked or collected.",
+            calendar.run_date
+        )?;
+        if let Some(expected) = calendar.expected_date {
+            writeln!(ui.out, "Required inventory date: {expected}")?;
+        }
+        for (key, row) in calendar.profiles {
+            let day = match row.scheduled_day {
+                Some(ScheduledDay::Today) => "today",
+                Some(ScheduledDay::Yesterday) => "yesterday",
+                None => "today or yesterday",
+            };
+            write!(ui.out, "{key} | {} | {day}", row.application)?;
+            if let Some(group) = row.same_day_group {
+                write!(ui.out, " | same-day group: {group}")?;
+            }
+            writeln!(ui.out)?;
+            if let Some(days) = row.shared_invoice_dates {
+                if days.is_empty() {
+                    writeln!(
+                        ui.out,
+                        "  No common date for shared pricing. The invoice estimate will be unavailable."
+                    )?;
+                } else {
+                    writeln!(ui.out, "  Shared invoice dates: {}", days.join(", "))?;
+                }
+            }
+            if let Some(rule) = row.api_date {
+                writeln!(ui.out, "  Activity reader requires: {}", date_label(rule))?;
+            }
+            if let Some(rule) = row.inventory_date {
+                writeln!(ui.out, "  Inventory reader requires: {}", date_label(rule))?;
+            }
+            if row.dates.is_empty() {
+                writeln!(
+                    ui.out,
+                    "  No common date. Check scheduled days (setting 17) and any required inventory date."
+                )?;
+            }
+            for (date, options) in row.dates {
+                writeln!(ui.out, "  {date} | files: {}", options.formats.join(", "))?;
+                if let Some(reader) = options.inventory_reader {
+                    writeln!(ui.out, "    Inventory only: app {reader} {key}")?;
+                }
+                if let Some(signal) = options.api_signal {
+                    writeln!(ui.out, "    Activity: app fetch {key} supplies {signal}")?;
+                }
+            }
+        }
+        writeln!(
+            ui.out,
+            "Readers shown can target that date now, subject to permissions and report availability. Use `seatwise app check --all` after delivery."
+        )?;
+    }
+    Ok(if conflicts {
+        ExitCode::from(3)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
 fn show_setup(ui: &mut Terminal<'_>, json: bool) -> Result<()> {
     let settings = billing_profiles()?;
-    let plan = CollectionPlan::from_profiles(&settings, |path| {
-        crate::Config::load(path).map_err(|_| "cannot read or validate a saved Figma policy")
-    })?;
+    let plan = collection_plan(&settings)?;
     if json {
         writeln!(ui.out, "{}", serde_json::to_string(&plan)?)?;
         return Ok(());
@@ -2795,7 +2886,15 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 compare_plans(ui, app)
             }
         }
-        Some(AppCommand::List { setup, json }) => {
+        Some(AppCommand::List {
+            setup,
+            scheduled,
+            expect_date,
+            json,
+        }) => {
+            if *scheduled {
+                return show_collection_days(ui, *json, *expect_date);
+            }
             if *setup || *json {
                 show_setup(ui, *json)
             } else {
@@ -3217,6 +3316,9 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         match choice.as_str() {
             "" => return Ok(()),
             ":setup" => show_setup(ui, false)?,
+            ":days" => {
+                let _ = show_collection_days(ui, false, None)?;
+            }
             ":list" | ":refresh" => {
                 entries = profiles()?;
                 if choice == ":list" {

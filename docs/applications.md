@@ -42,6 +42,30 @@ Use `app check sales` for that **individual** profile's headers and periods. A s
 
 Prepare mapped evidence with **13**. Of the three commands above, only `app check --all` opens inventories and evaluates scheduled readiness. None contacts vendors or reads credentials. Keep the plan private: it names profiles, declared plans and owners, but omits account IDs, file paths, people and prices.
 
+### Plan scheduled collection
+
+Type `:days` at home or run `seatwise app list --scheduled` **before collecting evidence**. For automation:
+
+```sh
+seatwise app list --scheduled --json
+seatwise app list --scheduled --expect-date YYYY-MM-DD --json
+```
+
+The calendar plans a run **today in UTC**. Each profile can use today or yesterday unless `scheduled_day` restricts it. `--expect-date` adds a requirement for every profile; it never overrides the saved setting. Use `app edit PROFILE`, setting **17**, to change the schedule.
+
+Read the dates as **inventory dates**, not instructions to run every reader today. For example, Outreach can read today's sign-ins, not yesterday's snapshot. If tomorrow's audit needs yesterday, collect and retain today's inventory now. For Slack Enterprise+, both the reader and the native activity report need a completed day. Microsoft 365 Copilot needs the actual report refresh date, even when both dates are listed. Never relabel an older report.
+
+`collection_calendar` JSON v1 lists local profile keys under `profiles`. For each key:
+
+| Field | Meaning |
+|---|---|
+| `dates` | Each permitted UTC date lists file `formats`, plus the activity `api_signal` and `inventory_reader` available **if invoked on the run day**. A null reader doesn't exclude a valid earlier delivery. |
+| `api_date`, `inventory_date` | The eligible reader's date rule, even when no allowed day fits. `null` means no such reader for the combined audit. |
+| `same_day_group` | Profiles sharing a non-null key must use the same date. Linked add-ons and editions in the same tenant or customer can join a group. Its label is the first local profile key in sorted order. |
+| `shared_invoice_dates` | Dates common to members of that invoice after enforcing required links. `null` means standalone. An empty list means no shared estimate, not necessarily a blocked audit. |
+
+Exit **3** means at least one profile has no compatible date (`dates` is empty). Other profiles remain visible. Exit **0** means no date conflict, **not** that the audit is ready. The calendar does not open inventories, check the saved CSV's age, select inbox files, verify permissions or contact vendors. Use `app check --all` after delivery with the same optional `--expect-date`. A newer inbox file still takes precedence; Seatwise does not search backwards for a matching date.
+
 ### Map an existing CSV
 
 When connecting `custom`, type `:csv` at **Last-use date columns**. Choose a complete local [assignment inventory](#evidence-contract), not an activity log. The picker displays the first record as headers, so check that the file has a header and contains no personal information in it. Use a regular UTF-8 CSV up to 64 MiB with at most 256 distinct, nonempty headers of up to 128 bytes each. Avoid `@` and control characters.

@@ -2195,6 +2195,116 @@ fn collection_plan_distinguishes_eligible_readers_from_catalog_and_saved_sources
 }
 
 #[test]
+fn collection_calendar_filters_readers_without_requiring_deliveries() {
+    use serde_json::{Value, json};
+
+    let dir = Workspace::new("collection-days");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let calendar = ["app", "list", "--scheduled", "--json"];
+    let empty = run(&calendar);
+    assert!(empty.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&empty.stdout).unwrap()["profiles"],
+        json!({})
+    );
+    assert!(!dir.0.join("seatwise.d").exists());
+    for (app, key, args) in [
+        (
+            "outreach",
+            "sales",
+            &["--account", "team-1", "--scheduled-day", "yesterday"][..],
+        ),
+        (
+            "slack",
+            "chat",
+            &["--account", "E123", "--plan", "enterprise-plus"],
+        ),
+    ] {
+        let mut options = vec![
+            "app",
+            "add",
+            app,
+            "--name",
+            key,
+            "--recommended",
+            "--coverage-days",
+            "90",
+        ];
+        options.extend_from_slice(args);
+        let result = run(&options);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let result = run(&calendar);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["kind"], "collection_calendar");
+    assert_eq!(report["version"], 1);
+    let today = report["run_date"].as_str().unwrap();
+    let yesterday = today
+        .parse::<jiff::civil::Date>()
+        .unwrap()
+        .yesterday()
+        .unwrap()
+        .to_string();
+    let rows = &report["profiles"];
+    let sales = &rows["sales"]["dates"];
+    assert_eq!(sales.as_object().unwrap().len(), 1);
+    assert_eq!(rows["sales"]["api_date"], "today");
+    assert!(sales[&yesterday]["api_signal"].is_null());
+    assert!(
+        sales[&yesterday]["formats"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("outreach"))
+    );
+    let chat = &rows["chat"]["dates"];
+    assert_eq!(rows["chat"]["api_date"], "yesterday");
+    assert_eq!(chat[&yesterday]["api_signal"], "last_read_or_post");
+    assert!(
+        chat[&yesterday]["formats"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("slack-activity"))
+    );
+    assert!(chat[today]["api_signal"].is_null());
+    assert!(
+        !chat[today]["formats"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("slack-activity"))
+    );
+    let screen = text(&run(&["app", "list", "--scheduled"]).stdout);
+    assert!(screen.contains("app fetch chat") && !screen.contains("app fetch sales"));
+    for private in ["team-1", "E123", "@"] {
+        assert!(!screen.contains(private) && !report.to_string().contains(private));
+    }
+    let blocked = run(&[
+        "app",
+        "list",
+        "--scheduled",
+        "--expect-date",
+        "2000-01-01",
+        "--json",
+    ]);
+    assert_eq!(blocked.status.code(), Some(3));
+    let report: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(report["profiles"]["sales"]["dates"], json!({}));
+    assert_eq!(report["profiles"]["chat"]["dates"], json!({}));
+    for args in [
+        &["app", "list", "--setup", "--scheduled"][..],
+        &["app", "list", "--setup", "--expect-date", today],
+        &["app", "list", "--expect-date", today],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
+    }
+    assert!(text(&run(&["app", "list", "--setup"]).stdout).contains("app fetch sales"));
+    assert_eq!(
+        run(&["app", "check", "--all", "--json"]).status.code(),
+        Some(3)
+    );
+}
+
+#[test]
 fn collection_plan_requires_the_figma_policy_but_not_the_saved_evidence() {
     let dir = Workspace::new("setup-figma");
     let settings = dir.0.join("seatwise.d");

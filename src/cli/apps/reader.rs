@@ -376,20 +376,17 @@ impl<'a> Reader<'a> {
 }
 
 fn check_date(adapter: &Adapter<'_>, as_of: Date) -> Result<()> {
-    let now = today();
-    match adapter.evidence_date() {
-        EvidenceDate::Yesterday if now.yesterday()? == as_of => Ok(()),
+    let rule = adapter.evidence_date();
+    if rule.allows_collection(as_of, today()) {
+        return Ok(());
+    }
+    match rule {
         EvidenceDate::Yesterday => Err("use yesterday's UTC inventory date for this reader".into()),
-        EvidenceDate::CompletedDay if as_of >= now => {
-            Err("use a completed UTC inventory day for Gong".into())
-        }
-        EvidenceDate::CompletedDay => Ok(()),
-        EvidenceDate::Refresh if as_of <= now => Ok(()),
-        _ if as_of != now => Err(
+        EvidenceDate::CompletedDay => Err("use a completed UTC inventory day for Gong".into()),
+        _ => Err(
             "use today's UTC inventory date or the actual Microsoft 365 Copilot refresh date"
                 .into(),
         ),
-        _ => Ok(()),
     }
 }
 

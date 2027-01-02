@@ -3247,6 +3247,20 @@ def smoke_test(directory, binary, version):
             or rows["sales"]["inventory"] is not None or rows["sales"]["api_signal"] != "last_sign_in"
             or any(value in setup for value in [inbox.name, "team-1", "seatwise.toml", "@"])):
         raise SystemExit("Unexpected collection choices or disclosure before the first delivery")
+    calendar = run("app", "list", "--scheduled", "--json")
+    dates = json.loads(calendar)
+    current = dates["run_date"]
+    prior = str(datetime.fromisoformat(current).date() - timedelta(days=1))
+    sales = dates["profiles"]["sales"]["dates"]
+    if (dates["kind"] != "collection_calendar" or dates["version"] != 1
+            or list(dates["profiles"]["trial"]["dates"]) != [current]
+            or sales[current]["api_signal"] != "last_sign_in" or sales[prior]["api_signal"] is not None
+            or "outreach" not in sales[prior]["formats"]
+            or any(value in calendar for value in [inbox.name, "team-1", "seatwise.toml", "@"])):
+        raise SystemExit("Incorrect UTC collection options or identifying scheduled plan")
+    restricted = json.loads(run("app", "list", "--scheduled", "--json", "--expect-date", prior, expected=3))
+    if restricted["profiles"]["trial"]["dates"]:
+        raise SystemExit("An exact date must not override a profile's scheduled day")
     (directory / "seatwise.d/sales.toml").unlink()
     check = ("app", "check", "--all", "--json")
     blocked = json.loads(run(*check, expected=3))

@@ -13,6 +13,8 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 
 Press **?** at home to show all tasks. Type `:list` for saved profiles or `:setup` to [plan collection across subscriptions](docs/applications.md#plan-collection-before-an-audit) before the first inventory arrives. For scripts, use `seatwise app list --json`. With inventories configured, type `:refresh` to update the overview from local files.
 
+Before a scheduled audit, use `:days` or `seatwise app list --scheduled` to [match readers and file formats to UTC dates](docs/applications.md#plan-scheduled-collection). This reads settings only.
+
 **Already have a named-seat CSV?** Choose `custom` and type `:csv` at the last-use prompt. [Pick columns by number](docs/applications.md#map-an-existing-csv), distinguish premium features from included services, and preview how your inactivity windows and contract affect the audit before saving.
 
 `seatwise app add figma --name design --config seatwise.toml` registers an existing policy. Run `seatwise audit --app design people.csv --as-of YYYY-MM-DD` with your People CSV and its UTC export date. Each profile in `seatwise.d/` uses paths relative to the working directory. Supply `--csv FILE --as-of YYYY-MM-DD` or `--inbox DIR` when adding a profile to save a default source. Override both the CSV and its date together. Existing Figma commands continue to work without profiles.
